@@ -1,0 +1,149 @@
+namespace markitdown.html
+
+/// Decodes a page as bs4's `UnicodeDammit` does. A byte order mark is dropped whatever the charset
+/// turns out to be. Then the first of these that reads every byte wins: `known`, the byte order
+/// mark, the charset the page declares, the detected one, UTF-8, windows-1252. When none does, the
+/// first one Python knows decodes with replacement characters.
+priv fn decode_page(data: [u8], known: Option<str>) -> str {
+    let mark = byte_order_mark(data)
+    let body = data[mark.len..]
+    let names: Vec<str> = []
+    if known is .Some(name) { names.push(name.clone()) }
+    if mark.charset != "" { names.push(mark.charset.clone()) }
+    for name in names {
+        if decode_as(body, name) is .Some(text) { return text }
+    }
+    if declared_charset(body) is .Some(name) {
+        if decode_as(body, name) is .Some(text) { return text }
+        names.push(name)
+    }
+    if markitdown.charset.detect(body) is .Some(found) {
+        if decode_as(body, found.charset) is .Some(text) { return text }
+        names.push(found.charset.clone())
+    }
+    for name in ["utf-8", "windows-1252"] {
+        if decode_as(body, name) is .Some(text) { return text }
+        names.push(name.clone())
+    }
+    for name in names {
+        // A codec that is not for text, such as `hex`, has a name but reads nothing.
+        if name == "ascii" || decode_as([], name) is .None { continue }
+        return markitdown.charset.decode_lossy(body, codec(name) ?? "utf-8")
+    }
+    markitdown.charset.decode_lossy(body, "utf-8")
+}
+
+/// `body` in this charset, or `.None` when Python does not know it or a byte does not fit.
+priv fn decode_as(body: [u8], name: str) -> Option<str> {
+    let .Some(c) = codec(name) else { return .None }
+    (try markitdown.charset.decode(body, c)).ok()
+}
+
+/// `UnicodeDammit.find_codec`: also tries the name without its hyphens and with underscores.
+priv fn codec(name: str) -> Option<str> {
+    if name == "" { return .None }
+    let first = match name {
+        "macintosh" => "mac-roman",
+        "x-sjis" => "shift-jis",
+        _ => name.clone(),
+    }
+    for spelling in [first, name.replace("-", ""), name.replace("-", "_")] {
+        if markitdown.charset.lookup(spelling) is .Some(c) { return .Some(c) }
+    }
+    .None
+}
+
+priv struct Mark { len: u64, charset: str }
+
+/// `EncodingDetector.strip_byte_order_mark`.
+priv fn byte_order_mark(b: [u8]) -> Mark {
+    let wide = b.len() >= 4 && (b[2] != 0 || b[3] != 0)
+    if wide && b.starts_with(b"\xFE\xFF") { return Mark { len: 2, charset: "utf-16be" } }
+    if wide && b.starts_with(b"\xFF\xFE") { return Mark { len: 2, charset: "utf-16le" } }
+    if b.starts_with(b"\xEF\xBB\xBF") { return Mark { len: 3, charset: "utf-8" } }
+    if b.starts_with(b"\x00\x00\xFE\xFF") { return Mark { len: 4, charset: "utf-32be" } }
+    if b.starts_with(b"\xFF\xFE\x00\x00") { return Mark { len: 4, charset: "utf-32le" } }
+    Mark { len: 0, charset: "" }
+}
+
+/// `EncodingDetector.find_declared_encoding`: the charset named near the start of the page, in an
+/// XML declaration or else in a `<meta>` tag, lowercased.
+priv fn declared_charset(b: [u8]) -> Option<str> {
+    let n = b.len()
+    let head = b[..if n < 1024 { n } else { 1024 }]
+    let reach = if n / 20 > 2048 { n / 20 } else { 2048 }
+    let area = b[..if n < reach { n } else { reach }]
+    let name = xml_charset(head) ?? (meta_charset(area) ?? "")
+    if name == "" { .None } else { .Some(std.text.ascii_lower_str(name)) }
+}
+
+/// `\s` in a Python pattern for bytes.
+priv fn is_byte_space(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13) }
+
+priv fn skip_space(b: [u8], from: u64) -> u64 {
+    let at = from
+    while at < b.len() && is_byte_space(b[at]) { at += 1 }
+    at
+}
+
+/// Whether the lowercase text `word` is at `at`, in any case.
+priv fn word_at(b: [u8], at: u64, word: [u8]) -> bool {
+    at + word.len() <= b.len() && same_letters(b[at..at + word.len()], word)
+}
+
+/// The group of `^\s*<\?.*encoding=['"](.*?)['"].*\?>`.
+priv fn xml_charset(b: [u8]) -> Option<str> {
+    let start = skip_space(b, 0)
+    if start + 2 > b.len() || !b[start..].starts_with(b"<?") { return .None }
+    let line = b[start + 2..std.bytes.find_byte(b, start + 2, b.len(), '\n')]
+    let .Some(end) = std.bytes.rfind(line, b"?>") else { return .None }
+    let at = line.len()
+    while at > 0 {
+        at -= 1
+        if !word_at(line, at, b"encoding=") { continue }
+        let from = at + 10
+        if from > line.len() || (line[from - 1] != '"' && line[from - 1] != '\'') { continue }
+        let to = std.bytes.find_byte2(line, from, line.len(), '"', '\'')
+        if to < end { return .Some(std.text.from_utf8_lossy(line[from..to])) }
+    }
+    .None
+}
+
+/// The group of `<\s*meta[^>]+charset\s*=\s*["']?([^>]*?)[ /;'">]`. The last `charset` in the first
+/// tag that has one counts.
+priv fn meta_charset(b: [u8]) -> Option<str> {
+    let n = b.len()
+    // After the last character that can end the value.
+    let limit = n
+    while limit > 0 && !ends_value(b[limit - 1]) { limit -= 1 }
+    let at = std.bytes.find_byte(b, 0, n, '<')
+    while at < n {
+        let name = skip_space(b, at + 1)
+        let next = at + 1
+        if word_at(b, name, b"meta") {
+            let from = name + 5
+            next = std.bytes.find_byte(b, name + 4, n, '>')
+            let p = next
+            while p > from {
+                p -= 1
+                if !word_at(b, p, b"charset") { continue }
+                let eq = skip_space(b, p + 7)
+                if eq >= n || b[eq] != '=' { continue }
+                let value = skip_space(b, eq + 1)
+                let quoted = value < n && (b[value] == '"' || b[value] == '\'')
+                if quoted { value += 1 }
+                if value < limit {
+                    let end = value
+                    while !ends_value(b[end]) { end += 1 }
+                    return .Some(std.text.from_utf8_lossy(b[value..end]))
+                }
+                // The pattern can still match by giving back the quote or a space.
+                if quoted || std.bytes.find_byte(b, eq + 1, value, ' ') < value { return .Some("") }
+            }
+        }
+        at = std.bytes.find_byte(b, next, n, '<')
+    }
+    .None
+}
+
+priv fn ends_value(c: u8) -> bool { c == ' ' || c == '/' || c == ';' || c == '\'' || c == '"' || c == '>' }

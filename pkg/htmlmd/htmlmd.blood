@@ -1,9 +1,15 @@
 namespace markitdown.htmlmd
 
-/// `_CustomMarkdownify(**options).convert_soup(tag)`.
+/// How many Python stack frames are open when the original starts converting a page's first tag,
+/// counted from the `markitdown` command: when it converts an HTML file, and when another
+/// converter calls `HtmlConverter.convert_string`.
+const DIRECT_FRAMES: u64 = 10
+const NESTED_FRAMES: u64 = 12
+
+/// `_CustomMarkdownify(**options).convert_soup(tag)`. Fails with `RecursionError` where the
+/// original does, at about 490 nested tags.
 pub fn convert_node(dom: markitdown.html.Dom, id: u64, opts: markitdown.core.Options) -> str fails { markitdown.core.Error } {
-    let _ = opts.keep_data_uris
-    dom.get_text(id, "", false)
+    render(dom, id, opts, DIRECT_FRAMES)?
 }
 
 /// Whether this input is HTML.
@@ -14,11 +20,24 @@ pub fn accepts(data: [u8], info: markitdown.core.StreamInfo) -> bool {
 
 /// `HtmlConverter.convert`.
 pub fn convert(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options) -> markitdown.core.Converted fails { markitdown.core.Error } {
-    let dom = markitdown.html.parse_bytes(data, info.charset)
-    markitdown.core.Converted { markdown: convert_node(dom, markitdown.html.ROOT, opts)? }
+    convert_page(data, info.charset, opts, DIRECT_FRAMES)?
 }
 
 /// `HtmlConverter.convert_string`: for converters that make HTML on the way to Markdown.
 pub fn convert_string(source: str, opts: markitdown.core.Options) -> markitdown.core.Converted fails { markitdown.core.Error } {
-    convert(std.bytes.of_str(source), markitdown.core.StreamInfo { charset: .Some("utf-8") }, opts)?
+    convert_page(std.bytes.of_str(source), .None, opts, NESTED_FRAMES)?
+}
+
+priv fn convert_page(data: [u8], charset: Option<str>, opts: markitdown.core.Options, frames: u64) -> markitdown.core.Converted fails { markitdown.core.Error } {
+    let dom = markitdown.html.try_parse_bytes(data, .Some(charset.clone() ?? "utf-8"))?
+    for id in dom.find_all(markitdown.html.ROOT, ["script", "style"]) { dom.extract(id) }
+    let target = dom.find(markitdown.html.ROOT, "body") ?? markitdown.html.ROOT
+    let text = render(dom, target, opts, frames) catch {
+        markitdown.core.Error.Failed { kind: "RecursionError", .. } if !opts.strict => dom.get_text(target, "\n", true),
+        _ => ?,
+    }
+    markitdown.core.Converted {
+        markdown: markitdown.core.strip(text).clone()
+        title: if dom.find(markitdown.html.ROOT, "title") is .Some(title) { dom.string(title) } else { .None }
+    }
 }
