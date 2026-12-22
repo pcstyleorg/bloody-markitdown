@@ -1,6 +1,500 @@
 namespace markitdown.mcp
 
-priv fn serve_http(host: str, port: i64) -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("not yet $host $port")
+// The HTTP server: one thread waits on every socket, and conversions run on worker tasks, so a
+// slow conversion never holds up another client's request. It speaks HTTP/1.1 the way uvicorn
+// does for the routes in httproute.blood.
+
+/// The listener's poll token; client tokens are their descriptor plus one.
+priv const LISTENER: u64 = 9223372036854775808
+/// How often an SSE stream gets a keep-alive comment (sse-starlette's `DEFAULT_PING_INTERVAL`).
+priv const PING_NS: u64 = 15000000000
+/// How much a connection may hold unread before the server stops reading it.
+priv const MAX_INBOX: u64 = 4259840
+
+/// One client connection.
+priv struct Conn {
+    /// Tells this connection from a later one on the same descriptor.
+    gen: u64
+    inbox: std.bytes.Bytes = std.bytes.Bytes.new()
+    outbox: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// A conversion is running for the request at the front; the requests behind it wait.
+    busy: bool = false
+    /// The request being converted ends the connection.
+    close_after: bool = false
+    /// Close once `outbox` is written.
+    closing: bool = false
+    /// The client closed its side.
+    eof: bool = false
+    /// The socket failed.
+    dead: bool = false
+    /// The SSE session this connection streams, or "".
+    sid: str = ""
+    /// When the stream's next keep-alive comment is due (monotonic ns).
+    next_ping: u64 = 0
+}
+
+/// Where a conversion's answer goes.
+priv enum Target {
+    /// The response to the request on connection `fd`.
+    Exchange { fd: i32, gen: u64 }
+    /// A message on SSE stream `sid`.
+    Stream { sid: str }
+}
+
+priv struct HttpJob {
+    id: Id
+    call: Call
+    target: Target
+}
+
+priv struct Done {
+    job: HttpJob
+    outcome: ToolOutcome
+}
+
+priv struct Server {
+    hub: Hub
+    conns: Map<i32, Conn> = Map.new()
+    next_gen: u64 = 1
+}
+
+/// Why the server could not start, in uvicorn's words.
+priv struct StartError {
+    message: str
+}
+
+priv const STARTUP: str = "INFO:     Started server process [PID]\nINFO:     Waiting for application startup.\nStreamableHTTP session manager started\nINFO:     Application startup complete.\n"
+priv const SHUTDOWN: str = "INFO:     Waiting for application shutdown.\nStreamableHTTP session manager shutting down\nINFO:     Application shutdown complete.\n"
+
+/// Serves MCP over HTTP on `host:port` until the process is stopped. Returns 3, as uvicorn does,
+/// when it cannot listen. The log lines are uvicorn's, without its per-request access lines.
+priv fn serve_http(host: str, port: i64) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Process, std.tasks.Tasks } {
+    let plugins = plugins_enabled()
+    err_text(STARTUP.replace("PID", "${std.sys.Process.pid()}"))
+    let listener = open_listener(host, port) catch {
+        StartError { message } => {
+            err_text("ERROR:    $message\n$SHUTDOWN")
+            return 3
+        },
+    }
+    let shown = if host.contains(":") { "[$host]" } else { host.clone() }
+    err_text("INFO:     Uvicorn running on http://$shown:$port (Press CTRL+C to quit)\n")
+    let raw = std.os.into_raw(move listener)
+    let poll = std.sys.Poll.open() catch {
+        std.sys.IoError { .. } => {
+            close_fd(raw)
+            return 3
+        },
+    }
+    let waker = std.sys.Poller.waker(mut poll, std.sys.WAKE_TOKEN) catch {
+        std.sys.IoError { .. } => {
+            close_fd(raw)
+            return 3
+        },
+    }
+    let loopback = host == "127.0.0.1" || host == "localhost" || host == "::1"
+    let s = Server { hub: Hub { protect: loopback, authority: "$host:$port" } }
+    let jobs: std.sync.Channel<HttpJob> = std.sync.Channel.new<HttpJob>(0)
+    let done: std.sync.Channel<Done> = std.sync.Channel.new<Done>(0)
+    let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+    scope {
+        for _ in 0..WORKERS {
+            workers.push_linear(fork { http_worker(jobs, done, waker, plugins) })
+        }
+        run(raw, mut poll, mut s, jobs, done)
+        jobs.close()
+        Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move workers) { move t => t.join_ok() }
+    }
+    jobs.release()
+    waker.release()
+    let _ = std.sync.Channel.into_vec(move done)
+    std.sys.Poll.close(mut poll) ?? ()
+    close_fd(raw)
     1
+}
+
+priv fn http_worker(jobs: std.sync.Channel<HttpJob>, done: std.sync.Channel<Done>, waker: std.sys.Waker, plugins: bool) needs { std.sys.Fs } {
+    loop {
+        let job: HttpJob = jobs.recv() catch { std.sync.ChannelClosed { .. } => break }
+        let outcome = run_tool(job.call.uri, plugins)
+        let _ = done.send(Done { job, outcome })
+        waker.wake()
+    }
+}
+
+/// Resolves `host` and listens on it, as uvicorn binds.
+priv fn open_listener(host: str, port: i64) -> std.os.Fd needs { std.sys.Net, std.sys.Dns } fails { StartError } {
+    if port < 0 || port > 65535 { fail StartError { message: "bind(): port must be 0-65535." } }
+    let addrs = std.sys.Dns.resolve(host) catch { _ => fail StartError { message: "[Errno -2] Name or service not known" } }
+    let .Some(first) = addrs.get_view(0) else { fail StartError { message: "[Errno -2] Name or service not known" } }
+    let ip = std.sys.IpAddr.parse(first) catch { _ => fail StartError { message: "[Errno -2] Name or service not known" } }
+    let addr = std.sys.SocketAddr.from_ip(ip, port.to_u16())
+    let fd = std.sys.Net.listen(addr, std.sys.ListenOptions {}) catch {
+        std.sys.IoError { kind, .. } => {
+            let code = errno_of(kind)
+            fail StartError { message: "[Errno $code] error while attempting to bind on address (${py_repr(host)}, $port): [errno $code] ${std.text.lower(kind.message())}" }
+        },
+    }
+    let blocked = try std.sys.Net.set_nonblocking(fd, true)
+    if blocked.is_err() {
+        std.sys.Net.close_quiet(move fd)
+        fail StartError { message: "could not make the listening socket non-blocking" }
+    }
+    fd
+}
+
+priv fn close_fd(fd: i32) needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    std.sys.Net.close_quiet(move f)
+}
+
+/// What one socket call did.
+priv enum Io {
+    Moved(u64)
+    Blocked
+    Ended
+    Failed
+}
+
+priv fn io_step(e: std.sys.IoError) -> Io {
+    match e.kind {
+        .WouldBlock => Io.Blocked,
+        .Other(code) => if code == std.os.EINTR { Io.Blocked } else { Io.Failed },
+        _ => Io.Failed,
+    }
+}
+
+priv fn read_some(fd: i32, mut into: std.bytes.Bytes) -> Io needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    let got: Io = try {
+        let n = std.sys.Net.recv_upto(f, mut into, 65536)?
+        if n == 0 { Io.Ended } else { Io.Moved(n) }
+    } catch { e => io_step(e) }
+    let _ = std.os.into_raw(move f)
+    got
+}
+
+priv fn write_some(fd: i32, tx: std.bytes.Bytes, from: u64) -> Io needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    let put: Io = try { Io.Moved(std.sys.Net.send_from(f, tx, from)?) } catch { e => io_step(e) }
+    let _ = std.os.into_raw(move f)
+    put
+}
+
+priv fn watch(mut poll: std.sys.Poller, fd: i32, raw: u64, interest: std.sys.Interest) -> bool needs { std.sys.Poll } {
+    let token = std.sys.Token { raw }
+    let modified = try std.sys.Poll.modify(mut poll, fd, token, interest)
+    if modified.is_ok() { return true }
+    let registered = try std.sys.Poll.register(mut poll, fd, token, interest)
+    registered.is_ok()
+}
+
+/// Waits on every socket and answers what arrives, until waiting fails.
+priv fn run(listener: i32, mut poll: std.sys.Poller, mut s: Server, jobs: std.sync.Channel<HttpJob>, done: std.sync.Channel<Done>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    if !watch(mut poll, listener, LISTENER, std.sys.Interest.of(.Readable)) { return }
+    let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
+    loop {
+        let timeout = next_timeout(s)
+        let waited = try std.sys.Poll.wait(mut poll, mut ready, timeout)
+        if waited.is_err() && !poll.was_interrupted() { break }
+        for i in 0..ready.len() {
+            let ev = ready[i]
+            let raw = ev.token.raw
+            if raw == LISTENER {
+                accept_all(mut s, mut poll, listener)
+            } else if raw != std.sys.WAKE_TOKEN.raw && raw != std.sys.WAKE_CHANNEL_TOKEN.raw {
+                on_client(mut s, mut poll, (raw - 1).to_i32(), jobs)
+            }
+        }
+        drain_done(mut s, mut poll, done, jobs)
+        ping_streams(mut s, mut poll)
+    }
+}
+
+/// How long until the next keep-alive comment is due, if any stream is open.
+priv fn next_timeout(s: Server) -> Option<u64> needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let soonest: Option<u64> = .None
+    for fd in s.conns.keys_view() {
+        let .Some(c) = s.conns.get_view(fd) else { continue }
+        if c.sid.is_empty() { continue }
+        let wait = if c.next_ping > now { c.next_ping - now } else { 0 }
+        soonest = match soonest {
+            .Some(w) => .Some(if wait < w { wait } else { w }),
+            .None => .Some(wait),
+        }
+    }
+    soonest
+}
+
+priv fn accept_all(mut s: Server, mut poll: std.sys.Poller, listener: i32) needs { std.sys.Net, std.sys.Poll } {
+    loop {
+        let l = std.os.from_raw(listener)
+        let next: Option<std.os.Fd> = try { .Some(std.sys.Net.accept_nonblocking(l)?) } catch { std.sys.IoError { .. } => .None }
+        let _ = std.os.into_raw(move l)
+        let .Some(client) = next else { break }
+        let fd = std.os.into_raw(move client)
+        if watch(mut poll, fd, fd.to_u64() + 1, std.sys.Interest.of(.Readable)) {
+            s.conns.insert(fd, Conn { gen: s.next_gen })
+            s.next_gen += 1
+        } else {
+            close_fd(fd)
+        }
+    }
+}
+
+priv fn on_client(mut s: Server, mut poll: std.sys.Poller, fd: i32, jobs: std.sync.Channel<HttpJob>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let .Some(c) = s.conns.remove(fd) else { return }
+    for _ in 0..16 {
+        if c.inbox.len() >= MAX_INBOX || c.eof { break }
+        match read_some(fd, mut c.inbox) {
+            .Moved(_) => {},
+            .Blocked => break,
+            .Ended => {
+                c.eof = true
+                break
+            },
+            .Failed => {
+                c.eof = true
+                c.dead = true
+                break
+            },
+        }
+    }
+    if !c.sid.is_empty() { c.inbox.clear() }
+    pump(mut s, mut poll, fd, mut c, jobs)
+    settle(mut s, mut poll, fd, move c)
+}
+
+/// Answers every whole request at the front of `c.inbox`, in order, stopping at one that waits
+/// for a conversion.
+priv fn pump(mut s: Server, mut poll: std.sys.Poller, fd: i32, mut c: Conn, jobs: std.sync.Channel<HttpJob>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    loop {
+        if c.busy || c.closing || !c.sid.is_empty() || c.dead { break }
+        match parse_request(c.inbox.view_of()) {
+            .Partial => break,
+            .Bad => {
+                c.outbox.push_str("HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nInvalid HTTP request received.")
+                c.inbox.clear()
+                c.closing = true
+            },
+            .Ready { request, used } => {
+                c.inbox.consume(used)
+                // A body left unread leaves nothing to read the next request from.
+                let close = request.close || request.too_large
+                if request.too_large { c.inbox.clear() }
+                let head = request.method == "HEAD"
+                match route(mut s.hub, request) {
+                    .Reply(resp) => {
+                        put_response(mut c.outbox, resp, head, close)
+                        if close { c.closing = true }
+                    },
+                    .Convert { id, call } => {
+                        c.busy = true
+                        c.close_after = close
+                        let _ = jobs.send(HttpJob { id: id.clone(), call: call.clone(), target: Target.Exchange { fd, gen: c.gen } })
+                    },
+                    .Stream { head } => open_stream(mut s, fd, mut c, head, close),
+                }
+                deliver(mut s, mut poll, jobs)
+            },
+        }
+    }
+}
+
+/// The headers of an SSE response, as sse-starlette sends them.
+priv fn stream_response() -> Response {
+    Response {
+        status: 200,
+        headers: [h("cache-control", "no-store"), h("connection", "keep-alive"), h("x-accel-buffering", "no"), h("content-type", "text/event-stream; charset=utf-8"), h("Transfer-Encoding", "chunked")],
+        body: "",
+    }
+}
+
+/// Starts an SSE session on `c` and sends the endpoint its client posts to (`connect_sse`).
+priv fn open_stream(mut s: Server, fd: i32, mut c: Conn, head: bool, close: bool) needs { std.sys.Clock, std.sys.Random } {
+    put_response(mut c.outbox, stream_response(), true, close)
+    if head {
+        if close { c.closing = true }
+        return
+    }
+    let sid = new_session_id()
+    put_chunk(mut c.outbox, "event: endpoint\r\ndata: /messages/?session_id=$sid\r\n\r\n")
+    s.hub.streams.insert(sid.clone(), Stream { session: Session {}, fd, gen: c.gen })
+    c.sid = sid
+    c.next_ping = std.sys.Clock.now() + PING_NS
+}
+
+/// A random UUID's 32 hex digits (`uuid4().hex`).
+priv fn new_session_id() -> str needs { std.sys.Random } {
+    let raw: Vec<u8> = std.sys.Random.bytes(16) catch { std.os.Errno { .. } => [] }
+    let out = std.bytes.Bytes.with_capacity(32)
+    for i in 0..16 {
+        let b: u8 = raw.get_cloned(i) ?? 0
+        let v = if i == 6 { (b & 0x0F) | 0x40 } else if i == 8 { (b & 0x3F) | 0x80 } else { b }
+        out.push_byte(HEX.byte((v >> 4).to_u64()))
+        out.push_byte(HEX.byte((v & 0xF).to_u64()))
+    }
+    out.to_str() ?? ""
+}
+
+/// Writes `resp`. `head` leaves out the body; `close` says the connection ends after it.
+priv fn put_response(mut out: std.bytes.Bytes, resp: Response, head: bool, close: bool) needs { std.sys.Clock } {
+    out.push_str("HTTP/1.1 ${resp.status} ${reason(resp.status)}\r\ndate: ${http_date()}\r\n")
+    for hd in resp.headers {
+        if close && hd.name == "connection" { continue }
+        out.push_str("${hd.name}: ${hd.value}\r\n")
+    }
+    if close { out.push_str("Connection: close\r\n") }
+    out.push_str("\r\n")
+    if !head { out.push_str(resp.body) }
+}
+
+priv fn put_chunk(mut out: std.bytes.Bytes, data: str) {
+    let n = data.len()
+    let digits = std.bytes.Bytes.new()
+    let shift: u64 = 60
+    let started = false
+    loop {
+        let d = (n >> shift) & 0xF
+        if d != 0 || started || shift == 0 {
+            digits.push_byte(HEX.byte(d))
+            started = true
+        }
+        if shift == 0 { break }
+        shift -= 4
+    }
+    out.push_bytes(digits.view_of())
+    out.push_str("\r\n")
+    out.push_str(data)
+    out.push_str("\r\n")
+}
+
+/// Now as an HTTP date (`Tue, 22 Dec 2026 23:13:02 GMT`).
+priv fn http_date() -> str needs { std.sys.Clock } {
+    std.time.format_civil(std.time.utc(std.sys.Clock.wall()), "%a, %d %b %Y %H:%M:%S GMT")
+}
+
+/// Now as Python prints `datetime.now(timezone.utc)`.
+priv fn py_utc_now() -> str needs { std.sys.Clock } {
+    let t = std.sys.Clock.wall()
+    let out = std.time.format_civil(std.time.utc(t), "%F %T")
+    let micros = ((t.ns % 1000000000 + 1000000000) % 1000000000) / 1000
+    if micros != 0 {
+        let digits = "$micros"
+        out.push(".")
+        for _ in digits.len()..6 { out.push("0") }
+        out.push(digits)
+    }
+    out.push("+00:00")
+    out
+}
+
+/// Puts the SSE messages and conversions the last request produced where they go.
+priv fn deliver(mut s: Server, mut poll: std.sys.Poller, jobs: std.sync.Channel<HttpJob>) needs { std.sys.Net, std.sys.Poll } {
+    let events = std.mem.take(mut s.hub.events)
+    for e in events {
+        send_event(mut s, mut poll, e.sid, e.json)
+    }
+    let pending = std.mem.take(mut s.hub.jobs)
+    for j in pending {
+        let _ = jobs.send(HttpJob { id: j.id.clone(), call: j.call.clone(), target: Target.Stream { sid: j.sid.clone() } })
+    }
+}
+
+/// Puts one JSON-RPC message on SSE stream `sid`, if it is still open.
+priv fn send_event(mut s: Server, mut poll: std.sys.Poller, sid: str, json: str) needs { std.sys.Net, std.sys.Poll } {
+    let .Some(stream) = s.hub.streams.get_view(sid) else { return }
+    let fd = stream.fd
+    let gen = stream.gen
+    let .Some(c) = s.conns.remove(fd) else { return }
+    if c.gen == gen { put_chunk(mut c.outbox, "event: message\r\ndata: $json\r\n\r\n") }
+    settle(mut s, mut poll, fd, move c)
+}
+
+/// Writes what `c` has to send, then keeps it, or closes it when it is done.
+priv fn settle(mut s: Server, mut poll: std.sys.Poller, fd: i32, move c: Conn) needs { std.sys.Net, std.sys.Poll } {
+    let at: u64 = 0
+    while at < c.outbox.len() && !c.dead {
+        match write_some(fd, c.outbox, at) {
+            .Moved(n) => { at += n },
+            .Blocked => break,
+            _ => { c.dead = true },
+        }
+    }
+    c.outbox.consume(at)
+    let flushed = c.outbox.len() == 0
+    let finished = c.dead || (flushed && c.closing) || (c.eof && !c.sid.is_empty()) || (c.eof && flushed && !c.busy)
+    if finished {
+        if !c.sid.is_empty() { let _ = s.hub.streams.remove(c.sid) }
+        std.sys.Poll.deregister(mut poll, fd) ?? ()
+        close_fd(fd)
+        return
+    }
+    let interest = if !flushed {
+        std.sys.Interest.of(.Writable).with(.Readable)
+    } else if c.inbox.len() >= MAX_INBOX || c.eof {
+        std.sys.Interest.empty()
+    } else {
+        std.sys.Interest.of(.Readable)
+    }
+    if interest.is_empty() {
+        std.sys.Poll.deregister(mut poll, fd) ?? ()
+    } else if !watch(mut poll, fd, fd.to_u64() + 1, interest) {
+        if !c.sid.is_empty() { let _ = s.hub.streams.remove(c.sid) }
+        close_fd(fd)
+        return
+    }
+    s.conns.insert(fd, move c)
+}
+
+/// Answers the requests whose conversions finished.
+priv fn drain_done(mut s: Server, mut poll: std.sys.Poller, done: std.sync.Channel<Done>, jobs: std.sync.Channel<HttpJob>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let finished: Vec<Done> = []
+    let _ = done.drain(mut finished)
+    for d in finished {
+        let modern = d.job.call.modern
+        match d.job.target {
+            .Exchange { fd, gen } => {
+                let .Some(c) = s.conns.remove(fd) else { continue }
+                if c.gen != gen {
+                    s.conns.insert(fd, move c)
+                    continue
+                }
+                let body = result_message(d.job.id, tool_result(d.outcome, modern, modern), modern)
+                let resp = if modern { json_modern(200, body) } else { json_legacy(200, body) }
+                put_response(mut c.outbox, resp, false, c.close_after)
+                c.busy = false
+                if c.close_after { c.closing = true }
+                pump(mut s, mut poll, fd, mut c, jobs)
+                settle(mut s, mut poll, fd, move c)
+            },
+            .Stream { sid } => {
+                let key = id_json(d.job.id, false)
+                let .Some(stream) = s.hub.streams.remove(sid) else { continue }
+                let _ = stream.running.remove(key)
+                let dropped = stream.cancelled.remove(key)
+                s.hub.streams.insert(sid.clone(), move stream)
+                if !dropped {
+                    send_event(mut s, mut poll, sid, result_message(d.job.id, tool_result(d.outcome, modern, false), false))
+                }
+            },
+        }
+    }
+}
+
+/// Sends the keep-alive comment to every stream whose turn it is.
+priv fn ping_streams(mut s: Server, mut poll: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let due: Vec<i32> = []
+    for fd in s.conns.keys_view() {
+        let .Some(c) = s.conns.get_view(fd) else { continue }
+        if !c.sid.is_empty() && c.next_ping <= now { due.push(fd) }
+    }
+    for fd in due {
+        let .Some(c) = s.conns.remove(fd) else { continue }
+        put_chunk(mut c.outbox, ": ping - ${py_utc_now()}\r\n\r\n")
+        c.next_ping = now + PING_NS
+        settle(mut s, mut poll, fd, move c)
+    }
 }

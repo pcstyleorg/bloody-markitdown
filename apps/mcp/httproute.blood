@@ -1,0 +1,417 @@
+namespace markitdown.mcp
+
+// What the original's Starlette app answers, route by route: the SSE pair from `sse_app` and
+// the stateless Streamable HTTP endpoint from `streamable_http_app(json_response=True,
+// stateless_http=True)`, with the SDK's request checks. Every status, header and body here is
+// one recorded from it.
+
+/// One HTTP response, without the `date` and `connection` headers the server adds.
+priv struct Response {
+    status: u64
+    /// In the order uvicorn writes them.
+    headers: Vec<Header>
+    body: str
+}
+
+/// What one request leads to.
+priv enum Step {
+    Reply(Response)
+    /// Run the tool, then answer with a JSON-RPC response.
+    Convert { id: Id, call: Call }
+    /// Open an SSE stream. `head` sends only its headers.
+    Stream { head: bool }
+}
+
+/// One SSE connection's MCP session.
+priv struct Stream {
+    session: Session
+    fd: i32
+    gen: u64
+    /// Ids of conversions still running, and those the client cancelled.
+    running: Set<str> = Set.new()
+    cancelled: Set<str> = Set.new()
+}
+
+/// A message for an SSE stream.
+priv struct Event {
+    sid: str
+    json: str
+}
+
+/// A conversion an SSE stream asked for.
+priv struct StreamJob {
+    sid: str
+    id: Id
+    call: Call
+}
+
+/// The state the routes share.
+priv struct Hub {
+    /// The SDK's DNS-rebinding checks are on: the server is bound to a loopback name.
+    protect: bool
+    /// `host:port` the server listens on, for URLs when a request has no `Host`.
+    authority: str
+    streams: Map<str, Stream> = Map.new()
+    /// Messages to put on SSE streams, and conversions they wait for.
+    events: Vec<Event> = []
+    jobs: Vec<StreamJob> = []
+}
+
+priv fn reason(status: u64) -> str {
+    match status {
+        200 => "OK",
+        202 => "Accepted",
+        307 => "Temporary Redirect",
+        400 => "Bad Request",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        406 => "Not Acceptable",
+        413 => "Request Entity Too Large",
+        415 => "Unsupported Media Type",
+        421 => "Misdirected Request",
+        _ => "Internal Server Error",
+    }
+}
+
+priv fn h(name: str, value: str) -> Header {
+    Header { name: name.clone(), value: value.clone() }
+}
+
+priv fn length_of(body: str) -> Header {
+    h("content-length", "${body.len()}")
+}
+
+/// Starlette's `Response(body)`: only a length.
+priv fn plain(status: u64, body: str) -> Response {
+    Response { status, headers: [length_of(body)], body: body.clone() }
+}
+
+/// `PlainTextResponse`.
+priv fn text_plain(status: u64, body: str) -> Response {
+    Response { status, headers: [length_of(body), h("content-type", "text/plain; charset=utf-8")], body: body.clone() }
+}
+
+/// The handshake-era transport's JSON responses, which name their type first.
+priv fn json_legacy(status: u64, body: str) -> Response {
+    Response { status, headers: [h("content-type", "application/json"), length_of(body)], body: body.clone() }
+}
+
+/// The 2026-07-28 entry's JSON responses.
+priv fn json_modern(status: u64, body: str) -> Response {
+    Response { status, headers: [length_of(body), h("content-type", "application/json")], body: body.clone() }
+}
+
+priv fn empty(status: u64) -> Response {
+    plain(status, "")
+}
+
+priv fn allow_post(status: u64) -> Response {
+    Response { status, headers: [h("allow", "POST"), length_of("")], body: "" }
+}
+
+/// Whether `value` is in `allowed`, where an entry ending in `:*` takes any port
+/// (`_is_allowed`).
+priv fn is_allowed(value: str, allowed: Vec<str>) -> bool {
+    let v = ascii_lower(value)
+    if allowed.contains(v) { return true }
+    let colon = v.rfind(":") catch { std.NotFound {} => return false }
+    let port: view str = v[(colon + 1)..]
+    if port.is_empty() { return false }
+    for i in 0..port.len() {
+        let b = port.byte(i)
+        if b < '0' || b > '9' { return false }
+    }
+    allowed.contains("${v[..colon]}:*")
+}
+
+/// `TransportSecurityMiddleware.validate_request`.
+priv fn security(hub: Hub, r: Request, post: bool) -> Option<Response> {
+    if post {
+        let ok = match header(r, "content-type") {
+            .Some(ct) => ascii_lower(ct).starts_with("application/json"),
+            .None => false,
+        }
+        if !ok { return .Some(plain(400, "Invalid Content-Type header")) }
+    }
+    if !hub.protect { return .None }
+    let host = header(r, "host") ?? ""
+    if header_count(r, "host") > 1 || host.is_empty() || !is_allowed(host, ["127.0.0.1:*", "localhost:*", "[::1]:*"]) {
+        return .Some(plain(421, "Invalid Host header"))
+    }
+    let origin = header(r, "origin") ?? ""
+    if header_count(r, "origin") > 1 || (!origin.is_empty() && !is_allowed(origin, ["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"])) {
+        return .Some(plain(403, "Invalid Origin header"))
+    }
+    .None
+}
+
+/// Whether the `Accept` header takes JSON and SSE (`check_accept_headers`).
+priv fn accepts(r: Request) -> (bool, bool) {
+    let types: Vec<str> = []
+    for part in (header(r, "accept") ?? "").split(",") {
+        let media = match (try part.find(";")) {
+            .Ok(i) => part[..i].trim(),
+            .Err(_) => part.trim(),
+        }
+        types.push(ascii_lower(media.trim()))
+    }
+    let any = types.contains("*/*")
+    (any || types.contains("application/json") || types.contains("application/*"), any || types.contains("text/event-stream") || types.contains("text/*"))
+}
+
+/// Routes one request as the original's Starlette router does.
+priv fn route(mut hub: Hub, r: Request) -> Step {
+    let p = r.path.clone()
+    if p == "/sse" {
+        if r.method == "GET" || r.method == "HEAD" {
+            if security(hub, r, false) is .Some(resp) { return Step.Reply(resp) }
+            return Step.Stream { head: r.method == "HEAD" }
+        }
+        let body = "Method Not Allowed"
+        return Step.Reply(Response { status: 405, headers: [h("allow", "GET, HEAD"), length_of(body), h("content-type", "text/plain; charset=utf-8")], body })
+    }
+    if p.starts_with("/messages/") { return Step.Reply(post_message(mut hub, r)) }
+    if p == "/mcp" { return mcp_endpoint(r, hub) }
+    // `redirect_slashes`.
+    if p != "/" {
+        let alt = if p.ends_with("/") { trim_slashes(p) } else { "$p/" }
+        if alt == "/sse" || alt == "/mcp" || alt.starts_with("/messages/") {
+            let host = header(r, "host") ?? hub.authority
+            let url = "http://$host$alt"
+            if !r.query.is_empty() { url.push("?${r.query}") }
+            return Step.Reply(Response { status: 307, headers: [length_of(""), h("location", quote_url(url))], body: "" })
+        }
+    }
+    Step.Reply(text_plain(404, "Not Found"))
+}
+
+priv fn trim_slashes(p: str) -> str {
+    let n = p.len()
+    while n > 0 && p.byte(n - 1) == '/' { n -= 1 }
+    p[..n].clone()
+}
+
+/// `quote(url, safe=":/%#?=@[]!$&'()*+,;")`, as `RedirectResponse` writes a location.
+priv fn quote_url(url: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(url.len())
+    for i in 0..url.len() {
+        let b = url.byte(i)
+        let keep = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || match b {
+            '_' | '.' | '-' | '~' | ':' | '/' | '%' | '#' | '?' | '=' | '@' | '[' | ']' | '!' | '$' | '&' | '\'' | '(' | ')' | '*' | '+' | ',' | ';' => true,
+            _ => false,
+        }
+        if keep {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_byte("0123456789ABCDEF".byte((b >> 4).to_u64()))
+            out.push_byte("0123456789ABCDEF".byte((b & 0xF).to_u64()))
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// `SseServerTransport.handle_post_message`.
+priv fn post_message(mut hub: Hub, r: Request) -> Response {
+    if r.method != "POST" { return allow_post(405) }
+    if r.too_large { return plain(413, "Request body too large") }
+    if security(hub, r, true) is .Some(resp) { return resp }
+    let .Some(raw) = query_param(r.query, "session_id") else { return plain(400, "session_id is required") }
+    let .Some(sid) = uuid_hex(raw) else { return plain(400, "Invalid session ID") }
+    let .Some(stream) = hub.streams.remove(sid) else { return plain(404, "Could not find session") }
+    let answer = match read_frame(r.body.view_of()) {
+        .Unparsable | .Invalid { .. } => {
+            stream_other(mut stream.session)
+            plain(400, "Could not parse message")
+        },
+        .Reply => {
+            stream_other(mut stream.session)
+            plain(202, "Accepted")
+        },
+        .Notification { method, params } => {
+            if stream_notification(mut stream.session, method, params) is .Some(id) {
+                let key = id_json(id, false)
+                if stream.running.contains(key) { let _ = stream.cancelled.insert(key) }
+            }
+            plain(202, "Accepted")
+        },
+        .Request { id, method, params } => {
+            match stream_request(mut stream.session, method, params) {
+                .Result(res) => hub.events.push(Event { sid: sid.clone(), json: result_message(id, res, false) }),
+                .Error(e) => hub.events.push(Event { sid: sid.clone(), json: error_message(.Some(id), e, false, false) }),
+                .Convert(call) => {
+                    let key = id_json(id, false)
+                    let _ = stream.running.insert(key.clone())
+                    let _ = stream.cancelled.remove(key)
+                    hub.jobs.push(StreamJob { sid: sid.clone(), id: id.clone(), call: call.clone() })
+                },
+            }
+            plain(202, "Accepted")
+        },
+    }
+    hub.streams.insert(sid, move stream)
+    answer
+}
+
+/// The `/mcp` endpoint: requests whose `MCP-Protocol-Version` header names a version outside the
+/// handshake era go to the 2026-07-28 entry, the rest to the stateless handshake-era transport.
+priv fn mcp_endpoint(r: Request, hub: Hub) -> Step {
+    if r.too_large { return Step.Reply(plain(413, "Request body too large")) }
+    let pv = header(r, "mcp-protocol-version")
+    if pv is .Some(v) && !is_handshake_version(v) { return modern_entry(r, hub, v) }
+    if r.method != "POST" {
+        if security(hub, r, false) is .Some(resp) { return Step.Reply(resp) }
+        let resp = json_modern(405, error_message(.None, RpcError { code: INVALID_REQUEST, message: "Method Not Allowed" }, false, false))
+        resp.headers.push(h("allow", "POST"))
+        return Step.Reply(resp)
+    }
+    if security(hub, r, true) is .Some(resp) { return Step.Reply(resp) }
+    let (json_ok, _) = accepts(r)
+    if !json_ok {
+        return Step.Reply(json_legacy(406, error_message(.None, RpcError { code: INVALID_REQUEST, message: "Not Acceptable: Client must accept application/json" }, false, false)))
+    }
+    if !content_type_json(header(r, "content-type") ?? "") {
+        return Step.Reply(json_legacy(415, error_message(.None, RpcError { code: INVALID_REQUEST, message: "Unsupported Media Type: Content-Type must be application/json" }, false, false)))
+    }
+    match read_frame(r.body.view_of()) {
+        .Unparsable => Step.Reply(json_legacy(400, error_message(.None, RpcError { code: PARSE_ERROR, message: "Parse error" }, false, false))),
+        .Invalid { id, .. } => Step.Reply(json_legacy(400, error_message(id, RpcError { code: INVALID_REQUEST, message: "Body must be a single JSON-RPC message" }, false, false))),
+        .Reply | .Notification { .. } => Step.Reply(json_legacy(202, "")),
+        .Request { id, method, params } => {
+            // Born ready at the header's version, or the spec's default when there is none.
+            let version = match pv {
+                .Some(v) => v.clone(),
+                .None => DEFAULT_NEGOTIATED,
+            }
+            match dispatch(method, params, version, true) {
+                .Result(res) => Step.Reply(json_legacy(200, result_message(id, res, false))),
+                .Error(e) => Step.Reply(json_legacy(200, error_message(.Some(id), e, false, false))),
+                .Convert(call) => Step.Convert { id: id.clone(), call: call.clone() },
+            }
+        },
+    }
+}
+
+/// `_check_content_type`: some comma-separated part before the first `;` is exactly
+/// `application/json`.
+priv fn content_type_json(ct: str) -> bool {
+    let first = match (try ct.find(";")) {
+        .Ok(i) => ct[..i].clone(),
+        .Err(_) => ct.clone(),
+    }
+    for part in first.split(",") {
+        if part.trim() == "application/json" { return true }
+    }
+    false
+}
+
+/// The HTTP status for a JSON-RPC error code (`ERROR_CODE_HTTP_STATUS`).
+priv fn status_for(code: i64) -> u64 {
+    if code == METHOD_NOT_FOUND { return 404 }
+    if code == PARSE_ERROR || code == INVALID_REQUEST || code == INVALID_PARAMS || code == HEADER_MISMATCH || code == UNSUPPORTED_VERSION || code == -32021 { return 400 }
+    200
+}
+
+/// A 2026-07-28 rejection: JSON escaped as `json.dumps` escapes it, with the table's status.
+priv fn modern_error(id: Option<Id>, e: RpcError) -> Step {
+    Step.Reply(json_modern(status_for(e.code), error_message(id, e, true, true)))
+}
+
+priv fn mismatch(message: str) -> RpcError {
+    RpcError { code: HEADER_MISMATCH, message: message.clone() }
+}
+
+/// `handle_modern_request` in JSON-response mode.
+priv fn modern_entry(r: Request, hub: Hub, pv: str) -> Step {
+    if security(hub, r, r.method == "POST") is .Some(resp) { return Step.Reply(resp) }
+    if r.method != "POST" { return Step.Reply(allow_post(405)) }
+    let (json_ok, sse_ok) = accepts(r)
+    if !json_ok { return Step.Reply(empty(406)) }
+    let v = std.json.decode_value_bytes(r.body.view_of(), std.json.MAX_VALUE_DEPTH) catch {
+        std.json.Bad { .. } => return modern_error(.None, RpcError { code: PARSE_ERROR, message: "Parse error" }),
+    }
+    let invalid_body = RpcError { code: INVALID_REQUEST, message: "Body must be a single JSON-RPC request or notification object" }
+    if v.is_object() && !has_field(v, "id") {
+        if !(classify(v) is .Notification { .. }) { return modern_error(.None, invalid_body) }
+        if pv != MODERN_VERSION {
+            return modern_error(.None, RpcError { code: UNSUPPORTED_VERSION, message: "Unsupported protocol version", data: "{\"supported\":[\"$MODERN_VERSION\"],\"requested\":${jstr(pv, true)}}" })
+        }
+        return Step.Reply(empty(202))
+    }
+    let (id, method, params) = match classify(v) {
+        .Request { id, method, params } => (id.clone(), method.clone(), params.clone()),
+        .Invalid { id, .. } => return modern_error(id, invalid_body),
+        _ => return modern_error(.None, invalid_body),
+    }
+    if method == "subscriptions/listen" && !sse_ok { return Step.Reply(empty(406)) }
+    if duplicated_routing_header(r) is .Some(name) {
+        return modern_error(.Some(id), mismatch("$name header appears more than once"))
+    }
+    let meta = envelope_keys_rung(params) catch { e => return modern_error(.Some(id), e) }
+    let body_pv = str_field(meta, PV_KEY)
+    if !(body_pv is .Some(b) && b == pv) {
+        return modern_error(.Some(id), mismatch("mcp-protocol-version header does not match the request envelope's protocol version"))
+    }
+    if !(header(r, "mcp-method") is .Some(m) && m == method) {
+        return modern_error(.Some(id), mismatch("mcp-method header does not match the request body's method"))
+    }
+    let name_key = match method {
+        "tools/call" | "prompts/get" => "name",
+        "resources/read" => "uri",
+        _ => "",
+    }
+    if !name_key.is_empty() {
+        let body_value: std.json.Value = match params {
+            .Some(p) => field(p, name_key) ?? std.json.Value.Null,
+            .None => std.json.Value.Null,
+        }
+        if !body_value.is_null() {
+            let named: Option<str> = match header(r, "mcp-name") {
+                .Some(raw) => decode_header_value(raw),
+                .None => .None,
+            }
+            let same = match named {
+                .Some(n) => body_value.as_str() is .Some(b) && b == n,
+                .None => false,
+            }
+            if !same {
+                return modern_error(.Some(id), mismatch("mcp-name header does not match the request body's '$name_key' parameter"))
+            }
+        }
+    }
+    let version = version_rung(meta) catch { e => return modern_error(.Some(id), e) }
+    match dispatch(method, params, version, true) {
+        .Result(res) => Step.Reply(json_modern(200, result_message(id, res, true))),
+        .Error(e) => {
+            // The generic codes mean 400 only for a malformed envelope (`_is_handler_error`).
+            let generic = e.code == PARSE_ERROR || e.code == INVALID_REQUEST || e.code == INVALID_PARAMS
+            let status = if generic && valid_2026("server/discover", params) { 200 } else { status_for(e.code) }
+            Step.Reply(json_modern(status, error_message(.Some(id), e, true, true)))
+        },
+        .Convert(call) => Step.Convert { id, call: call.clone() },
+    }
+}
+
+/// The routing header that appears more than once, first by position
+/// (`find_duplicated_routing_header`).
+priv fn duplicated_routing_header(r: Request) -> Option<str> {
+    let seen: Vec<str> = []
+    for hd in r.headers {
+        if hd.name == "mcp-protocol-version" || hd.name == "mcp-method" || hd.name == "mcp-name" {
+            if seen.contains(hd.name) { return .Some(hd.name.clone()) }
+            seen.push(hd.name.clone())
+        }
+    }
+    .None
+}
+
+/// `decode_header_value`: a value as it is, or the UTF-8 text inside a canonical
+/// `=?base64?...?=` wrapper; `None` for a wrapper that is not.
+priv fn decode_header_value(value: str) -> Option<str> {
+    if !(value.len() >= 11 && value.starts_with("=?base64?") && value.ends_with("?=")) { return .Some(value.clone()) }
+    let payload: view str = value[9..(value.len() - 2)]
+    let decoded = std.enc.base64_decode_vec(std.bytes.of_str(payload).view_of(), .Standard) catch { std.Malformed { .. } => return .None }
+    if std.enc.base64_str(decoded.view_of(), .Standard) != payload { return .None }
+    (try std.text.from_utf8(decoded)).ok()
+}

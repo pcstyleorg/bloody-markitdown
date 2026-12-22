@@ -108,10 +108,15 @@ priv fn errno_of(kind: std.sys.IoKind) -> i64 {
 /// Text input as it is; anything else is a format nothing here reads.
 priv fn as_text(data: Vec<u8>, extension: str, mime: str) -> str fails { markitdown.core.Error } {
     let texty = mime.starts_with("text/") || extension == ".md" || extension == ".txt" || extension == ".markdown" || extension == ".json"
-    if !texty {
+    if !texty && !looks_like_text(data) {
         fail markitdown.core.Error.Unsupported("Could not convert stream to Markdown. No converter attempted a conversion, suggesting that the filetype is simply not supported.")
     }
     std.text.from_utf8_lossy(data)
+}
+
+/// Whether `data` is non-empty UTF-8, which the library's plain-text fallback takes as text.
+priv fn looks_like_text(data: Vec<u8>) -> bool {
+    data.len() > 0 && (try std.bytes.validate_utf8(data.view_of())).is_ok()
 }
 
 priv fn hex_value(c: u8) -> Option<u8> {
