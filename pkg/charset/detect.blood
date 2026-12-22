@@ -262,7 +262,7 @@ priv fn best_of(move matches: Vec<Match>, size: u64) -> Option<Match> {
             let mid = low + (high - low) / 2
             if ranks_before(matches[next], matches[order[mid]], size) { high = mid } else { low = mid + 1 }
         }
-        order.insert(low, next) catch { NotFound { .. } => {} }
+        let _ = try order.insert(low, next)
     }
     matches.truncate(order[0] + 1)
     matches.try_pop()
