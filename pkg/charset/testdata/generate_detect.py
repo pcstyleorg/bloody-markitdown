@@ -93,6 +93,8 @@ for name, data in {
     "declared wrongly": b"# -*- coding: utf-8 -*- " + french.encode("cp1252"),
     "declared, not a text codec": b"charset=base64 " + french.encode("cp1252"),
     "declared twice": b"charset=nope charset=koi8-r " + russian.encode("koi8_r"),
+    # Its UTF-16 text has the same hash as its Windows-31J text, so the original drops it.
+    "equal hashes": b"x " * 1400 + b"5 \x80 ",
 }.items():
     cases.append((name, 1, data))
 

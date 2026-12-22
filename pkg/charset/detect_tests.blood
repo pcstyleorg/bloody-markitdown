@@ -26,7 +26,7 @@ test "detect answers what charset_normalizer answers" {
             cases += 1
         }
         assert std.text.join(wrong, "\n") == ""
-        assert cases == 78
+        assert cases == 79
     }
 }
 
