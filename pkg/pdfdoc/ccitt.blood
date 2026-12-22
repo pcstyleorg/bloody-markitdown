@@ -101,7 +101,10 @@ priv fn Fax.bit(mut f: Fax, one: bool) -> Flow fails { markitdown.core.Error } {
         },
         .Uncompressed => {
             let bits = UNCOMPRESSED_BITS[code]
-            if bits.byte(0) != 'T' { return f.uncompressed(bits, 0)? }
+            if bits.byte(0) != 'T' {
+                f.enter(.Uncompressed)
+                return f.uncompressed(bits, 0)?
+            }
             f.expect = .Mode
             f.enter(.Mode)
             f.color = bits.byte(1) - '0'

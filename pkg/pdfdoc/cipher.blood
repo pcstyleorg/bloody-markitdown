@@ -37,6 +37,7 @@ priv fn sub_word(w: u32) -> u32 {
 /// The key schedule for encryption.
 priv fn Aes.new(key: [u8]) -> Aes fails { markitdown.core.Error } {
     let n = key.len()
+    if n == 64 { fail py_error("ValueError", "Only 128, 192, and 256 bit keys are allowed for this AES mode") }
     if n != 16 && n != 24 && n != 32 { fail py_error("ValueError", "Invalid key size (${n * 8}) for AES.") }
     let nk = n / 4
     let rounds = nk + 6
