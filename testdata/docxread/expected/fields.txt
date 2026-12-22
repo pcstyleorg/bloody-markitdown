@@ -1,0 +1,169 @@
+Document
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Hyperlink href="http://example.com/q" anchor=None target_frame=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Hyperlink href="http://example.com/q" anchor=None target_frame=None
+        Text "quoted"
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Hyperlink href=None anchor="anchor1" target_frame=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Hyperlink href=None anchor="anchor1" target_frame=None
+        Text "anchored"
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Hyperlink href="http://example.com/unquoted" anchor=None target_frame=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Hyperlink href="http://example.com/unquoted" anchor=None target_frame=None
+        Text "unquoted"
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Hyperlink href=" \\o" anchor=None target_frame=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Hyperlink href=" \\o" anchor=None target_frame=None
+        Text "two spaces then switch"
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Text "one space then switch"
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Hyperlink href="\"unterminated" anchor=None target_frame=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Hyperlink href="\"unterminated" anchor=None target_frame=None
+        Text "unterminated"
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Hyperlink href="a\" more \"b" anchor=None target_frame=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Hyperlink href="a\" more \"b" anchor=None target_frame=None
+        Text "two quotes"
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Hyperlink href=None anchor=" \\x" target_frame=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Hyperlink href=None anchor=" \\x" target_frame=None
+        Text "anchor backtrack"
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Text "7"
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Hyperlink href="outer" anchor=None target_frame=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Hyperlink href="outer" anchor=None target_frame=None
+        Text ""
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Hyperlink href="inner" anchor=None target_frame=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Hyperlink href="inner" anchor=None target_frame=None
+        Text "nested"
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Text "before"
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Hyperlink href="http://split.example/path" anchor=None target_frame=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Hyperlink href="http://split.example/path" anchor=None target_frame=None
+        Text "split instr"
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Hyperlink href="http://split.example/path" anchor=None target_frame=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Hyperlink href="http://split.example/path" anchor=None target_frame=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Hyperlink href="http://split.example/path" anchor=None target_frame=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Hyperlink href="http://split.example/path" anchor=None target_frame=None
+        Text "inner page"
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Hyperlink href="http://split.example/path" anchor=None target_frame=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Hyperlink href="http://split.example/path" anchor=None target_frame=None
+        Text "still linked"
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Text "after"
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Text "stray"
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Text ""
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Checkbox 1
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Text ""
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Checkbox 0
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Text ""
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Checkbox 1
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Checkbox 1
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Text "no separate"
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Text "in same run"
+Notes
+Comments
+StyleMap None

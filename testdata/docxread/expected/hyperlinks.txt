@@ -1,0 +1,23 @@
+Document
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Hyperlink href="http://example.com/a?b=1&c=2" anchor=None target_frame=None
+      Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+        Text "external"
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Hyperlink href="http://example.com/x#frag" anchor=None target_frame=None
+      Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+        Text "external with anchor"
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Hyperlink href=None anchor="bm1" target_frame="_blank"
+      Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+        Text "internal"
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Hyperlink href="http://example.com/a?b=1&c=2" anchor=None target_frame=None
+      Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+        Text "empty frame"
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Text "no target"
+Notes
+Comments
+StyleMap None

@@ -1,0 +1,44 @@
+Document
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Text "before box"
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Text "after box"
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Text "textbox paragraph"
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Text "second textbox para"
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Text "rect box"
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Text "round"
+  Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+  Table style_id=None style_name=None
+    Row header=0
+      Cell colspan=1 rowspan=1
+        Paragraph style_id=None style_name=None numbering=None alignment=None
+          Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+            Text "cell"
+          Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+        Paragraph style_id=None style_name=None numbering=None alignment=None
+          Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+            Text "box in cell"
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Text "block fallback"
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Text "nested fallback"
+  Paragraph style_id="Heading1" style_name="heading 1" numbering=None alignment="right"
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Text "styled through alternate"
+Notes
+Comments
+StyleMap None

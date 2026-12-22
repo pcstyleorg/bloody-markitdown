@@ -1,0 +1,184 @@
+namespace markitdown.docxmath
+
+// The tables of `converter_utils/docx/math/latex_dict.py`. The original's templates are
+// `str.format` strings; every accent, bar and group template there has the shape `\name{{{0}}}`,
+// so these tables keep only `\name` and `wrap` adds the braces.
+
+/// `CHR`: a combining accent or group character to the command that takes its operand.
+priv fn chr_command(c: str) -> Option<str> {
+    if c.is_empty() { return .None }
+    let d = std.text.decode_char(c, 0)
+    if d.len != c.len() { return .None }
+    let name = match d.c {
+        0x0300 => "grave",
+        0x0301 => "acute",
+        0x0302 => "hat",
+        0x0303 => "tilde",
+        0x0304 => "bar",
+        0x0305 => "overbar",
+        0x0306 => "breve",
+        0x0307 => "dot",
+        0x0308 => "ddot",
+        0x0309 => "ovhook",
+        0x030A => "ocirc",
+        0x030C => "check",
+        0x0310 => "candra",
+        0x0312 => "oturnedcomma",
+        0x0315 => "ocommatopright",
+        0x031A => "droang",
+        0x0338 => "not",
+        0x20D0 => "leftharpoonaccent",
+        0x20D1 => "rightharpoonaccent",
+        0x20D2 => "vertoverlay",
+        0x20D6 => "overleftarrow",
+        0x20D7 => "vec",
+        0x20DB => "dddot",
+        0x20DC => "ddddot",
+        0x20E1 => "overleftrightarrow",
+        0x20E7 => "annuity",
+        0x20E9 => "widebridgeabove",
+        0x20F0 => "asteraccent",
+        0x0330 => "wideutilde",
+        0x0331 => "underbar",
+        0x20E8 => "threeunderdot",
+        0x20EC => "underrightharpoondown",
+        0x20ED => "underleftharpoondown",
+        0x20EE => "underleftarrow",
+        0x20EF => "underrightarrow",
+        0x23B4 => "overbracket",
+        0x23DC => "overparen",
+        0x23DE => "overbrace",
+        0x23B5 => "underbracket",
+        0x23DD => "underparen",
+        0x23DF => "underbrace",
+        _ => return .None,
+    }
+    .Some("\\$name")
+}
+
+/// `CHR_BO`: big operators.
+priv fn chr_bo(c: str) -> Option<str> {
+    if c.is_empty() { return .None }
+    let d = std.text.decode_char(c, 0)
+    if d.len != c.len() { return .None }
+    let name = match d.c {
+        0x2140 => "Bbbsum",
+        0x220F => "prod",
+        0x2210 => "coprod",
+        0x2211 => "sum",
+        0x222B => "int",
+        0x22C0 => "bigwedge",
+        0x22C1 => "bigvee",
+        0x22C2 => "bigcap",
+        0x22C3 => "bigcup",
+        0x2A00 => "bigodot",
+        0x2A01 => "bigoplus",
+        0x2A02 => "bigotimes",
+        _ => return .None,
+    }
+    .Some("\\$name")
+}
+
+/// `T` for one character: Greek and other symbols become commands followed by a space, and the
+/// math italic Latin letters become ASCII.
+priv fn t_char(c: u32) -> Option<str> {
+    if c >= 0x1D434 && c <= 0x1D44D {
+        return .Some(std.text.from_scalar(c - 0x1D434 + 'A'))
+    }
+    if c >= 0x1D44E && c <= 0x1D467 && c != 0x1D455 {
+        return .Some(std.text.from_scalar(c - 0x1D44E + 'a'))
+    }
+    let name = match c {
+        0x210E => return .Some("h"),
+        0x1D6FC => "alpha",
+        0x1D6FD => "beta",
+        0x1D6FE => "gamma",
+        0x1D6FF => "delta",
+        0x1D700 => "epsilon",
+        0x1D701 => "zeta",
+        0x1D702 => "eta",
+        0x1D703 => "theta",
+        0x1D704 => "iota",
+        0x1D705 => "kappa",
+        0x1D706 => "lambda",
+        0x1D707 => "mu",
+        0x1D708 => "nu",
+        0x1D709 => "xi",
+        0x1D70A => "omicron",
+        0x1D70B => "pi",
+        0x1D70C => "rho",
+        0x1D70D => "varsigma",
+        0x1D70E => "sigma",
+        0x1D70F => "tau",
+        0x1D710 => "upsilon",
+        0x1D711 => "phi",
+        0x1D712 => "chi",
+        0x1D713 => "psi",
+        0x1D714 => "omega",
+        0x1D715 => "partial",
+        0x1D716 => "varepsilon",
+        0x1D717 => "vartheta",
+        0x1D718 => "varkappa",
+        0x1D719 => "varphi",
+        0x1D71A => "varrho",
+        0x1D71B => "varpi",
+        0x2190 => "leftarrow",
+        0x2191 => "uparrow",
+        0x2192 => "rightarrow",
+        0x2193 => "downarrow",
+        0x2194 => "leftrightarrow",
+        0x2195 => "updownarrow",
+        0x2196 => "nwarrow",
+        0x2197 => "nearrow",
+        0x2198 => "searrow",
+        0x2199 => "swarrow",
+        0x22EE => "vdots",
+        0x22EF => "cdots",
+        0x22F0 => "adots",
+        0x22F1 => "ddots",
+        0x2260 => "ne",
+        0x2264 => "leq",
+        0x2265 => "geq",
+        0x2266 => "leqq",
+        0x2267 => "geqq",
+        0x2268 => "lneqq",
+        0x2269 => "gneqq",
+        0x226A => "ll",
+        0x226B => "gg",
+        0x2208 => "in",
+        0x2209 => "notin",
+        0x220B => "ni",
+        0x220C => "nni",
+        0x221E => "infty",
+        0x00B1 => "pm",
+        0x2213 => "mp",
+        _ => return .None,
+    }
+    .Some("\\$name ")
+}
+
+/// `T.get(key, key)` for a whole string, as `get_char` uses it on delimiter characters.
+priv fn t_get(key: str) -> str {
+    if key.is_empty() { return "" }
+    let d = std.text.decode_char(key, 0)
+    if d.len == key.len() {
+        if t_char(d.c) is .Some(v) { return v }
+    }
+    key.clone()
+}
+
+/// `FUNC`: the functions LaTeX knows, with `{fe}` where the argument goes.
+priv fn func_template(name: str) -> Option<str> {
+    let known = match name {
+        "sin" | "cos" | "tan" | "arcsin" | "arccos" | "arctan" | "sinh" | "cosh" | "tanh" | "coth" | "sec" | "csc" | "log" | "ln" | "exp" | "det" | "gcd" | "lim" | "max" | "min" | "sup" | "inf" | "dim" | "ker" | "hom" | "deg" | "arg" => true,
+        "arccot" | "lcm" => false,
+        _ => return .None,
+    }
+    if known { .Some("\\$name({fe})") } else { .Some("\\operatorname{$name}({fe})") }
+}
+
+/// `"\\name{{{0}}}".format(text)`.
+priv fn wrap(command: str, text: str) -> str { "$command{$text}" }
+
+const FUNC_PLACE: str = "{fe}"
+const BRK: str = "\\\\"

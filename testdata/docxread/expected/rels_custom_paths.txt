@@ -1,0 +1,9 @@
+Document
+  Paragraph style_id="MyStyle" style_name="My Style" numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Text "custom main"
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      NoteReference footnote "1"
+Notes
+Comments
+StyleMap None
