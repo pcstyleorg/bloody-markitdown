@@ -1,0 +1,810 @@
+== 1904 tables
+## Sheet
+| d |
+| --- |
+| 2020-05-06 00:00:00 |
+| 1904-01-02 12:00:00 |
+== 1904 images
+## Sheet
+| d |
+| --- |
+| 2020-05-06 00:00:00 |
+| 1904-01-02 12:00:00 |
+== big tables
+## Sheet
+| n | m |
+| --- | --- |
+| 9007199254740992 | 1 |
+| 9007199254740992 | 1 |
+| 9223372036854775808 | 1 |
+| -9223372036854775808 | 1 |
+| 100000000000000000000 | 1 |
+| 1000000000000000052504760255204420248704468581108159154915854115511802457988908195786371375080447864043704443832883878176942523235360430575644792184786706982848387200926575803737830233794788090059368953234970799945081119038967640880074652742780142494579258788820056842838115669472196386865459400540160 | 1 |
+| 0 | 1 |
+| 0.3 | 1 |
+| 10000000000000000 | 1 |
+| 123456789.123457 | 1 |
+== big images
+## Sheet
+| n | m |
+| --- | --- |
+| 9007199254740992 | 1 |
+| 9007199254740992 | 1 |
+| 9223372036854775808 | 1 |
+| -9223372036854775808 | 1 |
+| 100000000000000000000 | 1 |
+| 1000000000000000052504760255204420248704468581108159154915854115511802457988908195786371375080447864043704443832883878176942523235360430575644792184786706982848387200926575803737830233794788090059368953234970799945081119038967640880074652742780142494579258788820056842838115669472196386865459400540160 | 1 |
+| 0 | 1 |
+| 0.3 | 1 |
+| 10000000000000000 | 1 |
+| 123456789.123457 | 1 |
+== cell_d_junk tables
+!ValueError: Invalid datetime value junk
+== cell_d_junk images
+!ValueError: Invalid datetime value junk
+== chartsheet tables
+## Sheet
+| 0 | 0.1 |
+| --- | --- |
+| 1 | 1 |
+| 2 | 4 |
+| 3 | 9 |
+| 4 | 16 |
+
+## After
+| z |
+| --- |
+| 2 |
+== chartsheet images
+## Sheet
+| 0 | 0.1 |
+| --- | --- |
+| 1 | 1 |
+| 2 | 4 |
+| 3 | 9 |
+| 4 | 16 |
+
+## After
+| z |
+| --- |
+| 2 |
+== chartsheet_nochart tables
+!KeyError: "There is no item named 'xl/drawings/drawing1.xml' in the archive"
+== chartsheet_nochart images
+!KeyError: "There is no item named 'xl/drawings/drawing1.xml' in the archive"
+== cutbook tables
+!XMLSyntaxError
+== cutbook images
+!XMLSyntaxError
+== declaration_bad tables
+!ParseError
+== declaration_bad images
+!ParseError
+== encoding_latin1 tables
+## Sheet
+| h |
+| --- |
+| Ã© |
+== encoding_latin1 images
+## Sheet
+| h |
+| --- |
+| Ã© |
+== encoding_utf16 tables
+## Sheet
+| h |
+| --- |
+| aé |
+== encoding_utf16 images
+## Sheet
+| h |
+| --- |
+| aé |
+== features tables
+## Sheet
+| h0 | h1 | h2 | h3 |
+| --- | --- | --- | --- |
+| 0.0 | 1.0 | 2 | 3 |
+| 0.0 | NaN | 4 | 6 |
+| NaN | NaN | 6 | 9 |
+| 0.0 | 4.0 | 8 | 12 |
+| 0.0 | 5.0 | 10 | 15 |
+| 0.0 | 6.0 | 12 | 18 |
+| 0.0 | 7.0 | 14 | 21 |
+
+## T
+| c1 | c2 |
+| --- | --- |
+| 1 | 2 |
+== features images
+## Sheet
+| h0 | h1 | h2 | h3 |
+| --- | --- | --- | --- |
+| 0.0 | 1.0 | 2 | 3 |
+| 0.0 | NaN | 4 | 6 |
+| NaN | NaN | 6 | 9 |
+| 0.0 | 4.0 | 8 | 12 |
+| 0.0 | 5.0 | 10 | 15 |
+| 0.0 | 6.0 | 12 | 18 |
+| 0.0 | 7.0 | 14 | 21 |
+
+## T
+| c1 | c2 |
+| --- | --- |
+| 1 | 2 |
+== formats tables
+## Sheet
+| fmt | v | w |
+| --- | --- | --- |
+| yyyy-mm-dd | 2020-01-01 18:00:00 | 12:00:00 |
+| d/m/yy h:mm | 2020-01-01 18:00:00 | 12:00:00 |
+| [h]:mm:ss | 43831 days, 18:00:00 | 12:00:00 |
+| [hh]:mm | 43831 days, 18:00:00 | 12:00:00 |
+| [mm]:ss | 43831 days, 18:00:00 | 12:00:00 |
+| [ss].00 | 43831 days, 18:00:00 | 12:00:00 |
+| [H]:MM | 43831 days, 18:00:00 | 12:00:00 |
+| [$-409]d-mmm-yy | 2020-01-01 18:00:00 | 12:00:00 |
+| "day" 0 | 43831.75 | 0.5 |
+| 0 "d" | 43831.75 | 0.5 |
+| 0\d | 43831.75 | 0.5 |
+| 0\_d | 43831.75 | 0.5 |
+| [Red]0.00 | 43831.75 | 0.5 |
+| [Red]d | 2020-01-01 18:00:00 | 12:00:00 |
+| 0;yyyy | 43831.75 | 0.5 |
+| yyyy;0 | 2020-01-01 18:00:00 | 12:00:00 |
+| General | 43831.75 | 0.5 |
+| @ | 43831.75 | 0.5 |
+| #,##0.00\_- | 43831.75 | 0.5 |
+| [$EUR ]#,##0 | 43831.75 | 0.5 |
+| h | 2020-01-01 18:00:00 | 12:00:00 |
+| s | 2020-01-01 18:00:00 | 12:00:00 |
+| [s | 2020-01-01 18:00:00 | 12:00:00 |
+| "unclosed d | 2020-01-01 18:00:00 | 12:00:00 |
+| mmm | 2020-01-01 18:00:00 | 12:00:00 |
+| 0.00E+00 | 43831.75 | 0.5 |
+| [h] | 43831 days, 18:00:00 | 12:00:00 |
+| [hhh] | 43831.75 | 0.5 |
+| [dbnum1]0 | 43831.75 | 0.5 |
+| \"d" | 43831.75 | 0.5 |
+| "a"d"b" | 2020-01-01 18:00:00 | 12:00:00 |
+| [m]m | 43831 days, 18:00:00 | 12:00:00 |
+| AM/PM | 2020-01-01 18:00:00 | 12:00:00 |
+| #" "??/?? | 43831.75 | 0.5 |
+| [<1]0;d | 43831.75 | 0.5 |
+| [$-F800]dddd\, mmmm dd\, yyyy | 2020-01-01 18:00:00 | 12:00:00 |
+== formats images
+## Sheet
+| fmt | v | w |
+| --- | --- | --- |
+| yyyy-mm-dd | 2020-01-01 18:00:00 | 12:00:00 |
+| d/m/yy h:mm | 2020-01-01 18:00:00 | 12:00:00 |
+| [h]:mm:ss | 43831 days, 18:00:00 | 12:00:00 |
+| [hh]:mm | 43831 days, 18:00:00 | 12:00:00 |
+| [mm]:ss | 43831 days, 18:00:00 | 12:00:00 |
+| [ss].00 | 43831 days, 18:00:00 | 12:00:00 |
+| [H]:MM | 43831 days, 18:00:00 | 12:00:00 |
+| [$-409]d-mmm-yy | 2020-01-01 18:00:00 | 12:00:00 |
+| "day" 0 | 43831.75 | 0.5 |
+| 0 "d" | 43831.75 | 0.5 |
+| 0\d | 43831.75 | 0.5 |
+| 0\_d | 43831.75 | 0.5 |
+| [Red]0.00 | 43831.75 | 0.5 |
+| [Red]d | 2020-01-01 18:00:00 | 12:00:00 |
+| 0;yyyy | 43831.75 | 0.5 |
+| yyyy;0 | 2020-01-01 18:00:00 | 12:00:00 |
+| General | 43831.75 | 0.5 |
+| @ | 43831.75 | 0.5 |
+| #,##0.00\_- | 43831.75 | 0.5 |
+| [$EUR ]#,##0 | 43831.75 | 0.5 |
+| h | 2020-01-01 18:00:00 | 12:00:00 |
+| s | 2020-01-01 18:00:00 | 12:00:00 |
+| [s | 2020-01-01 18:00:00 | 12:00:00 |
+| "unclosed d | 2020-01-01 18:00:00 | 12:00:00 |
+| mmm | 2020-01-01 18:00:00 | 12:00:00 |
+| 0.00E+00 | 43831.75 | 0.5 |
+| [h] | 43831 days, 18:00:00 | 12:00:00 |
+| [hhh] | 43831.75 | 0.5 |
+| [dbnum1]0 | 43831.75 | 0.5 |
+| \"d" | 43831.75 | 0.5 |
+| "a"d"b" | 2020-01-01 18:00:00 | 12:00:00 |
+| [m]m | 43831 days, 18:00:00 | 12:00:00 |
+| AM/PM | 2020-01-01 18:00:00 | 12:00:00 |
+| #" "??/?? | 43831.75 | 0.5 |
+| [<1]0;d | 43831.75 | 0.5 |
+| [$-F800]dddd\, mmmm dd\, yyyy | 2020-01-01 18:00:00 | 12:00:00 |
+== gaps tables
+## Sheet
+| Unnamed: 0 | Unnamed: 1 | Unnamed: 2 |
+| --- | --- | --- |
+| NaN | 1.0 | NaN |
+| NaN | NaN | NaN |
+| NaN | NaN | NaN |
+| 7.0 | NaN | NaN |
+| NaN | NaN | NaN |
+| NaN | NaN | NaN |
+| NaN | NaN | NaN |
+| NaN | NaN | 3.0 |
+== gaps images
+## Sheet
+| Unnamed: 0 | Unnamed: 1 | Unnamed: 2 |
+| --- | --- | --- |
+| NaN | 1.0 | NaN |
+| NaN | NaN | NaN |
+| NaN | NaN | NaN |
+| 7.0 | NaN | NaN |
+| NaN | NaN | NaN |
+| NaN | NaN | NaN |
+| NaN | NaN | NaN |
+| NaN | NaN | 3.0 |
+== inline tables
+## Sheet
+| x005F\_a | r1 r2 |
+| --- | --- |
+== inline images
+## Sheet
+| x005F\_a | r1 r2 |
+| --- | --- |
+== pictures tables
+## Second
+| Header\_one | Unnamed: 1 |
+| --- | --- |
+| <native> & \*value\* | 12 |
+
+## First
+| Other |
+| --- |
+| End |
+
+## Plain
+| 1 |
+| --- |
+== pictures images
+## Second
+| Header\_one | Unnamed: 1 |
+| --- | --- |
+| <native> & \*value\* | 12 |
+
+### Images in this sheet:
+
+**image3.gif** .gif image/gif 45 577135330
+
+**image1.png** .png image/png 79 1677831715
+
+**image2.jpeg** .jpeg image/jpeg 633 1736827402
+
+## First
+| Other |
+| --- |
+| End |
+
+### Images in this sheet:
+
+**image4.png** .png image/png 79 776701536
+
+## Plain
+| 1 |
+| --- |
+== pictures_emptymedia tables
+## Second
+| Header\_one | Unnamed: 1 |
+| --- | --- |
+| <native> & \*value\* | 12 |
+
+## First
+| Other |
+| --- |
+| End |
+
+## Plain
+| 1 |
+| --- |
+== pictures_emptymedia images
+## Second
+| Header\_one | Unnamed: 1 |
+| --- | --- |
+| <native> & \*value\* | 12 |
+
+### Images in this sheet:
+
+**image3.gif** .gif image/gif 45 577135330
+
+**image2.jpeg** .jpeg image/jpeg 633 1736827402
+
+## First
+| Other |
+| --- |
+| End |
+
+### Images in this sheet:
+
+**image4.png** .png image/png 79 776701536
+
+## Plain
+| 1 |
+| --- |
+== pictures_entity tables
+## Second
+| Header\_one | Unnamed: 1 |
+| --- | --- |
+| <native> & \*value\* | 12 |
+
+## First
+| Other |
+| --- |
+| End |
+
+## Plain
+| 1 |
+| --- |
+== pictures_entity images
+!EntitiesForbidden
+== pictures_group tables
+## Second
+| Header\_one | Unnamed: 1 |
+| --- | --- |
+| <native> & \*value\* | 12 |
+
+## First
+| Other |
+| --- |
+| End |
+
+## Plain
+| 1 |
+| --- |
+== pictures_group images
+## Second
+| Header\_one | Unnamed: 1 |
+| --- | --- |
+| <native> & \*value\* | 12 |
+
+### Images in this sheet:
+
+**image3.gif** .gif image/gif 45 577135330
+
+**image3.gif** .gif image/gif 45 577135330
+
+**image1.png** .png image/png 79 1677831715
+
+**image1.png** .png image/png 79 1677831715
+
+**image2.jpeg** .jpeg image/jpeg 633 1736827402
+
+**image2.jpeg** .jpeg image/jpeg 633 1736827402
+
+## First
+| Other |
+| --- |
+| End |
+
+### Images in this sheet:
+
+**image4.png** .png image/png 79 776701536
+
+## Plain
+| 1 |
+| --- |
+== pictures_missing tables
+## Second
+| Header\_one | Unnamed: 1 |
+| --- | --- |
+| <native> & \*value\* | 12 |
+
+## First
+| Other |
+| --- |
+| End |
+
+## Plain
+| 1 |
+| --- |
+== pictures_missing images
+!KeyError: 'missing'
+== pictures_override tables
+## Second
+| Header\_one | Unnamed: 1 |
+| --- | --- |
+| <native> & \*value\* | 12 |
+
+## First
+| Other |
+| --- |
+| End |
+
+## Plain
+| 1 |
+| --- |
+== pictures_override images
+## Second
+| Header\_one | Unnamed: 1 |
+| --- | --- |
+| <native> & \*value\* | 12 |
+
+### Images in this sheet:
+
+**image3.gif** .gif image/gif 45 577135330
+
+**image1.png** .png image/svg+xml 79 1677831715
+
+**image2.jpeg** .jpeg image/jpeg 633 1736827402
+
+## First
+| Other |
+| --- |
+| End |
+
+### Images in this sheet:
+
+**image4.png** .png image/upper 79 776701536
+
+## Plain
+| 1 |
+| --- |
+== pictures_quoted tables
+## Second
+| Header\_one | Unnamed: 1 |
+| --- | --- |
+| <native> & \*value\* | 12 |
+
+## First
+| Other |
+| --- |
+| End |
+
+## Plain
+| 1 |
+| --- |
+== pictures_quoted images
+## Second
+| Header\_one | Unnamed: 1 |
+| --- | --- |
+| <native> & \*value\* | 12 |
+
+### Images in this sheet:
+
+**image3.gif** .gif image/gif 45 577135330
+
+**pic é%zz%2.PNG** .png image/png 79 1489082376
+
+**image2.jpeg** .jpeg image/jpeg 633 1736827402
+
+## First
+| Other |
+| --- |
+| End |
+
+### Images in this sheet:
+
+**image4.png** .png image/png 79 776701536
+
+## Plain
+| 1 |
+| --- |
+== pictures_zeroes tables
+## Second
+| Header\_one | Unnamed: 1 |
+| --- | --- |
+| <native> & \*value\* | 12 |
+
+## First
+| Other |
+| --- |
+| End |
+
+## Plain
+| 1 |
+| --- |
+== pictures_zeroes images
+## Second
+| Header\_one | Unnamed: 1 |
+| --- | --- |
+| <native> & \*value\* | 12 |
+
+### Images in this sheet:
+
+**image3.gif** .gif image/gif 45 577135330
+
+**image1.png** .png image/png 79 1677831715
+
+**image2.jpeg** .jpeg image/jpeg 633 1736827402
+
+## First
+| Other |
+| --- |
+| End |
+
+### Images in this sheet:
+
+**image4.png** .png image/png 79 776701536
+
+## Plain
+| 1 |
+| --- |
+== rel_missing tables
+!ValueError: Sheet name is an empty list
+== rel_missing images
+!ValueError: Sheet name is an empty list
+== rich tables
+## Sheet
+| plain bold tail |
+| --- |
+| lead\ntwo\ttab |
+| \_x005F\_x000D\_ x |
+| a\_x000D\_b |
+== rich images
+## Sheet
+| plain bold tail |
+| --- |
+| lead\ntwo\ttab |
+| \_x005F\_x000D\_ x |
+| a\_x000D\_b |
+== rowbad tables
+!ValueError: 1.5 is not a valid row number
+== rowbad images
+!ValueError: 1.5 is not a valid row number
+== rowfloat tables
+## Sheet
+| 1 |
+| --- |
+| 1 |
+== rowfloat images
+## Sheet
+| 1 |
+| --- |
+| 1 |
+== serials tables
+## Sheet
+| date | delta |
+| --- | --- |
+| 00:00:00 | 0 days 00:00:00.000000 |
+| 1900-01-01 00:00:00 | 1 days 00:00:00.000000 |
+| 1900-02-28 00:00:00 | 59 days 00:00:00.000000 |
+| 1900-02-28 00:00:00 | 60 days 00:00:00.000000 |
+| 1900-03-01 00:00:00 | 61 days 00:00:00.000000 |
+| 12:00:00 | 0 days 12:00:00.000000 |
+| 1900-01-01 00:00:00 | 1 days 00:00:00.000000 |
+| 1900-01-01 00:00:00 | 1 days 00:00:00.000000 |
+| 1900-01-01 00:00:00 | 1 days 00:00:00.000000 |
+| 1900-03-01 00:00:00 | 60 days 00:00:00.000000 |
+| 1899-12-29 00:00:00 | -1 days +00:00:00.000000 |
+| 1899-12-29 12:00:00 | -1 days +12:00:00.000000 |
+| 0001-01-01 00:00:00 | -693593 days +00:00:00.000000 |
+| NaN | -693594 days +00:00:00.000000 |
+| 9999-12-31 00:00:00 | 2958465 days 00:00:00.000000 |
+| 9999-12-31 23:58:33.600000 | 2958465 days 23:58:33.600000 |
+| NaN | 2958466 days 00:00:00.000000 |
+| NaN | 2958466 days 00:00:00.000000 |
+| NaN | NaT |
+| NaN | NaT |
+| 00:00:00.009000 | 0 days 00:00:00.009000 |
+| 2020-01-01 02:57:46.667000 | 43831 days 02:57:46.667000 |
+| 08:00:00 | 0 days 08:00:00.000000 |
+| 16:00:00 | 0 days 16:00:00.000000 |
+| 1900-01-01 00:00:00.050000 | 1 days 00:00:00.050000 |
+| NaN | 106751990 days 00:00:00.000000 |
+| 00:00:00 | 0 days 00:00:00.000000 |
+== serials images
+## Sheet
+| date | delta |
+| --- | --- |
+| 00:00:00 | 0 days 00:00:00.000000 |
+| 1900-01-01 00:00:00 | 1 days 00:00:00.000000 |
+| 1900-02-28 00:00:00 | 59 days 00:00:00.000000 |
+| 1900-02-28 00:00:00 | 60 days 00:00:00.000000 |
+| 1900-03-01 00:00:00 | 61 days 00:00:00.000000 |
+| 12:00:00 | 0 days 12:00:00.000000 |
+| 1900-01-01 00:00:00 | 1 days 00:00:00.000000 |
+| 1900-01-01 00:00:00 | 1 days 00:00:00.000000 |
+| 1900-01-01 00:00:00 | 1 days 00:00:00.000000 |
+| 1900-03-01 00:00:00 | 60 days 00:00:00.000000 |
+| 1899-12-29 00:00:00 | -1 days +00:00:00.000000 |
+| 1899-12-29 12:00:00 | -1 days +12:00:00.000000 |
+| 0001-01-01 00:00:00 | -693593 days +00:00:00.000000 |
+| NaN | -693594 days +00:00:00.000000 |
+| 9999-12-31 00:00:00 | 2958465 days 00:00:00.000000 |
+| 9999-12-31 23:58:33.600000 | 2958465 days 23:58:33.600000 |
+| NaN | 2958466 days 00:00:00.000000 |
+| NaN | 2958466 days 00:00:00.000000 |
+| NaN | NaT |
+| NaN | NaT |
+| 00:00:00.009000 | 0 days 00:00:00.009000 |
+| 2020-01-01 02:57:46.667000 | 43831 days 02:57:46.667000 |
+| 08:00:00 | 0 days 08:00:00.000000 |
+| 16:00:00 | 0 days 16:00:00.000000 |
+| 1900-01-01 00:00:00.050000 | 1 days 00:00:00.050000 |
+| NaN | 106751990 days 00:00:00.000000 |
+| 00:00:00 | 0 days 00:00:00.000000 |
+== shared tables
+## Sheet
+| head |
+| --- |
+| one two |
+| NaN |
+| NaN |
+| y \_z |
+| ab |
+| <c>&amp;é< |
+| two |
+| sp  run |
+| l1\nl2\nl3 |
+== shared images
+## Sheet
+| head |
+| --- |
+| one two |
+| NaN |
+| NaN |
+| y \_z |
+| ab |
+| <c>&amp;é< |
+| two |
+| sp  run |
+| l1\nl2\nl3 |
+== shared_entity tables
+## Sheet
+| a & b A "q" |
+| --- |
+== shared_entity images
+## Sheet
+| a & b A "q" |
+| --- |
+== sheets tables
+## Hidden
+| h |
+| --- |
+| secret |
+
+## First
+| a |
+| --- |
+| 1 |
+
+## Very & <hidden>
+| v |
+| --- |
+| 3 |
+
+## Empty
+|
+|  |
+
+## Only header
+| x | y |
+| --- | --- |
+== sheets images
+## Hidden
+| h |
+| --- |
+| secret |
+
+## First
+| a |
+| --- |
+| 1 |
+
+## Very & <hidden>
+| v |
+| --- |
+| 3 |
+
+## Empty
+|
+|  |
+
+## Only header
+| x | y |
+| --- | --- |
+== st_big tables
+!OverflowError: signed integer is greater than maximum
+== st_big images
+!OverflowError: signed integer is greater than maximum
+== unreadable tables
+!ValueError: Unable to read workbook: could not read workbook from None.
+This is most probably because the workbook source files contain some invalid XML.
+Please see the exception for more details.
+== unreadable images
+!ValueError: Unable to read workbook: could not read workbook from None.
+This is most probably because the workbook source files contain some invalid XML.
+Please see the exception for more details.
+== values tables
+## Sheet
+| int | float | text | bool | date | datetime | time | delta | error | formula |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1.000000e+00 | 1.500000e+00 | x | 1.0 | 2024-02-29 | 2024-01-02 03:04:05.000 | 01:02:03 | 1 days 06:00:05.000000 | NaN | NaN |
+| 1.000000e+15 | 1.000000e-07 | été <&> | \* | 0.0 | 1900-01-01 | 2024-01-02 03:04:05.678 | 23:59:59.005000 | 0 days 00:00:00.001000 | NaN | NaN |
+| NaN | NaN | NaN | NaN | NaT | NaT | NaN | NaT | NaN | NaN |
+| -3.000000e+00 | 2.000000e+00 | pad | NaN | NaT | NaT | NaN | NaT | NaN | NaN |
+== values images
+## Sheet
+| int | float | text | bool | date | datetime | time | delta | error | formula |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1.000000e+00 | 1.500000e+00 | x | 1.0 | 2024-02-29 | 2024-01-02 03:04:05.000 | 01:02:03 | 1 days 06:00:05.000000 | NaN | NaN |
+| 1.000000e+15 | 1.000000e-07 | été <&> | \* | 0.0 | 1900-01-01 | 2024-01-02 03:04:05.678 | 23:59:59.005000 | 0 days 00:00:00.001000 | NaN | NaN |
+| NaN | NaN | NaN | NaN | NaT | NaT | NaN | NaT | NaN | NaN |
+| -3.000000e+00 | 2.000000e+00 | pad | NaN | NaT | NaT | NaN | NaT | NaN | NaN |
+== wb_dupname tables
+## First
+| h |
+| --- |
+| secret |
+
+## Very & <hidden>
+| v |
+| --- |
+| 3 |
+
+## Empty
+|
+|  |
+
+## Only header
+| x | y |
+| --- | --- |
+== wb_dupname images
+## First
+| h |
+| --- |
+| secret |
+
+## Very & <hidden>
+| v |
+| --- |
+| 3 |
+
+## Empty
+|
+|  |
+
+## Only header
+| x | y |
+| --- | --- |
+== wb_nosheets tables
+!ValueError: Sheet name is an empty list
+== wb_nosheets images
+!ValueError: Sheet name is an empty list
+== zeroes_two tables
+## Hidden
+| h |
+| --- |
+| secret |
+
+## First
+| a |
+| --- |
+| 1 |
+
+## Very & <hidden>
+| v |
+| --- |
+| 3 |
+
+## Empty
+|
+|  |
+
+## Only header
+| x | y |
+| --- | --- |
+== zeroes_two images
+## Hidden
+| h |
+| --- |
+| secret |
+
+## First
+| a |
+| --- |
+| 1 |
+
+## Very & <hidden>
+| v |
+| --- |
+| 3 |
+
+## Empty
+|
+|  |
+
+## Only header
+| x | y |
+| --- | --- |
