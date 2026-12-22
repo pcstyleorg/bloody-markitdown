@@ -1,0 +1,119 @@
+namespace markitdown.pdfinterp
+
+/// `literal_name`: a name's text, or Python's `str()` of anything else.
+priv fn literal_name(o: markitdown.pdfdoc.Obj) -> str {
+    if o is .Name(s) { s.clone() } else { std.text.show(o) }
+}
+
+/// Removes the operands from `from` on and answers them.
+priv fn split_off(mut args: Vec<markitdown.pdfdoc.Obj>, from: u64) -> Vec<markitdown.pdfdoc.Obj> {
+    if from == 0 { return std.mem.take(mut args) }
+    let out: Vec<markitdown.pdfdoc.Obj> = Vec.with_capacity(args.len() - from)
+    while args.len() > from {
+        if args.try_pop() is .Some(o) { out.push(move o) }
+    }
+    out.reverse()
+    out
+}
+
+/// The name of the Python type that pdfminer uses for an object.
+priv fn type_name(o: markitdown.pdfdoc.Obj) -> str {
+    match o {
+        .Null => "NoneType",
+        .Bool(_) => "bool",
+        .Int(_) => "int",
+        .Real(_) => "float",
+        .Str(_) => "bytes",
+        .Name(_) => "PSLiteral",
+        .Array(_) => "list",
+        .Dict(_) => "dict",
+        .Stream(_) => "PDFStream",
+        .Ref { .. } => "PDFObjRef",
+    }
+}
+
+/// Python's idea of a number: `True` is 1.
+priv fn number(o: markitdown.pdfdoc.Obj) -> Option<f64> {
+    match o {
+        .Int(n) => .Some(n.to_f64()),
+        .Real(x) => .Some(x),
+        .Bool(b) => .Some(if b { 1.0 } else { 0.0 }),
+        _ => .None,
+    }
+}
+
+/// `safe_float`: a number, or a string that Python's `float` reads.
+priv fn safe_float(o: markitdown.pdfdoc.Obj) -> Option<f64> {
+    if o is .Str(s) { float_text(s) } else { number(o) }
+}
+
+/// `safe_float` of up to six operands, or `.None` if any of them is not a number.
+priv fn safe_floats(args: [markitdown.pdfdoc.Obj]) -> Option<[f64; 6]> {
+    let out: [f64; 6] = [0.0; 6]
+    for i in 0..args.len() { out[i] = safe_float(args[i])? }
+    .Some(out)
+}
+
+/// `float(b)` for a bytes object. It allows whitespace around the number and single underscores
+/// between digits.
+priv fn float_text(b: [u8]) -> Option<f64> {
+    let from: u64 = 0
+    let to = b.len()
+    while from < to && is_space(b[from]) { from += 1 }
+    while to > from && is_space(b[to - 1]) { to -= 1 }
+    let text = std.bytes.Bytes.with_capacity(to - from)
+    for i in from..to {
+        if b[i] == '_' {
+            if i == from || i + 1 == to || !is_digit(b[i - 1]) || !is_digit(b[i + 1]) { return .None }
+        } else {
+            text.push_byte(b[i])
+        }
+    }
+    let x = std.num.parse_f64_bytes(text) catch { std.Malformed { .. } => return .None }
+    .Some(x)
+}
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn is_space(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13) }
+
+/// Python's error for adding or multiplying something that is not a number.
+priv fn bad_operand(op: str, left: str, right: str) -> markitdown.core.Error {
+    markitdown.core.failed("TypeError", "unsupported operand type(s) for $op: '$left' and '$right'")
+}
+
+/// Python's error for `(a, b, ..) = values`.
+priv fn bad_unpack(expected: u64, got: u64) -> markitdown.core.Error {
+    let problem = if got > expected { "too many values to unpack (expected $expected)" } else { "not enough values to unpack (expected $expected, got $got)" }
+    markitdown.core.failed("ValueError", problem)
+}
+
+/// A form's `Matrix`. Its elements are used unresolved, so a reference among them is an error, as it
+/// is in pdfminer.
+priv fn matrix_value(v: Vec<markitdown.pdfdoc.Obj>, ctm: Matrix) -> Matrix fails { markitdown.core.Error } {
+    if v.len() != 6 { fail bad_unpack(6, v.len()) }
+    let n: [f64; 6] = [0.0; 6]
+    for i in 0..6u64 {
+        let .Some(x) = number(v[i]) else {
+            // Python names the type of the factor: a page starts with a matrix of integers.
+            let whole = ctm.a.abs() + ctm.b.abs() == 1.0 && ctm.c.abs() + ctm.d.abs() == 1.0
+            fail bad_operand("*", if whole { "int" } else { "float" }, type_name(v[i]))
+        }
+        n[i] = x
+    }
+    Matrix { a: n[0], b: n[1], c: n[2], d: n[3], e: n[4], f: n[5] }
+}
+
+/// `LTFigure`'s box before its matrix applies: `(x, y, x + w, y + h)`, although a form's `BBox`
+/// holds two corners.
+priv fn figure_rect(v: Vec<markitdown.pdfdoc.Obj>) -> Box fails { markitdown.core.Error } {
+    if v.len() != 4 { fail bad_unpack(4, v.len()) }
+    let n: [f64; 4] = [0.0; 4]
+    for i in 0..2u64 {
+        let (at, size) = (number(v[i]), number(v[i + 2]))
+        if at.is_none() || size.is_none() { fail bad_operand("+", type_name(v[i]), type_name(v[i + 2])) }
+        n[i] = at ?? 0.0
+        n[i + 2] = (at ?? 0.0) + (size ?? 0.0)
+    }
+    Box { x0: n[0], y0: n[1], x1: n[2], y1: n[3] }
+}

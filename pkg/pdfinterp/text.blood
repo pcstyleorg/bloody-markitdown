@@ -1,0 +1,84 @@
+namespace markitdown.pdfinterp
+
+/// `PDFTextDevice.render_string`: draws the strings of `seq` and moves by its numbers. The spacing
+/// is added in pdfminer's order, before a character and not after it, because the order decides
+/// the last bit of every position.
+priv fn render_string(
+    mut dev: Device,
+    font: markitdown.pdffont.Font,
+    mut text: TextState,
+    seq: [markitdown.pdfdoc.Obj],
+    g: Graphics,
+    mut budget: markitdown.core.Budget,
+) fails { markitdown.core.Error } {
+    let matrix = mult_matrix(text.matrix, dev.ctm)
+    let scaling = text.scaling * 0.01
+    let charspace = text.charspace * scaling
+    let wordspace = if font.multibyte { 0.0 } else { text.wordspace * scaling }
+    let dxscale = 0.001 * text.fontsize * scaling
+    // Vertical fonts advance along y, by the same amounts.
+    let at = if font.vertical { text.y } else { text.x }
+    let needcharspace = false
+    for o in seq {
+        if number(o) is .Some(n) {
+            at -= n * dxscale
+            needcharspace = true
+        } else if o is .Str(s) {
+            for glyph in font.decode(s) {
+                if needcharspace { at += charspace }
+                let m = if font.vertical { translate_matrix(matrix, text.x, at) } else { translate_matrix(matrix, at, text.y) }
+                charge(mut dev, mut budget)?
+                let c = char(dev, font, text, scaling, glyph, m, g)
+                at += c.adv
+                dev.items.push(.Char(move c))
+                if glyph.cid == 32 && wordspace != 0.0 { at += wordspace }
+                needcharspace = true
+            }
+        }
+    }
+    if font.vertical { text.y = at } else { text.x = at }
+}
+
+/// `_BoundedCharacters.render_char`: pays for a character before it is made.
+priv fn charge(mut dev: Device, mut budget: markitdown.core.Budget) fails { markitdown.core.Error } {
+    budget.check()?
+    if dev.chars >= budget.pdf.max_chars_per_page { fail budget.exceeded("PDF per-page character limit exceeded") }
+    if budget.pdf_chars >= budget.pdf.max_total_chars { fail budget.exceeded("PDF total character limit exceeded") }
+    budget.pdf_chars += 1
+    dev.chars += 1
+}
+
+/// `LTChar`.
+priv fn char(dev: Device, font: markitdown.pdffont.Font, text: TextState, scaling: f64, glyph: markitdown.pdffont.Glyph, m: Matrix, g: Graphics) -> Char {
+    let size = text.fontsize
+    let adv = glyph.width * size * scaling
+    let rect = if font.vertical {
+        let (vx, vy) = glyph.disp ?? (.None, 0.0)
+        let x = if vx is .Some(v) { v * size * 0.001 } else { size * 0.5 }
+        let y = (1000.0 - vy) * size * 0.001
+        Box { x0: -x, y0: y + text.rise + adv, x1: -x + size, y1: y + text.rise }
+    } else {
+        let descent = font.descent * size
+        Box { x0: 0.0, y0: descent + text.rise, x1: adv, y1: descent + text.rise + size }
+    }
+    let b = apply_rect(m, rect)
+    if b.x1 < b.x0 { b = Box { x0: b.x1, x1: b.x0, ..b } }
+    if b.y1 < b.y0 { b = Box { y0: b.y1, y1: b.y0, ..b } }
+    Char {
+        bbox: b
+        text: if glyph.text is .Some(t) { t.clone() } else { "(cid:${glyph.cid})" }
+        fontname: font.name.clone()
+        size: if font.vertical { b.x1 - b.x0 } else { b.y1 - b.y0 }
+        adv
+        upright: m.a * m.d * scaling > 0.0 && m.b * m.c <= 0.0
+        matrix: m
+        vertical: font.vertical
+        mcid: dev.mcid
+        tag: dev.tag.clone()
+        ncs: .Some(g.ncs.name.clone())
+        stroking_color: g.scolor.parts.clone()
+        non_stroking_color: g.ncolor.parts.clone()
+        stroking_pattern: g.scolor.pattern.clone()
+        non_stroking_pattern: g.ncolor.pattern.clone()
+    }
+}
