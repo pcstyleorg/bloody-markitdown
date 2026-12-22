@@ -675,7 +675,7 @@ priv fn Schema.check_fill(s: Schema, d: markitdown.xmldom.Doc, id: u64, reader: 
     let first: Option<u64> = .None
     for c in d.children(id) {
         if d.nodes[c].kind is .Element && first is .None { first = .Some(c) }
-        if d.nodes[c].kind is .Comment && first is .None && reader is .Lxml { fail type_error("argument of type 'cython_function_or_method' is not iterable") }
+        if d.nodes[c].kind is .Comment && first is .None && reader is .Lxml { fail type_error("argument of type '_cython_3_3_2.cython_function_or_method' is not iterable") }
     }
     let .Some(child) = first else { return .Nothing }
     if !d.nodes[child].local.contains("patternFill") { return check_element(s, "GradientFill", d, child, reader)? }

@@ -3,13 +3,21 @@ namespace markitdown.xlsx
 // openpyxl reads all parts but sheets and shared strings with lxml. `markitdown.xmldom` reads as
 // expat does, so this file adds what libxml2 does differently.
 
+/// How deep libxml2 lets elements nest.
+const MAX_DEPTH: u64 = 256
+
 /// A part that openpyxl hands to lxml.
 priv fn parse_part(data: [u8]) -> markitdown.xmldom.Doc fails { markitdown.core.Error } {
     let recoded = without_label(data)?
     let d = try {
         if recoded is .Some(text) { markitdown.xmldom.parse(text)? } else { markitdown.xmldom.parse(data)? }
     } catch { e => fail syntax_error(e.message) }
+    // How deep each node is; a parent comes before its children.
+    let depths: Vec<u64> = []
     for n in d.nodes {
+        let depth = if n.parent is .Some(p) { depths[p] + 1 } else { 1 }
+        depths.push(depth)
+        if depth > MAX_DEPTH && n.kind is .Element { fail syntax_error("Excessive depth in document: 256, use XML_PARSE_HUGE option") }
         for a in n.attrs {
             if a.qname != "xmlns" && !a.qname.starts_with("xmlns:") { continue }
             if !is_uri(a.value) { fail syntax_error("${a.qname}: '${a.value}' is not a valid URI") }
