@@ -35,7 +35,8 @@ priv struct Match {
 @derive(Copy)
 priv struct Signature { candidate: u64, length: u64 }
 
-/// Guesses the charset of `data`, or `.None` when nothing fits.
+/// Guesses the charset of `data`, or `.None` when nothing fits. The text differs from the original's
+/// only where that holds a lone surrogate, which UTF-7 can produce: `decode` gives U+FFFD for it.
 pub fn detect(data: [u8]) -> Option<Detected> {
     if data.is_empty() { return .Some(Detected { charset: "utf-8", text: "" }) }
     let .Some(best) = best_match(data) else { return .None }
