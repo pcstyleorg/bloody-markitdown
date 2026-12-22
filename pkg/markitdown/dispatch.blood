@@ -1,0 +1,105 @@
+namespace markitdown
+
+/// The line `FileConversionException` adds after a decoding error.
+const CHARSET_ADVICE: str = "The charset may have been automatically guessed incorrectly. If you didn't specify the charset, please retry with an explicitly defined one.\n"
+
+const NO_CONVERTER: str = "Could not convert stream to Markdown. No converter attempted a conversion, suggesting that the filetype is simply not supported."
+
+/// `_convert`: one conversion inside `budget`, which an enclosing archive may already have spent
+/// from.
+priv fn convert_shared(
+    md: MarkItDown,
+    data: [u8],
+    hint: markitdown.core.StreamInfo,
+    opts: markitdown.core.Options,
+    mut budget: markitdown.core.Budget,
+) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error } {
+    budget.check()?
+    let result = try convert_guessed(md, data, guess_stream_info(data, hint), opts, mut budget)
+    // A converter must not turn a limit it swallowed into success, or into an ordinary failure.
+    budget.check()?
+    match move result {
+        .Ok(converted) => converted,
+        .Err(e) => fail e,
+    }
+}
+
+/// `_convert_with_context`: tries every converter on every guess, then on no information at all,
+/// and answers the first success.
+priv fn convert_guessed(
+    md: MarkItDown,
+    data: [u8],
+    guesses: Vec<markitdown.core.StreamInfo>,
+    opts: markitdown.core.Options,
+    mut budget: markitdown.core.Budget,
+) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error } {
+    let converters = registered(md)
+    let unknown = markitdown.core.StreamInfo {}
+    let attempts: u64 = 0
+    let report = ""
+    for i in 0..=guesses.len() {
+        let info = if i < guesses.len() { guesses[i] } else { unknown }
+        for c in converters {
+            if !accepts(c, md, data, info) { continue }
+            let found = run_converter(c, md, data, info, opts, mut budget) catch {
+                markitdown.core.Error.Limit(message) => fail markitdown.core.Error.Limit(message),
+                e => {
+                    attempts += 1
+                    report.push(attempt_line(c, e))
+                    continue
+                },
+            }
+            return markitdown.core.Converted { markdown: markitdown.core.normalize_output(found.markdown), title: found.title }
+        }
+    }
+    if attempts > 0 { fail markitdown.core.Error.AllFailed("File conversion failed after $attempts attempts:\n$report") }
+    fail markitdown.core.Error.Unsupported(NO_CONVERTER)
+}
+
+/// What `FileConversionException` says about one failed converter.
+priv fn attempt_line(c: Converter, e: markitdown.core.Error) -> str {
+    let (kind, message) = match e {
+        .Failed { kind, message } => (kind.clone(), message.clone()),
+        .Limit(message) => ("ResourceLimitExceeded", message.clone()),
+        .Unsupported(message) => ("UnsupportedFormatException", message.clone()),
+        .AllFailed(message) => ("FileConversionException", message.clone()),
+    }
+    let advice = if kind == "UnicodeDecodeError" { CHARSET_ADVICE } else { "" }
+    " - ${converter_name(c)} threw $kind with message: $message\n$advice"
+}
+
+/// What `MarkItDown(...)` checks about its arguments: Python raises these from the constructor.
+priv fn validate(md: MarkItDown) fails { markitdown.core.Error } {
+    let a = md.archive_limits
+    let p = md.pdf_limits
+    let positive: [(str, u64); 8] = [
+        ("max_member_bytes", a.max_member_bytes),
+        ("max_total_bytes", a.max_total_bytes),
+        ("max_entries", a.max_entries),
+        ("max_depth", a.max_depth),
+        ("max_input_bytes", p.max_input_bytes),
+        ("max_chars_per_page", p.max_chars_per_page),
+        ("max_total_chars", p.max_total_chars),
+        ("max_output_chars", p.max_output_chars),
+    ]
+    for (name, value) in positive {
+        if value == 0 { fail markitdown.core.failed("ValueError", "$name must be a positive integer") }
+    }
+    let ratio = a.max_compression_ratio
+    if !(ratio >= 1.0 && ratio <= std.f64.MAX) { fail markitdown.core.failed("ValueError", "max_compression_ratio must be finite and at least 1") }
+    if md.enable_builtins && md.docintel is .Some(service) { service.validate()? }
+}
+
+/// The directories an `exiftool` found on `PATH` is trusted in.
+const EXIFTOOL_DIRS: [str; 6] = ["/usr/bin", "/usr/local/bin", "/opt", "/opt/bin", "/opt/local/bin", "/opt/homebrew/bin"]
+
+/// `EXIFTOOL_PATH`, or the `exiftool` on `PATH` when it is in a well-known directory.
+priv fn find_exiftool() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("EXIFTOOL_PATH") is .Some(path) { return .Some(path) }
+    let .Some(found) = std.sys.which("exiftool", .BinaryOnly) else { return .None }
+    let path = std.path.normalize(found)
+    for dir in EXIFTOOL_DIRS {
+        if path == "$dir/exiftool" { return .Some(path) }
+    }
+    .None
+}

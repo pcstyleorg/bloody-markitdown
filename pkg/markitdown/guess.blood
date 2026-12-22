@@ -1,0 +1,68 @@
+namespace markitdown
+
+const CHARSET_SAMPLE: u64 = 65_536
+
+/// `_get_stream_info_guesses`: what the input could be, most likely first. When the content
+/// contradicts what the caller or the file name said, the caller's version comes first.
+priv fn guess_stream_info(data: [u8], base: markitdown.core.StreamInfo) -> Vec<markitdown.core.StreamInfo> {
+    let enhanced = base.clone()
+    if base.mimetype is .None && base.extension is .Some(ext) {
+        enhanced.mimetype = markitdown.sniff.guess_type(ext)
+    }
+    if base.extension is .None && base.mimetype is .Some(mime) {
+        enhanced.extension = markitdown.sniff.guess_extension(mime)
+    }
+
+    let .Some(kind) = markitdown.sniff.identify(data) else { return [enhanced] }
+    if kind.label == "unknown" { return [enhanced] }
+
+    let charset: Option<str> = .None
+    if kind.is_text && markitdown.charset.detect(charset_sample(data)) is .Some(found) {
+        charset = .Some(normalize_charset(found.charset))
+    }
+    let extension: Option<str> = .None
+    if kind.extensions.get_view(0) is .Some(first) { extension = .Some(".$first") }
+
+    if compatible(base, kind, charset) {
+        return [markitdown.core.StreamInfo {
+            mimetype: set_or(base.mimetype, .Some(kind.mime_type.clone()))
+            extension: set_or(base.extension, extension)
+            charset: set_or(base.charset, charset)
+            ..base.clone()
+        }]
+    }
+    [enhanced, markitdown.core.StreamInfo { mimetype: .Some(kind.mime_type.clone()), extension, charset, ..base.clone() }]
+}
+
+/// Whether what the content looks like agrees with everything `base` says.
+priv fn compatible(base: markitdown.core.StreamInfo, kind: markitdown.sniff.Kind, charset: Option<str>) -> bool {
+    if base.mimetype is .Some(mime) && mime != kind.mime_type { return false }
+    if base.extension is .Some(ext) && !kind.extensions.contains(without_dots(ext)) { return false }
+    if base.charset is .Some(name) && charset != Option.Some(normalize_charset(name)) { return false }
+    true
+}
+
+/// `ext.lstrip(".")`.
+priv fn without_dots(ext: str) -> str {
+    let at: u64 = 0
+    while at < ext.len() && ext.byte(at) == '.' { at += 1 }
+    ext[at..].clone()
+}
+
+/// Python's `a or b`: an empty string counts as missing.
+priv fn set_or(a: Option<str>, b: Option<str>) -> Option<str> {
+    if a is .Some(text) && !text.is_empty() { a.clone() } else { b.clone() }
+}
+
+/// `_normalize_charset`: Python's name for a charset, or the text itself when Python has none.
+priv fn normalize_charset(name: str) -> str { markitdown.charset.lookup(name) ?? name.clone() }
+
+/// `_read_charset_sample`: the first 64 KiB, plus the rest of a UTF-8 character split at the end.
+priv fn charset_sample(data: [u8]) -> [u8] {
+    if data.len() <= CHARSET_SAMPLE { return data }
+    for extra in 0..4 {
+        let end = CHARSET_SAMPLE + extra
+        if end <= data.len() && std.bytes.is_valid_utf8(data[..end]) { return data[..end] }
+    }
+    data[..CHARSET_SAMPLE]
+}

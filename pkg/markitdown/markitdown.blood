@@ -2,3 +2,90 @@ namespace markitdown
 
 /// The version of the original this port follows.
 pub const VERSION: str = "0.1.10"
+
+/// The arguments of `MarkItDown(...)`. The vision model is not one of them: provide a
+/// `markitdown.core.Llm` layer around the call, or `Llm.None` to go without.
+@derive(Show)
+pub struct MarkItDown {
+    pub enable_builtins: bool = true
+    /// Turns on the two extensions compiled into this package: RTF, and reading text in pictures
+    /// with the vision model. Python plugins cannot be loaded into a native program.
+    pub enable_plugins: bool = false
+    pub archive_limits: markitdown.core.ArchiveLimits = markitdown.core.ArchiveLimits {}
+    pub pdf_limits: markitdown.core.PdfLimits = markitdown.core.PdfLimits {}
+    pub ocr_limits: markitdown.ocr.Limits = markitdown.ocr.Limits {}
+    /// Sends the formats it covers to Azure Document Intelligence.
+    pub docintel: Option<markitdown.azure.DocIntel> = .None
+    /// Sends the formats it covers to Azure Content Understanding.
+    pub understanding: Option<markitdown.azure.Understanding> = .None
+}
+
+/// `MarkItDown()`.
+pub fn MarkItDown.new() -> MarkItDown { MarkItDown {} }
+
+/// `convert` for a string: an `http:`, `https:`, `file:` or `data:` address, or else a local path.
+pub fn MarkItDown.convert(
+    md: MarkItDown,
+    source: str,
+    hint: markitdown.core.StreamInfo,
+    opts: markitdown.core.Options,
+) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error, markitdown.net.Error } {
+    if markitdown.net.uri_scheme(source) is .Some(_) { md.convert_uri(source, hint, opts)? } else { md.convert_local(source, hint, opts)? }
+}
+
+/// `convert_local`. Fields set in `hint` replace what the path says.
+pub fn MarkItDown.convert_local(
+    md: MarkItDown,
+    path: str,
+    hint: markitdown.core.StreamInfo,
+    opts: markitdown.core.Options,
+) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error, markitdown.net.Error } {
+    validate(md)?
+    let got = markitdown.net.read_local(path, md.pdf_limits)?
+    md.convert_bytes(got.data, got.info.updated(hint), opts)?
+}
+
+/// `convert_uri`. Fields set in `hint` replace what the address and the response say.
+pub fn MarkItDown.convert_uri(
+    md: MarkItDown,
+    uri: str,
+    hint: markitdown.core.StreamInfo,
+    opts: markitdown.core.Options,
+) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error, markitdown.net.Error } {
+    validate(md)?
+    let got = markitdown.net.fetch(uri, md.pdf_limits)?
+    md.convert_bytes(got.data, got.info.updated(hint), opts)?
+}
+
+/// `convert_stream` for standard input. Reads in chunks, and stops as soon as an input known to be
+/// a PDF is over `pdf_limits.max_input_bytes`.
+pub fn MarkItDown.convert_stdin(
+    md: MarkItDown,
+    hint: markitdown.core.StreamInfo,
+    opts: markitdown.core.Options,
+) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { markitdown.core.Error, std.sys.IoError } {
+    validate(md)?
+    let data = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut data)? > 0 {
+        let seen = data.view_of()
+        let prefix = if seen.len() > 1024 { seen[..1024] } else { seen }
+        if seen.len() > md.pdf_limits.max_input_bytes && markitdown.pdf.is_pdf(hint, prefix) {
+            fail markitdown.core.Error.Limit("PDF input byte limit exceeded")
+        }
+    }
+    md.convert_bytes(data, hint, opts)?
+}
+
+/// `convert_stream` for bytes in memory. `hint` is what is known about them.
+pub fn MarkItDown.convert_bytes(
+    md: MarkItDown,
+    data: [u8],
+    hint: markitdown.core.StreamInfo,
+    opts: markitdown.core.Options,
+) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error } {
+    validate(md)?
+    let budget = markitdown.core.Budget { archive: md.archive_limits.clone(), pdf: md.pdf_limits.clone() }
+    let all = opts.clone()
+    if all.exiftool_path is .None && md.enable_builtins { all.exiftool_path = find_exiftool() }
+    convert_shared(md, data, hint, all, mut budget)?
+}
