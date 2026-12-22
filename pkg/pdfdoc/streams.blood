@@ -5,7 +5,13 @@ namespace markitdown.pdfdoc
 pub fn Document.stream_filters(mut d: Document, s: Stream) -> Vec<(Obj, Obj)> fails { markitdown.core.Error } {
     let filters = d.try_resolve(first_of(s.dict, ["F", "Filter"]))?
     let params = d.try_resolve(first_of(s.dict, ["DP", "DecodeParms", "FDecodeParms"]))?
-    if !is_truthy(filters) { return [] }
+    if !is_truthy(filters) {
+        // A keyword where the name should be; see [[Obj]].
+        for key in ["F", "Filter"] {
+            if s.dict.get_view(key) is .Some(.Null) { fail py_error("PDFNotImplementedError", "Unsupported filter: a keyword") }
+        }
+        return []
+    }
     let names: Vec<Obj> = match move filters {
         .Array(v) => v,
         other => [move other],
@@ -77,6 +83,7 @@ priv fn Document.apply_filter(mut d: Document, filter: Obj, params: Obj, data: [
         .Dict(p) => p.clone(),
         .Stream(s) => s.dict.clone(),
         .Array(_) => return move out,
+        .Str(_) => fail py_error("TypeError", "a bytes-like object is required, not 'str'"),
         o => fail py_error("TypeError", "argument of type '${py_type(o)}' is not iterable"),
     }
     if !p.has("Predictor") { return move out }
@@ -97,6 +104,15 @@ priv fn Document.apply_filter(mut d: Document, filter: Obj, params: Obj, data: [
     .Some(if kind == 2 { tiff_predictor(colors, columns, bits, move input)? } else { png_predictor(colors, columns, bits, input)? })
 }
 
+/// Python's `bool(params.get(key))`. A `Null` that is there was a keyword, which is true.
+priv fn fax_flag(p: Dict, key: str) -> bool {
+    match p.get_view(key) {
+        .Some(.Null) => true,
+        .Some(o) => is_truthy(o),
+        .None => false,
+    }
+}
+
 /// `ccittfaxdecode` with its parameters as they are written: a reference is not followed.
 priv fn fax_filter(params: Obj, data: [u8]) -> Vec<u8> fails { markitdown.core.Error } {
     let p: Dict = match params {
@@ -111,5 +127,5 @@ priv fn fax_filter(params: Obj, data: [u8]) -> Vec<u8> fails { markitdown.core.E
         .Bool(b) => if b { 1 } else { 0 },
         o => fail py_error("TypeError", "can't multiply sequence by non-int of type '${py_type(o)}'"),
     }
-    ccitt_decode(data, columns, is_truthy(p.get("EncodedByteAlign")), is_truthy(p.get("BlackIs1")))?
+    ccitt_decode(data, columns, fax_flag(p, "EncodedByteAlign"), fax_flag(p, "BlackIs1"))?
 }
