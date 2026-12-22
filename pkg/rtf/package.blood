@@ -3,7 +3,9 @@ Package {
     name: "markitdown.rtf"
     src: "."
     caps: []
+    test_caps: [.Fs]
     deps: [
         Dep { name: "markitdown.core" }
+        Dep { name: "markitdown.charset" }
     ]
 }
