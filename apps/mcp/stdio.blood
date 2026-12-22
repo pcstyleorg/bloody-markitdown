@@ -1,0 +1,134 @@
+namespace markitdown.mcp
+
+/// Conversions that may run at once. The reader answers everything else itself, so a slow
+/// conversion never holds up a `ping`.
+priv const WORKERS: u64 = 8
+
+/// A conversion one connection asked for, and where its answer goes.
+priv struct StdioJob {
+    id: Id
+    call: Call
+}
+
+/// What the reader and the workers share: the requests still running and the ones the client
+/// cancelled, whose answers are dropped as the SDK's dispatcher drops them.
+priv struct Outbox {
+    running: Set<str> = Set.new()
+    cancelled: Set<str> = Set.new()
+    /// Standard output failed; stop writing.
+    broken: bool = false
+}
+
+/// Serves MCP over standard input and output: one JSON-RPC message per line each way.
+priv fn serve_stdio() -> u8 needs { std.sys.Stdio, std.sys.Env, http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let plugins = plugins_enabled()
+    let outbox: std.sync.Mutex<Outbox> = std.sync.Mutex.new(Outbox {})
+    let jobs: std.sync.Channel<StdioJob> = std.sync.Channel.new<StdioJob>(0)
+    let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+    scope {
+        for _ in 0..WORKERS {
+            workers.push_linear(fork { stdio_worker(jobs, outbox, plugins) })
+        }
+        read_stdin(jobs, outbox)
+        jobs.close()
+        Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move workers) { move t => t.join_ok() }
+    }
+    jobs.release()
+    let _ = std.sync.Mutex.into_inner(move outbox)
+    0
+}
+
+priv fn stdio_worker(jobs: std.sync.Channel<StdioJob>, outbox: std.sync.Mutex<Outbox>, plugins: bool) needs { std.sys.Stdio, http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    loop {
+        let job: StdioJob = jobs.recv() catch { std.sync.ChannelClosed { .. } => break }
+        let outcome = run_tool(job.call.uri, plugins)
+        let line = result_message(job.id, tool_result(outcome, job.call.modern, false), false)
+        let key = id_json(job.id, false)
+        outbox.with { mut o =>
+            let _ = o.running.remove(key)
+            if !o.cancelled.remove(key) { put_line(mut o, line) }
+        }
+    }
+}
+
+/// Writes one message while holding the outbox, so lines never interleave.
+priv fn put_line(mut o: Outbox, line: str) needs { std.sys.Stdio } {
+    if o.broken { return }
+    let bytes = std.bytes.Bytes.with_capacity(line.len() + 1)
+    bytes.push_str(line)
+    bytes.push_byte('\n')
+    match (try std.sys.Stdio.write_out(bytes.view_of())) {
+        .Ok(_) => {},
+        .Err(_) => { o.broken = true },
+    }
+}
+
+priv fn send_line(outbox: std.sync.Mutex<Outbox>, line: str) needs { std.sys.Stdio } {
+    outbox.with { mut o => put_line(mut o, line) }
+}
+
+/// Reads lines until standard input ends. Python's text reader ends a line at `\n`, `\r` or
+/// `\r\n` and replaces bytes that are not UTF-8.
+priv fn read_stdin(jobs: std.sync.Channel<StdioJob>, outbox: std.sync.Mutex<Outbox>) needs { std.sys.Stdio } {
+    let session = Session {}
+    let pending = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.new()
+    let skip_lf = false
+    loop {
+        chunk.clear()
+        let n = std.sys.Stdio.read_in(mut chunk) catch { std.sys.IoError { .. } => 0 }
+        if n == 0 { break }
+        for b in chunk.view_of() {
+            if skip_lf && b == '\n' {
+                skip_lf = false
+                continue
+            }
+            skip_lf = false
+            if b == '\n' || b == '\r' {
+                skip_lf = b == '\r'
+                handle_line(mut session, pending.view_of(), jobs, outbox)
+                pending.clear()
+            } else {
+                pending.push_byte(b)
+            }
+        }
+    }
+    if pending.len() > 0 {
+        handle_line(mut session, pending.view_of(), jobs, outbox)
+    }
+}
+
+priv fn handle_line(mut s: Session, raw: [u8], jobs: std.sync.Channel<StdioJob>, outbox: std.sync.Mutex<Outbox>) needs { std.sys.Stdio } {
+    let text = std.text.from_utf8_lossy(raw)
+    match read_frame(std.bytes.of_str(text)) {
+        .Unparsable | .Reply => stream_other(mut s),
+        .Invalid { answer, id } => {
+            stream_other(mut s)
+            if answer {
+                send_line(outbox, error_message(id, RpcError { code: INVALID_REQUEST, message: "Invalid request" }, false, false))
+            }
+        },
+        .Notification { method, params } => {
+            if stream_notification(mut s, method, params) is .Some(id) {
+                let key = id_json(id, false)
+                outbox.with { mut o =>
+                    if o.running.contains(key) { let _ = o.cancelled.insert(key) }
+                }
+            }
+        },
+        .Request { id, method, params } => {
+            match stream_request(mut s, method, params) {
+                .Result(r) => send_line(outbox, result_message(id, r, false)),
+                .Error(e) => send_line(outbox, error_message(.Some(id), e, false, false)),
+                .Convert(call) => {
+                    let key = id_json(id, false)
+                    outbox.with { mut o =>
+                        let _ = o.running.insert(key.clone())
+                        let _ = o.cancelled.remove(key)
+                    }
+                    let _ = jobs.send(StdioJob { id, call })
+                },
+            }
+        },
+    }
+}

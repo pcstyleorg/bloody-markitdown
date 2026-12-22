@@ -1,0 +1,350 @@
+namespace markitdown.mcp
+
+// HTTP/1.1 requests as uvicorn's h11 parser takes them, and the pieces of them Starlette reads.
+
+/// The largest request head h11 holds before it gives up (uvicorn's
+/// `h11_max_incomplete_event_size`).
+priv const MAX_HEAD: u64 = 16384
+/// The largest body the SDK's transports accept (`DEFAULT_MAX_REQUEST_BODY_SIZE`).
+priv const MAX_BODY: u64 = 4194304
+
+/// One header line: the name lowercased, as ASGI hands it over, and the value trimmed.
+@derive(Eq, Show)
+priv struct Header {
+    name: str
+    value: str
+}
+
+/// One request.
+priv struct Request {
+    method: str
+    /// The path, percent-decoded as uvicorn decodes it.
+    path: str
+    /// The query string, raw.
+    query: str
+    headers: Vec<Header>
+    body: std.bytes.Bytes
+    /// The body was larger than [[MAX_BODY]]; `body` is empty.
+    too_large: bool = false
+    /// Bytes of a too-large body still to come, to be dropped.
+    skip: u64 = 0
+    /// The too-large body is chunked: after `skip`, drop chunks to its end.
+    skip_chunked: bool = false
+    /// The client is done with the connection after this request: `Connection: close`, or
+    /// HTTP/1.0.
+    close: bool = false
+}
+
+/// What the bytes received so far hold.
+priv enum Parsed {
+    /// Not a whole request yet.
+    Partial
+    /// Not HTTP h11 accepts: uvicorn answers 400 and closes.
+    Bad
+    /// A request, and how many bytes of the input it took.
+    Ready { request: Request, used: u64 }
+}
+
+/// The first value of header `name` (lowercase), as Starlette's `headers.get` reads it.
+priv fn header(r: Request, name: str) -> Option<str> {
+    for h in r.headers {
+        if h.name == name { return .Some(h.value.clone()) }
+    }
+    .None
+}
+
+/// How many times header `name` appears.
+priv fn header_count(r: Request, name: str) -> u64 {
+    let n: u64 = 0
+    for h in r.headers {
+        if h.name == name { n += 1 }
+    }
+    n
+}
+
+priv fn is_tchar(b: u8) -> bool {
+    if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') { return true }
+    match b {
+        '!' | '#' | '$' | '%' | '&' | '\'' | '*' | '+' | '-' | '.' | '^' | '_' | '`' | '|' | '~' => true,
+        _ => false,
+    }
+}
+
+priv fn is_http_token(s: [u8]) -> bool {
+    if s.len == 0 { return false }
+    for b in s {
+        if !is_tchar(b) { return false }
+    }
+    true
+}
+
+/// Where `\r\n\r\n` starts in `data`, or `data.len`.
+priv fn head_end(data: [u8]) -> u64 {
+    let n = data.len
+    if n < 4 { return n }
+    for i in 0..(n - 3) {
+        if data[i] == '\r' && data[i + 1] == '\n' && data[i + 2] == '\r' && data[i + 3] == '\n' { return i }
+    }
+    n
+}
+
+/// `s` without spaces and tabs at either end.
+priv fn trim_ows(s: [u8]) -> [u8] {
+    let a: u64 = 0
+    let b = s.len
+    while a < b && (s[a] == ' ' || s[a] == '\t') { a += 1 }
+    while b > a && (s[b - 1] == ' ' || s[b - 1] == '\t') { b -= 1 }
+    s[a..b]
+}
+
+/// `s` read as Latin-1, as ASGI servers decode header bytes.
+priv fn latin1(s: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len)
+    for b in s {
+        if b < 0x80 {
+            out.push_byte(b)
+        } else {
+            out.push_byte(0xC0 | (b >> 6))
+            out.push_byte(0x80 | (b & 0x3F))
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn ascii_lower(s: str) -> str {
+    std.text.ascii_lower_str(s)
+}
+
+/// Whether the comma-separated `value` lists `token`, ignoring case.
+priv fn lists_token(value: str, token: str) -> bool {
+    for part in value.split(",") {
+        if ascii_lower(part.trim()) == token { return true }
+    }
+    false
+}
+
+/// Reads one request from the front of `data`.
+priv fn parse_request(data: [u8]) -> Parsed {
+    let end = head_end(data)
+    if end == data.len {
+        return if data.len > MAX_HEAD { Parsed.Bad } else { Parsed.Partial }
+    }
+    if end > MAX_HEAD { return Parsed.Bad }
+    let head = data[0..end]
+    // The request line.
+    let line_end: u64 = 0
+    while line_end < head.len && head[line_end] != '\r' { line_end += 1 }
+    let line = head[0..line_end]
+    let sp1: u64 = 0
+    while sp1 < line.len && line[sp1] != ' ' { sp1 += 1 }
+    if sp1 == line.len { return Parsed.Bad }
+    let sp2 = sp1 + 1
+    while sp2 < line.len && line[sp2] != ' ' { sp2 += 1 }
+    if sp2 == line.len { return Parsed.Bad }
+    let method = line[0..sp1]
+    let target = line[(sp1 + 1)..sp2]
+    let version = line[(sp2 + 1)..]
+    if !is_http_token(method) || target.len == 0 { return Parsed.Bad }
+    for b in target {
+        if b <= ' ' || b == 0x7F { return Parsed.Bad }
+    }
+    let http10 = version == std.bytes.of_str("HTTP/1.0").view_of()
+    if !http10 && version != std.bytes.of_str("HTTP/1.1").view_of() { return Parsed.Bad }
+    // The header lines.
+    let headers: Vec<Header> = []
+    let at = line_end + 2
+    while at < head.len {
+        let stop = at
+        while stop < head.len && head[stop] != '\r' { stop += 1 }
+        let l = head[at..stop]
+        if l.len == 0 || l[0] == ' ' || l[0] == '\t' { return Parsed.Bad }
+        let colon: u64 = 0
+        while colon < l.len && l[colon] != ':' { colon += 1 }
+        if colon == l.len || !is_http_token(l[0..colon]) { return Parsed.Bad }
+        let value = trim_ows(l[(colon + 1)..])
+        for b in value {
+            if (b < ' ' && b != '\t') || b == 0x7F { return Parsed.Bad }
+        }
+        headers.push(Header { name: ascii_lower(latin1(l[0..colon])), value: latin1(value) })
+        at = stop + 2
+    }
+    let r = Request { method: latin1(method), path: "", query: "", headers, body: std.bytes.Bytes.new() }
+    if !http10 && header_count(r, "host") != 1 { return Parsed.Bad }
+    let t = latin1(target)
+    match (try t.find("?")) {
+        .Ok(q) => {
+            r.path = unquote(t[..q], false)
+            r.query = t[(q + 1)..].clone()
+        },
+        .Err(_) => { r.path = unquote(t, false) },
+    }
+    r.close = http10
+    for h in r.headers {
+        if h.name == "connection" && lists_token(h.value, "close") { r.close = true }
+    }
+    // The body.
+    let start = end + 4
+    let chunked = false
+    let length: Option<u64> = .None
+    for h in r.headers {
+        if h.name == "transfer-encoding" {
+            if ascii_lower(h.value) != "chunked" || chunked { return Parsed.Bad }
+            chunked = true
+        } else if h.name == "content-length" {
+            if h.value.is_empty() { return Parsed.Bad }
+            for i in 0..h.value.len() {
+                let b = h.value.byte(i)
+                if b < '0' || b > '9' { return Parsed.Bad }
+            }
+            // Digits past `u64` are a body too large to read.
+            let n = std.num.parse_u64(h.value) catch { std.Malformed { .. } => return Parsed.Bad, std.Overflow { .. } => std.u64.MAX }
+            if length is .Some(m) && m != n { return Parsed.Bad }
+            length = .Some(n)
+        }
+    }
+    if chunked && length is .Some(_) { return Parsed.Bad }
+    if chunked { return read_chunked(move r, data, start) }
+    let n = length ?? 0
+    if n > MAX_BODY {
+        // Answered at once; the body is read and dropped.
+        r.too_large = true
+        r.skip = n
+        return Parsed.Ready { request: r, used: start }
+    }
+    if data.len - start < n { return Parsed.Partial }
+    r.body.push_bytes(data[start..(start + n)])
+    Parsed.Ready { request: r, used: start + n }
+}
+
+/// One chunk-size line.
+@derive(Copy)
+priv enum ChunkHead {
+    Partial
+    Bad
+    /// The chunk holds `size` bytes, starting at `data`.
+    Size { size: u64, data: u64 }
+}
+
+/// Reads the chunk-size line at `pos`. A size past [[MAX_BODY]] stops growing there.
+priv fn chunk_head(data: [u8], pos: u64) -> ChunkHead {
+    let stop = pos
+    while stop < data.len && data[stop] != '\n' { stop += 1 }
+    if stop == data.len { return ChunkHead.Partial }
+    if stop == pos || data[stop - 1] != '\r' { return ChunkHead.Bad }
+    let size: u64 = 0
+    let digits: u64 = 0
+    for b in data[pos..(stop - 1)] {
+        if b == ';' { break }
+        let .Some(d) = hex_value(b) else { return ChunkHead.Bad }
+        digits += 1
+        if size <= MAX_BODY { size = size * 16 + d.to_u64() }
+    }
+    if digits == 0 { return ChunkHead.Bad }
+    ChunkHead.Size { size, data: stop + 1 }
+}
+
+/// Where the trailer lines and the blank line that start at `pos` end, once all have arrived.
+priv fn trailers_end(data: [u8], pos: u64) -> Option<u64> {
+    let at = pos
+    loop {
+        let e = at
+        while e < data.len && data[e] != '\n' { e += 1 }
+        if e == data.len { return .None }
+        let blank = e == at || (e == at + 1 && data[at] == '\r')
+        at = e + 1
+        if blank { return .Some(at) }
+    }
+}
+
+/// Reads a chunked body that starts at `at`.
+priv fn read_chunked(move r: Request, data: [u8], at: u64) -> Parsed {
+    let pos = at
+    loop {
+        let (size, start) = match chunk_head(data, pos) {
+            .Partial => return Parsed.Partial,
+            .Bad => return Parsed.Bad,
+            .Size { size, data: at_data } => (size, at_data),
+        }
+        if size == 0 {
+            let .Some(end) = trailers_end(data, start) else { return Parsed.Partial }
+            return Parsed.Ready { request: r, used: end }
+        }
+        if r.body.len() + size > MAX_BODY {
+            // Answered at once; the rest of the body is read and dropped.
+            r.too_large = true
+            r.body.clear()
+            r.skip = size + 2
+            r.skip_chunked = true
+            return Parsed.Ready { request: r, used: start }
+        }
+        if data.len - start < size + 2 { return Parsed.Partial }
+        r.body.push_bytes(data[start..(start + size)])
+        pos = start + size
+        if data[pos] != '\r' || data[pos + 1] != '\n' { return Parsed.Bad }
+        pos += 2
+    }
+}
+
+priv fn hex_value(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { return .Some(c - '0') }
+    if c >= 'a' && c <= 'f' { return .Some(c - 'a' + 10) }
+    if c >= 'A' && c <= 'F' { return .Some(c - 'A' + 10) }
+    .None
+}
+
+/// `%XX` escapes decoded, the result read as UTF-8 with bad bytes replaced (Python's `unquote`).
+/// `plus` also turns `+` into a space (`unquote_plus`).
+priv fn unquote(s: str, plus: bool) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '%' && i + 2 < s.len() {
+            if hex_value(s.byte(i + 1)) is .Some(hi) {
+                if hex_value(s.byte(i + 2)) is .Some(lo) {
+                    out.push_byte(hi * 16 + lo)
+                    i += 3
+                    continue
+                }
+            }
+        }
+        out.push_byte(if plus && b == '+' { ' ' } else { b })
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The last value of `key` in the query string, as Starlette's `query_params.get` reads it
+/// (`parse_qsl` with blank values kept).
+priv fn query_param(query: str, key: str) -> Option<str> {
+    let found: Option<str> = .None
+    for part in query.split("&") {
+        if part.is_empty() { continue }
+        let (k, v) = match (try part.find("=")) {
+            .Ok(eq) => (unquote(part[..eq], true), unquote(part[(eq + 1)..], true)),
+            .Err(_) => (unquote(part, true), ""),
+        }
+        if k == key { found = .Some(v) }
+    }
+    found
+}
+
+/// The 32 lowercase hex digits of the UUID `text` names, read as Python's `UUID(hex=...)` reads
+/// it: `urn:` and `uuid:` dropped, braces stripped, dashes ignored. Python's `int` also takes
+/// surrounding spaces, a `+` and `_` between digits there; this does not, so such an id is
+/// "Invalid session ID" rather than "Could not find session".
+priv fn uuid_hex(text: str) -> Option<str> {
+    let s = text.replace("urn:", "").replace("uuid:", "")
+    let a: u64 = 0
+    let b = s.len()
+    while a < b && (s.byte(a) == '{' || s.byte(a) == '}') { a += 1 }
+    while b > a && (s.byte(b - 1) == '{' || s.byte(b - 1) == '}') { b -= 1 }
+    let out = std.bytes.Bytes.with_capacity(32)
+    for i in a..b {
+        let c = s.byte(i)
+        if c == '-' { continue }
+        let .Some(_) = hex_value(c) else { return .None }
+        out.push_byte(std.text.ascii_lower(c))
+    }
+    if out.len() == 32 { (try out.to_str()).ok() } else { .None }
+}

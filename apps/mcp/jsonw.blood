@@ -1,0 +1,57 @@
+namespace markitdown.mcp
+
+priv const HEX: str = "0123456789abcdef"
+
+/// `s` as a quoted JSON string. With `ascii = false` it is written the way pydantic's
+/// `model_dump_json` writes one (UTF-8 kept as is); with `ascii = true` the way Python's
+/// `json.dumps` does by default, every character past ASCII as a `\uXXXX` escape.
+priv fn jstr(s: str, ascii: bool) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 2)
+    out.push_byte('"')
+    let at: u64 = 0
+    while at < s.len() {
+        let b = s.byte(at)
+        if b < 0x80 {
+            put_ascii(mut out, b)
+            at += 1
+        } else if !ascii {
+            out.push_byte(b)
+            at += 1
+        } else {
+            let d = std.text.decode_char(s, at)
+            if d.c >= 0x10000 {
+                let v: u32 = d.c - 0x10000
+                put_u_escape(mut out, 0xD800 + (v >> 10))
+                put_u_escape(mut out, 0xDC00 + (v & 0x3FF))
+            } else {
+                put_u_escape(mut out, d.c)
+            }
+            at += if d.len == 0 { 1 } else { d.len }
+        }
+    }
+    out.push_byte('"')
+    out.to_str() ?? ""
+}
+
+priv fn put_ascii(mut out: std.bytes.Bytes, b: u8) {
+    match b {
+        '"' => out.push_str("\\\""),
+        '\\' => out.push_str("\\\\"),
+        '\n' => out.push_str("\\n"),
+        '\r' => out.push_str("\\r"),
+        '\t' => out.push_str("\\t"),
+        0x08 => out.push_str("\\b"),
+        0x0C => out.push_str("\\f"),
+        _ => if b < 0x20 { put_u_escape(mut out, b.to_u32()) } else { out.push_byte(b) },
+    }
+}
+
+priv fn put_u_escape(mut out: std.bytes.Bytes, c: u32) {
+    out.push_str("\\u")
+    let shift: u32 = 12
+    loop {
+        out.push_byte(HEX.byte(((c >> shift) & 0xF).to_u64()))
+        if shift == 0 { break }
+        shift -= 4
+    }
+}

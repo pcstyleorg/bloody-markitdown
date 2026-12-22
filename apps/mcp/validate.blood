@@ -1,0 +1,211 @@
+namespace markitdown.mcp
+
+// The surface checks the SDK runs on a spec request's params before it looks for a handler
+// (`mcp_types.methods.validate_client_request`): the 2025-11-25 schema for every handshake
+// version, the 2026-07-28 schema for the modern one. Only the fields those schemas type are
+// checked; unknown fields are ignored, as the models ignore them.
+
+priv fn is_log_level(s: str) -> bool {
+    match s {
+        "debug" | "info" | "notice" | "warning" | "error" | "critical" | "alert" | "emergency" => true,
+        _ => false,
+    }
+}
+
+/// `key` is absent, null, or passes `ok`.
+priv fn opt_is(v: std.json.Value, key: str, ok: std.json.Kind) -> bool {
+    match v.get_view(key) {
+        .None => true,
+        .Some(x) => x.is_null() || x.kind() == ok,
+    }
+}
+
+priv fn req_str(v: std.json.Value, key: str) -> bool {
+    str_field(v, key) is .Some(_)
+}
+
+/// A `str | int` value, as `ProgressToken` and `RequestId` type them.
+priv fn is_token(v: std.json.Value) -> bool {
+    v.is_str() || (v.is_number() && id_of(v) is .Some(_))
+}
+
+priv fn opt_token(v: std.json.Value, key: str) -> bool {
+    match v.get_view(key) {
+        .None => true,
+        .Some(x) => x.is_null() || is_token(x),
+    }
+}
+
+/// `Implementation`: `name` and `version` strings, and optional `title`, `description`,
+/// `websiteUrl` and `icons`.
+priv fn implementation_ok(v: std.json.Value) -> bool {
+    if !v.is_object() || !req_str(v, "name") || !req_str(v, "version") { return false }
+    if !opt_is(v, "title", .Str) || !opt_is(v, "description", .Str) || !opt_is(v, "websiteUrl", .Str) { return false }
+    match v.get_view("icons") {
+        .None => true,
+        .Some(icons) => {
+            if icons.is_null() { return true }
+            if !icons.is_array() { return false }
+            for i in 0..icons.len() {
+                let .Some(icon) = icons.at_view(i) else { return false }
+                if !icon.is_object() || !req_str(icon, "src") { return false }
+            }
+            true
+        },
+    }
+}
+
+/// `ClientCapabilities`: the capabilities the schema names must be objects; the others pass.
+priv fn capabilities_ok(v: std.json.Value) -> bool {
+    if !v.is_object() { return false }
+    for key in ["elicitation", "roots", "sampling", "tasks"] {
+        if !opt_is(v, key, .Object) { return false }
+    }
+    for key in ["experimental", "extensions"] {
+        match v.get_view(key) {
+            .None => {},
+            .Some(x) => {
+                if x.is_null() { continue }
+                if !x.is_object() { return false }
+                for i in 0..x.len() {
+                    if !object_value_at(x, i) { return false }
+                }
+            },
+        }
+    }
+    true
+}
+
+priv fn object_value_at(v: std.json.Value, i: u64) -> bool {
+    match v {
+        .Object { values, .. } => i < values.len() && values.get(i).is_object(),
+        _ => false,
+    }
+}
+
+/// `_meta` on a 2025-era request: absent, null, or an object whose `progressToken` is a token.
+priv fn meta_2025_ok(p: std.json.Value) -> bool {
+    match p.get_view("_meta") {
+        .None => true,
+        .Some(m) => m.is_null() || (m.is_object() && opt_token(m, "progressToken")),
+    }
+}
+
+/// `params_meta_ok` for a notification's params: `_meta`, when given, must be an object.
+priv fn params_meta_ok(params: Option<std.json.Value>) -> bool {
+    match params {
+        .Some(p) => meta_2025_ok(p),
+        .None => true,
+    }
+}
+
+/// The 2026-07-28 `RequestMetaObject`: the envelope this request carries.
+priv fn meta_2026_ok(p: std.json.Value) -> bool {
+    let .Some(m) = p.get_view("_meta") else { return false }
+    if !m.is_object() || !req_str(m, PV_KEY) || !opt_token(m, "progressToken") { return false }
+    let caps_ok = match m.get_view(CAPS_KEY) {
+        .Some(c) => capabilities_ok(c),
+        .None => false,
+    }
+    let info_ok = match m.get_view(INFO_KEY) {
+        .Some(i) => i.is_null() || implementation_ok(i),
+        .None => true,
+    }
+    let level_ok = match m.get_view(LEVEL_KEY) {
+        .Some(l) => l.is_null() || (l.as_str() is .Some(s) && is_log_level(s)),
+        .None => true,
+    }
+    caps_ok && info_ok && level_ok
+}
+
+/// The checks both eras share once `_meta` passed.
+priv fn method_params_ok(method: str, p: std.json.Value) -> bool {
+    match method {
+        "tools/list" | "resources/list" | "prompts/list" | "resources/templates/list" => opt_is(p, "cursor", .Str),
+        "tools/call" => req_str(p, "name") && opt_is(p, "arguments", .Object),
+        "resources/read" | "resources/subscribe" | "resources/unsubscribe" => req_str(p, "uri"),
+        "prompts/get" => req_str(p, "name") && string_map_ok(p, "arguments"),
+        "completion/complete" => completion_ok(p),
+        "logging/setLevel" => str_field(p, "level") is .Some(l) && is_log_level(l),
+        _ => true,
+    }
+}
+
+/// `key` is absent, null, or an object of strings.
+priv fn string_map_ok(v: std.json.Value, key: str) -> bool {
+    match v.get_view(key) {
+        .None => true,
+        .Some(x) => {
+            if x.is_null() { return true }
+            match x {
+                .Object { values, .. } => {
+                    for i in 0..values.len() {
+                        if !values.get(i).is_str() { return false }
+                    }
+                    true
+                },
+                _ => false,
+            }
+        },
+    }
+}
+
+priv fn completion_ok(p: std.json.Value) -> bool {
+    let .Some(r) = p.get_view("ref") else { return false }
+    let ref_ok = match str_field(r, "type") {
+        .Some(t) => (t == "ref/prompt" && req_str(r, "name")) || (t == "ref/resource" && req_str(r, "uri")),
+        .None => false,
+    }
+    let .Some(a) = p.get_view("argument") else { return false }
+    let arg_ok = a.is_object() && req_str(a, "name") && req_str(a, "value")
+    let context_ok = match p.get_view("context") {
+        .None => true,
+        .Some(c) => c.is_null() || (c.is_object() && string_map_ok(c, "arguments")),
+    }
+    ref_ok && arg_ok && context_ok
+}
+
+/// A 2025-era request's params.
+priv fn valid_2025(method: str, params: Option<std.json.Value>) -> bool {
+    let p: std.json.Value = params ?? std.json.object().finish()
+    if !meta_2025_ok(p) { return false }
+    if method == "initialize" {
+        let caps_ok = match p.get_view("capabilities") {
+            .Some(c) => capabilities_ok(c),
+            .None => false,
+        }
+        let info_ok = match p.get_view("clientInfo") {
+            .Some(i) => implementation_ok(i),
+            .None => false,
+        }
+        return req_str(p, "protocolVersion") && caps_ok && info_ok
+    }
+    if method == "tools/call" && !opt_is(p, "task", .Object) { return false }
+    method_params_ok(method, p)
+}
+
+/// A 2026-07-28 request's params.
+priv fn valid_2026(method: str, params: Option<std.json.Value>) -> bool {
+    let p: std.json.Value = params ?? std.json.object().finish()
+    if !meta_2026_ok(p) { return false }
+    if method == "subscriptions/listen" {
+        let .Some(n) = p.get_view("notifications") else { return false }
+        if !n.is_object() { return false }
+        for key in ["promptsListChanged", "resourcesListChanged", "toolsListChanged"] {
+            if !opt_is(n, key, .Bool) { return false }
+        }
+        return match n.get_view("resourceSubscriptions") {
+            .None => true,
+            .Some(l) => {
+                if l.is_null() { return true }
+                if !l.is_array() { return false }
+                for i in 0..l.len() {
+                    let .Some(x) = l.at_view(i) else { return false }
+                    if !x.is_str() { return false }
+                }
+                true
+            },
+        }
+    }
+    method_params_ok(method, p)
+}

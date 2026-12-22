@@ -1,0 +1,254 @@
+namespace markitdown.mcp
+
+// The command line, parsed the way the original's `argparse.ArgumentParser` parses it: long
+// options may be shortened to any unambiguous prefix, `--name=value` works, the last of a
+// repeated option wins, and errors print the usage line and exit with status 2.
+
+priv const PROG: str = "markitdown-mcp"
+priv const USAGE: str = "usage: markitdown-mcp [-h] [--http] [--sse] [--host HOST] [--port PORT]\n"
+priv const HELP: str = """
+    usage: markitdown-mcp [-h] [--http] [--sse] [--host HOST] [--port PORT]
+
+    Run a MarkItDown MCP server
+
+    options:
+      -h, --help   show this help message and exit
+      --http       Run the server with Streamable HTTP and SSE transport rather
+                   than STDIO (default: False)
+      --sse        (Deprecated) An alias for --http (default: False)
+      --host HOST  Host to bind to (default: 127.0.0.1)
+      --port PORT  Port to listen on (default: 3001)
+
+    """
+
+/// What the command line asked for.
+@derive(Eq, Show)
+priv struct Args {
+    http: bool = false
+    sse: bool = false
+    /// `--host`, `""` when not given.
+    host: str = ""
+    /// `--port`, when given. Python's `int` takes any size.
+    port: Option<i64> = .None
+}
+
+/// How parsing ended without a server to run.
+@derive(Eq, Show)
+priv enum Exit {
+    /// `-h`: print this to standard output and exit with `0`.
+    Help(str)
+    /// Print this to standard error and exit with `2`.
+    Usage(str)
+}
+
+priv fn usage_error(message: str) -> Exit {
+    Exit.Usage("${USAGE}$PROG: error: $message\n")
+}
+
+@derive(Copy, Eq, Show)
+priv enum Opt { Help, Http, Sse, Host, Port }
+
+priv fn opt_name(o: Opt) -> str {
+    match o {
+        .Help => "-h/--help",
+        .Http => "--http",
+        .Sse => "--sse",
+        .Host => "--host",
+        .Port => "--port",
+    }
+}
+
+priv fn long_name(o: Opt) -> str {
+    match o {
+        .Help => "--help",
+        .Http => "--http",
+        .Sse => "--sse",
+        .Host => "--host",
+        .Port => "--port",
+    }
+}
+
+priv const LONG_OPTS: [Opt; 5] = [Opt.Help, Opt.Http, Opt.Sse, Opt.Host, Opt.Port]
+
+/// What one argument is to argparse.
+priv enum Token {
+    /// An option, with the text after `=` or after a short flag's letter.
+    Option { opt: Opt, explicit: Option<str> }
+    /// Looks like an option but is none of ours.
+    Unknown
+    /// A plain value.
+    Plain
+    /// An ambiguous abbreviation: argparse's own message.
+    Ambiguous(str)
+}
+
+/// `_negative_number_matcher`: `-5`, `-1.5`, `-.5`.
+priv fn looks_negative(a: str) -> bool {
+    if a.len() < 2 || a.byte(0) != '-' { return false }
+    let digits: u64 = 0
+    let dots: u64 = 0
+    for i in 1..a.len() {
+        let c = a.byte(i)
+        if c >= '0' && c <= '9' { digits += 1 } else if c == '.' { dots += 1 } else { return false }
+    }
+    if dots == 0 { return digits > 0 }
+    // `-\d*\.\d+`
+    dots == 1 && a.byte(a.len() - 1) != '.'
+}
+
+/// `_parse_optional`.
+priv fn token_of(a: str) -> Token {
+    if a.len() < 2 || a.byte(0) != '-' { return Token.Plain }
+    for o in LONG_OPTS {
+        if a == long_name(o) { return Token.Option { opt: o, explicit: .None } }
+    }
+    if a == "-h" { return Token.Option { opt: .Help, explicit: .None } }
+    let (name, explicit): (str, Option<str>) = match (try a.find("=")) {
+        .Ok(i) => (a[..i].clone(), .Some(a[i + 1..].clone())),
+        .Err(_) => (a.clone(), .None),
+    }
+    if explicit is .Some(_) {
+        for o in LONG_OPTS {
+            if name == long_name(o) { return Token.Option { opt: o, explicit } }
+        }
+        if name == "-h" { return Token.Option { opt: .Help, explicit } }
+    }
+    if a.starts_with("--") {
+        let hits: Vec<Opt> = []
+        for o in LONG_OPTS {
+            if long_name(o).starts_with(name) { hits.push(o) }
+        }
+        if hits.len() == 1 { return Token.Option { opt: hits[0], explicit } }
+        if hits.len() > 1 {
+            let names: Vec<str> = []
+            for o in hits { names.push(long_name(o)) }
+            return Token.Ambiguous("ambiguous option: $name could match ${std.text.join(names, ", ")}")
+        }
+    } else if a.starts_with("-h") {
+        return Token.Option { opt: .Help, explicit: .Some(a[2..].clone()) }
+    }
+    if looks_negative(a) || a.contains(" ") { return Token.Plain }
+    Token.Unknown
+}
+
+/// Python's `int(text)` for a port: surrounding whitespace, a sign, digits with single `_`
+/// between them. Non-ASCII digits are not read.
+priv fn py_int(text: str) -> Option<i64> {
+    let t = markitdown.core.strip(text)
+    if t.len() == 0 { return .None }
+    let neg = t.byte(0) == '-'
+    let start: u64 = if t.byte(0) == '-' || t.byte(0) == '+' { 1 } else { 0 }
+    if start >= t.len() { return .None }
+    let value: i64 = 0
+    let prev_digit = false
+    for i in start..t.len() {
+        let c = t.byte(i)
+        if c >= '0' && c <= '9' {
+            value = value.checked_mul(10) ?? return .None
+            value = value.checked_add((c - '0').to_i64()) ?? return .None
+            prev_digit = true
+        } else if c == '_' && prev_digit && i + 1 < t.len() {
+            prev_digit = false
+        } else {
+            return .None
+        }
+    }
+    if !prev_digit { return .None }
+    .Some(if neg { 0 - value } else { value })
+}
+
+/// Python's `repr` of a string, as argparse quotes a bad value.
+priv fn py_repr(s: str) -> str {
+    let quote: u8 = if s.contains("'") && !s.contains("\"") { '"' } else { '\'' }
+    let out = std.bytes.Bytes.new()
+    out.push_byte(quote)
+    for b in std.bytes.of_str(s) {
+        if b == quote || b == '\\' {
+            out.push_byte('\\')
+            out.push_byte(b)
+        } else if b == '\n' {
+            out.push_str("\\n")
+        } else if b == '\t' {
+            out.push_str("\\t")
+        } else if b == '\r' {
+            out.push_str("\\r")
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push_byte(quote)
+    out.to_str() ?? ""
+}
+
+/// Parses the arguments after the program name.
+priv fn parse_args(argv: Vec<str>) -> Args fails { Exit } {
+    let args = Args {}
+    let extras: Vec<str> = []
+    let i: u64 = 0
+    while i < argv.len() {
+        let a = argv[i].clone()
+        i += 1
+        if a == "--" {
+            for j in i - 1..argv.len() { extras.push(argv[j].clone()) }
+            break
+        }
+        match token_of(a) {
+            .Plain | .Unknown => extras.push(a),
+            .Ambiguous(m) => fail usage_error(m),
+            .Option { opt, explicit } => {
+                match opt {
+                    .Help => {
+                        if explicit is .Some(e) && a.starts_with("--") {
+                            fail usage_error("argument ${opt_name(opt)}: ignored explicit argument ${py_repr(e)}")
+                        }
+                        fail Exit.Help(HELP)
+                    },
+                    .Http | .Sse => {
+                        if explicit is .Some(e) {
+                            fail usage_error("argument ${opt_name(opt)}: ignored explicit argument ${py_repr(e)}")
+                        }
+                        if opt is .Http { args.http = true } else { args.sse = true }
+                    },
+                    .Host | .Port => {
+                        let value: str = match explicit {
+                            .Some(e) => e.clone(),
+                            .None => {
+                                if i >= argv.len() || !(token_of(argv[i]) is .Plain) {
+                                    fail usage_error("argument ${opt_name(opt)}: expected one argument")
+                                }
+                                i += 1
+                                argv[i - 1].clone()
+                            },
+                        }
+                        if opt is .Host {
+                            args.host = value
+                        } else {
+                            let .Some(p) = py_int(value) else {
+                                fail usage_error("argument --port: invalid int value: ${py_repr(value)}")
+                            }
+                            args.port = .Some(p)
+                        }
+                    },
+                }
+            },
+        }
+    }
+    if extras.len() > 0 {
+        fail usage_error("unrecognized arguments: ${std.text.join(extras, " ")}")
+    }
+    args
+}
+
+/// The security warning the original prints for a host other than `127.0.0.1` or `localhost`.
+priv fn exposure_warning(host: str) -> str {
+    """
+
+    WARNING: The server is being bound to a non-localhost interface ($host).
+    This exposes the server to other machines on the network or Internet.
+    The server has NO authentication and runs with your user's privileges.
+    Any process or user that can reach this interface can read files and
+    fetch network resources accessible to this user.
+    Only proceed if you understand the security implications.
+
+    """
+}
