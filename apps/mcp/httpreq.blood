@@ -26,6 +26,10 @@ priv struct Request {
     body: std.bytes.Bytes
     /// The body was larger than [[MAX_BODY]]; `body` is empty.
     too_large: bool = false
+    /// Bytes of a too-large body still to come, to be dropped.
+    skip: u64 = 0
+    /// The too-large body is chunked: after `skip`, drop chunks to its end.
+    skip_chunked: bool = false
     /// The client is done with the connection after this request: `Connection: close`, or
     /// HTTP/1.0.
     close: bool = false
@@ -201,7 +205,9 @@ priv fn parse_request(data: [u8]) -> Parsed {
     if chunked { return read_chunked(move r, data, start) }
     let n = length ?? 0
     if n > MAX_BODY {
+        // Answered at once; the body is read and dropped.
         r.too_large = true
+        r.skip = n
         return Parsed.Ready { request: r, used: start }
     }
     if data.len - start < n { return Parsed.Partial }
@@ -209,47 +215,69 @@ priv fn parse_request(data: [u8]) -> Parsed {
     Parsed.Ready { request: r, used: start + n }
 }
 
+/// One chunk-size line.
+priv enum ChunkHead {
+    Partial
+    Bad
+    /// The chunk holds `size` bytes, starting at `data`.
+    Size { size: u64, data: u64 }
+}
+
+/// Reads the chunk-size line at `pos`. A size past [[MAX_BODY]] stops growing there.
+priv fn chunk_head(data: [u8], pos: u64) -> ChunkHead {
+    let stop = pos
+    while stop < data.len && data[stop] != '\n' { stop += 1 }
+    if stop == data.len { return ChunkHead.Partial }
+    if stop == pos || data[stop - 1] != '\r' { return ChunkHead.Bad }
+    let size: u64 = 0
+    let digits: u64 = 0
+    for b in data[pos..(stop - 1)] {
+        if b == ';' { break }
+        let .Some(d) = hex_value(b) else { return ChunkHead.Bad }
+        digits += 1
+        if size <= MAX_BODY { size = size * 16 + d.to_u64() }
+    }
+    if digits == 0 { return ChunkHead.Bad }
+    ChunkHead.Size { size, data: stop + 1 }
+}
+
+/// Where the trailer lines and the blank line that start at `pos` end, once all have arrived.
+priv fn trailers_end(data: [u8], pos: u64) -> Option<u64> {
+    let at = pos
+    loop {
+        let e = at
+        while e < data.len && data[e] != '\n' { e += 1 }
+        if e == data.len { return .None }
+        let blank = e == at || (e == at + 1 && data[at] == '\r')
+        at = e + 1
+        if blank { return .Some(at) }
+    }
+}
+
 /// Reads a chunked body that starts at `at`.
 priv fn read_chunked(move r: Request, data: [u8], at: u64) -> Parsed {
     let pos = at
     loop {
-        let stop = pos
-        while stop < data.len && data[stop] != '\n' { stop += 1 }
-        if stop == data.len { return Parsed.Partial }
-        if stop == pos || data[stop - 1] != '\r' { return Parsed.Bad }
-        let size_line = data[pos..(stop - 1)]
-        let size: u64 = 0
-        let digits: u64 = 0
-        for b in size_line {
-            if b == ';' { break }
-            let d: u64 = if b >= '0' && b <= '9' { (b - '0').to_u64() } else if b >= 'a' && b <= 'f' { (b - 'a').to_u64() + 10 } else if b >= 'A' && b <= 'F' { (b - 'A').to_u64() + 10 } else { 99 }
-            if d == 99 { return Parsed.Bad }
-            if size > MAX_BODY { break }
-            size = size * 16 + d
-            digits += 1
+        let (size, start) = match chunk_head(data, pos) {
+            .Partial => return Parsed.Partial,
+            .Bad => return Parsed.Bad,
+            .Size { size, data } => (size, data),
         }
-        if digits == 0 { return Parsed.Bad }
-        pos = stop + 1
         if size == 0 {
-            // Trailer lines, then the blank line.
-            loop {
-                let e = pos
-                while e < data.len && data[e] != '\n' { e += 1 }
-                if e == data.len { return Parsed.Partial }
-                let blank = e == pos || (e == pos + 1 && data[pos] == '\r')
-                pos = e + 1
-                if blank { break }
-            }
-            return Parsed.Ready { request: r, used: pos }
+            let .Some(end) = trailers_end(data, start) else { return Parsed.Partial }
+            return Parsed.Ready { request: r, used: end }
         }
         if r.body.len() + size > MAX_BODY {
+            // Answered at once; the rest of the body is read and dropped.
             r.too_large = true
             r.body.clear()
-            return Parsed.Ready { request: r, used: pos }
+            r.skip = size + 2
+            r.skip_chunked = true
+            return Parsed.Ready { request: r, used: start }
         }
-        if data.len - pos < size + 2 { return Parsed.Partial }
-        r.body.push_bytes(data[pos..(pos + size)])
-        pos += size
+        if data.len - start < size + 2 { return Parsed.Partial }
+        r.body.push_bytes(data[start..(start + size)])
+        pos = start + size
         if data[pos] != '\r' || data[pos + 1] != '\n' { return Parsed.Bad }
         pos += 2
     }

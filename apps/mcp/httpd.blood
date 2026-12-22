@@ -10,6 +10,9 @@ priv const LISTENER: u64 = 9223372036854775808
 priv const PING_NS: u64 = 15000000000
 /// How much a connection may hold unread before the server stops reading it.
 priv const MAX_INBOX: u64 = 4259840
+/// How long an idle keep-alive connection stays open after a response (uvicorn's
+/// `timeout_keep_alive`).
+priv const KEEP_ALIVE_NS: u64 = 5000000000
 
 /// One client connection.
 priv struct Conn {
@@ -27,10 +30,17 @@ priv struct Conn {
     eof: bool = false
     /// The socket failed.
     dead: bool = false
+    /// Bytes of a too-large body still to drop, and whether chunks follow them.
+    skip: u64 = 0
+    skip_chunked: bool = false
     /// The SSE session this connection streams, or "".
     sid: str = ""
     /// When the stream's next keep-alive comment is due (monotonic ns).
     next_ping: u64 = 0
+    /// A response has been sent on this connection.
+    served: bool = false
+    /// When this idle connection is closed (monotonic ns), or 0.
+    idle_deadline: u64 = 0
 }
 
 /// Where a conversion's answer goes.
@@ -58,21 +68,28 @@ priv struct Server {
     next_gen: u64 = 1
 }
 
-/// Why the server could not start, in uvicorn's words.
+/// Why the server could not start, in uvicorn's words. `crash` is an exception uvicorn does not
+/// catch, which ends the original with a traceback and status 1.
 priv struct StartError {
     message: str
+    crash: bool = false
 }
 
 priv const STARTUP: str = "INFO:     Started server process [PID]\nINFO:     Waiting for application startup.\nStreamableHTTP session manager started\nINFO:     Application startup complete.\n"
 priv const SHUTDOWN: str = "INFO:     Waiting for application shutdown.\nStreamableHTTP session manager shutting down\nINFO:     Application shutdown complete.\n"
 
 /// Serves MCP over HTTP on `host:port` until the process is stopped. Returns 3, as uvicorn does,
-/// when it cannot listen. The log lines are uvicorn's, without its per-request access lines.
+/// when it cannot listen. The log lines are uvicorn's, without its per-request access lines and
+/// without the frames of the traceback an out-of-range port prints.
 priv fn serve_http(host: str, port: i64) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Process, std.tasks.Tasks } {
     let plugins = plugins_enabled()
     err_text(STARTUP.replace("PID", "${std.sys.Process.pid()}"))
     let listener = open_listener(host, port) catch {
-        StartError { message } => {
+        StartError { message, crash } => {
+            if crash {
+                err_text("StreamableHTTP session manager shutting down\nERROR:    Traceback (most recent call last):\n$message\n")
+                return 1
+            }
             err_text("ERROR:    $message\n$SHUTDOWN")
             return 3
         },
@@ -124,7 +141,7 @@ priv fn http_worker(jobs: std.sync.Channel<HttpJob>, done: std.sync.Channel<Done
 
 /// Resolves `host` and listens on it, as uvicorn binds.
 priv fn open_listener(host: str, port: i64) -> std.os.Fd needs { std.sys.Net, std.sys.Dns } fails { StartError } {
-    if port < 0 || port > 65535 { fail StartError { message: "bind(): port must be 0-65535." } }
+    if port < 0 || port > 65535 { fail StartError { message: "OverflowError: bind(): port must be 0-65535.", crash: true } }
     let addrs = std.sys.Dns.resolve(host) catch { _ => fail StartError { message: "[Errno -2] Name or service not known" } }
     let .Some(first) = addrs.get_view(0) else { fail StartError { message: "[Errno -2] Name or service not known" } }
     let ip = std.sys.IpAddr.parse(first) catch { _ => fail StartError { message: "[Errno -2] Name or service not known" } }
@@ -208,17 +225,19 @@ priv fn run(listener: i32, mut poll: std.sys.Poller, mut s: Server, jobs: std.sy
         }
         drain_done(mut s, mut poll, done, jobs)
         ping_streams(mut s, mut poll)
+        close_idle(mut s, mut poll)
     }
 }
 
-/// How long until the next keep-alive comment is due, if any stream is open.
+/// How long until the next keep-alive comment or idle close is due, if any.
 priv fn next_timeout(s: Server) -> Option<u64> needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
     let soonest: Option<u64> = .None
     for fd in s.conns.keys_view() {
         let .Some(c) = s.conns.get_view(fd) else { continue }
-        if c.sid.is_empty() { continue }
-        let wait = if c.next_ping > now { c.next_ping - now } else { 0 }
+        let due = if !c.sid.is_empty() { c.next_ping } else { c.idle_deadline }
+        if due == 0 { continue }
+        let wait = if due > now { due - now } else { 0 }
         soonest = match soonest {
             .Some(w) => .Some(if wait < w { wait } else { w }),
             .None => .Some(wait),
@@ -248,7 +267,7 @@ priv fn on_client(mut s: Server, mut poll: std.sys.Poller, fd: i32, jobs: std.sy
     for _ in 0..16 {
         if c.inbox.len() >= MAX_INBOX || c.eof { break }
         match read_some(fd, mut c.inbox) {
-            .Moved(_) => {},
+            .Moved(_) => { c.idle_deadline = 0 },
             .Blocked => break,
             .Ended => {
                 c.eof = true
@@ -271,8 +290,40 @@ priv fn on_client(mut s: Server, mut poll: std.sys.Poller, fd: i32, jobs: std.sy
 priv fn pump(mut s: Server, mut poll: std.sys.Poller, fd: i32, mut c: Conn, jobs: std.sync.Channel<HttpJob>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
     loop {
         if c.busy || c.closing || !c.sid.is_empty() || c.dead { break }
+        if c.skip > 0 {
+            let n = std.num.min(c.skip, c.inbox.len())
+            c.inbox.consume(n)
+            c.skip -= n
+            if c.skip > 0 { break }
+        }
+        if c.skip_chunked {
+            match chunk_head(c.inbox.view_of(), 0) {
+                .Partial => break,
+                .Bad => {
+                    c.skip_chunked = false
+                    c.inbox.clear()
+                    c.closing = true
+                },
+                .Size { size, data } => {
+                    if size == 0 {
+                        let .Some(end) = trailers_end(c.inbox.view_of(), data) else { break }
+                        c.inbox.consume(end)
+                        c.skip_chunked = false
+                    } else {
+                        c.inbox.consume(data)
+                        c.skip = size + 2
+                    }
+                },
+            }
+            continue
+        }
         match parse_request(c.inbox.view_of()) {
-            .Partial => break,
+            // A request whose framing alone fills the buffer is refused rather than left waiting.
+            .Partial => if c.inbox.len() < MAX_INBOX { break } else {
+                c.outbox.push_str("HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nInvalid HTTP request received.")
+                c.inbox.clear()
+                c.closing = true
+            },
             .Bad => {
                 c.outbox.push_str("HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nInvalid HTTP request received.")
                 c.inbox.clear()
@@ -280,13 +331,14 @@ priv fn pump(mut s: Server, mut poll: std.sys.Poller, fd: i32, mut c: Conn, jobs
             },
             .Ready { request, used } => {
                 c.inbox.consume(used)
-                // A body left unread leaves nothing to read the next request from.
-                let close = request.close || request.too_large
-                if request.too_large { c.inbox.clear() }
+                c.skip = request.skip
+                c.skip_chunked = request.skip_chunked
+                let close = request.close
                 let head = request.method == "HEAD"
                 match route(mut s.hub, request) {
                     .Reply(resp) => {
                         put_response(mut c.outbox, resp, head, close)
+                        c.served = true
                         if close { c.closing = true }
                     },
                     .Convert { id, call } => {
@@ -391,7 +443,7 @@ priv fn py_utc_now() -> str needs { std.sys.Clock } {
 }
 
 /// Puts the SSE messages and conversions the last request produced where they go.
-priv fn deliver(mut s: Server, mut poll: std.sys.Poller, jobs: std.sync.Channel<HttpJob>) needs { std.sys.Net, std.sys.Poll } {
+priv fn deliver(mut s: Server, mut poll: std.sys.Poller, jobs: std.sync.Channel<HttpJob>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let events = std.mem.take(mut s.hub.events)
     for e in events {
         send_event(mut s, mut poll, e.sid, e.json)
@@ -403,7 +455,7 @@ priv fn deliver(mut s: Server, mut poll: std.sys.Poller, jobs: std.sync.Channel<
 }
 
 /// Puts one JSON-RPC message on SSE stream `sid`, if it is still open.
-priv fn send_event(mut s: Server, mut poll: std.sys.Poller, sid: str, json: str) needs { std.sys.Net, std.sys.Poll } {
+priv fn send_event(mut s: Server, mut poll: std.sys.Poller, sid: str, json: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let .Some(stream) = s.hub.streams.get_view(sid) else { return }
     let fd = stream.fd
     let gen = stream.gen
@@ -413,7 +465,7 @@ priv fn send_event(mut s: Server, mut poll: std.sys.Poller, sid: str, json: str)
 }
 
 /// Writes what `c` has to send, then keeps it, or closes it when it is done.
-priv fn settle(mut s: Server, mut poll: std.sys.Poller, fd: i32, move c: Conn) needs { std.sys.Net, std.sys.Poll } {
+priv fn settle(mut s: Server, mut poll: std.sys.Poller, fd: i32, move c: Conn) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let at: u64 = 0
     while at < c.outbox.len() && !c.dead {
         match write_some(fd, c.outbox, at) {
@@ -430,6 +482,9 @@ priv fn settle(mut s: Server, mut poll: std.sys.Poller, fd: i32, move c: Conn) n
         std.sys.Poll.deregister(mut poll, fd) ?? ()
         close_fd(fd)
         return
+    }
+    if c.served && !c.busy && c.sid.is_empty() && flushed && c.inbox.len() == 0 && c.skip == 0 && !c.skip_chunked && c.idle_deadline == 0 {
+        c.idle_deadline = std.sys.Clock.now() + KEEP_ALIVE_NS
     }
     let interest = if !flushed {
         std.sys.Interest.of(.Writable).with(.Readable)
@@ -464,6 +519,7 @@ priv fn drain_done(mut s: Server, mut poll: std.sys.Poller, done: std.sync.Chann
                 let body = result_message(d.job.id, tool_result(d.outcome, modern, modern), modern)
                 let resp = if modern { json_modern(200, body) } else { json_legacy(200, body) }
                 put_response(mut c.outbox, resp, false, c.close_after)
+                c.served = true
                 c.busy = false
                 if c.close_after { c.closing = true }
                 pump(mut s, mut poll, fd, mut c, jobs)
@@ -496,5 +552,20 @@ priv fn ping_streams(mut s: Server, mut poll: std.sys.Poller) needs { std.sys.Ne
         put_chunk(mut c.outbox, ": ping - ${py_utc_now()}\r\n\r\n")
         c.next_ping = now + PING_NS
         settle(mut s, mut poll, fd, move c)
+    }
+}
+
+/// Closes keep-alive connections that sat idle past [[KEEP_ALIVE_NS]].
+priv fn close_idle(mut s: Server, mut poll: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let expired: Vec<i32> = []
+    for fd in s.conns.keys_view() {
+        let .Some(c) = s.conns.get_view(fd) else { continue }
+        if c.idle_deadline != 0 && c.idle_deadline <= now && !c.busy && c.sid.is_empty() { expired.push(fd) }
+    }
+    for fd in expired {
+        let _ = s.conns.remove(fd)
+        std.sys.Poll.deregister(mut poll, fd) ?? ()
+        close_fd(fd)
     }
 }
