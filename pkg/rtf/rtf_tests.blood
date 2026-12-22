@@ -1,0 +1,70 @@
+namespace markitdown.rtf
+
+test "control words, groups and destinations" {
+    assert rtf_to_text("{\\rtf1\\ansi Hello\\par World\\line tab\\tab end}")? == "Hello\nWorld\ntab\tend"
+    assert rtf_to_text("{\\rtf1 inside}after the close")? == "inside"
+    assert rtf_to_text("{\\rtf1{\\info{\\title T}}{\\*\\unknown hidden}shown\\par}")? == "shown\n"
+    assert rtf_to_text("{\\rtf1 \\PAR x\\TAB y}")? == "xy"
+    assert rtf_to_text("{\\rtf1 x\\'41")? == "x"
+}
+
+test "unicode escapes skip their fallback characters" {
+    assert rtf_to_text("{\\rtf1\\uc1 caf\\u233?s \\uc2\\u8364XYz\\uc0\\u8364 y}")? == "cafés €z€y"
+    assert rtf_to_text("{\\rtf1 \\u-10179?\\u-8704?}")? == "😀"
+    assert rtf_to_text("{\\rtf1 \\u-10179?x}")? == "\u{FFFD}x"
+    assert (try rtf_to_text("{\\rtf1 \\uc x}")) is .Err(_)
+}
+
+test "hyperlinks keep their target after the text" {
+    assert rtf_to_text("{\\rtf1 See {\\field{\\*\\fldinst{HYPERLINK \"http://example.com/\"}}{\\fldrslt{\\ul link text}}} now.}")? == "See link text(\"http://example.com/\") now."
+}
+
+/// What differs from the original's output for one fixture, or `""`.
+priv fn fixture_diff(dir: str, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let path = "$dir/$name"
+    let data = std.sys.Fs.read(path)?
+    let got = try convert(data, markitdown.core.StreamInfo { extension: .Some(".rtf") }, markitdown.core.Options.default())
+    if std.sys.Fs.exists("$path.error")? {
+        let want = std.sys.Fs.read_text("$path.error")?
+        return match got {
+            .Err(.Failed { kind, message }) => if "$kind\n$message\n" == want { "" } else { "$name: $kind $message" },
+            .Err(e) => "$name: $e",
+            .Ok(c) => "$name: ${c.markdown}",
+        }
+    }
+    let want = std.sys.Fs.read_text("$path.md")?
+    match got {
+        .Ok(c) => if c.markdown == want && c.title is .None { "" } else { "$name: ${c.markdown}" },
+        .Err(e) => "$name: $e",
+    }
+}
+
+/// Fixtures whose output depends on code pages or decode errors from `markitdown.charset`, with
+/// those named `codepage-*`.
+priv const CODE_PAGE_CASES: [str; 4] = ["ansicpg-bad-utf8.rtf", "not-utf8.rtf", "unicode-skip-hex.rtf", "unicode.rtf"]
+
+priv fn fixture_diffs(code_pages: bool) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let dir = "testdata/files-rtf"
+    let diffs: Vec<str> = []
+    for e in std.sys.Fs.list(dir)? {
+        let listed = e.name.starts_with("codepage-")
+        for c in CODE_PAGE_CASES { if c == e.name { listed = true } }
+        if e.name.ends_with(".rtf") && listed == code_pages {
+            let d = fixture_diff(dir, e.name)?
+            if d != "" { diffs.push(d) }
+        }
+    }
+    std.text.join(diffs, "\n")
+}
+
+test "RTF files convert as the sample plugin converts them" {
+    provide { std.sys.SystemFs } {
+        assert fixture_diffs(false)? == ""
+    }
+}
+
+test "RTF files with code pages convert as the sample plugin converts them" {
+    provide { std.sys.SystemFs } {
+        assert fixture_diffs(true)? == ""
+    }
+}
