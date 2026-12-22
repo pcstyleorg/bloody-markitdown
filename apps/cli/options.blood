@@ -233,7 +233,7 @@ priv fn take_option(mut p: Parser, at: u64) -> u64 fails { Exit } {
             break
         }
         if long || rest == "" || equals || rest.starts_with("-") {
-            fail argument_error(p.specs[id], "ignored explicit argument ${py_repr(rest)}")
+            fail argument_error(p.specs[id], "ignored explicit argument ${markitdown.net.py_repr(rest)}")
         }
         taken.push((id, ""))
         let split = first_char_len(rest)
@@ -279,24 +279,4 @@ priv fn apply(mut p: Parser, id: u64, value: str) fails { Exit } {
         .ListPlugins => p.args.list_plugins = true,
         .KeepDataUris => p.args.keep_data_uris = true,
     }
-}
-
-/// Python's `repr` of a string. Only control characters are escaped: Python also escapes the
-/// other characters Unicode calls unprintable.
-priv fn py_repr(s: str) -> str {
-    let quote = if s.contains("'") && !s.contains("\"") { "\"" } else { "'" }
-    let out = quote.clone()
-    for c in s.chars() {
-        match c {
-            '\\' => out.push("\\\\"),
-            '\n' => out.push("\\n"),
-            '\r' => out.push("\\r"),
-            '\t' => out.push("\\t"),
-            '\'' if quote == "'" => out.push("\\'"),
-            _ if c < 32 || (c >= 127 && c <= 160) || c == 173 => out.push("\\x${std.text.fmt_hex_u64(c.to_u64(), 2)}"),
-            _ => std.text.push_scalar(mut out, c),
-        }
-    }
-    out.push(quote)
-    out
 }

@@ -41,8 +41,8 @@ pub fn MarkItDown.convert_local(
     opts: markitdown.core.Options,
 ) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error, markitdown.net.Error } {
     validate(md)?
-    let got = markitdown.net.read_local(path, md.pdf_limits)?
-    md.convert_bytes(got.data, got.info.updated(hint), opts)?
+    let got = markitdown.net.read_local_hinted(path, hint, md.pdf_limits)?
+    md.convert_bytes(got.data, got.info, opts)?
 }
 
 /// `convert_uri`. Fields set in `hint` replace what the address and the response say.
@@ -53,8 +53,8 @@ pub fn MarkItDown.convert_uri(
     opts: markitdown.core.Options,
 ) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error, markitdown.net.Error } {
     validate(md)?
-    let got = markitdown.net.fetch(uri, md.pdf_limits)?
-    md.convert_bytes(got.data, got.info.updated(hint), opts)?
+    let got = markitdown.net.fetch_hinted(uri, hint, md.pdf_limits)?
+    md.convert_bytes(got.data, got.info, opts)?
 }
 
 /// `convert_stream` for standard input. Reads in chunks, and stops as soon as an input known to be
@@ -70,7 +70,7 @@ pub fn MarkItDown.convert_stdin(
         let seen = data.view_of()
         let prefix = if seen.len() > 1024 { seen[..1024] } else { seen }
         if seen.len() > md.pdf_limits.max_input_bytes && markitdown.pdf.is_pdf(hint, prefix) {
-            fail markitdown.core.Error.Limit("PDF input byte limit exceeded")
+            fail markitdown.core.Error.Limit(markitdown.net.PDF_LIMIT_MESSAGE)
         }
     }
     md.convert_bytes(data, hint, opts)?

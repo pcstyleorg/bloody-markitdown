@@ -9,7 +9,7 @@ priv fn uncaught(name: str, message: str) -> Exit {
 /// `uncaught` for a failed file operation. `path` is the file name Python would show.
 priv fn uncaught_io(kind: std.sys.IoKind, path: Option<str>) -> Exit {
     let code = errno(kind)
-    let at = if path is .Some(p) { ": ${py_repr(p)}" } else { "" }
+    let at = if path is .Some(p) { ": ${markitdown.net.py_repr(p)}" } else { "" }
     uncaught(os_error_name(code), "[Errno $code] ${kind.message()}$at")
 }
 
@@ -17,6 +17,24 @@ priv fn uncaught_io(kind: std.sys.IoKind, path: Option<str>) -> Exit {
 /// archive or a ZIP member.
 priv fn limit_name(message: str) -> str {
     if message.starts_with("Archive ") || message.contains("ZIP ") { "markitdown._exceptions.ArchiveLimitExceeded" } else { "markitdown._exceptions.ResourceLimitExceeded" }
+}
+
+/// `uncaught` for a request that got no usable response. `requests` has a class for each case, and
+/// `markitdown.net` keeps only the text.
+priv fn uncaught_request(message: str) -> Exit {
+    if message.starts_with("TypeError: ") { return Exit { status: 1, err: "$message\n" } }
+    let name = if message.starts_with("Invalid URL ") || message.starts_with("Failed to parse: ") || message.starts_with("URL has ") {
+        "InvalidURL"
+    } else if message.starts_with("No connection adapters ") {
+        "InvalidSchema"
+    } else if message.starts_with("Exceeded ") {
+        "TooManyRedirects"
+    } else if message.starts_with("('Received response with content-encoding") {
+        "ContentDecodingError"
+    } else {
+        "ConnectionError"
+    }
+    uncaught("requests.exceptions.$name", message)
 }
 
 priv fn errno(kind: std.sys.IoKind) -> i64 {

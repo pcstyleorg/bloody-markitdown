@@ -1,7 +1,7 @@
 namespace markitdown.cli
 
 pub fn main() -> u8 {
-    provide { http.Client.Host, markitdown.core.Llm.None } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(markitdown.net.client_config()), markitdown.core.Llm.None } {
         std.sys.Process.ignore_sigpipe()
         run(std.os.args())
     }
@@ -126,7 +126,7 @@ priv fn convert(md: markitdown.MarkItDown, args: Args, hint: markitdown.core.Str
         markitdown.core.Error.AllFailed(message) => fail uncaught("markitdown._exceptions.FileConversionException", message),
         markitdown.net.Error.BadUri(message) => fail uncaught("ValueError", message),
         markitdown.net.Error.Status { message, .. } => fail uncaught("requests.exceptions.HTTPError", message),
-        markitdown.net.Error.Request(message) => fail uncaught("requests.exceptions.RequestException", message),
+        markitdown.net.Error.Request(message) => fail uncaught_request(message),
         markitdown.net.Error.Io { errno, message } => fail uncaught(os_error_name(errno ?? 0), message),
         std.sys.IoError { kind, .. } => fail uncaught_io(kind, .None),
     }
