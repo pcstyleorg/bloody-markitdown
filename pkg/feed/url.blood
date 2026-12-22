@@ -1,0 +1,351 @@
+namespace markitdown.feed
+
+/// `urlsplit` refused the URL, where Python raises `ValueError`.
+@derive(Eq, Show)
+pub struct BadUrl {}
+
+/// The six parts `urllib.parse.urlparse` answers.
+priv struct UrlParts {
+    scheme: str
+    netloc: str
+    path: str
+    params: str
+    query: str
+    fragment: str
+}
+
+const USES_RELATIVE: [str; 20] = ["", "ftp", "http", "gopher", "nntp", "imap", "wais", "file", "https", "shttp", "mms", "prospero", "rtsp", "rtsps", "rtspu", "sftp", "svn", "svn+ssh", "ws", "wss"]
+
+const USES_NETLOC: [str; 27] = ["", "ftp", "http", "gopher", "nntp", "telnet", "imap", "wais", "file", "mms", "https", "shttp", "snews", "prospero", "rtsp", "rtsps", "rtspu", "rsync", "svn", "svn+ssh", "sftp", "nfs", "git", "git+ssh", "ws", "wss", "itms-services"]
+
+const USES_PARAMS: [str; 16] = ["", "ftp", "hdl", "prospero", "http", "imap", "https", "shttp", "rtsp", "rtsps", "rtspu", "sip", "sips", "mms", "sftp", "tel"]
+
+/// The characters whose NFKC form holds one of `/?#@:`; `_checknetloc` refuses a netloc with one.
+const NFKC_DELIMITERS: [u32; 19] = [0x2047, 0x2048, 0x2049, 0x2100, 0x2101, 0x2105, 0x2106, 0x2A74, 0xFE13, 0xFE16, 0xFE55, 0xFE56, 0xFE5F, 0xFE6B, 0xFF03, 0xFF0F, 0xFF1A, 0xFF1F, 0xFF20]
+
+priv fn listed(words: [str], w: str) -> bool {
+    for x in words {
+        if x == w { return true }
+    }
+    false
+}
+
+/// The first `c` at or after `from`.
+priv fn find_byte(s: str, c: u8, from: u64) -> Option<u64> {
+    for i in from..s.len() {
+        if s.byte(i) == c { return .Some(i) }
+    }
+    .None
+}
+
+/// The last `c` in `s`.
+priv fn rfind_byte(s: str, c: u8) -> Option<u64> {
+    let i = s.len()
+    while i > 0 {
+        i -= 1
+        if s.byte(i) == c { return .Some(i) }
+    }
+    .None
+}
+
+/// Python's `s.split(c)` for an ASCII separator.
+pub fn split_byte(s: str, c: u8) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..s.len() {
+        if s.byte(i) == c {
+            out.push(s[start..i].clone())
+            start = i + 1
+        }
+    }
+    out.push(s[start..].clone())
+    out
+}
+
+/// Python's `"/".join(parts)`.
+priv fn join_slash(parts: Vec<str>) -> str {
+    let out = ""
+    for i in 0..parts.len() {
+        if i > 0 { out.push("/") }
+        out.push(parts[i])
+    }
+    out
+}
+
+/// `s` without the ASCII bytes `\t`, `\r` and `\n`.
+priv fn drop_unsafe(s: str) -> str {
+    if find_byte(s, '\t', 0) is .None && find_byte(s, '\r', 0) is .None && find_byte(s, '\n', 0) is .None { return s.clone() }
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b != '\t' && b != '\r' && b != '\n' { out.push_byte(b) }
+    }
+    out.to_str() ?? ""
+}
+
+/// `s.lstrip(_WHATWG_C0_CONTROL_OR_SPACE)`.
+priv fn lstrip_c0(s: str) -> str {
+    let at: u64 = 0
+    while at < s.len() && s.byte(at) <= 0x20 { at += 1 }
+    s[at..].clone()
+}
+
+/// `s.strip(_WHATWG_C0_CONTROL_OR_SPACE)`.
+priv fn strip_c0(s: str) -> str {
+    let t = lstrip_c0(s)
+    let end = t.len()
+    while end > 0 && t.byte(end - 1) <= 0x20 { end -= 1 }
+    t[..end].clone()
+}
+
+priv fn is_scheme_char(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || b == '+' || b == '-' || b == '.'
+}
+
+/// `ipaddress.IPv4Address(s)` succeeds.
+priv fn is_ipv4(s: str) -> bool {
+    let octets = split_byte(s, '.')
+    if octets.len() != 4 { return false }
+    for o in octets {
+        if o.is_empty() || o.len() > 3 { return false }
+        for i in 0..o.len() {
+            if !std.text.is_ascii_digit(o.byte(i)) { return false }
+        }
+        if o != "0" && o.byte(0) == '0' { return false }
+        let n: u64 = 0
+        for i in 0..o.len() { n = n * 10 + (o.byte(i) - '0').to_u64() }
+        if n > 255 { return false }
+    }
+    true
+}
+
+/// `_parse_hextet(s)` succeeds.
+priv fn is_hextet(s: str) -> bool {
+    if s.is_empty() || s.len() > 4 { return false }
+    for i in 0..s.len() {
+        if !std.text.is_ascii_hexdigit(s.byte(i)) { return false }
+    }
+    true
+}
+
+/// `ipaddress.IPv6Address(s)` succeeds.
+priv fn is_ipv6(s: str) -> bool {
+    if find_byte(s, '/', 0) is .Some(_) { return false }
+    let addr = s.clone()
+    if find_byte(s, '%', 0) is .Some(p) {
+        let scope = s[p + 1..].clone()
+        if scope.is_empty() || find_byte(scope, '%', 0) is .Some(_) { return false }
+        addr = s[..p].clone()
+    }
+    if addr.is_empty() || markitdown.core.char_len(addr) > 45 { return false }
+    let parts = split_byte(addr, ':')
+    if parts.len() < 3 { return false }
+    if find_byte(parts[parts.len() - 1], '.', 0) is .Some(_) {
+        if !is_ipv4(parts[parts.len() - 1]) { return false }
+        parts.truncate(parts.len() - 1)
+        parts.push("0")
+        parts.push("0")
+    }
+    if parts.len() > 9 { return false }
+    let n = parts.len()
+    let skip: Option<u64> = .None
+    for i in 1..n - 1 {
+        if parts[i].is_empty() {
+            if skip is .Some(_) { return false }
+            skip = .Some(i)
+        }
+    }
+    let hi: u64 = n
+    let lo: u64 = 0
+    if skip is .Some(k) {
+        hi = k
+        lo = n - k - 1
+        if parts[0].is_empty() {
+            hi -= 1
+            if hi > 0 { return false }
+        }
+        if parts[n - 1].is_empty() {
+            lo -= 1
+            if lo > 0 { return false }
+        }
+        if hi + lo >= 8 { return false }
+    } else {
+        if n != 8 || parts[0].is_empty() || parts[n - 1].is_empty() { return false }
+    }
+    for i in 0..hi {
+        if !is_hextet(parts[i]) { return false }
+    }
+    for i in n - lo..n {
+        if !is_hextet(parts[i]) { return false }
+    }
+    true
+}
+
+/// `_check_bracketed_host`.
+priv fn check_bracketed_host(host: str) fails { BadUrl } {
+    if host.starts_with("v") {
+        let i: u64 = 1
+        while i < host.len() && std.text.is_ascii_hexdigit(host.byte(i)) { i += 1 }
+        if i == 1 || i >= host.len() || host.byte(i) != '.' || i + 1 >= host.len() { fail BadUrl {} }
+    } else if !is_ipv6(host) {
+        fail BadUrl {}
+    }
+}
+
+/// `_check_bracketed_netloc`.
+priv fn check_bracketed_netloc(netloc: str) fails { BadUrl } {
+    let hostport = match rfind_byte(netloc, '@') {
+        .Some(at) => netloc[at + 1..].clone(),
+        .None => netloc.clone(),
+    }
+    if find_byte(hostport, '[', 0) is .Some(open) {
+        if open > 0 { fail BadUrl {} }
+        let bracketed = hostport[open + 1..].clone()
+        let host = bracketed.clone()
+        if find_byte(bracketed, ']', 0) is .Some(close) {
+            host = bracketed[..close].clone()
+            let port = bracketed[close + 1..].clone()
+            if !port.is_empty() && !port.starts_with(":") { fail BadUrl {} }
+        }
+        check_bracketed_host(host)?
+    } else {
+        let host = match find_byte(hostport, ':', 0) {
+            .Some(c) => hostport[..c].clone(),
+            .None => hostport.clone(),
+        }
+        check_bracketed_host(host)?
+    }
+}
+
+/// `_checknetloc`: a netloc whose NFKC form gains a delimiter is refused.
+priv fn check_netloc(netloc: str) fails { BadUrl } {
+    let at: u64 = 0
+    while at < netloc.len() {
+        let d = std.text.decode_char(netloc, at)
+        for c in NFKC_DELIMITERS {
+            if d.c == c { fail BadUrl {} }
+        }
+        at += d.len
+    }
+}
+
+/// `urllib.parse.urlparse(url, scheme)`.
+priv fn urlparse(url: str, default_scheme: str) -> UrlParts fails { BadUrl } {
+    let rest = drop_unsafe(lstrip_c0(url))
+    let scheme = drop_unsafe(strip_c0(default_scheme))
+    let netloc = ""
+    let query = ""
+    let fragment = ""
+    if find_byte(rest, ':', 0) is .Some(i) {
+        if i > 0 && std.text.is_ascii_alpha(rest.byte(0)) {
+            let ok = true
+            for j in 0..i {
+                if !is_scheme_char(rest.byte(j)) {
+                    ok = false
+                    break
+                }
+            }
+            if ok {
+                let head = rest[..i].clone()
+                scheme = std.text.ascii_lower_str(head)
+                rest = rest[i + 1..].clone()
+            }
+        }
+    }
+    if rest.starts_with("//") {
+        let delim = rest.len()
+        let delims: [u8; 3] = ['/', '?', '#']
+        for c in delims {
+            if find_byte(rest, c, 2) is .Some(w) {
+                if w < delim { delim = w }
+            }
+        }
+        netloc = rest[2..delim].clone()
+        rest = rest[delim..].clone()
+        let open = find_byte(netloc, '[', 0) is .Some(_)
+        let close = find_byte(netloc, ']', 0) is .Some(_)
+        if open != close { fail BadUrl {} }
+        if open && close { check_bracketed_netloc(netloc)? }
+    }
+    if find_byte(rest, '#', 0) is .Some(h) {
+        fragment = rest[h + 1..].clone()
+        rest = rest[..h].clone()
+    }
+    if find_byte(rest, '?', 0) is .Some(q) {
+        query = rest[q + 1..].clone()
+        rest = rest[..q].clone()
+    }
+    check_netloc(netloc)?
+    let params = ""
+    if listed(USES_PARAMS, scheme) && find_byte(rest, ';', 0) is .Some(_) {
+        let from = rfind_byte(rest, '/') ?? 0
+        if find_byte(rest, ';', from) is .Some(semi) {
+            params = rest[semi + 1..].clone()
+            rest = rest[..semi].clone()
+        }
+    }
+    UrlParts { scheme, netloc, path: rest, params, query, fragment }
+}
+
+/// `urllib.parse.urlunparse`.
+priv fn urlunparse(p: UrlParts) -> str {
+    let url = p.path.clone()
+    if !p.params.is_empty() { url = "$url;${p.params}" }
+    if !p.netloc.is_empty() {
+        if !url.is_empty() && !url.starts_with("/") { url = "/$url" }
+        url = "//${p.netloc}$url"
+    } else if url.starts_with("//") {
+        url = "//$url"
+    } else if !p.scheme.is_empty() && listed(USES_NETLOC, p.scheme) && (url.is_empty() || url.starts_with("/")) {
+        url = "//$url"
+    }
+    if !p.scheme.is_empty() { url = "${p.scheme}:$url" }
+    if !p.query.is_empty() { url = "$url?${p.query}" }
+    if !p.fragment.is_empty() { url = "$url#${p.fragment}" }
+    url
+}
+
+/// Python's `urllib.parse.urljoin(base, url)`. Fails where Python raises `ValueError`.
+pub fn urljoin(base: str, url: str) -> str fails { BadUrl } {
+    if base.is_empty() { return url.clone() }
+    if url.is_empty() { return base.clone() }
+    let b = urlparse(base, "")?
+    let p = urlparse(url, b.scheme)?
+    if p.scheme != b.scheme || !listed(USES_RELATIVE, p.scheme) { return url.clone() }
+    if listed(USES_NETLOC, p.scheme) {
+        if !p.netloc.is_empty() { return urlunparse(p) }
+        p.netloc = b.netloc.clone()
+    }
+    if p.path.is_empty() && p.params.is_empty() {
+        p.path = b.path.clone()
+        p.params = b.params.clone()
+        if p.query.is_empty() { p.query = b.query.clone() }
+        return urlunparse(p)
+    }
+    let base_parts = split_byte(b.path, '/')
+    if base_parts[base_parts.len() - 1] != "" { base_parts.truncate(base_parts.len() - 1) }
+    let segments: Vec<str> = []
+    if p.path.starts_with("/") {
+        segments = split_byte(p.path, '/')
+    } else {
+        let all = base_parts
+        for s in move split_byte(p.path, '/') { all.push(s) }
+        let n = all.len()
+        for i in 0..n {
+            if i == 0 || i == n - 1 || !all[i].is_empty() { segments.push(all[i].clone()) }
+        }
+    }
+    let resolved: Vec<str> = []
+    for seg in segments {
+        if seg == ".." {
+            if !resolved.is_empty() { resolved.truncate(resolved.len() - 1) }
+        } else if seg != "." {
+            resolved.push(seg.clone())
+        }
+    }
+    let last = segments[segments.len() - 1].clone()
+    if last == "." || last == ".." { resolved.push("") }
+    let path = join_slash(resolved)
+    p.path = if path.is_empty() { "/" } else { path }
+    urlunparse(p)
+}

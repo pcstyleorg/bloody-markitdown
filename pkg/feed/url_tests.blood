@@ -1,0 +1,48 @@
+namespace markitdown.feed
+
+test "urljoin matches Python on reference forms and malformed hosts" {
+    assert (urljoin("https://example.com/news/feed.xml", "../stories/café%20notes?x=1&y=2#part") ?? "<err>") == "https://example.com/stories/café%20notes?x=1&y=2#part"
+    assert (urljoin("https://example.com/news/feed.xml?lang=en", "#section") ?? "<err>") == "https://example.com/news/feed.xml?lang=en#section"
+    assert (urljoin("https://example.com/news/feed.xml?lang=en", "?page=2") ?? "<err>") == "https://example.com/news/feed.xml?page=2"
+    assert (urljoin("https://example.com/news/feed.xml?lang=en", "/story") ?? "<err>") == "https://example.com/story"
+    assert (urljoin("https://example.com/news/feed.xml?lang=en", "//cdn.example.com/story") ?? "<err>") == "https://cdn.example.com/story"
+    assert (urljoin("https://example.com/news/feed.xml?lang=en", "https://other.example/story") ?? "<err>") == "https://other.example/story"
+    assert (try urljoin("https://example.com/feed", "http://[invalid")) is .Err(_)
+    assert (urljoin("https://example.com/feed", "javascript:alert(1)") ?? "<err>") == "javascript:alert(1)"
+    assert (urljoin("", "story") ?? "<err>") == "story"
+    assert (urljoin("https://e.com/", "") ?? "<err>") == "https://e.com/"
+    assert (urljoin("https://example.com/root/", "entries/") ?? "<err>") == "https://example.com/root/entries/"
+    assert (urljoin("https://example.com/root/entries/", "../summaries/") ?? "<err>") == "https://example.com/root/summaries/"
+    assert (urljoin("http://a/b/c/d;p?q", "g;x?y#s") ?? "<err>") == "http://a/b/c/g;x?y#s"
+    assert (urljoin("http://a/b/c/d;p?q", "../../../g") ?? "<err>") == "http://a/g"
+    assert (urljoin("http://a/b/c/d;p?q", ".") ?? "<err>") == "http://a/b/c/"
+    assert (urljoin("http://a/b/c/d;p?q", "..") ?? "<err>") == "http://a/b/"
+    assert (urljoin("http://a/b/c/d;p?q", ";x") ?? "<err>") == "http://a/b/c/;x"
+    assert (urljoin("http://a/b/c/d;p?q", "g/./h/../i") ?? "<err>") == "http://a/b/c/g/i"
+    assert (urljoin("http://a/b//c", "d//e") ?? "<err>") == "http://a/b/d/e"
+    assert (urljoin("http://[::1]/a", "b") ?? "<err>") == "http://[::1]/b"
+    assert (urljoin("http://[::1%25eth0]:80/a", "b") ?? "<err>") == "http://[::1%25eth0]:80/b"
+    assert (urljoin("http://[v1.x]/", "y") ?? "<err>") == "http://[v1.x]/y"
+    assert (try urljoin("http://[1.2.3.4]/", "y")) is .Err(_)
+    assert (urljoin("http://[::ffff:1.2.3.4]/", "y") ?? "<err>") == "http://[::ffff:1.2.3.4]/y"
+    assert (urljoin("http://[1:2:3:4:5:6:7:8]/", "z") ?? "<err>") == "http://[1:2:3:4:5:6:7:8]/z"
+    assert (try urljoin("http://[1::2::3]/", "z")) is .Err(_)
+    assert (try urljoin("http://x/", "http://a℀b/")) is .Err(_)
+    assert (urljoin("http://x/", "http://abé/") ?? "<err>") == "http://abé/"
+    assert (urljoin("mailto:a@b", "c") ?? "<err>") == "c"
+    assert (urljoin("file:///tmp/a", "b") ?? "<err>") == "file:///tmp/b"
+    assert (urljoin("  https://e.com/a\t\n/b", "c") ?? "<err>") == "https://e.com/a/c"
+    assert (urljoin("HTTP://E.com/a", "b") ?? "<err>") == "http://E.com/b"
+    assert (urljoin("https://e.com", "x") ?? "<err>") == "https://e.com/x"
+    assert (urljoin("https://e.com/a/b", "../../../..") ?? "<err>") == "https://e.com/"
+    assert (urljoin("a/b", "c") ?? "<err>") == "a/c"
+    assert (urljoin("svn+ssh://h/x/y", "z") ?? "<err>") == "svn+ssh://h/x/z"
+    assert (urljoin("http://h/x", "foo:bar") ?? "<err>") == "foo:bar"
+    assert (urljoin("http://h/x", "1foo:bar") ?? "<err>") == "http://h/1foo:bar"
+    assert (urljoin("http://u@[::1]:8/", "q") ?? "<err>") == "http://u@[::1]:8/q"
+    assert (try urljoin("http://[::1]x/", "q")) is .Err(_)
+    assert (try urljoin("http://h]/", "q")) is .Err(_)
+    assert (try urljoin("http://[fe80::1%]/", "q")) is .Err(_)
+    assert (try urljoin("http://[01.2.3.4]/", "q")) is .Err(_)
+    assert (try urljoin("http://h/", "//[::1")) is .Err(_)
+}
