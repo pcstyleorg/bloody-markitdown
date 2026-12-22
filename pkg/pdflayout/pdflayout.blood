@@ -18,15 +18,36 @@ priv struct Line { from: u64, to: u64, bbox: markitdown.pdfinterp.Box }
 /// `LTTextBoxHorizontal`: lines, as indexes.
 priv struct TextBox { bbox: markitdown.pdfinterp.Box, lines: Vec<u32> }
 
+/// How deep groups of text boxes may nest. pdfminer analyzes them in nested calls; from the
+/// original's command line, one more than this ends in a `RecursionError`.
+pub const MAX_GROUP_DEPTH: u64 = 492
+
 /// What `pdfminer.high_level.extract_text` writes for one page with the default `LAParams`,
 /// including the form feed that ends the page.
 ///
 /// With these parameters pdfminer never makes vertical lines and leaves the text of figures
 /// as it was drawn. Two differences remain. Where the order of the text boxes hangs on which of
 /// two equal distances comes first, the original's output varies from run to run, and this is
-/// one of its variants (see `box_order`). Where hundreds of boxes nest one in another, the
-/// original raises `RecursionError`, and this answers the text.
-pub fn page_text(page: markitdown.pdfinterp.Page) -> str {
+/// one of its variants (see `read_boxes`). And this answers the text of pages for which the
+/// original raises `RecursionError`, which `page_text_checked` does not.
+pub fn page_text(page: markitdown.pdfinterp.Page) -> str { lay_out(page).text }
+
+/// `page_text`, but fails where the original's command line does: on pages with about 500 text
+/// boxes and more, if the groups they form nest deeper than `MAX_GROUP_DEPTH`.
+pub fn page_text_checked(page: markitdown.pdfinterp.Page) -> str fails { markitdown.core.Error } {
+    let r = lay_out(page)
+    if r.depth > MAX_GROUP_DEPTH { fail markitdown.core.failed("RecursionError", "maximum recursion depth exceeded") }
+    r.text
+}
+
+priv struct Rendered {
+    text: str
+    /// How deep the groups of text boxes nest.
+    depth: u64
+}
+
+/// `LTPage.analyze` and `TextConverter.receive_layout`.
+priv fn lay_out(page: markitdown.pdfinterp.Page) -> Rendered {
     let glyphs: Vec<Glyph> = []
     for i in 0..page.items.len() {
         if page.items[i] is .Char(c) { glyphs.push(Glyph { bbox: c.bbox, item: i }) }
@@ -38,8 +59,9 @@ pub fn page_text(page: markitdown.pdfinterp.Page) -> str {
     }
     let boxes = group_textlines(page.bbox, lines)
     let bboxes = [b.bbox for b in boxes]
+    let reading = read_boxes(page.bbox, bboxes)
     let out = std.text.Builder.new()
-    for b in box_order(page.bbox, bboxes) {
+    for b in reading.order {
         let order = boxes[b].lines.clone()
         order.sort_by { i, j => descending(lines[i].bbox.y1, lines[j].bbox.y1) }
         for i in order { push_line(mut out, page, glyphs, lines[i]) }
@@ -50,7 +72,7 @@ pub fn page_text(page: markitdown.pdfinterp.Page) -> str {
     }
     for line in empties { push_line(mut out, page, glyphs, line) }
     out.push_byte('\u{c}')
-    out.finish()
+    Rendered { text: out.finish(), depth: reading.depth }
 }
 
 priv fn descending(a: f64, b: f64) -> Ordering { if a > b { .Less } else if a < b { .Greater } else { .Equal } }
