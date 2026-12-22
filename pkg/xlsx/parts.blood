@@ -1,0 +1,139 @@
+namespace markitdown.xlsx
+
+// The package around a workbook: its archive, content types and relationships.
+
+const MAIN_NS: str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+const REL_NS: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+/// The most one part may hold. openpyxl reads parts without a limit, so this one only keeps a
+/// hostile file from filling memory.
+const MAX_PART_BYTES: u64 = 1_073_741_824
+
+/// The archive as openpyxl sees it: any member by name, without MarkItDown's own limits.
+priv struct Package {
+    zip: markitdown.archive.Reader
+    index: std.BTreeMap<str, u64>
+}
+
+/// A budget for reads the original makes through pandas, which charges none.
+priv fn unmetered() -> markitdown.core.Budget {
+    let b = markitdown.core.Budget.new()
+    b.archive = markitdown.core.ArchiveLimits {
+        max_member_bytes: MAX_PART_BYTES
+        max_total_bytes: std.u64.MAX / 4
+        max_entries: std.u64.MAX
+        max_compression_ratio: 1e18
+        ratio_grace_bytes: std.u64.MAX / 4
+    }
+    b
+}
+
+priv fn open_package(data: [u8]) -> Package fails { markitdown.core.Error } {
+    let free = unmetered()
+    let zip = markitdown.archive.open(data, mut free)?
+    let index: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    // When names repeat, the last one wins.
+    for i in 0..zip.members.len() { index.insert(zip.members[i].name.clone(), i) }
+    Package { zip, index }
+}
+
+priv fn has_part(p: Package, name: str) -> bool { p.index.contains(name) }
+
+/// `archive.read(name)`. Only a part larger than `MAX_PART_BYTES` counts as a limit.
+priv fn read_part(p: Package, name: str, mut budget: markitdown.core.Budget) -> Vec<u8> fails { markitdown.core.Error } {
+    let .Some(i) = p.index.get_cloned(name) else {
+        fail markitdown.core.failed("KeyError", repr("There is no item named ${repr(name)} in the archive"))
+    }
+    if p.zip.members[i].size > MAX_PART_BYTES { fail budget.exceeded("Workbook part size limit exceeded: ${repr(name)}") }
+    let free = unmetered()
+    p.zip.read_at(i, mut free) catch {
+        markitdown.core.Error.Limit(message) => fail markitdown.core.failed("BadZipFile", message),
+        _ => ?,
+    }
+}
+
+/// A part that openpyxl hands to lxml.
+priv fn parse_part(data: [u8]) -> markitdown.xmldom.Doc fails { markitdown.core.Error } {
+    markitdown.xmldom.parse(data) catch { e => fail markitdown.core.failed("XMLSyntaxError", e.message) }
+}
+
+/// The last child element of `id` called `name`: when an element repeats, the last one counts.
+priv fn last_child(d: markitdown.xmldom.Doc, id: u64, name: str) -> Option<u64> {
+    let at = d.nodes[id].last_child
+    while at is .Some(c) {
+        if d.is_named(c, "", name) { return .Some(c) }
+        at = d.nodes[c].prev
+    }
+    .None
+}
+
+/// One `<Relationship>`.
+@derive(Eq, Show)
+priv struct Relation {
+    id: Option<str>
+    kind: str
+    /// Resolved against the part it belongs to, unless it is external.
+    target: str
+}
+
+/// `get_rels_path`.
+priv fn rels_path(part: str) -> str {
+    let slash = (std.text.rfind(part, "/") catch { NotFound { .. } => return "_rels/$part.rels" }) + 1
+    let folder = without_slashes(part[..slash])
+    let head = if folder == "" { "/" } else { "$folder/" }
+    "${head}_rels/${part[slash..]}.rels"
+}
+
+/// `posixpath.split` drops the slashes after a folder, unless there is nothing else.
+priv fn without_slashes(s: str) -> str {
+    let n = s.len()
+    while n > 0 && s.byte(n - 1) == '/' { n -= 1 }
+    s[..n].clone()
+}
+
+/// `get_dependents`. One bad entry, even a comment, empties the whole list.
+priv fn read_relations(p: Package, s: Schema, path: str, mut budget: markitdown.core.Budget) -> Vec<Relation> fails { markitdown.core.Error } {
+    let d = parse_part(read_part(p, path, mut budget)?)?
+    let out: Vec<Relation> = []
+    let folder = parent_folder(parent_folder(path))
+    for c in d.children(d.root) {
+        if d.nodes[c].kind is .Text { continue }
+        let bad = false
+        let _ = check_element(s, "Relationship", d, c, .Lxml) catch {
+            e => {
+                if !is_failure(e, "TypeError") { fail e }
+                bad = true
+                Val.Nothing
+            },
+        }
+        if bad { return [] }
+        let written = d.attr_ns(c, "", "Target") ?? ""
+        let external = (d.attr_ns(c, "", "TargetMode") ?? "") == "External"
+        let kind = d.attr_ns(c, "", "Type") ?? ""
+        if d.attr_ns(c, "", "type") is .Some(short) { kind = "$REL_NS/$short" }
+        out.push(Relation { id: d.attr_ns(c, "", "Id"), kind, target: if external { written } else { resolve_target(folder, written) } })
+    }
+    out
+}
+
+priv fn resolve_target(folder: str, target: str) -> str {
+    if target.starts_with("/") { return target[1..].clone() }
+    std.path.normalize(if folder == "" { target.clone() } else { "$folder/$target" })
+}
+
+/// `posixpath.dirname`.
+priv fn parent_folder(path: str) -> str {
+    let slash = std.text.rfind(path, "/") catch { NotFound { .. } => return "" }
+    let folder = without_slashes(path[..slash])
+    if folder == "" { "/" } else { folder }
+}
+
+/// The relation with this id; the last one when ids repeat.
+priv fn find_relation(rels: Vec<Relation>, id: str) -> Option<u64> {
+    let i = rels.len()
+    while i > 0 {
+        i -= 1
+        if rels[i].id is .Some(x) { if x == id { return .Some(i) } }
+    }
+    .None
+}

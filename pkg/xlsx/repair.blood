@@ -1,0 +1,117 @@
+namespace markitdown.xlsx
+
+// Some programs write the attribute `showZeroes` on `<sheetView>`, where the schema says
+// `showZeros`. openpyxl refuses the workbook, so the converter renames it and tries again.
+
+/// `_repair_sheetview_show_zeroes`: the archive with the attribute renamed. Reading it counts
+/// towards the conversion's limits.
+priv fn repair_show_zeroes(data: [u8], mut budget: markitdown.core.Budget) -> Vec<u8> fails { markitdown.core.Error } {
+    let zip = markitdown.archive.open(data, mut budget)?
+    let out = try rewrite(zip, mut budget)
+    markitdown.archive.close(mut budget)
+    out?
+}
+
+priv fn rewrite(zip: markitdown.archive.Reader, mut budget: markitdown.core.Budget) -> Vec<u8> fails { markitdown.core.Error } {
+    let out = std.bytes.Bytes.new()
+    let directory = std.bytes.Bytes.new()
+    for i in 0..zip.members.len() {
+        let part = zip.read_at(i, mut budget)?
+        let name = zip.members[i].name.clone()
+        if name.starts_with("xl/worksheets/") && name.ends_with(".xml") { part = rename_show_zeroes(part) }
+        if out.len() + part.len() + 65_536 > 0xFFFF_FFFF || name.len() > 0xFFFF { fail budget.exceeded("Archive total expansion limit exceeded") }
+        write_member(mut out, mut directory, name, part)
+    }
+    let start = out.len()
+    let count = zip.members.len()
+    out.push_bytes(directory.view_of())
+    // The directory's end. A count that does not fit is no trouble: readers go by the size.
+    out.push_u32_le(0x0605_4B50)
+    out.push_u32_le(0)
+    out.push_u16_le(count.to_u16())
+    out.push_u16_le(count.to_u16())
+    out.push_u32_le(directory.len().to_u32())
+    out.push_u32_le(start.to_u32())
+    out.push_u16_le(0)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Adds one member without compression, and its entry in the directory.
+priv fn write_member(mut out: std.bytes.Bytes, mut directory: std.bytes.Bytes, name: str, part: [u8]) {
+    let offset = out.len().to_u32()
+    out.push_u32_le(0x0403_4B50)
+    write_header(mut out, name, part)
+    out.push_str(name)
+    out.push_bytes(part)
+    directory.push_u32_le(0x0201_4B50)
+    directory.push_u16_le(20)
+    write_header(mut directory, name, part)
+    // No comment, first disk, no attributes.
+    directory.push_u16_le(0)
+    directory.push_u16_le(0)
+    directory.push_u16_le(0)
+    directory.push_u32_le(0)
+    directory.push_u32_le(offset)
+    directory.push_str(name)
+}
+
+/// The fields that both headers of a member share.
+priv fn write_header(mut out: std.bytes.Bytes, name: str, part: [u8]) {
+    out.push_u16_le(20)
+    // The name is UTF-8.
+    out.push_u16_le(0x0800)
+    out.push_u16_le(0)
+    // 1980-01-01, midnight.
+    out.push_u16_le(0)
+    out.push_u16_le(0x21)
+    out.push_u32_le(std.hash.crc32(part))
+    out.push_u32_le(part.len().to_u32())
+    out.push_u32_le(part.len().to_u32())
+    out.push_u16_le(name.len().to_u16())
+    out.push_u16_le(0)
+}
+
+priv fn is_byte_space(b: u8) -> bool { b == ' ' || (b >= 9 && b <= 13) }
+
+priv fn has_at(data: [u8], i: u64, word: [u8]) -> bool {
+    i + word.len() <= data.len() && std.bytes.eq(data[i..i + word.len()], word)
+}
+
+/// `_rename_show_zeroes_attribute`: only inside the start tags of `<sheetView>`.
+priv fn rename_show_zeroes(data: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(data.len())
+    let i: u64 = 0
+    while i < data.len() {
+        let after = i + 10
+        if data[i] == '<' && has_at(data, i, b"<sheetView") && after < data.len() && (is_byte_space(data[after]) || data[after] == '/' || data[after] == '>') {
+            let end = after
+            while end < data.len() && data[end] != '>' { end += 1 }
+            // A tag that never ends is left alone, and so is all that follows.
+            if end == data.len() { break }
+            rename_in_tag(data[i..end + 1], mut out)
+            i = end + 1
+        } else {
+            out.push_byte(data[i])
+            i += 1
+        }
+    }
+    out.push_bytes(data[i..])
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn rename_in_tag(tag: [u8], mut out: std.bytes.Bytes) {
+    let i: u64 = 0
+    while i < tag.len() {
+        if i > 0 && is_byte_space(tag[i - 1]) && has_at(tag, i, b"showZeroes") {
+            let k = i + 10
+            while k < tag.len() && is_byte_space(tag[k]) { k += 1 }
+            if k < tag.len() && tag[k] == '=' {
+                out.push_str("showZeros")
+                i += 10
+                continue
+            }
+        }
+        out.push_byte(tag[i])
+        i += 1
+    }
+}

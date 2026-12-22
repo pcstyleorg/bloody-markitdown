@@ -1,0 +1,989 @@
+namespace markitdown.xlsx
+
+/// What each openpyxl 3.1.5 class that reads a workbook part accepts. `schema.blood` explains the
+/// lines. Written by a script from the classes themselves, not by hand.
+priv const SCHEMA: str = r#"
+= openpyxl.cell.text.InlineFont
+( rFont charset family b i strike outline shadow condense extend color sz u vertAlign scheme
+b=.b
+charset=.i?
+color=o?Color
+condense=.b?
+extend=.b?
+family=.r?0|14|float
+i=.b
+name=.S?
+outline=.b?
+rFont=.S?
+scheme=.nmajor|minor
+shadow=.b?
+strike=.b?
+sz=.f?
+u=.ndouble|doubleAccounting|single|singleAccounting
+vertAlign=.nbaseline|subscript|superscript
+= openpyxl.cell.text.PhoneticProperties
+( fontId type alignment
+alignment=ncenter|distributed|left|noControl
+fontId=i
+type=nHiragana|fullwidthKatakana|halfwidthKatakana|noConversion
+= openpyxl.cell.text.PhoneticText
+( sb eb t
+eb=i
+sb=i
+t=,S
+= openpyxl.cell.text.RichText
+( rPr t
+rPr=t?InlineFont
+t=,S?
+= openpyxl.cell.text.Text
+( t r~ rPh~ phoneticPr
+phoneticPr=t?PhoneticProperties
+r=q?RichText
+rPh=q?PhoneticText
+t=,S?
+= openpyxl.chartsheet.chartsheet.Chartsheet
+( sheetPr sheetViews sheetProtection customSheetViews pageMargins pageSetup headerFooter drawing drawingHF picture webPublishItems extLst parent title~ sheet_state~
+> sheetPr sheetViews? sheetProtection customSheetViews pageMargins pageSetup headerFooter? drawingHF picture webPublishItems sheet_state
+customSheetViews=t?CustomChartsheetViews
+drawing=t?Drawing
+drawingHF=t?DrawingHF
+extLst=t?ExtensionList
+headerFooter=tHeaderFooter
+pageMargins=t?PageMargins
+pageSetup=t?PrintPageSetup
+picture=t?SheetBackgroundPicture
+sheetPr=t?ChartsheetProperties
+sheetProtection=t?ChartsheetProtection
+sheetViews=tChartsheetViewList
+sheet_state=ehidden|veryHidden|visible
+webPublishItems=t?WebPublishItems
+= openpyxl.chartsheet.custom.CustomChartsheetView
+( guid scale state~ zoomToFit pageMargins pageSetup headerFooter
+guid=g
+headerFooter=t?HeaderFooter
+pageMargins=t?PageMargins
+pageSetup=t?PrintPageSetup
+scale=i
+state=ehidden|veryHidden|visible
+zoomToFit=b?
+= openpyxl.chartsheet.custom.CustomChartsheetViews
+( customSheetView
+customSheetView=q?CustomChartsheetView
+= openpyxl.chartsheet.properties.ChartsheetProperties
+( published codeName tabColor
+codeName=s?
+published=b?
+tabColor=t?Color
+= openpyxl.chartsheet.protection.ChartsheetProtection
+( content objects hashValue spinCount saltValue algorithmName password
+> content objects hashValue spinCount saltValue algorithmName password?
+algorithmName=s?
+content=b?
+hashValue=6?
+objects=b?
+saltValue=6?
+spinCount=i?
+= openpyxl.chartsheet.publish.WebPublishItem
+( id divId sourceType sourceRef sourceObject destinationFile title autoRepublish
+autoRepublish=b?
+destinationFile=s
+divId=s
+id=i
+sourceObject=s?
+sourceRef=s
+sourceType=eautoFilter|chart|label|pivotTable|printArea|query|range|sheet
+title=s?
+= openpyxl.chartsheet.publish.WebPublishItems
+( count webPublishItem
+> webPublishItem
+count=i?
+webPublishItem=qWebPublishItem
+= openpyxl.chartsheet.relation.DrawingHF
+( id lho lhe lhf cho che chf rho rhe rhf lfo lfe lff cfo cfe cff rfo rfe rff
+& id=http://schemas.openxmlformats.org/officeDocument/2006/relationships
+cfe=i?
+cff=i?
+cfo=i?
+che=i?
+chf=i?
+cho=i?
+id=s?
+lfe=i?
+lff=i?
+lfo=i?
+lhe=i?
+lhf=i?
+lho=i?
+rfe=i?
+rff=i?
+rfo=i?
+rhe=i?
+rhf=i?
+rho=i?
+= openpyxl.chartsheet.relation.SheetBackgroundPicture
+( id!
+& id=http://schemas.openxmlformats.org/officeDocument/2006/relationships
+id=s?
+= openpyxl.chartsheet.views.ChartsheetView
+( tabSelected zoomScale workbookViewId~ zoomToFit~ extLst
+> tabSelected zoomScale workbookViewId zoomToFit
+extLst=t?ExtensionList
+tabSelected=b?
+workbookViewId=i
+zoomScale=i?
+zoomToFit=b?
+= openpyxl.chartsheet.views.ChartsheetViewList
+( sheetView extLst
+> sheetView?
+extLst=t?ExtensionList
+sheetView=qChartsheetView
+= openpyxl.descriptors.excel.Extension
+( uri
+uri=s
+= openpyxl.descriptors.excel.ExtensionList
+( ext~
+ext=qExtension
+= openpyxl.formatting.formatting.ConditionalFormatting
+( sqref~ pivot cfRule~ extLst
+> sqref pivot cfRule
+cfRule=qRule
+pivot=b?
+sqref=M
+= openpyxl.formatting.rule.ColorScale
+( cfvo color
+cfvo=qFormatObject
+color=qColor
+= openpyxl.formatting.rule.DataBar
+( minLength maxLength showValue cfvo color
+cfvo=qFormatObject
+color=oColor
+maxLength=i?
+minLength=i?
+showValue=b?
+= openpyxl.formatting.rule.FormatObject
+( type! val gte extLst
+> type val gte
+extLst=t?ExtensionList
+gte=b?
+type=eformula|max|min|num|percent|percentile
+val=v?
+= openpyxl.formatting.rule.IconSet
+( iconSet showValue percent reverse cfvo
+cfvo=qFormatObject
+iconSet=n3Arrows|3ArrowsGray|3Flags|3Signs|3Symbols|3Symbols2|3TrafficLights1|3TrafficLights2|4Arrows|4ArrowsGray|4Rating|4RedToBlack|4TrafficLights|5Arrows|5ArrowsGray|5Quarters|5Rating
+percent=b?
+reverse=b?
+showValue=b?
+= openpyxl.formatting.rule.Rule
+( type! dxfId priority~ stopIfTrue aboveAverage percent bottom operator text timePeriod rank stdDev equalAverage formula~ colorScale dataBar iconSet extLst dxf
+> type dxfId priority stopIfTrue aboveAverage percent bottom operator text timePeriod rank stdDev equalAverage formula colorScale dataBar iconSet dxf
+aboveAverage=b?
+bottom=b?
+colorScale=t?ColorScale
+dataBar=t?DataBar
+dxf=t?DifferentialStyle
+dxfId=i?
+equalAverage=b?
+extLst=t?ExtensionList
+formula=qstr
+iconSet=t?IconSet
+operator=nbeginsWith|between|containsText|endsWith|equal|greaterThan|greaterThanOrEqual|lessThan|lessThanOrEqual|notBetween|notContains|notEqual
+percent=b?
+priority=i
+rank=i?
+stdDev=i?
+stopIfTrue=b?
+text=s?
+timePeriod=nlast7Days|lastMonth|lastWeek|nextMonth|nextWeek|thisMonth|thisWeek|today|tomorrow|yesterday
+type=eaboveAverage|beginsWith|cellIs|colorScale|containsBlanks|containsErrors|containsText|dataBar|duplicateValues|endsWith|expression|iconSet|notContainsBlanks|notContainsErrors|notContainsText|timePeriod|top10|uniqueValues
+= openpyxl.packaging.core.DocumentProperties
+( category contentStatus keywords lastModifiedBy lastPrinted revision version created creator~ description identifier language modified subject title
+> contentStatus lastPrinted revision version creator lastModifiedBy modified? created? title subject description identifier language keywords category
+& subject=http://purl.org/dc/elements/1.1/ title=http://purl.org/dc/elements/1.1/ creator=http://purl.org/dc/elements/1.1/ description=http://purl.org/dc/elements/1.1/ identifier=http://purl.org/dc/elements/1.1/ language=http://purl.org/dc/elements/1.1/ created=http://purl.org/dc/terms/ modified=http://purl.org/dc/terms/
+category=,S?
+contentStatus=,S?
+created=D?
+creator=,S?
+description=,S?
+identifier=,S?
+keywords=,S?
+language=,S?
+lastModifiedBy=,S?
+lastPrinted=D?
+modified=D?
+revision=,S?
+subject=,S?
+title=,S?
+version=,S?
+= openpyxl.packaging.custom._CustomDocumentProperty _CustomDocumentProperty **
+( name pid~ fmtid~ linkTarget
+> fmtid pid name linkTarget
+& lpwstr=http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes i4=http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes r8=http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes filetime=http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes bool=http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes
+bool=,b?
+filetime=D?
+fmtid=s
+i4=,i?
+linkTarget=s?
+lpwstr=,S?
+name=s?
+pid=i
+r8=,f?
+= openpyxl.packaging.custom._CustomDocumentPropertyList
+( property~
+& property=http://schemas.openxmlformats.org/officeDocument/2006/custom-properties
+property=q_CustomDocumentProperty
+= openpyxl.packaging.manifest.FileExtension
+( Extension! ContentType!
+ContentType=s
+Extension=s
+= openpyxl.packaging.manifest.Manifest
+( Default~ Override~
+Default=qFileExtension
+Override=qOverride
+= openpyxl.packaging.manifest.Override
+( PartName! ContentType!
+ContentType=s
+PartName=s
+= openpyxl.packaging.relationship.Relationship
+( Id Type type Target TargetMode
+> Type Target TargetMode Id
+Id=s?
+Target=s
+TargetMode=s?
+Type=s
+= openpyxl.packaging.workbook.ChildSheet
+( name sheetId state~ id
+& id=http://schemas.openxmlformats.org/officeDocument/2006/relationships
+id=s?
+name=s
+sheetId=i
+state=nhidden|veryHidden|visible
+= openpyxl.packaging.workbook.FileRecoveryProperties
+( autoRecover crashSave dataExtractLoad repairLoad
+autoRecover=b?
+crashSave=b?
+dataExtractLoad=b?
+repairLoad=b?
+= openpyxl.packaging.workbook.PivotCache
+( cacheId id
+& id=http://schemas.openxmlformats.org/officeDocument/2006/relationships
+cacheId=i
+id=s?
+= openpyxl.packaging.workbook.WorkbookPackage
+( conformance fileVersion fileSharing workbookPr workbookProtection bookViews~ sheets~ functionGroups externalReferences~ definedNames calcPr oleSize customWorkbookViews~ pivotCaches~ smartTagPr smartTagTypes webPublishing fileRecoveryPr webPublishObjects extLst Ignorable
+> conformance fileVersion fileSharing workbookPr? workbookProtection bookViews sheets functionGroups externalReferences definedNames calcPr oleSize customWorkbookViews pivotCaches smartTagPr smartTagTypes webPublishing fileRecoveryPr webPublishObjects
+& Ignorable=http://schemas.openxmlformats.org/markup-compatibility/2006
+Ignorable=.S?
+bookViews=QBookView
+calcPr=t?CalcProperties
+conformance=nstrict|transitional
+customWorkbookViews=QCustomWorkbookView
+definedNames=t?DefinedNameList
+extLst=t?ExtensionList
+externalReferences=QExternalReference
+fileRecoveryPr=t?FileRecoveryProperties
+fileSharing=t?FileSharing
+fileVersion=t?FileVersion
+functionGroups=t?FunctionGroupList
+oleSize=.S?@ref
+pivotCaches=Q?PivotCache
+sheets=QChildSheet
+smartTagPr=t?SmartTagProperties
+smartTagTypes=t?SmartTagList
+webPublishObjects=t?WebPublishObjectList
+webPublishing=t?WebPublishing
+workbookPr=t?WorkbookProperties
+workbookProtection=t?WorkbookProtection
+= openpyxl.styles.alignment.Alignment
+( horizontal vertical textRotation~ wrapText shrinkToFit indent~ relativeIndent~ justifyLastLine readingOrder~ text_rotation wrap_text shrink_to_fit mergeCell
+> horizontal vertical indent relativeIndent justifyLastLine readingOrder text_rotation>textRotation textRotation? wrap_text>wrapText wrapText shrink_to_fit>shrinkToFit shrinkToFit
+horizontal=ncenter|centerContinuous|distributed|fill|general|justify|left|right
+indent=r0|255|float
+justifyLastLine=b?
+readingOrder=m0|float
+relativeIndent=r-255|255|float
+shrinkToFit=b?
+textRotation=n0|1|10|100|101|102|103|104|105|106|107|108|109|11|110|111|112|113|114|115|116|117|118|119|12|120|121|122|123|124|125|126|127|128|129|13|130|131|132|133|134|135|136|137|138|139|14|140|141|142|143|144|145|146|147|148|149|15|150|151|152|153|154|155|156|157|158|159|16|160|161|162|163|164|165|166|167|168|169|17|170|171|172|173|174|175|176|177|178|179|18|180|19|2|20|21|22|23|24|25|255|26|27|28|29|3|30|31|32|33|34|35|36|37|38|39|4|40|41|42|43|44|45|46|47|48|49|5|50|51|52|53|54|55|56|57|58|59|6|60|61|62|63|64|65|66|67|68|69|7|70|71|72|73|74|75|76|77|78|79|8|80|81|82|83|84|85|86|87|88|89|9|90|91|92|93|94|95|96|97|98|99
+vertical=nbottom|center|distributed|justify|top
+wrapText=b?
+= openpyxl.styles.borders.Border
+( left right top bottom diagonal diagonal_direction vertical horizontal diagonalUp~ diagonalDown~ outline~ start end
+> left right top bottom diagonal vertical horizontal diagonal_direction diagonalUp diagonalDown outline start end
+bottom=t?Side
+diagonal=t?Side
+diagonalDown=b
+diagonalUp=b
+end=t?Side
+horizontal=t?Side
+left=t?Side
+outline=b
+right=t?Side
+start=t?Side
+top=t?Side
+vertical=t?Side
+= openpyxl.styles.borders.Side
+( style color border_style
+> border_style>style style color
+color=o?Color
+style=ndashDot|dashDotDot|dashed|dotted|double|hair|medium|mediumDashDot|mediumDashDotDot|mediumDashed|slantDashDot|thick|thin
+= openpyxl.styles.cell_style.CellStyle
+( numFmtId~ fontId~ fillId~ borderId~ xfId quotePrefix pivotButton applyNumberFormat applyFont applyFill applyBorder applyAlignment applyProtection alignment protection extLst
+> numFmtId fontId fillId borderId xfId quotePrefix pivotButton applyNumberFormat applyFont applyFill applyBorder alignment protection
+alignment=t?Alignment
+applyBorder=b?
+applyFill=b?
+applyFont=b?
+applyNumberFormat=b?
+borderId=i
+extLst=t?ExtensionList
+fillId=i
+fontId=i
+numFmtId=i
+pivotButton=b?
+protection=t?Protection
+quotePrefix=b?
+xfId=i?
+= openpyxl.styles.cell_style.CellStyleList
+( count xf~
+> xf
+alignment=qAlignment
+protection=qProtection
+xf=qCellStyle
+= openpyxl.styles.colors.Color
+( rgb~ indexed auto theme tint~ index type~
+> index>indexed tint
+auto=b
+indexed=i
+rgb=R
+theme=i
+tint=r-1|1|float
+type=s
+= openpyxl.styles.colors.ColorList
+( indexedColors~ mruColors~
+indexedColors=QRgbColor
+mruColors=QColor
+= openpyxl.styles.colors.RgbColor
+( rgb
+rgb=R
+= openpyxl.styles.differential.DifferentialStyle
+( font numFmt fill alignment border protection extLst
+alignment=t?Alignment
+border=t?Border
+fill=t?Fill
+font=t?Font
+numFmt=t?NumberFormat
+protection=t?Protection
+= openpyxl.styles.fills.GradientFill
+( type~ degree~ left~ right~ top~ bottom~ stop~
+> degree left right top bottom stop type
+bottom=f
+degree=f
+left=f
+right=f
+stop=qStop
+top=f
+type=elinear|path
+= openpyxl.styles.fills.PatternFill
+( patternType fgColor~ bgColor~ fill_type start_color end_color
+> fill_type>patternType patternType start_color>fgColor fgColor end_color>bgColor bgColor
+bgColor=oColor
+fgColor=oColor
+patternType=ndarkDown|darkGray|darkGrid|darkHorizontal|darkTrellis|darkUp|darkVertical|gray0625|gray125|lightDown|lightGray|lightGrid|lightHorizontal|lightTrellis|lightUp|lightVertical|mediumGray|solid
+= openpyxl.styles.fills.Stop
+( color! position!
+> position color
+color=oColor
+position=r0|1|float
+= openpyxl.styles.fonts.Font
+( name sz b i charset u strike color scheme family size bold italic strikethrough underline vertAlign outline shadow condense extend
+> name family size>sz sz bold>b b italic>i i underline>u u strikethrough>strike strike color vertAlign charset outline shadow condense extend scheme
+b=.b
+charset=.i?
+color=o?Color
+condense=.b?
+extend=.b?
+family=.r?0|14|float
+i=.b
+name=.S?
+outline=.b?
+scheme=.nmajor|minor
+shadow=.b?
+strike=.b?
+sz=.f?
+u=.ndouble|doubleAccounting|single|singleAccounting
+vertAlign=.nbaseline|subscript|superscript
+= openpyxl.styles.named_styles._NamedCellStyle
+( name xfId builtinId iLevel hidden customBuiltin extLst
+> name xfId builtinId iLevel hidden customBuiltin
+builtinId=i?
+customBuiltin=b?
+extLst=t?ExtensionList
+hidden=b?
+iLevel=i?
+name=s
+xfId=i
+= openpyxl.styles.named_styles._NamedCellStyleList
+( count cellStyle~
+> cellStyle
+cellStyle=q_NamedCellStyle
+= openpyxl.styles.numbers.NumberFormat
+( numFmtId formatCode
+formatCode=s
+numFmtId=i
+= openpyxl.styles.numbers.NumberFormatList
+( count numFmt~
+> numFmt
+numFmt=qNumberFormat
+= openpyxl.styles.protection.Protection
+( locked~ hidden~
+hidden=b
+locked=b
+= openpyxl.styles.stylesheet.Stylesheet
+( numFmts fonts~ fills~ borders~ cellStyleXfs cellXfs cellStyles dxfs~ tableStyles colors extLst
+> numFmts? fonts fills borders cellStyleXfs? cellXfs? cellStyles? dxfs tableStyles colors
+borders=QBorder
+cellStyleXfs=tCellStyleList
+cellStyles=t_NamedCellStyleList
+cellXfs=tCellStyleList
+colors=t?ColorList
+dxfs=QDifferentialStyle
+extLst=t?ExtensionList
+fills=QFill
+fonts=QFont
+numFmts=tNumberFormatList
+tableStyles=t?TableStyleList
+= openpyxl.styles.table.TableStyle
+( name pivot table count tableStyleElement~
+count=i?
+name=s
+pivot=b?
+table=b?
+tableStyleElement=q?TableStyleElement
+= openpyxl.styles.table.TableStyleElement
+( type size dxfId
+dxfId=i?
+size=i?
+type=eblankRow|firstColumn|firstColumnStripe|firstColumnSubheading|firstHeaderCell|firstRowStripe|firstRowSubheading|firstSubtotalColumn|firstSubtotalRow|firstTotalCell|headerRow|lastColumn|lastHeaderCell|lastTotalCell|pageFieldLabels|pageFieldValues|secondColumnStripe|secondColumnSubheading|secondRowStripe|secondRowSubheading|secondSubtotalColumn|secondSubtotalRow|thirdColumnSubheading|thirdRowSubheading|thirdSubtotalColumn|thirdSubtotalRow|totalRow|wholeTable
+= openpyxl.styles.table.TableStyleList
+( count defaultTableStyle~ defaultPivotStyle~ tableStyle~
+> defaultTableStyle defaultPivotStyle tableStyle
+defaultPivotStyle=s?
+defaultTableStyle=s?
+tableStyle=q?TableStyle
+= openpyxl.workbook.defined_name.DefinedName
+( name comment customMenu description help statusBar localSheetId hidden function vbProcedure xlm functionGroupId shortcutKey publishToServer workbookParameter attr_text
+attr_text=*
+comment=s?
+customMenu=s?
+description=s?
+function=b?
+functionGroupId=i?
+help=s?
+hidden=b?
+localSheetId=i?
+name=s
+publishToServer=b?
+shortcutKey=s?
+statusBar=s?
+vbProcedure=b?
+workbookParameter=b?
+xlm=b?
+= openpyxl.workbook.defined_name.DefinedNameList
+( definedName~
+definedName=qDefinedName
+= openpyxl.workbook.external_reference.ExternalReference
+( id!
+& id=http://schemas.openxmlformats.org/officeDocument/2006/relationships
+id=s?
+= openpyxl.workbook.function_group.FunctionGroup
+( name
+name=s
+= openpyxl.workbook.function_group.FunctionGroupList
+( builtInGroupCount~ functionGroup~
+builtInGroupCount=i?
+functionGroup=q?FunctionGroup
+= openpyxl.workbook.properties.CalcProperties
+( calcId~ calcMode fullCalcOnLoad~ refMode iterate iterateCount iterateDelta fullPrecision calcCompleted calcOnSave concurrentCalc concurrentManualCount forceFullCalc
+calcCompleted=b?
+calcId=i
+calcMode=nauto|autoNoTable|manual
+calcOnSave=b?
+concurrentCalc=b?
+concurrentManualCount=i?
+forceFullCalc=b?
+fullCalcOnLoad=b?
+fullPrecision=b?
+iterate=b?
+iterateCount=i?
+iterateDelta=f?
+refMode=nA1|R1C1
+= openpyxl.workbook.properties.FileVersion
+( appName lastEdited lowestEdited rupBuild codeName
+appName=s?
+codeName=g?
+lastEdited=s?
+lowestEdited=s?
+rupBuild=s?
+= openpyxl.workbook.properties.WorkbookProperties
+( date1904 dateCompatibility showObjects showBorderUnselectedTables filterPrivacy promptedSolutions showInkAnnotation backupFile saveExternalLinkValues updateLinks codeName hidePivotFieldList showPivotChartFilter allowRefreshQuery publishItems checkCompatibility autoCompressPictures refreshAllConnections defaultThemeVersion
+allowRefreshQuery=b?
+autoCompressPictures=b?
+backupFile=b?
+checkCompatibility=b?
+codeName=s?
+date1904=b?
+dateCompatibility=b?
+defaultThemeVersion=i?
+filterPrivacy=b?
+hidePivotFieldList=b?
+promptedSolutions=b?
+publishItems=b?
+refreshAllConnections=b?
+saveExternalLinkValues=b?
+showBorderUnselectedTables=b?
+showInkAnnotation=b?
+showObjects=nall|placeholders
+showPivotChartFilter=b?
+updateLinks=nalways|never|userSet
+= openpyxl.workbook.protection.FileSharing
+( readOnlyRecommended userName reservationPassword algorithmName hashValue saltValue spinCount
+algorithmName=s?
+hashValue=6?
+readOnlyRecommended=b?
+reservationPassword=h?
+saltValue=6?
+spinCount=i?
+userName=s?
+= openpyxl.workbook.protection.WorkbookProtection
+( workbookPassword workbookPasswordCharacterSet revisionsPassword revisionsPasswordCharacterSet lockStructure lockWindows lockRevision revisionsAlgorithmName revisionsHashValue revisionsSaltValue revisionsSpinCount workbookAlgorithmName workbookHashValue workbookSaltValue workbookSpinCount
+> workbookPassword? workbookPasswordCharacterSet revisionsPassword? revisionsPasswordCharacterSet lockStructure lockWindows lockRevision revisionsAlgorithmName revisionsHashValue revisionsSaltValue revisionsSpinCount workbookAlgorithmName workbookHashValue workbookSaltValue workbookSpinCount
+lockRevision=b?
+lockStructure=b?
+lockWindows=b?
+revisionsAlgorithmName=s?
+revisionsHashValue=6?
+revisionsPasswordCharacterSet=s?
+revisionsSaltValue=6?
+revisionsSpinCount=i?
+workbookAlgorithmName=s?
+workbookHashValue=6?
+workbookPasswordCharacterSet=s?
+workbookSaltValue=6?
+workbookSpinCount=i?
+= openpyxl.workbook.smart_tags.SmartTag
+( namespaceUri name url
+name=s?
+namespaceUri=s?
+url=s?
+= openpyxl.workbook.smart_tags.SmartTagList
+( smartTagType~
+smartTagType=q?SmartTag
+= openpyxl.workbook.smart_tags.SmartTagProperties
+( embed show
+embed=b?
+show=nall|noIndicator
+= openpyxl.workbook.views.BookView
+( visibility~ minimized~ showHorizontalScroll~ showVerticalScroll~ showSheetTabs~ xWindow yWindow windowWidth windowHeight tabRatio~ firstSheet~ activeTab~ autoFilterDateGrouping~ extLst
+> visibility minimized showHorizontalScroll showVerticalScroll showSheetTabs xWindow yWindow windowWidth windowHeight tabRatio firstSheet activeTab autoFilterDateGrouping
+activeTab=i?
+autoFilterDateGrouping=b?
+extLst=t?ExtensionList
+firstSheet=i?
+minimized=b?
+showHorizontalScroll=b?
+showSheetTabs=b?
+showVerticalScroll=b?
+tabRatio=i?
+visibility=nhidden|veryHidden|visible
+windowHeight=i?
+windowWidth=i?
+xWindow=i?
+yWindow=i?
+= openpyxl.workbook.views.CustomWorkbookView
+( name guid autoUpdate mergeInterval changesSavedWin onlySync personalView includePrintSettings includeHiddenRowCol maximized minimized showHorizontalScroll showVerticalScroll showSheetTabs xWindow yWindow windowWidth windowHeight tabRatio activeSheetId showFormulaBar showStatusbar showComments~ showObjects~ extLst
+> name guid autoUpdate mergeInterval changesSavedWin onlySync personalView includePrintSettings includeHiddenRowCol maximized minimized showHorizontalScroll showVerticalScroll showSheetTabs xWindow yWindow windowWidth windowHeight tabRatio activeSheetId showFormulaBar showStatusbar showComments showObjects
+activeSheetId=i
+autoUpdate=b?
+changesSavedWin=b?
+extLst=t?ExtensionList
+guid=g
+includeHiddenRowCol=b?
+includePrintSettings=b?
+maximized=b?
+mergeInterval=i?
+minimized=b?
+name=s
+onlySync=b?
+personalView=b?
+showComments=ncommIndAndComment|commIndicator|commNone
+showFormulaBar=b?
+showHorizontalScroll=b?
+showObjects=nall|placeholders
+showSheetTabs=b?
+showStatusbar=b?
+showVerticalScroll=b?
+tabRatio=i?
+windowHeight=i
+windowWidth=i
+xWindow=i?
+yWindow=i?
+= openpyxl.workbook.web.WebPublishObject
+( id divId sourceObject destinationFile title autoRepublish
+autoRepublish=b?
+destinationFile=s
+divId=s
+id=i
+sourceObject=s?
+title=s?
+= openpyxl.workbook.web.WebPublishObjectList
+( count webPublishObject~
+> webPublishObject
+webPublishObject=qWebPublishObject
+= openpyxl.workbook.web.WebPublishing
+( css thicket longFileNames vml allowPng targetScreenSize~ dpi codePage characterSet
+allowPng=b?
+characterSet=s?
+codePage=i?
+css=b?
+dpi=i?
+longFileNames=b?
+targetScreenSize=n1024x768|1152x882|1152x900|1280x1024|1600x1200|1800x1440|1920x1200|544x376|640x480|720x512|800x600
+thicket=b?
+vml=b?
+= openpyxl.worksheet.datavalidation.DataValidation
+( type formula1 formula2 showErrorMessage~ showInputMessage~ showDropDown~ allowBlank~ sqref~ promptTitle errorStyle error prompt errorTitle imeMode operator allow_blank
+> sqref showDropDown imeMode operator formula1 formula2 allow_blank>allowBlank allowBlank showErrorMessage showInputMessage type promptTitle errorStyle error prompt errorTitle
+allowBlank=b?
+error=s?
+errorStyle=ninformation|stop|warning
+errorTitle=s?
+formula1=,S?
+formula2=,S?
+imeMode=ndisabled|fullAlpha|fullHangul|fullKatakana|halfAlpha|halfHangul|halfKatakana|hiragana|noControl|off|on
+operator=nbetween|equal|greaterThan|greaterThanOrEqual|lessThan|lessThanOrEqual|notBetween|notEqual
+prompt=s?
+promptTitle=s?
+showDropDown=b?
+showErrorMessage=b?
+showInputMessage=b?
+sqref=M
+type=ncustom|date|decimal|list|textLength|time|whole
+= openpyxl.worksheet.datavalidation.DataValidationList
+( disablePrompts xWindow yWindow count dataValidation~
+> disablePrompts xWindow yWindow dataValidation
+dataValidation=qDataValidation
+disablePrompts=b?
+xWindow=i?
+yWindow=i?
+= openpyxl.worksheet.dimensions.SheetDimension
+( ref
+ref=s
+= openpyxl.worksheet.dimensions.SheetFormatProperties
+( baseColWidth~ defaultColWidth defaultRowHeight~ customHeight zeroHeight thickTop thickBottom outlineLevelRow outlineLevelCol
+baseColWidth=i?
+customHeight=b?
+defaultColWidth=f?
+defaultRowHeight=f
+outlineLevelCol=i?
+outlineLevelRow=i?
+thickBottom=b?
+thickTop=b?
+zeroHeight=b?
+= openpyxl.worksheet.drawing.Drawing
+( id
+& id=http://schemas.openxmlformats.org/officeDocument/2006/relationships
+id=s?
+= openpyxl.worksheet.filters.AutoFilter
+( ref filterColumn~ sortState extLst
+> ref filterColumn sortState
+extLst=t?ExtensionList
+filterColumn=q?FilterColumn
+ref=c?
+sortState=t?SortState
+= openpyxl.worksheet.filters.ColorFilter
+( dxfId cellColor
+cellColor=b?
+dxfId=i?
+= openpyxl.worksheet.filters.CustomFilter
+( operator~ val
+operator=eequal|greaterThan|greaterThanOrEqual|lessThan|lessThanOrEqual|notEqual
+val=s
+= openpyxl.worksheet.filters.CustomFilters
+( _and customFilter~
+_and=b?
+customFilter=qCustomFilter
+= openpyxl.worksheet.filters.DateGroupItem
+( year month day hour minute second dateTimeGrouping
+dateTimeGrouping=eday|hour|minute|month|second|year
+day=r?1|31|float
+hour=r?0|23|float
+minute=r?0|59|float
+month=r?1|12|float
+second=i?
+year=i
+= openpyxl.worksheet.filters.DynamicFilter
+( type val valIso maxVal maxValIso
+maxVal=f?
+maxValIso=d?
+type=eM1|M10|M11|M12|M2|M3|M4|M5|M6|M7|M8|M9|Q1|Q2|Q3|Q4|aboveAverage|belowAverage|lastMonth|lastQuarter|lastWeek|lastYear|nextMonth|nextQuarter|nextWeek|nextYear|null|thisMonth|thisQuarter|thisWeek|thisYear|today|tomorrow|yearToDate|yesterday
+val=f?
+valIso=d?
+= openpyxl.worksheet.filters.FilterColumn
+( colId hiddenButton~ showButton~ filters top10 customFilters dynamicFilter colorFilter iconFilter extLst blank vals
+> colId hiddenButton showButton filters top10 customFilters dynamicFilter colorFilter iconFilter
+colId=i
+colorFilter=t?ColorFilter
+customFilters=t?CustomFilters
+dynamicFilter=t?DynamicFilter
+extLst=t?ExtensionList
+filters=t?Filters
+hiddenButton=b?
+iconFilter=t?IconFilter
+showButton=b?
+top10=t?Top10
+= openpyxl.worksheet.filters.Filters
+( blank calendarType filter~ dateGroupItem~
+blank=b?
+calendarType=ngregorian|gregorianArabic|gregorianMeFrench|gregorianUs|gregorianXlitEnglish|gregorianXlitFrench|hebrew|hijri|japan|korea|saka|taiwan|thai
+dateGroupItem=q?DateGroupItem
+filter=Vstr
+= openpyxl.worksheet.filters.IconFilter
+( iconSet iconId
+iconId=i?
+iconSet=e3Arrows|3ArrowsGray|3Flags|3Signs|3Symbols|3Symbols2|3TrafficLights1|3TrafficLights2|4Arrows|4ArrowsGray|4Rating|4RedToBlack|4TrafficLights|5Arrows|5ArrowsGray|5Quarters|5Rating
+= openpyxl.worksheet.filters.SortCondition
+( ref descending sortBy customList dxfId iconSet iconId
+> descending sortBy ref customList dxfId iconSet iconId
+customList=s?
+descending=b?
+dxfId=i?
+iconId=i?
+iconSet=n3Arrows|3ArrowsGray|3Flags|3Signs|3Symbols|3Symbols2|3TrafficLights1|3TrafficLights2|4Arrows|4ArrowsGray|4Rating|4RedToBlack|4TrafficLights|5Arrows|5ArrowsGray|5Quarters|5Rating
+ref=c?
+sortBy=ncellColor|fontColor|icon|value
+= openpyxl.worksheet.filters.SortState
+( columnSort caseSensitive sortMethod ref sortCondition~ extLst
+> columnSort caseSensitive sortMethod ref sortCondition
+caseSensitive=b?
+columnSort=b?
+extLst=t?ExtensionList
+ref=c?
+sortCondition=q?SortCondition
+sortMethod=npinYin|stroke
+= openpyxl.worksheet.filters.Top10
+( top percent val filterVal
+filterVal=f?
+percent=b?
+top=b?
+val=f
+= openpyxl.worksheet.header_footer.HeaderFooter
+( differentOddEven differentFirst scaleWithDoc alignWithMargins oddHeader oddFooter evenHeader evenFooter firstHeader firstFooter
+> differentOddEven differentFirst scaleWithDoc alignWithMargins oddHeader? oddFooter? evenHeader? evenFooter? firstHeader? firstFooter?
+alignWithMargins=b?
+differentFirst=b?
+differentOddEven=b?
+evenFooter=t?HeaderFooterItem
+evenHeader=t?HeaderFooterItem
+firstFooter=t?HeaderFooterItem
+firstHeader=t?HeaderFooterItem
+oddFooter=t?HeaderFooterItem
+oddHeader=t?HeaderFooterItem
+scaleWithDoc=b?
+= openpyxl.worksheet.hyperlink.Hyperlink
+( ref location tooltip display id target
+& id=http://schemas.openxmlformats.org/officeDocument/2006/relationships
+display=s?
+id=s?
+location=s?
+ref=s
+target=s?
+tooltip=s?
+= openpyxl.worksheet.hyperlink.HyperlinkList
+( hyperlink~
+hyperlink=qHyperlink
+= openpyxl.worksheet.merge.MergeCell
+( ref
+> 
+max_col=r1|18278|int
+max_row=r1|1048576|int
+min_col=r1|18278|int
+min_row=r1|1048576|int
+= openpyxl.worksheet.merge.MergeCells
+( count mergeCell~
+> mergeCell
+mergeCell=qMergeCell
+= openpyxl.worksheet.page.PageMargins
+( left~ right~ top~ bottom~ header~ footer~
+bottom=f
+footer=f
+header=f
+left=f
+right=f
+top=f
+= openpyxl.worksheet.page.PrintOptions
+( horizontalCentered verticalCentered headings gridLines gridLinesSet
+gridLines=b?
+gridLinesSet=b?
+headings=b?
+horizontalCentered=b?
+verticalCentered=b?
+= openpyxl.worksheet.page.PrintPageSetup
+( worksheet orientation paperSize scale fitToHeight fitToWidth firstPageNumber useFirstPageNumber paperHeight paperWidth pageOrder usePrinterDefaults blackAndWhite draft cellComments errors horizontalDpi verticalDpi copies id
+> orientation paperSize scale fitToHeight fitToWidth firstPageNumber useFirstPageNumber paperHeight paperWidth pageOrder usePrinterDefaults blackAndWhite draft cellComments errors horizontalDpi verticalDpi copies id
+& id=http://schemas.openxmlformats.org/officeDocument/2006/relationships
+blackAndWhite=b?
+cellComments=nasDisplayed|atEnd
+copies=i?
+draft=b?
+errors=nNA|blank|dash|displayed
+firstPageNumber=i?
+fitToHeight=i?
+fitToWidth=i?
+horizontalDpi=i?
+id=s?
+orientation=ndefault|landscape|portrait
+pageOrder=ndownThenOver|overThenDown
+paperHeight=u?
+paperSize=i?
+paperWidth=u?
+scale=i?
+useFirstPageNumber=b?
+usePrinterDefaults=b?
+verticalDpi=i?
+= openpyxl.worksheet.pagebreak.Break
+( id~ min~ max~ man~ pt
+id=i?
+man=b?
+max=i?
+min=i?
+pt=b?
+= openpyxl.worksheet.pagebreak.ColBreak RowBreak
+( count manualBreakCount brk~
+> brk
+brk=q?Break
+= openpyxl.worksheet.pagebreak.RowBreak
+( count manualBreakCount brk~
+> brk
+brk=q?Break
+= openpyxl.worksheet.properties.Outline
+( applyStyles summaryBelow summaryRight showOutlineSymbols
+applyStyles=b?
+showOutlineSymbols=b?
+summaryBelow=b?
+summaryRight=b?
+= openpyxl.worksheet.properties.PageSetupProperties
+( autoPageBreaks fitToPage
+autoPageBreaks=b?
+fitToPage=b?
+= openpyxl.worksheet.properties.WorksheetProperties
+( codeName enableFormatConditionsCalculation filterMode published syncHorizontal syncRef syncVertical transitionEvaluation transitionEntry tabColor outlinePr pageSetUpPr
+> codeName enableFormatConditionsCalculation filterMode published syncHorizontal syncRef syncVertical transitionEvaluation transitionEntry tabColor outlinePr? pageSetUpPr?
+codeName=s?
+enableFormatConditionsCalculation=b?
+filterMode=b?
+outlinePr=t?Outline
+pageSetUpPr=t?PageSetupProperties
+published=b?
+syncHorizontal=b?
+syncRef=s?
+syncVertical=b?
+tabColor=o?Color
+transitionEntry=b?
+transitionEvaluation=b?
+= openpyxl.worksheet.protection.SheetProtection
+( sheet~ objects~ scenarios~ formatCells~ formatRows~ formatColumns~ insertColumns~ insertRows~ insertHyperlinks~ deleteColumns~ deleteRows~ selectLockedCells~ selectUnlockedCells~ sort~ autoFilter~ pivotTables~ password algorithmName saltValue spinCount hashValue
+> sheet objects scenarios formatCells formatColumns formatRows insertColumns insertRows insertHyperlinks deleteColumns deleteRows selectLockedCells selectUnlockedCells sort autoFilter pivotTables password? algorithmName saltValue spinCount hashValue
+algorithmName=s?
+autoFilter=b
+deleteColumns=b
+deleteRows=b
+formatCells=b
+formatColumns=b
+formatRows=b
+hashValue=6?
+insertColumns=b
+insertHyperlinks=b
+insertRows=b
+objects=b
+pivotTables=b
+saltValue=6?
+scenarios=b
+selectLockedCells=b
+selectUnlockedCells=b
+sheet=b
+sort=b
+spinCount=i?
+= openpyxl.worksheet.related.Related
+( id
+& id=http://schemas.openxmlformats.org/officeDocument/2006/relationships
+id=s?
+= openpyxl.worksheet.scenario.InputCells
+( r deleted~ undone~ val numFmtId
+deleted=b?
+numFmtId=i?
+r=s
+undone=b?
+val=s
+= openpyxl.worksheet.scenario.Scenario
+( inputCells~ name locked~ hidden~ count user comment
+> inputCells name locked hidden user comment
+comment=s?
+hidden=b?
+inputCells=qInputCells
+locked=b?
+name=s
+user=s?
+= openpyxl.worksheet.scenario.ScenarioList
+( scenario~ current show sqref
+current=i?
+scenario=qScenario
+show=i?
+sqref=M?
+= openpyxl.worksheet.table.TablePartList
+( count tablePart~
+> tablePart
+tablePart=qRelated
+= openpyxl.worksheet.views.Pane
+( xSplit ySplit topLeftCell activePane~ state~
+activePane=ebottomLeft|bottomRight|topLeft|topRight
+state=efrozen|frozenSplit|split
+topLeftCell=s?
+xSplit=f?
+ySplit=f?
+= openpyxl.worksheet.views.Selection
+( pane activeCell~ activeCellId sqref~
+activeCell=s?
+activeCellId=i?
+pane=nbottomLeft|bottomRight|topLeft|topRight
+sqref=s?
+= openpyxl.worksheet.views.SheetView
+( windowProtection showFormulas showGridLines showRowColHeaders showZeros rightToLeft tabSelected showRuler showOutlineSymbols defaultGridColor showWhiteSpace view topLeftCell colorId zoomScale zoomScaleNormal zoomScaleSheetLayoutView zoomScalePageLayoutView zoomToFit workbookViewId~ selection pane
+> windowProtection showFormulas showGridLines showRowColHeaders showZeros rightToLeft tabSelected showRuler showOutlineSymbols defaultGridColor showWhiteSpace view topLeftCell colorId zoomScale zoomScaleNormal zoomScaleSheetLayoutView zoomScalePageLayoutView zoomToFit workbookViewId pane selection?
+colorId=i?
+defaultGridColor=b?
+pane=t?Pane
+rightToLeft=b?
+selection=qSelection
+showFormulas=b?
+showGridLines=b?
+showOutlineSymbols=b?
+showRowColHeaders=b?
+showRuler=b?
+showWhiteSpace=b?
+showZeros=b?
+tabSelected=b?
+topLeftCell=s?
+view=nnormal|pageBreakPreview|pageLayout
+windowProtection=b?
+workbookViewId=i
+zoomScale=i?
+zoomScaleNormal=i?
+zoomScalePageLayoutView=i?
+zoomScaleSheetLayoutView=i?
+zoomToFit=b?
+= openpyxl.worksheet.views.SheetViewList
+( sheetView extLst
+> sheetView?
+extLst=t?ExtensionList
+sheetView=qSheetView
+"#

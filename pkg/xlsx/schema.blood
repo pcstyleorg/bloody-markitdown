@@ -1,0 +1,703 @@
+namespace markitdown.xlsx
+
+// openpyxl turns most of a workbook's XML into objects whose descriptors check every value, and
+// one attribute it does not know stops the whole read. `check_element` is
+// `Serialisable.from_tree` without the objects: it fails where the original raises, with the same
+// exception, and otherwise says nothing. Callers then read what they need from the XML.
+//
+// `SCHEMA` holds one block of lines for each class:
+//
+//     = module.Class [function that __init__ really is] [** when it takes any keyword]
+//     ( parameters of __init__, with `!` when required, `~` when the default is not None
+//     > attributes __init__ sets, in order: `x?` only when x is given, `y>x` when y replaces x
+//     & attributes that carry a namespace, as name=uri
+//     name=KIND[?]ARGUMENT    a descriptor; `?` when it allows None
+//
+// Without a `>` line, every parameter is set in order.
+
+/// What a descriptor makes of the value it is given.
+@derive(Eq, Show)
+priv enum Kind {
+    Any
+    /// `String`, which has to be a `str` already.
+    Text
+    /// Anything Python's `str` takes, which is everything.
+    AsText
+    Int
+    Float
+    Bool
+    /// `MinMax`, or `Min` when there is no `hi`.
+    Range { lo: f64, hi: Option<f64>, int: bool, lo_text: str, hi_text: str }
+    /// `Set`, and `NoneSet` when `none` is set.
+    OneOf { values: Vec<str>, none: bool }
+    /// A `MatchPattern`, by the letter the table uses.
+    Pattern(u8)
+    DateTime
+    /// `NestedDateTime`, which converts where `DateTime` only checks.
+    NestedDateTime
+    Ranges
+    Rgb
+    Color
+    /// The value of a conditional format, checked according to its neighbour `type`.
+    CfValue
+    /// `Typed` with a class of ours.
+    Object(str)
+    /// `Sequence` of a class, or of `str`.
+    Sequence(str)
+    NestedSequence(str)
+    ValueSequence
+}
+
+/// How a child element becomes a value.
+@derive(Copy, Eq, Show)
+priv enum Nesting { No, Attribute, Text }
+
+@derive(Show)
+priv struct Field {
+    name: str
+    kind: Kind
+    nullable: bool
+    nesting: Nesting
+    /// The attribute a nested value is read from.
+    attribute: str
+}
+
+@derive(Show)
+priv struct Param {
+    name: str
+    required: bool
+    /// The default is something other than `None`, which always passes.
+    has_default: bool
+}
+
+@derive(Show)
+priv struct Class {
+    path: str
+    init: str
+    any_keyword: bool = false
+    params: Vec<Param> = []
+    steps: Vec<str> = []
+    namespaced: Vec<(str, str)> = []
+    fields: Vec<Field> = []
+}
+
+@derive(Show)
+priv struct Schema {
+    classes: Vec<Class>
+    index: Map<str, u64>
+}
+
+/// A value on its way into `__init__`.
+@derive(Eq, Show)
+priv enum Val {
+    Nothing
+    Str(str)
+    /// `NestedBool` without a `val`.
+    True
+    Object(str)
+    /// A list of objects. `gap` says that one of them is `None`.
+    Objects { gap: bool }
+    Texts
+}
+
+priv fn type_error(message: str) -> markitdown.core.Error { markitdown.core.failed("TypeError", message) }
+priv fn value_error(message: str) -> markitdown.core.Error { markitdown.core.failed("ValueError", message) }
+
+/// Whether `e` stands for the Python exception called `kind`.
+priv fn is_failure(e: markitdown.core.Error, kind: str) -> bool {
+    if e is markitdown.core.Error.Failed { kind: name, .. } { name == kind } else { false }
+}
+
+/// Reads the table.
+priv fn load_schema() -> Schema {
+    let s = Schema { classes: [], index: Map.new() }
+    for line in SCHEMA.split("\n") {
+        if line.len() < 3 { continue }
+        let tail = line[2..].clone()
+        let words = tail.split(" ")
+        let at = s.classes.len()
+        if line.starts_with("= ") {
+            let path = words[0].clone()
+            let dot = std.text.rfind(path, ".") ?? 0
+            let name = path[dot + 1..].clone()
+            let any_keyword = words.contains("**")
+            let init = if words.len() > 1 && words[1] != "**" { words[1].clone() } else { name.clone() }
+            s.index.insert(name, at)
+            s.classes.push(Class { path, init, any_keyword })
+            continue
+        }
+        let c = at - 1
+        if line.starts_with("( ") {
+            for w in words {
+                let marked = w.ends_with("!") || w.ends_with("~")
+                let name = if marked { w[..w.len() - 1].clone() } else { w.clone() }
+                s.classes[c].params.push(Param { name, required: w.ends_with("!"), has_default: w.ends_with("~") })
+            }
+            s.classes[c].steps = [p.name.clone() for p in s.classes[c].params]
+        } else if line.starts_with("> ") {
+            s.classes[c].steps = words
+        } else if line.starts_with("& ") {
+            for w in words {
+                let eq = w.find("=") ?? 0
+                s.classes[c].namespaced.push((w[..eq].clone(), w[eq + 1..].clone()))
+            }
+        } else {
+            s.classes[c].fields.push(parse_field(line))
+        }
+    }
+    s
+}
+
+/// One `name=KIND` line.
+priv fn parse_field(line: str) -> Field {
+    let eq = line.find("=") ?? 0
+    let name = line[..eq].clone()
+    let rest = line[eq + 1..].clone()
+    let nesting: Nesting = if rest.starts_with(".") { .Attribute } else if rest.starts_with(",") { .Text } else { .No }
+    if !(nesting is .No) { rest = rest[1..].clone() }
+    let letter = rest.byte(0)
+    rest = rest[1..].clone()
+    let nullable = rest.starts_with("?")
+    if nullable { rest = rest[1..].clone() }
+    let attribute = "val"
+    if nesting is .Attribute && rest.contains("@") {
+        let at = rest.find("@") ?? 0
+        attribute = rest[at + 1..].clone()
+        rest = rest[..at].clone()
+    }
+    let parts = rest.split("|")
+    let kind: Kind = match letter {
+        's' => .Text,
+        'S' => .AsText,
+        'i' => .Int,
+        'f' => .Float,
+        'b' => .Bool,
+        'r' => .Range { lo: parse_float(parts[0]) ?? 0.0, hi: parse_float(parts[1]), int: parts[2] == "int", lo_text: parts[0].clone(), hi_text: parts[1].clone() },
+        'm' => .Range { lo: parse_float(parts[0]) ?? 0.0, hi: .None, int: parts[1] == "int", lo_text: parts[0].clone(), hi_text: "" },
+        'e' => .OneOf { values: parts, none: false },
+        'n' => .OneOf { values: parts, none: true },
+        'h' | 'u' | '6' | 'g' | 'c' => .Pattern(letter),
+        'd' => .DateTime,
+        'D' => .NestedDateTime,
+        'M' => .Ranges,
+        'R' => .Rgb,
+        'o' => .Color,
+        'v' => .CfValue,
+        't' => .Object(rest),
+        'q' => .Sequence(rest),
+        'Q' => .NestedSequence(rest),
+        'V' => .ValueSequence,
+        _ => .Any,
+    }
+    Field { name, kind, nullable, nesting, attribute }
+}
+
+/// Where the XML came from, which decides what a comment does. openpyxl reads small parts with
+/// lxml, which keeps comments as nodes, and sheets and strings with ElementTree, which drops them.
+@derive(Copy, Eq, Show)
+priv enum Reader { Lxml, ElementTree }
+
+/// `node.text`: the text before the first child, or `.None`.
+priv fn node_text(d: markitdown.xmldom.Doc, id: u64, reader: Reader) -> Option<str> {
+    let out = ""
+    let at = d.nodes[id].first_child
+    while at is .Some(c) {
+        if d.nodes[c].kind is .Text {
+            out.push(d.nodes[c].text)
+        } else if d.nodes[c].kind is .Element || reader is .Lxml {
+            break
+        }
+        at = d.nodes[c].next
+    }
+    if out == "" { .None } else { .Some(out) }
+}
+
+/// Python's keywords, which openpyxl masks with an underscore when they name an attribute.
+const KEYWORDS: str = " False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield "
+
+priv fn mask_keyword(name: str) -> str {
+    if KEYWORDS.contains(" $name ") { "_$name" } else { name.clone() }
+}
+
+/// The values collected for `__init__`, by parameter.
+priv struct Keywords {
+    values: Vec<Option<Val>>
+    /// The first keyword that is no parameter.
+    unknown: Option<str> = .None
+    /// The values of keywords a `**kw` takes.
+    extra: Vec<(str, Val)> = []
+}
+
+priv fn Keywords.set(mut k: Keywords, class: Class, name: str, move v: Val) {
+    for i in 0..class.params.len() {
+        if class.params[i].name == name {
+            k.values[i] = .Some(move v)
+            return
+        }
+    }
+    if class.any_keyword {
+        // Only names with a descriptor have anything to check; the rest are kept once.
+        for i in 0..k.extra.len() {
+            if k.extra[i].0 == name {
+                k.extra[i].1 = move v
+                return
+            }
+        }
+        if k.extra.len() < 64 { k.extra.push((name.clone(), move v)) }
+    } else if k.unknown is .None {
+        k.unknown = .Some(name.clone())
+    }
+}
+
+priv fn Keywords.get(k: Keywords, class: Class, name: str) -> Option<Val> {
+    for i in 0..class.params.len() {
+        if class.params[i].name == name { return k.values[i].clone() }
+    }
+    for e in k.extra { if e.0 == name { return .Some(e.1.clone()) } }
+    .None
+}
+
+/// `cls.from_tree(node)` for the class called `name`. Fails with the original's exception.
+/// Answers the class of the object, or `Nothing` where the original answers `None`.
+priv fn check_element(s: Schema, name: str, d: markitdown.xmldom.Doc, id: u64, reader: Reader) -> Val fails { markitdown.core.Error } {
+    match name {
+        "Fill" => return s.check_fill(d, id, reader)?,
+        "HeaderFooterItem" => return if node_text(d, id, reader) is .None { .Nothing } else { .Object(name.clone()) },
+        _ => {},
+    }
+    let class = s.class(name)
+    let k = Keywords { values: [Option<Val>.None for _ in class.params] }
+    // `Stylesheet.from_tree` throws its attributes away.
+    if name != "Stylesheet" { read_attributes(class, d, id, mut k) }
+    s.read_children(class, d, id, reader, mut k)?
+    s.init(class, name, k)?
+    if name == "GradientFill" { check_stops(d, id)? }
+    .Object(name.clone())
+}
+
+priv fn Schema.class(s: Schema, name: str) -> view Class { s.classes[s.index.get(name) ?? 0] }
+
+/// The attributes, in the order the original adds them: those with a namespace it knows move to
+/// the end, and so do those it renames.
+priv fn read_attributes(class: Class, d: markitdown.xmldom.Doc, id: u64, mut k: Keywords) {
+    let renamed: Vec<(str, Val)> = []
+    for a in d.nodes[id].attrs {
+        if a.uri != "" || a.qname == "xmlns" || a.qname.starts_with("xmlns:") { continue }
+        if a.local.contains("-") {
+            renamed.push((a.local.replace("-", "_"), .Str(a.value.clone())))
+            continue
+        }
+        let name = mask_keyword(a.local)
+        if name != a.local { renamed.push((name, .Str(a.value.clone()))) } else { k.set(class, name, .Str(a.value.clone())) }
+    }
+    for n in class.namespaced {
+        if d.attr_ns(id, n.1, n.0) is .Some(v) { k.set(class, n.0, .Str(v)) }
+    }
+    for r in renamed { k.set(class, r.0, r.1.clone()) }
+}
+
+priv fn Schema.read_children(s: Schema, class: Class, d: markitdown.xmldom.Doc, id: u64, reader: Reader, mut k: Keywords) fails { markitdown.core.Error } {
+    if class.path.ends_with(".DefinedName") {
+        if node_text(d, id, reader) is .Some(text) { k.set(class, "attr_text", .Str(text)) }
+    }
+    let at = d.nodes[id].first_child
+    while at is .Some(c) {
+        at = d.nodes[c].next
+        if !(d.nodes[c].kind is .Element) { continue }
+        let tag = mask_keyword(d.nodes[c].local)
+        let .Some(f) = find_field(class, tag) else { continue }
+        let v = s.child_value(class.fields[f], d, c, reader)?
+        if class.fields[f].kind is .Sequence(_) | .ValueSequence {
+            if k.get(class, tag) is .Some(old) {
+                if old is .Str(_) { fail markitdown.core.failed("AttributeError", "'str' object has no attribute 'append'") }
+            }
+        }
+        k.set(class, tag, move v)
+    }
+}
+
+priv fn find_field(class: Class, name: str) -> Option<u64> {
+    for i in 0..class.fields.len() { if class.fields[i].name == name { return .Some(i) } }
+    .None
+}
+
+/// What a child element contributes to its parent.
+priv fn Schema.child_value(s: Schema, f: Field, d: markitdown.xmldom.Doc, c: u64, reader: Reader) -> Val fails { markitdown.core.Error } {
+    if f.nesting is .Text { return text_or_nothing(node_text(d, c, reader)) }
+    if f.nesting is .Attribute {
+        let v = d.attr_ns(c, "", f.attribute)
+        return if v is .None && f.kind is .Bool { .True } else { text_or_nothing(v) }
+    }
+    match f.kind {
+        .NestedSequence(name) => {
+            let gap = false
+            let at = d.nodes[c].first_child
+            while at is .Some(e) {
+                at = d.nodes[e].next
+                if d.nodes[e].kind is .Text || (d.nodes[e].kind is .Comment && reader is .ElementTree) { continue }
+                if check_element(s, name, d, e, reader)? is .Nothing { gap = true }
+            }
+            .Objects { gap }
+        },
+        .Object(name) => check_element(s, name, d, c, reader)?,
+        .Color => check_element(s, "Color", d, c, reader)?,
+        .Sequence(name) => {
+            if name == "str" { return .Texts }
+            .Objects { gap: check_element(s, name, d, c, reader)? is .Nothing }
+        },
+        .ValueSequence => .Texts,
+        .OneOf { none, .. } => fail no_expected_type(if none { "NoneSet" } else { "Set" }),
+        .Pattern(letter) => fail no_expected_type(match letter {
+            'h' => "HexBinary",
+            'u' => "UniversalMeasure",
+            '6' => "Base64Binary",
+            'g' => "Guid",
+            _ => "CellRange",
+        }),
+        .Any => fail no_expected_type("Descriptor"),
+        _ => text_or_nothing(node_text(d, c, reader)),
+    }
+}
+
+priv fn text_or_nothing(v: Option<str>) -> Val { if v is .Some(t) { .Str(t.clone()) } else { .Nothing } }
+
+priv fn no_expected_type(kind: str) -> markitdown.core.Error {
+    markitdown.core.failed("AttributeError", "'$kind' object has no attribute 'expected_type'")
+}
+
+/// `cls(**attrib)`.
+priv fn Schema.init(s: Schema, class: Class, name: str, k: Keywords) fails { markitdown.core.Error } {
+    if k.unknown is .Some(u) { fail type_error("${class.init}.__init__() got an unexpected keyword argument '$u'") }
+    let missing: Vec<str> = []
+    for i in 0..class.params.len() {
+        if class.params[i].required && k.values[i] is .None { missing.push("'${class.params[i].name}'") }
+    }
+    if !missing.is_empty() { fail type_error(missing_message(class.init, missing)) }
+    if name == "MergeCell" {
+        if k.values[0] is .Some(.Str(range)) { check_cell_range(range)? } else { let _ = bounded(.None, 1)? }
+        return
+    }
+    if name == "Color" { init_color(class, k)? }
+    let replaced: Vec<(str, Val)> = []
+    for step in class.steps {
+        if step.contains(">") {
+            let at = step.find(">") ?? 0
+            let from: view str = step[..at]
+            let v = k.get(class, from) ?? .Nothing
+            if !(v is .Nothing) { replaced.push((step[at + 1..].clone(), v)) }
+            continue
+        }
+        let optional = step.ends_with("?")
+        let target: view str = if optional { step[..step.len() - 1] } else { step }
+        let given = k.get(class, target)
+        for r in replaced { if r.0 == target { given = .Some(r.1.clone()) } }
+        if given is .None && (optional || has_default(class, target)) { continue }
+        let v = given ?? .Nothing
+        if optional && v is .Nothing { continue }
+        let .Some(f) = find_field(class, target) else { continue }
+        if name == "Alignment" && target == "textRotation" && v is .Str(t) {
+            // `Alignment.__init__` calls `int` itself, so a bad number is a `ValueError` here.
+            let .Some(.Small(n)) = parse_int(t) else { fail int_error(t) }
+            v = .Str("$n")
+        }
+        assign(class, class.fields[f], v, k)?
+    }
+    for e in k.extra {
+        if find_field(class, e.0) is .Some(f) { assign(class, class.fields[f], e.1, k)? }
+    }
+}
+
+priv fn has_default(class: Class, name: str) -> bool {
+    for p in class.params { if p.name == name { return p.has_default } }
+    false
+}
+
+/// `Type.__init__() missing 2 required positional arguments: 'a' and 'b'`.
+priv fn missing_message(init: str, names: Vec<str>) -> str {
+    let n = names.len()
+    let list = names[n - 1].clone()
+    if n == 2 { list = "${names[0]} and ${names[1]}" }
+    if n > 2 { list = "${std.text.join(names.slice(0, n - 1), ", ")}, and ${names[n - 1]}" }
+    "$init.__init__() missing $n required positional argument${if n == 1 { "" } else { "s" }}: $list"
+}
+
+/// The branches of `Color.__init__` before the tint.
+priv fn init_color(class: Class, k: Keywords) fails { markitdown.core.Error } {
+    for name in ["index", "indexed", "theme", "auto", "rgb"] {
+        let v = k.get(class, name) ?? .Nothing
+        if v is .Nothing { continue }
+        let target = if name == "index" { "indexed" } else { name }
+        let .Some(f) = find_field(class, target) else { continue }
+        assign(class, class.fields[f], v, k)?
+        return
+    }
+}
+
+/// The descriptor's `__set__`.
+priv fn assign(class: Class, f: Field, v: Val, k: Keywords) fails { markitdown.core.Error } {
+    if v is .Nothing && f.nullable && !(f.kind is .Sequence(_) | .NestedSequence(_) | .ValueSequence) { return }
+    match f.kind {
+        .Any | .AsText | .Bool => {},
+        .Text => if !(v is .Str(_)) { fail wrong_type(class, f.name, "str", v) },
+        .Int => {
+            let _ = to_int(v)?
+        },
+        .Float => {
+            let _ = to_float(v)?
+        },
+        .Range { lo, hi, int, lo_text, hi_text } => {
+            let x = if int { to_int(v)? } else { to_float(v)? }
+            if x < lo { fail value_error("Min value is $lo_text") }
+            if hi is .Some(top) { if x > top { fail value_error("Max value is $hi_text") } }
+        },
+        .OneOf { values, none } => {
+            let ok = match v {
+                .Str(t) => values.contains(t) || (none && t == "none"),
+                .Nothing => none,
+                _ => false,
+            }
+            // Python prints a set in an order that changes from run to run.
+            if !ok { fail value_error("Value must be one of {'${std.text.join(values, "', '")}'}") }
+        },
+        .Pattern(letter) => {
+            if v is .Nothing { fail value_error("Value must not be none") }
+            if v is .Str(t) { if !matches_pattern(letter, t) { fail value_error("Value does not match pattern ${pattern_text(letter)}") } }
+        },
+        .DateTime | .NestedDateTime => check_datetime(class, f, v)?,
+        .Ranges => {
+            let ok = if v is .Str(t) { all_cell_ranges(t) } else { false }
+            if !ok { fail type_error("expected <class 'openpyxl.worksheet.cell_range.MultiCellRange'>") }
+        },
+        .Rgb => {
+            let .Str(t) = v else { fail type_error("expected string or bytes-like object, got '${type_name(v)}'") }
+            check_rgb(t)?
+        },
+        .Color => {
+            if v is .Str(t) { check_rgb(t)? } else if !(v is .Object(_)) { fail wrong_type(class, f.name, "openpyxl.styles.colors.Color", v) }
+        },
+        .CfValue => {
+            let formula = k.get(class, "type") ?? .Nothing
+            let .Str(t) = v else { return }
+            if formula == Val.Str("formula") || is_coordinate(t) { return }
+            let _ = to_float(v)?
+        },
+        .Object(name) => if !(v is .Object(_)) { fail wrong_type(class, f.name, class_path(name), v) },
+        .Sequence(name) | .NestedSequence(name) => {
+            if v is .Objects { gap } {
+                if gap { fail type_error("expected <class '${class_path(name)}'>") }
+            } else if !(v is .Texts) {
+                fail type_error("Value must be a sequence")
+            }
+        },
+        .ValueSequence => if !(v is .Texts) { fail type_error("Value must be a sequence") },
+    }
+}
+
+/// The full name of a class of the table, for a message.
+priv fn class_path(name: str) -> str {
+    if name == "Fill" { return "openpyxl.styles.fills.Fill" }
+    if name == "HeaderFooterItem" { return "openpyxl.worksheet.header_footer.HeaderFooterItem" }
+    let end = SCHEMA.find(".$name\n") ?? 0
+    if end == 0 { return name.clone() }
+    let from = (std.text.rfind(SCHEMA[..end], " ") ?? 0) + 1
+    SCHEMA[from..end + 1 + name.len()].clone()
+}
+
+priv fn type_name(v: Val) -> str {
+    match v {
+        .Nothing => "NoneType",
+        .Str(_) => "str",
+        .True => "bool",
+        .Object(name) => class_path(name),
+        .Objects { .. } | .Texts => "list",
+    }
+}
+
+priv fn wrong_type(class: Class, field: str, expected: str, v: Val) -> markitdown.core.Error {
+    type_error("<class '${class.path}'>.$field should be <class '$expected'> but value is <class '${type_name(v)}'>")
+}
+
+priv fn to_int(v: Val) -> f64 fails { markitdown.core.Error } {
+    if v is .Str(t) {
+        match parse_int(t) {
+            .Some(.Small(n)) => return n.to_f64(),
+            .Some(.Big(digits)) => return if digits.starts_with("-") { std.f64.NEG_INFINITY } else { std.f64.INFINITY },
+            .None => {},
+        }
+    }
+    if v is .True { return 1.0 }
+    fail type_error("expected <class 'int'>")
+}
+
+priv fn to_float(v: Val) -> f64 fails { markitdown.core.Error } {
+    if v is .Str(t) { if parse_float(t) is .Some(x) { return x } }
+    if v is .True { return 1.0 }
+    fail type_error("expected <class 'float'>")
+}
+
+priv fn check_datetime(class: Class, f: Field, v: Val) fails { markitdown.core.Error } {
+    let .Str(t) = v else { fail wrong_type(class, f.name, "datetime.datetime", v) }
+    if t == "" { return }
+    let cell = from_iso8601(t) catch { _ => fail value_error("Value must be ISO datetime format") }
+    let made = match cell {
+        .DateTime(_) => return,
+        .Date(_) => "datetime.date",
+        .Time(_) => "datetime.time",
+        _ => "datetime.timedelta",
+    }
+    if f.kind is .NestedDateTime { fail type_error("expected <class 'datetime.datetime'>") }
+    fail type_error("<class '${class.path}'>.${f.name} should be <class 'datetime.datetime'> but value is <class '$made'>")
+}
+
+priv fn all_cell_ranges(text: str) -> bool {
+    for part in py_split(text) {
+        let bad = false
+        check_cell_range(part) catch { _ => { bad = true } }
+        if bad { return false }
+    }
+    true
+}
+
+/// Python's `text.split()`.
+priv fn py_split(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    for c in text.chars() {
+        if markitdown.core.is_py_space(c) {
+            if word != "" { out.push(word.clone()) }
+            word = ""
+        } else {
+            word.push_scalar(c)
+        }
+    }
+    if word != "" { out.push(word) }
+    out
+}
+
+priv fn is_hex(b: u8) -> bool { is_digit(b) || (b >= 'A' && b <= 'F') || (b >= 'a' && b <= 'f') }
+
+/// The text without the one newline that `$` in a regular expression allows.
+priv fn before_newline(t: str) -> str { if t.ends_with("\n") { t[..t.len() - 1].clone() } else { t.clone() } }
+
+priv fn check_rgb(t: str) fails { markitdown.core.Error } {
+    let s = before_newline(t)
+    let ok = s.len() == 6 || s.len() == 8
+    for b in std.bytes.of_str(s) { if !is_hex(b) { ok = false } }
+    if !ok { fail value_error("Colors must be aRGB hex values") }
+}
+
+/// `COORD_RE`: `[$]?[A-Za-z]{1,3}[$]?\d+`.
+priv fn is_coordinate(t: str) -> bool {
+    let b: [u8] = before_newline(t)
+    let i: u64 = 0
+    let col: Option<str> = .None
+    let row: Option<u64> = .None
+    corner(b, mut i, mut col, mut row)
+    i == b.len() && col is .Some(_) && row is .Some(_)
+}
+
+priv fn matches_pattern(letter: u8, t: str) -> bool {
+    let b: [u8] = t
+    match letter {
+        'h' => {
+            let s = before_newline(t)
+            for c in std.bytes.of_str(s) { if !is_hex(c) { return false } }
+            s != ""
+        },
+        'u' => {
+            let i: u64 = 0
+            while is_digit(byte_at(b, i)) { i += 1 }
+            if i == 0 { return false }
+            if byte_at(b, i) == '.' && is_digit(byte_at(b, i + 1)) {
+                i += 1
+                while is_digit(byte_at(b, i)) { i += 1 }
+            }
+            let rest = std.text.from_utf8_lossy(b[i..])
+            for unit in ["mm", "cm", "in", "pt", "pc", "pi"] { if rest.starts_with(unit) { return true } }
+            false
+        },
+        '6' => is_base64(before_newline(t)),
+        'g' => is_guid(b),
+        _ => is_plain_range(before_newline(t)),
+    }
+}
+
+priv fn pattern_text(letter: u8) -> str {
+    match letter {
+        'h' => r"[0-9a-fA-F]+$",
+        'u' => r"[0-9]+(\.[0-9]+)?(mm|cm|in|pt|pc|pi)",
+        '6' => r"^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{4})$",
+        'g' => r"{[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}\}",
+        _ => r"^[$]?([A-Za-z]{1,3})[$]?(\d+)(:[$]?([A-Za-z]{1,3})[$]?(\d+)?)?$|^[A-Za-z]{1,3}:[A-Za-z]{1,3}$",
+    }
+}
+
+/// Whole groups of four, padded only at the end, and at least one group.
+priv fn is_base64(t: str) -> bool {
+    let b: [u8] = t
+    let n = b.len()
+    if n == 0 || n % 4 != 0 { return false }
+    let end = if b[n - 1] != '=' { n } else if b[n - 2] != '=' { n - 1 } else { n - 2 }
+    for i in 0..end { if !is_letter(b[i]) && !is_digit(b[i]) && b[i] != '+' && b[i] != '/' { return false } }
+    true
+}
+
+/// Capitals only, which openpyxl insists on.
+priv fn is_guid(b: [u8]) -> bool {
+    if b.len() < 38 || b[0] != '{' || b[37] != '}' { return false }
+    for i in 1..37 {
+        let dash = i == 9 || i == 14 || i == 19 || i == 24
+        if dash != (b[i] == '-') || (!dash && (!is_hex(b[i]) || b[i] >= 'a')) { return false }
+    }
+    true
+}
+
+/// A cell, a range that starts at a cell, or whole columns without `$`.
+priv fn is_plain_range(t: str) -> bool {
+    let b: [u8] = t
+    let i: u64 = 0
+    let col_a: Option<str> = .None
+    let col_b: Option<str> = .None
+    let row_a: Option<u64> = .None
+    let row_b: Option<u64> = .None
+    corner(b, mut i, mut col_a, mut row_a)
+    if col_a is .None { return false }
+    if i == b.len() { return row_a is .Some(_) }
+    if b[i] != ':' { return false }
+    i += 1
+    corner(b, mut i, mut col_b, mut row_b)
+    if i != b.len() || col_b is .None { return false }
+    row_a is .Some(_) || (row_b is .None && !t.contains("$"))
+}
+
+/// `Fill.from_tree`: the class depends on the first child.
+priv fn Schema.check_fill(s: Schema, d: markitdown.xmldom.Doc, id: u64, reader: Reader) -> Val fails { markitdown.core.Error } {
+    let first: Option<u64> = .None
+    for c in d.children(id) {
+        if d.nodes[c].kind is .Element && first is .None { first = .Some(c) }
+        if d.nodes[c].kind is .Comment && first is .None && reader is .Lxml { fail type_error("argument of type 'cython_function_or_method' is not iterable") }
+    }
+    let .Some(child) = first else { return .Nothing }
+    if !d.nodes[child].local.contains("patternFill") { return check_element(s, "GradientFill", d, child, reader)? }
+    // `PatternFill._from_tree` takes every attribute and child as it comes.
+    let class = s.class("PatternFill")
+    let k = Keywords { values: [Option<Val>.None for _ in class.params] }
+    for a in d.nodes[child].attrs {
+        if a.qname == "xmlns" || a.qname.starts_with("xmlns:") { continue }
+        let name = if a.uri == "" { a.local.clone() } else { "{${a.uri}}${a.local}" }
+        k.set(class, name, .Str(a.value.clone()))
+    }
+    for c in d.elements(child) { k.set(class, d.nodes[c].local, check_element(s, "Color", d, c, reader)?) }
+    s.init(class, "PatternFill", k)?
+    .Object("Fill")
+}
+
+/// `_assign_position`: two stops of a gradient cannot share a position.
+priv fn check_stops(d: markitdown.xmldom.Doc, id: u64) fails { markitdown.core.Error } {
+    let seen: Vec<f64> = []
+    for c in d.children_named(id, "", "stop") {
+        let x = parse_float(d.attr(c, "position") ?? "") ?? 0.0
+        if seen.contains(x) { fail value_error("Duplicate position ${markitdown.sheet.float_repr(x)}") }
+        seen.push(x)
+    }
+}

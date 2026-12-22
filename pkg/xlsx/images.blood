@@ -1,0 +1,199 @@
+namespace markitdown.xlsx
+
+// `converter_utils/_xlsx_images.py`: the pictures in a workbook's drawings.
+
+const DRAWING_NS: str = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
+const ART_NS: str = "http://schemas.openxmlformats.org/drawingml/2006/main"
+
+priv struct Picture {
+    data: Vec<u8>
+    info: markitdown.core.StreamInfo
+}
+
+/// The pictures of every sheet, by sheet name.
+priv struct Pictures {
+    list: Vec<Picture>
+    by_sheet: std.BTreeMap<str, Vec<u64>>
+}
+
+/// A relationship as this module resolves it, which is not how openpyxl does.
+priv struct Link { id: str, target: str }
+
+priv fn key_error(key: str) -> markitdown.core.Error { markitdown.core.failed("KeyError", repr(key)) }
+
+/// `_XlsxImages(stream)`. Every part it reads counts towards the conversion's limits.
+priv fn read_pictures(data: [u8], mut budget: markitdown.core.Budget) -> Pictures fails { markitdown.core.Error } {
+    let zip = markitdown.archive.open(data, mut budget)?
+    let found = try collect_pictures(zip, mut budget)
+    markitdown.archive.close(mut budget)
+    found?
+}
+
+/// `defusedxml.ElementTree.fromstring`.
+priv fn parse_tree(data: [u8]) -> markitdown.xmldom.Doc fails { markitdown.core.Error } {
+    markitdown.xmldom.parse(data) catch {
+        e => {
+            let kind = if e.message.contains("entity declarations are forbidden") { "EntitiesForbidden" } else { "ParseError" }
+            fail markitdown.core.failed(kind, e.message)
+        },
+    }
+}
+
+priv fn must_have(d: markitdown.xmldom.Doc, id: u64, name: str) -> str fails { markitdown.core.Error } {
+    let .Some(v) = attribute(d, id, name) else { fail key_error(name) }
+    v
+}
+
+/// Python's `unquote`.
+priv fn unquote(s: str) -> str {
+    let out = ""
+    std.enc.push_percent_decode_lossy(mut out, s)
+    out
+}
+
+/// `_relationships`: the links of a part, or those whose type ends in `/kind`.
+priv fn read_links(zip: markitdown.archive.Reader, part: str, kind: str, mut budget: markitdown.core.Budget) -> Vec<Link> fails { markitdown.core.Error } {
+    let out: Vec<Link> = []
+    let path = rels_path(part)
+    if zip.find(path) is .None { return out }
+    let d = parse_tree(zip.read(path, mut budget)?)?
+    let folder = parent_folder(part)
+    for r in d.elements(d.root) {
+        if (attribute(d, r, "TargetMode") ?? "") == "External" { continue }
+        if kind != "" && !must_have(d, r, "Type")?.ends_with("/$kind") { continue }
+        let id = must_have(d, r, "Id")?
+        let target = unquote(must_have(d, r, "Target")?)
+        let joined = if target.starts_with("/") || folder == "" { target } else { "$folder/$target" }
+        out.push(Link { id, target: without_leading_slashes(std.path.normalize(joined)) })
+    }
+    out
+}
+
+priv fn without_leading_slashes(s: str) -> str {
+    let i: u64 = 0
+    while i < s.len() && s.byte(i) == '/' { i += 1 }
+    s[i..].clone()
+}
+
+/// `links[id]`; the last one when ids repeat.
+priv fn follow(links: Vec<Link>, id: str) -> str fails { markitdown.core.Error } {
+    let i = links.len()
+    while i > 0 {
+        i -= 1
+        if links[i].id == id { return links[i].target.clone() }
+    }
+    fail key_error(id)
+}
+
+/// `element.attrib["{relationships}id"]`.
+priv fn link_id(d: markitdown.xmldom.Doc, id: u64) -> str fails { markitdown.core.Error } {
+    let .Some(v) = d.attr_ns(id, REL_NS, "id") else { fail key_error("{$REL_NS}id") }
+    v
+}
+
+priv fn collect_pictures(zip: markitdown.archive.Reader, mut budget: markitdown.core.Budget) -> Pictures fails { markitdown.core.Error } {
+    let out = Pictures { list: [], by_sheet: std.BTreeMap.new() }
+    let top = read_links(zip, "", "officeDocument", mut budget)?
+    if top.is_empty() { fail markitdown.core.failed("StopIteration", "") }
+    // The first link decides, unless a later one has its id.
+    let book_path = follow(top, top[0].id)?
+    let book = parse_tree(zip.read(book_path, mut budget)?)?
+    let sheet_links = read_links(zip, book_path, "", mut budget)?
+    let types = parse_tree(zip.read("[Content_Types].xml", mut budget)?)?
+    let defaults: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let overrides: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for t in types.elements(types.root) {
+        if attribute(types, t, "Extension") is .Some(ext) { defaults.insert(std.text.lower(ext), must_have(types, t, "ContentType")?) }
+    }
+    for t in types.elements(types.root) {
+        if attribute(types, t, "PartName") is .Some(part) { overrides.insert(without_leading_slashes(unquote(part)), must_have(types, t, "ContentType")?) }
+    }
+    for list in book.children_named(book.root, MAIN_NS, "sheets") {
+        for e in book.children_named(list, MAIN_NS, "sheet") {
+            let sheet_path = follow(sheet_links, link_id(book, e)?)?
+            let sheet = parse_tree(zip.read(sheet_path, mut budget)?)?
+            let drawings = sheet.children_named(sheet.root, MAIN_NS, "drawing")
+            if drawings.is_empty() { continue }
+            let drawing_links = read_links(zip, sheet_path, "drawing", mut budget)?
+            let name = must_have(book, e, "name")?
+            let mine = out.by_sheet.get_cloned(name) ?? []
+            for drawing in drawings {
+                let path = follow(drawing_links, link_id(sheet, drawing)?)?
+                let image_links = read_links(zip, path, "image", mut budget)?
+                let d = parse_tree(zip.read(path, mut budget)?)?
+                for target in image_targets(d, image_links)? {
+                    let extension = std.text.lower(markitdown.core.splitext(target))
+                    let bare: view str = if extension.starts_with(".") { extension[1..] } else { extension }
+                    let info = markitdown.core.StreamInfo {
+                        mimetype: picture_type(overrides.get_cloned(target), defaults.get_cloned(bare), extension)
+                        extension: .Some(extension.clone())
+                        filename: .Some(markitdown.core.basename(target).clone())
+                    }
+                    mine.push(out.list.len())
+                    out.list.push(Picture { data: zip.read(target, mut budget)?, info })
+                }
+            }
+            out.by_sheet.insert(name, mine)
+        }
+    }
+    out
+}
+
+/// The embedded pictures of a drawing, in the order openpyxl collects them: by kind of anchor
+/// first. Linked pictures are not in the package.
+priv fn image_targets(d: markitdown.xmldom.Doc, links: Vec<Link>) -> Vec<str> fails { markitdown.core.Error } {
+    let out: Vec<str> = []
+    for kind in ["absoluteAnchor", "oneCellAnchor", "twoCellAnchor"] {
+        for anchor in d.children_named(d.root, DRAWING_NS, kind) {
+            for blip in d.descendants(anchor, ART_NS, "blip") {
+                if d.attr_ns(blip, REL_NS, "embed") is .Some(id) { out.push(follow(links, id)?) }
+            }
+        }
+    }
+    out
+}
+
+/// The declared type of a picture, or what Python's `mimetypes` guesses from its name.
+priv fn picture_type(declared: Option<str>, default_type: Option<str>, extension: str) -> Option<str> {
+    if declared is .Some(t) { if t != "" { return .Some(t.clone()) } }
+    if default_type is .Some(t) { if t != "" { return .Some(t.clone()) } }
+    let guess = match extension {
+        ".avif" => "image/avif",
+        ".bmp" => "image/bmp",
+        ".gif" => "image/gif",
+        ".ief" => "image/ief",
+        ".jpg" | ".jpe" | ".jpeg" => "image/jpeg",
+        ".heic" => "image/heic",
+        ".heif" => "image/heif",
+        ".png" => "image/png",
+        ".svg" => "image/svg+xml",
+        ".tif" | ".tiff" => "image/tiff",
+        ".ico" => "image/vnd.microsoft.icon",
+        // These three come from the system's own list, which most Linux systems have.
+        ".webp" => "image/webp",
+        ".emf" => "image/emf",
+        ".wmf" => "image/wmf",
+        ".ras" => "image/x-cmu-raster",
+        ".pnm" => "image/x-portable-anymap",
+        ".pbm" => "image/x-portable-bitmap",
+        ".pgm" => "image/x-portable-graymap",
+        ".ppm" => "image/x-portable-pixmap",
+        ".rgb" => "image/x-rgb",
+        ".xbm" => "image/x-xbitmap",
+        ".xpm" => "image/x-xpixmap",
+        ".xwd" => "image/x-xwindowdump",
+        _ => return .None,
+    }
+    .Some(guess)
+}
+
+/// `_parse_image_html(fragment)`, printed again, or `.None` when there is nothing to show.
+priv fn image_fragment(html: Option<str>) -> Option<str> fails { markitdown.core.Error } {
+    let .Some(source) = html else { return .None }
+    if markitdown.core.strip(source).is_empty() { return .None }
+    let dom = markitdown.html.try_parse(source)?
+    let whole = !dom.find_all(markitdown.html.ROOT, ["html", "head", "body"]).is_empty()
+    for n in dom.nodes { if n.kind is .Doctype { whole = true } }
+    if whole { fail value_error("_image_to_html must return a fragment, not a document") }
+    .Some(dom.to_html(markitdown.html.ROOT))
+}
