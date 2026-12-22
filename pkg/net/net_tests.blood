@@ -1,0 +1,182 @@
+namespace markitdown.net
+
+// Expected values come from the original (Python 3.12.14, requests 2.34.2).
+
+priv fn unc_error(uri: str) -> Error {
+    Error.BadUri("Unsupported file URI: $uri. UNC and Windows device paths are not supported.")
+}
+
+test "file URIs become paths as file_uri_to_path makes them" {
+    provide { std.sys.SystemFs } {
+        assert file_uri_to_path("file:///path/to/file.txt")? == FilePath { netloc: .None, path: "/path/to/file.txt" }
+        assert file_uri_to_path("file:/path/to/file.txt")? == FilePath { netloc: .None, path: "/path/to/file.txt" }
+        assert file_uri_to_path("file://localhost/path/to/file.txt")? == FilePath { netloc: .Some("localhost"), path: "/path/to/file.txt" }
+        assert file_uri_to_path("FILE:///p?q=1#f")? == FilePath { netloc: .None, path: "/p" }
+        assert file_uri_to_path("file:///a/%2e%2e/b")?.path == "/b"
+        assert file_uri_to_path("file:///a/../b/./c//d")?.path == "/b/c/d"
+        assert file_uri_to_path("file:///a;b?c")?.path == "/a;b"
+        assert file_uri_to_path("file:///")?.path == "/"
+        assert file_uri_to_path("file://[::1]/x")? == FilePath { netloc: .Some("[::1]"), path: "/x" }
+        assert file_uri_to_path("file:///a%20b/%C3%A9.txt")?.path == "/a b/é.txt"
+    }
+}
+
+test "file URIs naming UNC and device paths are refused" {
+    provide { std.sys.SystemFs } {
+        let blocked = [
+            "file:////server.example/share/x.txt", "file:///%5Cserver.example/share/x.txt",
+            "file:///%2fserver.example/share/x.txt", "file:%5C%5Cserver.example%5Cshare%5Cx.txt",
+            "file:\\\\server.example\\share\\x.txt", "file://localhost//server.example/share/x.txt",
+            "FILE:////server.example/share/x.txt", "file:////C:/Temp/x.txt", "file:///\\\\x",
+            "file:///%5C.%5CPhysicalDrive0", "file:\\/server.example/share/x.txt",
+        ]
+        for uri in blocked {
+            assert (try file_uri_to_path(uri)) == .Err(unc_error(uri))
+        }
+        assert (try file_uri_to_path("http://x/y")) == .Err(Error.BadUri("Not a file URL: http://x/y"))
+        assert (try file_uri_to_path("file://[/x")) == .Err(Error.BadUri("Invalid IPv6 URL"))
+        assert (try file_uri_to_path("file://a]/x")) == .Err(Error.BadUri("Invalid IPv6 URL"))
+    }
+}
+
+test "fetch refuses a file URI with a remote host before touching the file" {
+    provide { std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let uri = "file://server.example/share/x.txt"
+        let want = Error.BadUri("Unsupported file URI: $uri. Netloc must be empty or localhost.")
+        assert (try fetch("  $uri ", markitdown.core.PdfLimits {})).err() == .Some(want)
+        assert (try fetch("ftp://x/y", markitdown.core.PdfLimits {})).err() == .Some(Error.BadUri("Unsupported URI scheme: ftp. Supported schemes are: file:, data:, http:, https:"))
+    }
+}
+
+test "the scheme is read as urlparse reads it" {
+    assert uri_scheme("HTTP://x") == .Some("http")
+    assert uri_scheme(" https://x") == .Some("https")
+    assert uri_scheme("ht\ttp://x") == .Some("http")
+    assert uri_scheme("DATA:,x") == .Some("data")
+    assert uri_scheme("1http://x") == .None
+    assert uri_scheme("c:/x") == .None
+    assert uri_scheme("mailto:x") == .None
+    assert uri_scheme("/tmp/a.pdf") == .None
+}
+
+priv fn data_bytes(uri: str) -> Vec<u8> fails { Error } {
+    let header = data_uri_header(uri)?
+    let chunks = DataChunks.new(header)
+    let out: Vec<u8> = []
+    while chunks.next(uri)? is .Some(c) { out.push_bytes(c) }
+    out
+}
+
+test "data URIs decode as parse_data_uri decodes them" {
+    let h = data_uri_header("data:text/plain;charset=a;charset;x=y;base64,QQ==QUFB")?
+    assert h.mimetype == .Some("text/plain") && h.base64
+    assert h.attribute("charset") == .Some("") && h.attribute("x") == .Some("y")
+    assert data_bytes("data:text/plain;charset=a;charset;x=y;base64,QQ==QUFB")? == b"A"
+    assert data_bytes("data:text/plain;base64,SGVsbG8sIFdvcmxkIQ==")? == std.bytes.of_str("Hello, World!")
+    assert data_bytes("data:,Hello%2C%20World%21")? == std.bytes.of_str("Hello, World!")
+    assert data_bytes("data:,a%zz%4")? == std.bytes.of_str("a%zz%4")
+    assert data_bytes("data:;base64,===")? == b""
+    let h2 = data_uri_header("DATA:Text/Plain;Charset=UTF-8,x")?
+    assert h2.mimetype == .Some("Text/Plain") && h2.attribute("charset") == .Some("UTF-8")
+    assert data_uri_header("data:base64,QQ")?.mimetype == .None
+    assert data_uri_header("data:a;b=c=d;base64,")?.attribute("b") == .Some("c=d")
+}
+
+test "data URI errors carry Python's words" {
+    let padding = Error.BadUri("Incorrect padding")
+    assert (try data_bytes("data:;base64,QQ")) == .Err(padding.clone())
+    assert (try data_bytes("data:;base64,QQ=A")) == .Err(padding.clone())
+    assert (try data_bytes("data:base64,QUJD=QUJD")) == .Err(padding.clone())
+    assert (try data_bytes("data:;base64,QUJDRA=")) == .Err(padding.clone())
+    let one = Error.BadUri("Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4")
+    assert (try data_bytes("data:;base64,QUJDR")) == .Err(one)
+    assert (try data_bytes("data:;base64,QUJéDRA")) == .Err(Error.BadUri("'ascii' codec can't encode character '\\xe9' in position 3: ordinal not in range(128)"))
+    assert (try data_bytes("data:;base64,QUJé€DRA")) == .Err(Error.BadUri("'ascii' codec can't encode characters in position 3-4: ordinal not in range(128)"))
+    assert (try data_bytes("data:;base64,😀")) == .Err(Error.BadUri("'ascii' codec can't encode character '\\U0001f600' in position 0: ordinal not in range(128)"))
+    assert (try data_bytes("data:text/plain")) == .Err(Error.BadUri("Malformed data URI, missing ',' separator"))
+    assert (try data_uri_header("dat:x,y")) == .Err(Error.BadUri("Not a data URI"))
+}
+
+test "data URI chunks keep base64 quanta and percent escapes whole" {
+    // test_data_uri_chunk_boundaries: 65534 'x', 00 ff '%', then 65536 'y'.
+    let data = std.bytes.Bytes.new()
+    for _ in 0..65_534 { data.push_byte('x') }
+    data.push_bytes(b"\x00\xff%")
+    for _ in 0..65_536 { data.push_byte('y') }
+    let want = std.bytes.Bytes.into_vec(move data)
+    let pct = quote_bytes(want)
+    assert data_bytes("data:application/octet-stream,$pct")? == want
+    let b64 = std.enc.base64_str(want, .Standard)
+    let spaced = " \n${b64[..65_533]}\n${b64[65_533..]}"
+    assert data_bytes("data:application/octet-stream;base64,$spaced")? == want
+}
+
+priv fn quote_bytes(data: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in data {
+        if is_ascii_alpha(b) || is_ascii_digit(b) { out.push_byte(b) } else { push_pct(mut out, b) }
+    }
+    out.to_str() ?? ""
+}
+
+test "a data URI's type and charset start the guess" {
+    provide { std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let f = fetch("DATA:text/plain;base64,SGVsbG8sIFdvcmxkIQ==", markitdown.core.PdfLimits {})?
+        assert f.data == std.bytes.of_str("Hello, World!")
+        assert f.info == markitdown.core.StreamInfo { mimetype: .Some("text/plain") }
+        let g = fetch_hinted("data:;charset=latin-1,%E9", markitdown.core.StreamInfo { extension: .Some(".txt") }, markitdown.core.PdfLimits {})?
+        assert g.data == b"\xe9"
+        assert g.info == markitdown.core.StreamInfo { charset: .Some("latin-1"), extension: .Some(".txt") }
+    }
+}
+
+test "Content-Disposition file names follow email.message" {
+    assert content_disposition_filename("attachment; filename*=UTF-8''data.csv")? == .Some("data.csv")
+    assert content_disposition_filename("attachment; filename=fallback.txt; filename*=UTF-8''d%C3%A1t%C3%A1%2Ecsv")? == .Some("dátá.csv")
+    assert content_disposition_filename("filename=a.pdf")? == .Some("a.pdf")
+    assert content_disposition_filename("attachment; filename=\"a;b.pdf\"; x=1")? == .Some("a;b.pdf")
+    assert content_disposition_filename("attachment; FILENAME=\"x.PDF\"")? == .Some("x.PDF")
+    assert content_disposition_filename("attachment; filename=a.txt; filename=b.txt")? == .Some("a.txt")
+    assert content_disposition_filename("attachment; filename*0=a; filename*1=b.txt")? == .Some("ab.txt")
+    assert content_disposition_filename("attachment; filename*0*=UTF-8''a%20; filename*1=b.txt")? == .Some("a b.txt")
+    assert content_disposition_filename("attachment; filename*=x.txt")? == .Some("x.txt")
+    assert content_disposition_filename("attachment; filename=\"a\\\"b.txt\"")? == .Some("a\"b.txt")
+    assert content_disposition_filename("attachment; filename=<x.txt>")? == .Some("x.txt")
+    assert content_disposition_filename("")? == .None
+    assert content_disposition_filename("attachment")? == .None
+    assert content_disposition_filename("attachment; filename*=UTF-8''")? == .None
+    assert content_disposition_filename("attachment; filename*=UTF-8'' ; filename=z.txt")? == .Some("z.txt")
+    assert content_disposition_filename("inline; filename = \" sp.txt \" ")? == .Some(" sp.txt ")
+    let mixed = try content_disposition_filename("attachment; filename*=a; filename*0=b")
+    assert mixed == .Err(Error.Request("TypeError: '<' not supported between instances of 'int' and 'NoneType'"))
+}
+
+test "requests prepares URLs before sending them" {
+    assert prepare_url("http://Example.COM")? == "http://example.com/"
+    assert prepare_url("HTTP://example.com:080/a/./b/../c?x=1 2#frag ment")? == "http://example.com:80/a/c?x=1%202#frag%20ment"
+    assert prepare_url("https://h/%7euser/%zz")? == "https://h/%257Euser/%25zz"
+    assert prepare_url("https://h/a b%20c/é?q=é#é")? == "https://h/a%20b%20c/%C3%A9?q=%C3%A9#%C3%A9"
+    assert prepare_url("http://user:p%40ss@h:8080/x")? == "http://user:p%40ss@h:8080/x"
+    assert prepare_url("http://h/a/..")? == "http://h/"
+    assert prepare_url("http://h/../")? == "http://h/"
+    assert prepare_url("http://h?")? == "http://h/"
+    assert prepare_url("http://[::1]:8000/x")? == "http://[::1]:8000/x"
+    assert prepare_url("http://h/x;p=1?a")? == "http://h/x;p=1?a"
+    assert prepare_url("http://h/%41%2f%7E")? == "http://h/A%2F~"
+    assert prepare_url("http://h/~a/%7e/%7f")? == "http://h/~a/~/%7F"
+    assert (try prepare_url("http:///x")) == .Err(Error.Request("Invalid URL 'http:///x': No host supplied"))
+    assert (try prepare_url("http://h:abc/")) == .Err(Error.Request("Failed to parse: 'h:abc' is not a valid host or port"))
+    assert (try prepare_url("http://h x/")) == .Err(Error.Request("Failed to parse: Host 'h x' contains invalid character ' '"))
+    assert (try prepare_url("http://h:99999/")) == .Err(Error.Request("Failed to parse: http://h:99999/"))
+}
+
+test "urljoin resolves redirect targets as Python does" {
+    assert py_urljoin("http://a/b/c/d;p?q", "g")? == "http://a/b/c/g"
+    assert py_urljoin("http://a/b/c/d;p?q", "../../../g")? == "http://a/g"
+    assert py_urljoin("http://a/b/c/d;p?q", "?y")? == "http://a/b/c/d;p?y"
+    assert py_urljoin("http://a/b/c/d;p?q", "#s")? == "http://a/b/c/d;p?q#s"
+    assert py_urljoin("http://a/b/c/d;p?q", "/./g")? == "http://a/g"
+    assert py_urljoin("http://a/b/c/d;p?q", "g/.")? == "http://a/b/c/g/"
+    assert py_urljoin("http://a/b/c/", "..//x")? == "http://a/b/x"
+    assert py_urljoin("https://a/b", "http:g")? == "http:g"
+}

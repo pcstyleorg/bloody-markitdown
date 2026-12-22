@@ -1,0 +1,299 @@
+namespace markitdown.net
+
+// The HTTP branch of `convert_uri` and the start of `convert_response`, following what
+// `requests` does with the original's session.
+
+/// The `Accept` header the original's session sends.
+pub const ACCEPT: str = "text/markdown, text/html;q=0.9, text/plain;q=0.8, */*;q=0.1"
+
+/// The `Accept-Encoding` header: `requests` with `brotli` installed sends this, and the bodies
+/// are decoded the way `urllib3` decodes them.
+pub const ACCEPT_ENCODING: str = "gzip, deflate, br"
+
+/// `requests.Session.max_redirects`.
+pub const MAX_REDIRECTS: u64 = 30
+
+/// The `http.Client` policy the programs should install with
+/// `provide { http.ClientFetch(markitdown.net.client_config()) }`: like `requests`, it allows plain
+/// `http://` and private addresses. Blood's client still speaks TLS 1.3 only, where `requests`
+/// also accepts TLS 1.2.
+pub fn client_config() -> http.ClientFetchConfig {
+    http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+}
+
+/// The per-request timeouts. The original sets none and can wait forever; this waits up to
+/// 60 s to connect, 5 minutes for the response head and between body reads, and 1 hour in all.
+pub fn request_timeout() -> http.ClientTimeout {
+    http.ClientTimeout { connect_ms: 60_000, headers_ms: 300_000, total_ms: 3_600_000, idle_ms: 300_000 }
+}
+
+/// `session.get(uri, stream=True)`, `raise_for_status` and `convert_response` up to the bytes.
+priv fn fetch_http(uri: str, hints: markitdown.core.StreamInfo, limits: markitdown.core.PdfLimits) -> Fetched needs { http.Client } fails { Error } {
+    let url = prepare_url(uri)?
+    let auth = basic_auth(url)?
+    let fragment = py_urlparse(url)?.fragment
+    let hops: u64 = 0
+    loop {
+        let req = build_request(url, auth, input_bound(limits) + 1)?
+        let opened = http.Client.open(req) catch { e => fail client_error(e, hints) }
+        let (status, headers, body) = opened.into_parts()
+        let location = header_raw(headers, "location")
+        if location is .Some(loc) && is_redirect(status) {
+            http.Client.close_body(move body) catch { _ => () }
+            if hops >= MAX_REDIRECTS { fail Error.Request("Exceeded $MAX_REDIRECTS redirects.") }
+            let next = redirect_target(url, loc, mut fragment)?
+            if auth is .Some(_) && should_strip_auth(url, next)? { auth = .None }
+            url = next
+            hops += 1
+            continue
+        }
+        if status >= 400 && status < 600 {
+            http.Client.close_body(move body) catch { _ => () }
+            let kind = if status < 500 { "Client" } else { "Server" }
+            fail Error.Status { code: status.to_u64(), message: "$status $kind Error: ${http.reason(status)} for url: $url" }
+        }
+        let info_res = try response_stream_info(url, headers)
+        let raw_res = try read_body(mut body, input_bound(limits) + 1)
+        http.Client.close_body(move body) catch { _ => () }
+        let info = match move info_res {
+            .Ok(i) => i.updated(hints),
+            .Err(e) => fail e,
+        }
+        let raw = match move raw_res {
+            .Ok(r) => r,
+            .Err(e) => fail e,
+        }
+        let encoding = header_value(headers, "content-encoding") ?? ""
+        let data = decode_content(raw, encoding, input_bound(limits) + 1)?
+        let guard = guard_new(info, limits)
+        if data.overflow && data.bytes.is_empty() {
+            // Brotli gives back nothing when its output bound is hit.
+            let pdf = markitdown.pdf.is_pdf(info, "-")
+            fail Error.Limit(if pdf { PDF_LIMIT_MESSAGE } else { INPUT_LIMIT_MESSAGE })
+        }
+        let at: u64 = 0
+        while at < data.bytes.len() {
+            let end = std.num.min<u64>(at + 65_536, data.bytes.len())
+            guard_add(mut guard, data.bytes.view_of()[at..end])?
+            at = end
+        }
+        if data.overflow { fail Error.Limit(INPUT_LIMIT_MESSAGE) }
+        break Fetched { data: data.bytes, info }
+    }
+}
+
+priv fn is_redirect(status: u16) -> bool {
+    status == 301 || status == 302 || status == 303 || status == 307 || status == 308
+}
+
+/// One request as the original's session sends it. `pkg/http` always adds its own
+/// `User-Agent: blood` line, so `requests`' `User-Agent` is not sent.
+priv fn build_request(url: str, auth: Option<str>, max_bytes: u64) -> http.ClientRequest fails { Error } {
+    let req = try {
+        let r = http.ClientRequest.get(wire_url(url))
+            .with_header("Accept-Encoding", ACCEPT_ENCODING)?
+            .with_header("Accept", ACCEPT)?
+            .with_header("Connection", "keep-alive")?
+        if auth is .Some(a) { r = r.with_header("Authorization", a)? }
+        r.with_timeout(request_timeout()).with_max_response_bytes(max_bytes)
+    } catch {
+        e => fail Error.Request("Invalid header: ${std.text.show(e)}"),
+    }
+    req
+}
+
+/// `url` without its userinfo and fragment, which Blood's client refuses or drops.
+priv fn wire_url(url: str) -> str {
+    let start = (find_at(url, "://", 0) ?? return url.clone()) + 3
+    let end = url.len()
+    for c in ["/", "?", "#"] {
+        if find_at(url, c, start) is .Some(at) {
+            if at < end { end = at }
+        }
+    }
+    let authority: str = url[start..end].clone()
+    let host_at = match rfind_in(authority, "@") {
+        .Some(at) => start + at + 1,
+        .None => start,
+    }
+    let out = "${url[..start]}${url[host_at..]}"
+    match find_at(out, "#", 0) {
+        .Some(at) => out[..at].clone(),
+        .None => out,
+    }
+}
+
+/// `requests.auth.HTTPBasicAuth` from the URL's userinfo, as `prepare_auth` takes it.
+priv fn basic_auth(url: str) -> Option<str> fails { Error } {
+    let netloc = py_urlparse(url)?.netloc
+    let at = rfind_in(netloc, "@") ?? return .None
+    let userinfo: str = netloc[..at].clone()
+    let colon = find_at(userinfo, ":", 0) ?? return .None
+    let user = unquote(userinfo[..colon].clone())
+    let password = unquote(userinfo[colon + 1..].clone())
+    if user.len() == 0 && password.len() == 0 { return .None }
+    let pair = std.bytes.of_str("$user:$password")
+    .Some("Basic ${std.enc.base64_str(pair, .Standard)}")
+}
+
+/// `SessionRedirectMixin.should_strip_auth`.
+priv fn should_strip_auth(old_url: str, new_url: str) -> bool fails { Error } {
+    let old = py_urlparse(old_url)?
+    let new = py_urlparse(new_url)?
+    let (old_host, old_port) = host_port(old.netloc)
+    let (new_host, new_port) = host_port(new.netloc)
+    if old_host != new_host { return true }
+    if old.scheme == "http" && (old_port == "80" || old_port == "") && new.scheme == "https" && (new_port == "443" || new_port == "") {
+        return false
+    }
+    let changed_port = old_port != new_port
+    let changed_scheme = old.scheme != new.scheme
+    let default: str = if old.scheme == "http" { "80" } else if old.scheme == "https" { "443" } else { "-" }
+    if !changed_scheme && (old_port == default || old_port == "") && (new_port == default || new_port == "") { return false }
+    changed_port || changed_scheme
+}
+
+/// The lowercased host and the port text of a network location.
+priv fn host_port(netloc: str) -> (str, str) {
+    let hp: str = match rfind_in(netloc, "@") {
+        .Some(at) => netloc[at + 1..].clone(),
+        .None => netloc.clone(),
+    }
+    if hp.starts_with("[") {
+        let close = find_at(hp, "]", 0) ?? hp.len()
+        let host: str = hp[1..close].clone()
+        let rest: str = if close < hp.len() { hp[close + 1..].clone() } else { "" }
+        let port: str = if rest.starts_with(":") { rest[1..].clone() } else { "" }
+        return (std.text.ascii_lower_str(host), port)
+    }
+    match find_at(hp, ":", 0) {
+        .Some(at) => (std.text.ascii_lower_str(hp[..at].clone()), hp[at + 1..].clone()),
+        .None => (std.text.ascii_lower_str(hp), ""),
+    }
+}
+
+/// `resolve_redirects`: where a `Location` leads from `url`, keeping the previous fragment.
+priv fn redirect_target(url: str, location: [u8], mut fragment: str) -> str fails { Error } {
+    // `get_redirect_target` re-decodes the Latin-1 header text as UTF-8.
+    let target = std.text.from_utf8_slice(location) catch { _ => fail Error.BadUri(utf8_error(location)) }
+    if target.starts_with("//") {
+        let scheme = py_urlparse(url)?.scheme
+        target = "$scheme:$target"
+    }
+    let parsed = py_urlparse(target)?
+    if parsed.fragment == "" && fragment.len() > 0 {
+        parsed.fragment = fragment.clone()
+    } else if parsed.fragment.len() > 0 {
+        fragment = parsed.fragment.clone()
+    }
+    let joined = py_urlunparse(parsed)
+    if parsed.netloc.len() == 0 { py_urljoin(url, requote_uri(joined))? } else { requote_uri(joined) }
+}
+
+/// Python's message for bytes that are not UTF-8, for the first bad byte.
+priv fn utf8_error(bytes: [u8]) -> str {
+    let i: u64 = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        let need: u64 = if b < 0x80 { 0 } else if b >= 0xC2 && b <= 0xDF { 1 } else if b >= 0xE0 && b <= 0xEF { 2 } else if b >= 0xF0 && b <= 0xF4 { 3 } else { 9 }
+        if need == 9 { return "'utf-8' codec can't decode byte 0x${hex2(b)} in position $i: invalid start byte" }
+        let j: u64 = 1
+        while j <= need {
+            if i + j >= bytes.len() { return "'utf-8' codec can't decode byte 0x${hex2(b)} in position $i: unexpected end of data" }
+            if bytes[i + j] & 0xC0 != 0x80 {
+                return "'utf-8' codec can't decode byte 0x${hex2(b)} in position $i: invalid continuation byte"
+            }
+            j += 1
+        }
+        i += need + 1
+    }
+    "'utf-8' codec can't decode bytes"
+}
+
+priv fn hex2(b: u8) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    out.push(digits[(b >> 4).to_u64()..(b >> 4).to_u64() + 1])
+    out.push(digits[(b & 15).to_u64()..(b & 15).to_u64() + 1])
+    out
+}
+
+/// Every value of header `name`, raw, joined with `, ` as `requests` joins repeated headers.
+priv fn header_raw(headers: http.ClientHeaders, name: str) -> Option<Vec<u8>> {
+    let out = std.bytes.Bytes.new()
+    let found = false
+    for h in headers.entries() {
+        if std.text.eq_ignore_ascii_case(h.name, name) {
+            if found { out.push_str(", ") }
+            out.push_bytes(h.value)
+            found = true
+        }
+    }
+    if found { .Some(std.bytes.Bytes.into_vec(move out)) } else { .None }
+}
+
+/// `response.headers[name]`: the joined values, decoded as Latin-1 as `http.client` does.
+priv fn header_value(headers: http.ClientHeaders, name: str) -> Option<str> {
+    let raw = header_raw(headers, name) ?? return .None
+    .Some(latin1(raw))
+}
+
+/// The first guess `convert_response` makes from a response: type and charset from
+/// `Content-Type`, file name from `Content-Disposition` or else from the final URL's path.
+pub fn response_stream_info(url: str, headers: http.ClientHeaders) -> markitdown.core.StreamInfo fails { Error } {
+    let mimetype: Option<str> = .None
+    let charset: Option<str> = .None
+    if header_value(headers, "content-type") is .Some(ct) {
+        let parts = ct.split(";")
+        mimetype = .Some(markitdown.core.strip(parts[0]).clone())
+        for i in 1..parts.len() {
+            let part = parts[i]
+            if markitdown.core.strip(part).starts_with("charset=") {
+                let pieces = part.split("=")
+                let cs: str = markitdown.core.strip(pieces[1]).clone()
+                if cs.len() > 0 { charset = .Some(cs) }
+            }
+        }
+    }
+    let filename: Option<str> = .None
+    let extension: Option<str> = .None
+    if header_value(headers, "content-disposition") is .Some(cd) {
+        filename = content_disposition_filename(cd)?
+        if filename is .Some(f) {
+            let ext = markitdown.core.splitext(f)
+            if ext.len() > 0 { extension = .Some(ext) }
+        }
+    }
+    if filename is .None {
+        let path = py_urlparse(url)?.path
+        let ext = markitdown.core.splitext(path)
+        if ext.len() > 0 {
+            filename = .Some(markitdown.core.basename(path).clone())
+            extension = .Some(ext)
+        }
+    }
+    markitdown.core.StreamInfo { mimetype, charset, filename, extension, url: .Some(url.clone()) }
+}
+
+/// Reads a whole response body, failing past `max_bytes`.
+priv fn read_body(mut body: http.BodyHandle, max_bytes: u64) -> Vec<u8> needs { http.Client } fails { Error } {
+    let out = std.bytes.Bytes.new()
+    loop {
+        let chunk = http.Client.read_body(mut body, 65_536) catch { e => fail client_error(e, markitdown.core.StreamInfo {}) }
+        out.push_bytes(chunk.data)
+        if out.len() > max_bytes { fail Error.Limit(INPUT_LIMIT_MESSAGE) }
+        if chunk.done || chunk.data.is_empty() { break }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// A transport failure: a body over the bound is a limit, anything else a request error.
+priv fn client_error(e: http.ClientError, hints: markitdown.core.StreamInfo) -> Error {
+    match e {
+        http.ClientError.Response { kind: http.ResponseError.BodyTooLarge { .. }, headers, method: _, url, status: _, body: _ } => {
+            let info = (response_stream_info(url, headers) ?? markitdown.core.StreamInfo {}).updated(hints)
+            Error.Limit(if markitdown.pdf.is_pdf(info, "-") { PDF_LIMIT_MESSAGE } else { INPUT_LIMIT_MESSAGE })
+        },
+        _ => Error.Request(e.describe()),
+    }
+}

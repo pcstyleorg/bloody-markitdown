@@ -1,0 +1,204 @@
+namespace markitdown.net
+
+// `urllib3`'s content decoders, applied to a whole body.
+
+/// A decoded body. `overflow` means decoding stopped at the output bound; `bytes` then holds the
+/// output up to it, except after brotli, which gives back nothing.
+priv struct Decoded {
+    bytes: Vec<u8>
+    overflow: bool = false
+}
+
+priv enum Coding { Gzip, Deflate, Brotli }
+
+/// `HTTPResponse._init_decoder`: which decoders run for a `Content-Encoding` value, in the order
+/// they are listed. Unknown names inside a list decode as deflate, as in `urllib3`.
+priv fn codings(header: str) -> Vec<Coding> fails { Error } {
+    let ce = std.text.lower(header)
+    if is_known(ce) { return [coding_of(ce)] }
+    if !ce.contains(",") { return [] }
+    let names: Vec<str> = []
+    let any = false
+    for part in ce.split(",") {
+        let n: str = markitdown.core.strip(part).clone()
+        if is_known(n) { any = true }
+        names.push(n)
+    }
+    if !any { return [] }
+    if names.len() > 5 {
+        fail decode_error(header, "Too many content encodings in the chain: ${names.len()} > 5")
+    }
+    let out: Vec<Coding> = []
+    for n in names { out.push(coding_of(n)) }
+    out
+}
+
+priv fn is_known(n: str) -> bool { n == "gzip" || n == "x-gzip" || n == "deflate" || n == "br" }
+
+priv fn coding_of(n: str) -> Coding {
+    if n == "gzip" || n == "x-gzip" { .Gzip } else if n == "br" { .Brotli } else { .Deflate }
+}
+
+priv fn decode_error(header: str, detail: str) -> Error {
+    Error.Request("('Received response with content-encoding: ${std.text.lower(header)}, but failed to decode it.', error(${py_repr(detail)}))")
+}
+
+/// Decodes `raw` as `Content-Encoding: header` says, writing at most `max_out` bytes per step.
+priv fn decode_content(move raw: Vec<u8>, header: str, max_out: u64) -> Decoded fails { Error } {
+    let list = codings(header)?
+    let data = raw
+    let i = list.len()
+    while i > 0 {
+        i -= 1
+        let step = match list[i] {
+            .Gzip => gunzip(data, max_out),
+            .Deflate => inflate_http(data, max_out),
+            .Brotli => unbrotli(data, max_out),
+        }
+        let d = match move step {
+            .Ok(d) => d,
+            .Err(detail) => fail decode_error(header, detail),
+        }
+        if d.overflow { return d }
+        data = d.bytes
+    }
+    Decoded { bytes: data }
+}
+
+/// `zlib.decompressobj(16 + MAX_WBITS)` as `GzipDecoder` drives it: members follow one another,
+/// a truncated stream gives what it decoded so far, and a broken member after the first ends
+/// the output instead of failing.
+priv fn gunzip(input: [u8], max_out: u64) -> Result<Decoded, str> {
+    let out: Vec<u8> = []
+    let pos: u64 = 0
+    let first = true
+    while pos < input.len() {
+        let member = try gzip_member(input[pos..], max_out - out.len(), mut out)
+        match move member {
+            .Ok(step) => match step {
+                .Done(n) => pos += n,
+                .Truncated => break,
+                .Overflow => return .Ok(Decoded { bytes: out, overflow: true }),
+            },
+            .Err(e) => {
+                if first { return .Err(e.msg) }
+                break
+            },
+        }
+        first = false
+    }
+    .Ok(Decoded { bytes: out })
+}
+
+priv enum MemberStep { Done(u64), Truncated, Overflow }
+
+@derive(Show)
+priv struct ZError { msg: str }
+
+priv fn zfail(msg: str) -> ZError { ZError { msg: "Error -3 while decompressing data: $msg" } }
+
+/// One gzip member appended to `out`. On failure `out` keeps only earlier members.
+priv fn gzip_member(input: [u8], max_out: u64, mut out: Vec<u8>) -> MemberStep fails { ZError } {
+    if input.len() < 10 {
+        if input.len() >= 1 && input[0] != 0x1f { fail zfail("incorrect header check") }
+        if input.len() >= 2 && input[1] != 0x8b { fail zfail("incorrect header check") }
+        return .Truncated
+    }
+    if input[0] != 0x1f || input[1] != 0x8b { fail zfail("incorrect header check") }
+    if input[2] != 8 { fail zfail("unknown compression method") }
+    let flags = input[3]
+    if flags & 0xE0 != 0 { fail zfail("unknown header flags set") }
+    let at: u64 = 10
+    if flags & 4 != 0 {
+        if at + 2 > input.len() { return .Truncated }
+        let xlen = input[at].to_u64() + input[at + 1].to_u64() * 256
+        at += 2 + xlen
+        if at > input.len() { return .Truncated }
+    }
+    if flags & 8 != 0 {
+        while at < input.len() && input[at] != 0 { at += 1 }
+        if at >= input.len() { return .Truncated }
+        at += 1
+    }
+    if flags & 16 != 0 {
+        while at < input.len() && input[at] != 0 { at += 1 }
+        if at >= input.len() { return .Truncated }
+        at += 1
+    }
+    if flags & 2 != 0 {
+        if at + 2 > input.len() { return .Truncated }
+        let want = input[at].to_u32() + input[at + 1].to_u32() * 256
+        if (std.hash.crc32(input[..at]) & 0xFFFF) != want { fail zfail("header crc mismatch") }
+        at += 2
+    }
+    let base = out.len()
+    let status = std.compress.deflate.inflate_prefix_into(
+        input[at..], std.compress.deflate.Options { max_out, max_blocks: std.u64.MAX }, std.compress.deflate.WINDOW, mut out,
+    ) catch { e => fail zfail(inflate_text(e)) }
+    match status {
+        .Complete { written, consumed } => {
+            let end = at + consumed
+            if end + 8 > input.len() { return .Truncated }
+            let crc = std.bytes.load_u32_le(input, end)
+            let size = std.bytes.load_u32_le(input, end + 4)
+            if std.hash.crc32(out.view_of()[base..base + written]) != crc {
+                out.truncate(base)
+                fail zfail("incorrect data check")
+            }
+            if (written & 0xFFFF_FFFF).to_u32() != size {
+                out.truncate(base)
+                fail zfail("incorrect length check")
+            }
+            .Done(end + 8)
+        },
+        .PrefixReached { .. } => .Overflow,
+        .NeedInput { .. } => .Truncated,
+    }
+}
+
+priv fn inflate_text(e: std.compress.deflate.Error) -> str {
+    match e {
+        .Malformed => "invalid stored block lengths",
+        .Truncated => "incomplete or truncated stream",
+        .OutputTooLarge => "output too large",
+        .ChecksumMismatch => "incorrect data check",
+        .BlockLimit => "too many blocks",
+        .UnsupportedDictionary => "need dictionary",
+    }
+}
+
+/// `DeflateDecoder`: zlib framing when the body has a valid zlib header and decodes as one,
+/// raw DEFLATE otherwise. Truncated input gives what it decoded so far.
+priv fn inflate_http(input: [u8], max_out: u64) -> Result<Decoded, str> {
+    if input.len() < 2 { return .Ok(Decoded { bytes: [] }) }
+    let cmf = input[0].to_u32()
+    let flg = input[1].to_u32()
+    let zlib = (cmf & 15) == 8 && (cmf >> 4) <= 7 && (cmf * 256 + flg) % 31 == 0 && (flg & 0x20) == 0
+    if zlib {
+        let out: Vec<u8> = []
+        let opts = std.compress.deflate.Options { max_out, max_blocks: std.u64.MAX }
+        let res = try std.compress.deflate.inflate_zlib_prefix_into(input, opts, mut out)
+        if res is .Ok(status) {
+            return .Ok(Decoded { bytes: out, overflow: status is .PrefixReached })
+        }
+    }
+    let out: Vec<u8> = []
+    let opts = std.compress.deflate.Options { max_out, max_blocks: std.u64.MAX }
+    let res = try std.compress.deflate.inflate_prefix_into(input, opts, std.compress.deflate.WINDOW, mut out)
+    match move res {
+        .Ok(status) => .Ok(Decoded { bytes: out, overflow: status is .PrefixReached }),
+        .Err(e) => .Err(zfail(inflate_text(e)).msg),
+    }
+}
+
+/// `BrotliDecoder`. Unlike Python's `brotli`, a truncated stream fails.
+priv fn unbrotli(input: [u8], max_out: u64) -> Result<Decoded, str> {
+    let res = try brotli.decompress(input, max_out)
+    match move res {
+        .Ok(bytes) => .Ok(Decoded { bytes }),
+        .Err(e) => match e {
+            brotli.Error.OutputTooLarge => .Ok(Decoded { bytes: [], overflow: true }),
+            _ => .Err("Decompression error: ${std.text.show(e)}"),
+        },
+    }
+}

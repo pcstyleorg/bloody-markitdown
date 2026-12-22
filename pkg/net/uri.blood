@@ -1,0 +1,263 @@
+namespace markitdown.net
+
+// `_uri_utils.py`: file URIs and data URIs.
+
+/// What `file_uri_to_path` answers: the network location (`.None` when empty) and the path.
+@derive(Eq, Show)
+pub struct FilePath {
+    pub netloc: Option<str>
+    pub path: str
+}
+
+/// `file_uri_to_path`. A relative path is made absolute against the working directory, which
+/// is read as `Fs.resolve(".")`: the original's `os.path.abspath` does not resolve symbolic links
+/// in it. Percent escapes that are not UTF-8 become U+FFFD; Python keeps them as raw bytes.
+pub fn file_uri_to_path(file_uri: str) -> FilePath needs { std.sys.Fs } fails { Error } {
+    let parsed = py_urlparse(file_uri)?
+    if parsed.scheme != "file" { fail Error.BadUri("Not a file URL: $file_uri") }
+    let unc = Error.BadUri("Unsupported file URI: $file_uri. UNC and Windows device paths are not supported.")
+    let decoded = unquote_to_bytes(parsed.path)
+    if decoded.len() >= 2 && is_sep(decoded[0]) && is_sep(decoded[1]) { fail unc }
+    let netloc: Option<str> = if parsed.netloc.len() > 0 { .Some(parsed.netloc.clone()) } else { .None }
+    let path = unquote(parsed.path)
+    let abs = if path.starts_with("/") {
+        py_normpath(path)
+    } else {
+        let cwd = std.sys.Fs.resolve(".") catch { e => fail io_error(e, ".") }
+        py_normpath(if cwd.ends_with("/") { "$cwd$path" } else { "$cwd/$path" })
+    }
+    if abs.len() >= 2 && is_sep(abs.byte(0)) && is_sep(abs.byte(1)) { fail unc }
+    FilePath { netloc, path: abs }
+}
+
+priv fn is_sep(b: u8) -> bool { b == '/' || b == '\\' }
+
+/// The header of a data URI, as `iter_data_uri` reads it.
+@derive(Eq, Show)
+pub struct DataUri {
+    pub mimetype: Option<str> = .None
+    /// The attributes between the type and the data, keys lowercased, in first-seen order with
+    /// the last value for a repeated key.
+    pub attributes: Vec<(str, str)> = []
+    pub base64: bool = false
+    /// Byte offset of the data, just past the `,`.
+    pub data_at: u64 = 0
+}
+
+/// The value of attribute `key`.
+pub fn DataUri.attribute(d: DataUri, key: str) -> Option<str> {
+    for kv in d.attributes {
+        if kv.0 == key { return .Some(kv.1.clone()) }
+    }
+    .None
+}
+
+/// `iter_data_uri` up to the chunk iterator.
+pub fn data_uri_header(uri: str) -> DataUri fails { Error } {
+    let head: str = if uri.len() >= 5 { uri[..5].clone() } else { uri.clone() }
+    if std.text.ascii_lower_str(head) != "data:" { fail Error.BadUri("Not a data URI") }
+    let sep = find_at(uri, ",", 0) ?? fail Error.BadUri("Malformed data URI, missing ',' separator")
+    let meta: str = uri[5..sep].clone()
+    let parts = meta.split(";")
+    let base64 = false
+    if parts.len() > 0 && std.text.ascii_lower_str(parts[parts.len() - 1]) == "base64" {
+        parts.truncate(parts.len() - 1)
+        base64 = true
+    }
+    let mimetype: Option<str> = .None
+    let first: u64 = 0
+    if parts.len() > 0 && parts[0].len() > 0 {
+        mimetype = .Some(parts[0].clone())
+        first = 1
+    }
+    let attrs: Vec<(str, str)> = []
+    for i in first..parts.len() {
+        let part = parts[i]
+        let (key, value) = match find_at(part, "=", 0) {
+            .Some(eq) => (std.text.ascii_lower_str(part[..eq].clone()), part[eq + 1..].clone()),
+            .None => {
+                if part.len() == 0 { continue }
+                (std.text.ascii_lower_str(part), "")
+            },
+        }
+        let found = false
+        for kv in mut attrs {
+            if kv.0 == key {
+                kv.1 = value.clone()
+                found = true
+            }
+        }
+        if !found { attrs.push((key, value)) }
+    }
+    DataUri { mimetype, attributes: attrs, base64, data_at: sep + 1 }
+}
+
+/// Characters per chunk, as the original reads them.
+const DATA_CHUNK_CHARS: u64 = 65_536
+
+/// The decoded chunks of a data URI, in the order and sizes `iter_data_uri` yields them, so that
+/// a limit and a decoding error are reported in the original's order.
+pub struct DataChunks {
+    priv base64: bool
+    priv at: u64
+    priv pending: std.bytes.Bytes
+    priv done: bool
+}
+
+pub fn DataChunks.new(header: DataUri) -> DataChunks {
+    DataChunks { base64: header.base64, at: header.data_at, pending: std.bytes.Bytes.new(), done: false }
+}
+
+/// The next chunk, or `.None` at the end.
+pub fn DataChunks.next(mut c: DataChunks, uri: str) -> Option<Vec<u8>> fails { Error } {
+    while !c.done {
+        if c.at >= uri.len() {
+            c.done = true
+            if c.base64 && c.pending.len() > 0 {
+                let block = std.bytes.Bytes.into_vec(std.mem.take(mut c.pending))
+                return .Some(b64decode(block)?)
+            }
+            return .None
+        }
+        let end = advance_chars(uri, c.at, DATA_CHUNK_CHARS)
+        if c.base64 {
+            check_ascii(uri, c.at, end)?
+            for b in std.bytes.of_str(uri)[c.at..end] {
+                if is_ascii_alpha(b) || is_ascii_digit(b) || b == '+' || b == '/' || b == '=' { c.pending.push_byte(b) }
+            }
+            c.at = end
+            let complete = c.pending.len() / 4 * 4
+            if complete > 0 {
+                let all = std.bytes.Bytes.into_vec(std.mem.take(mut c.pending))
+                let block: Vec<u8> = all.view_of()[..complete].to_vec()
+                c.pending.push_bytes(all.view_of()[complete..])
+                let has_pad = block.contains('=')
+                let out = b64decode(block)?
+                if has_pad { c.done = true }
+                return .Some(out)
+            }
+        } else {
+            let stop = end
+            if end < uri.len() {
+                // Keep a percent escape together across chunk boundaries.
+                let low = back_chars(uri, end, 2, c.at)
+                let i = end
+                while i > low {
+                    i -= 1
+                    if uri.byte(i) == '%' {
+                        stop = i
+                        break
+                    }
+                }
+            }
+            let piece: str = uri[c.at..stop].clone()
+            c.at = stop
+            return .Some(unquote_to_bytes(piece))
+        }
+    }
+    .None
+}
+
+/// The byte offset `n` characters after `from`, or the end.
+priv fn advance_chars(s: str, from: u64, n: u64) -> u64 {
+    let at = from
+    let seen: u64 = 0
+    let bs: [u8] = s
+    // Fast path: count bytes until a non-ASCII byte appears.
+    while at < bs.len() && seen < n {
+        let b = bs[at]
+        at += if b < 0x80 { 1 } else { std.text.decode_char(s, at).len }
+        seen += 1
+    }
+    at
+}
+
+/// The byte offset `n` characters before `end`, but not before `floor`.
+priv fn back_chars(s: str, end: u64, n: u64, floor: u64) -> u64 {
+    let at = end
+    let left = n
+    while left > 0 && at > floor {
+        at -= 1
+        while at > floor && s.byte(at) & 0xC0 == 0x80 { at -= 1 }
+        left -= 1
+    }
+    at
+}
+
+/// `uri[from:end].encode("ascii")`: fails as Python's `UnicodeEncodeError` with its message.
+priv fn check_ascii(uri: str, from: u64, end: u64) fails { Error } {
+    let bs: [u8] = uri
+    let i = from
+    let pos: u64 = 0
+    while i < end {
+        if bs[i] < 0x80 {
+            i += 1
+            pos += 1
+            continue
+        }
+        let first = std.text.decode_char(uri, i).c
+        let start = pos
+        while i < end && bs[i] >= 0x80 {
+            i += std.text.decode_char(uri, i).len
+            pos += 1
+        }
+        let what = if pos - start == 1 {
+            "character ${py_char_escape(first)} in position $start"
+        } else {
+            "characters in position $start-${pos - 1}"
+        }
+        fail Error.BadUri("'ascii' codec can't encode $what: ordinal not in range(128)")
+    }
+}
+
+/// Python's `base64.b64decode(block)` on input already reduced to the base64 alphabet:
+/// `binascii.a2b_base64` without strict mode, with its error messages.
+priv fn b64decode(block: [u8]) -> Vec<u8> fails { Error } {
+    let out = std.bytes.Bytes.with_capacity(block.len() / 4 * 3 + 3)
+    let quad: u64 = 0
+    let left: u32 = 0
+    let pads: u64 = 0
+    for ch in block {
+        if ch == '=' {
+            if quad >= 2 {
+                pads += 1
+                if quad + pads >= 4 { return std.bytes.Bytes.into_vec(move out) }
+            }
+            continue
+        }
+        let v = b64_value(ch)
+        if v >= 64 { continue }
+        pads = 0
+        if quad == 0 {
+            quad = 1
+            left = v
+        } else if quad == 1 {
+            quad = 2
+            out.push_byte(((left << 2) | (v >> 4)).to_u8())
+            left = v & 0x0f
+        } else if quad == 2 {
+            quad = 3
+            out.push_byte(((left << 4) | (v >> 2)).to_u8())
+            left = v & 0x03
+        } else {
+            quad = 0
+            out.push_byte(((left << 6) | v).to_u8())
+            left = 0
+        }
+    }
+    if quad == 1 {
+        let n = out.len() / 3 * 4 + 1
+        fail Error.BadUri("Invalid base64-encoded string: number of data characters ($n) cannot be 1 more than a multiple of 4")
+    }
+    if quad != 0 { fail Error.BadUri("Incorrect padding") }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn b64_value(b: u8) -> u32 {
+    if b >= 'A' && b <= 'Z' { return (b - 'A').to_u32() }
+    if b >= 'a' && b <= 'z' { return (b - 'a' + 26).to_u32() }
+    if b >= '0' && b <= '9' { return (b - '0' + 52).to_u32() }
+    if b == '+' { return 62 }
+    if b == '/' { return 63 }
+    64
+}
