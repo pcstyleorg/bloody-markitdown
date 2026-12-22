@@ -1,0 +1,28 @@
+{
+ "name": "id_app_service",
+ "env": {
+  "IDENTITY_ENDPOINT": "http://127.0.0.1:41741/msi/token",
+  "IDENTITY_HEADER": "hdr-secret"
+ },
+ "az": null,
+ "responses": [
+  {
+   "status": 200,
+   "headers": {},
+   "body": "{\"access_token\": \"as-token\", \"expires_on\": \"1893456000\", \"resource\": \"https://cognitiveservices.azure.com\", \"token_type\": \"Bearer\"}"
+  }
+ ],
+ "token": "as-token",
+ "requests": [
+  {
+   "method": "GET",
+   "url": "http://127.0.0.1:41741/msi/token?api-version=2019-08-01&resource=https://cognitiveservices.azure.com",
+   "headers": {
+    "metadata": "true",
+    "x-identity-header": "hdr-secret"
+   },
+   "body": ""
+  }
+ ],
+ "sleeps": []
+}

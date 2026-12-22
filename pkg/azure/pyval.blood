@@ -119,7 +119,7 @@ pub fn float_repr(x: f64) -> str {
     let point: i64 = -1
     for i in 0..mant.len() {
         let c = mant.byte(i)
-        if c == '.' { point = digits.len().to_i64() } else { digits.push_byte(c) }
+        if c == '.' { point = digits.len().to_i64() } else { digits.push_byte(c & 127) }
     }
     if point < 0 { point = digits.len().to_i64() }
     // Strip leading zeros (moving the point) and trailing zeros.
@@ -289,7 +289,7 @@ pub fn push_hex(mut out: str, c: u32, width: u64) {
     while i > 0 {
         i -= 1
         let nib = ((c >> (i * 4).to_u32()) & 0xF).to_u64()
-        out.push_byte(std.enc.hex_digit_lower(nib))
+        out.push_byte(std.enc.hex_digit_lower(nib) & 127)
     }
 }
 

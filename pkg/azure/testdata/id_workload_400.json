@@ -1,0 +1,39 @@
+{
+ "name": "id_workload_400",
+ "env": {
+  "AZURE_TENANT_ID": "tid",
+  "AZURE_CLIENT_ID": "cid",
+  "AZURE_FEDERATED_TOKEN_FILE": "TOKFILE"
+ },
+ "az": null,
+ "responses": [
+  {
+   "status": 400,
+   "headers": {},
+   "body": "{\"error\": \"invalid_grant\", \"error_description\": \"AADSTS70021: No matching federated identity record found.\"}"
+  },
+  {
+   "status": 200,
+   "headers": {},
+   "body": "{\"tenant_discovery_endpoint\": \"https://login.microsoftonline.com/common/v2.0/.well-known/openid-configuration\", \"api-version\": \"1.1\", \"metadata\": [{\"preferred_network\": \"login.microsoftonline.com\", \"preferred_cache\": \"login.windows.net\", \"aliases\": [\"login.microsoftonline.com\", \"login.windows.net\"]}]}"
+  },
+  {
+   "status": 200,
+   "headers": {},
+   "body": "{\"tenant_discovery_endpoint\": \"https://login.microsoftonline.com/common/v2.0/.well-known/openid-configuration\", \"api-version\": \"1.1\", \"metadata\": [{\"preferred_network\": \"login.microsoftonline.com\", \"preferred_cache\": \"login.windows.net\", \"aliases\": [\"login.microsoftonline.com\", \"login.windows.net\"]}]}"
+  }
+ ],
+ "error_type": "ClientAuthenticationError",
+ "error": "DefaultAzureCredential failed to retrieve a token from the included credentials.\nAttempted credentials:\n\tEnvironmentCredential: EnvironmentCredential authentication unavailable. Environment variables are not fully configured.\nVisit https://aka.ms/azsdk/python/identity/environmentcredential/troubleshoot to troubleshoot this issue.\n\tWorkloadIdentityCredential: Microsoft Entra ID error '(invalid_grant) AADSTS70021: No matching federated identity record found.'\nContent: {\"error\": \"invalid_grant\", \"error_description\": \"AADSTS70021: No matching federated identity record found.\"}\nTo mitigate this issue, please refer to the troubleshooting guidelines here at https://aka.ms/azsdk/python/identity/defaultazurecredential/troubleshoot.",
+ "requests": [
+  {
+   "method": "POST",
+   "url": "https://login.microsoftonline.com/tid/oauth2/v2.0/token",
+   "headers": {
+    "content-type": "application/x-www-form-urlencoded"
+   },
+   "body": "client_assertion=federated-jwt%0A&client_assertion_type=urn%3Aietf%3Aparams%3Aoauth%3Aclient-assertion-type%3Ajwt-bearer&client_id=cid&grant_type=client_credentials&scope=https%3A%2F%2Fcognitiveservices.azure.com%2F.default"
+  }
+ ],
+ "sleeps": []
+}

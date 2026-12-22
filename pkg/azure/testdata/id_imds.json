@@ -1,0 +1,35 @@
+{
+ "name": "id_imds",
+ "env": {},
+ "az": null,
+ "responses": [
+  {
+   "status": 400,
+   "headers": {},
+   "body": "{\"error\": \"invalid_request\", \"error_description\": \"Required metadata header not specified\"}"
+  },
+  {
+   "status": 200,
+   "headers": {},
+   "body": "{\"access_token\": \"imds-token\", \"expires_in\": \"86399\", \"expires_on\": \"1893456000\", \"resource\": \"https://cognitiveservices.azure.com\", \"token_type\": \"Bearer\"}"
+  }
+ ],
+ "token": "imds-token",
+ "requests": [
+  {
+   "method": "GET",
+   "url": "http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=https://cognitiveservices.azure.com",
+   "headers": {},
+   "body": ""
+  },
+  {
+   "method": "GET",
+   "url": "http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=https://cognitiveservices.azure.com",
+   "headers": {
+    "metadata": "true"
+   },
+   "body": ""
+  }
+ ],
+ "sleeps": []
+}

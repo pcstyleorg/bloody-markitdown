@@ -44,11 +44,11 @@ pub fn quote(s: str) -> str {
     let out: str = ""
     for b in std.bytes.of_str(s) {
         if std.text.is_ascii_digit(b) || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == '.' || b == '-' || b == '~' {
-            out.push_byte(b)
+            out.push_byte(b & 127)
         } else {
             out.push("%")
-            out.push_byte(std.enc.hex_digit_upper((b >> 4).to_u64()))
-            out.push_byte(std.enc.hex_digit_upper((b & 15).to_u64()))
+            out.push_byte(std.enc.hex_digit_upper((b >> 4).to_u64()) & 127)
+            out.push_byte(std.enc.hex_digit_upper((b & 15).to_u64()) & 127)
         }
     }
     out

@@ -535,7 +535,7 @@ priv fn emit_mapping(mut lines: Vec<str>, keys: Vec<str>, vals: Vec<PyVal>, inde
                     lines.push("$prefix$key: {}")
                 } else {
                     lines.push("$prefix$key:")
-                    emit_mapping(mut lines, ks.clone(), vs.clone(), indent + 1)
+                    emit_mapping(mut lines, ks, vs, indent + 1)
                 }
             },
             .List(items) => {
@@ -543,7 +543,7 @@ priv fn emit_mapping(mut lines: Vec<str>, keys: Vec<str>, vals: Vec<PyVal>, inde
                     lines.push("$prefix$key: []")
                 } else {
                     lines.push("$prefix$key:")
-                    emit_sequence(mut lines, items.clone(), indent)
+                    emit_sequence(mut lines, items, indent)
                 }
             },
             _ => lines.push("$prefix$key: ${cu_yaml_scalar(vals[i], indent + 1)}"),
