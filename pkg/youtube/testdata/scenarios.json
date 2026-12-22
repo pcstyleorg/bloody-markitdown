@@ -1106,5 +1106,394 @@
     "body": "<?xml version=\"1.0\" encoding=\"utf-8\" ?><transcript><text start=\"0\" dur=\"1.5\">Hello &amp;amp; &lt;b&gt;world&lt;/b&gt;</text><text start=\"2\">second &amp;#39;quoted&amp;#39; café</text><text start=\"3\"></text><text start=\"4\">a<!-- c -->b<x/>tail</text>\n</transcript>"
    }
   ]
+ },
+ {
+  "name": "meta_title_tag",
+  "url": "https://www.youtube.com/watch?v=12345",
+  "html": "<html><head><title>Video title</title></head><body>Unused HTML body</body></html>",
+  "languages": [],
+  "routes": [],
+  "transcripts": false,
+  "charset": "utf-8"
+ },
+ {
+  "name": "meta_og_title",
+  "url": "https://www.youtube.com/watch?v=12345",
+  "html": "<html><head><meta property=\"og:title\" content=\"Video title\"></head><body>Unused HTML body</body></html>",
+  "languages": [],
+  "routes": [],
+  "transcripts": false,
+  "charset": "utf-8"
+ },
+ {
+  "name": "meta_itemprop_name",
+  "url": "https://www.youtube.com/watch?v=12345",
+  "html": "<html><head><meta itemprop=\"name\" content=\"Video title\"></head><body>Unused HTML body</body></html>",
+  "languages": [],
+  "routes": [],
+  "transcripts": false,
+  "charset": "utf-8"
+ },
+ {
+  "name": "meta_description",
+  "url": "https://www.youtube.com/watch?v=12345",
+  "html": "<html><head><meta name=\"description\" content=\"Video description\"></head><body>Unused HTML body</body></html>",
+  "languages": [],
+  "routes": [],
+  "transcripts": false,
+  "charset": "utf-8"
+ },
+ {
+  "name": "meta_og_description",
+  "url": "https://www.youtube.com/watch?v=12345",
+  "html": "<html><head><meta property=\"og:description\" content=\"Video description\"></head><body>Unused HTML body</body></html>",
+  "languages": [],
+  "routes": [],
+  "transcripts": false,
+  "charset": "utf-8"
+ },
+ {
+  "name": "meta_yt_initial_data",
+  "url": "https://www.youtube.com/watch?v=12345",
+  "html": "<html><head><script>var ytInitialData = {\"attributedDescriptionBodyText\": {\"content\": \"Video description\"}};</script></head><body>Unused HTML body</body></html>",
+  "languages": [],
+  "routes": [],
+  "transcripts": false,
+  "charset": "utf-8"
+ },
+ {
+  "name": "meta_stats",
+  "url": "https://www.youtube.com/watch?v=12345",
+  "html": "<html><head><meta itemprop=\"interactionCount\" content=\"42\"><meta name=\"keywords\" content=\"example\"><meta itemprop=\"duration\" content=\"PT1M\"></head><body>Unused HTML body</body></html>",
+  "languages": [],
+  "routes": [],
+  "transcripts": false,
+  "charset": "utf-8"
+ },
+ {
+  "name": "fallback_none_plain",
+  "url": "https://www.youtube.com/watch?v=12345",
+  "html": "",
+  "languages": [],
+  "routes": [],
+  "transcripts": false,
+  "charset": "windows-1252",
+  "extension": ".html",
+  "html_hex": "3c68746d6c3e3c686561643e3c7363726970743e646f5f6e6f745f72656e6465725f73637269707428293c2f7363726970743e3c7374796c653e2e646f5f6e6f745f72656e6465725f7374796c65207b20636f6c6f723a207265643b207d3c2f7374796c653e3c2f686561643e3c626f64793e3c68313e5361766564207472616e7363726970743c2f68313e3c7461626c653e3c74723e3c74683e54696d653c2f74683e3c74683e546578743c2f74683e3c2f74723e3c74723e3c74643e30303a30313c2f74643e3c74643e636166e93c2f74643e3c2f74723e3c2f7461626c653e3c2f626f64793e3c2f68746d6c3e"
+ },
+ {
+  "name": "fallback_none_transcripts",
+  "url": "https://www.youtube.com/watch?v=12345",
+  "html": "",
+  "languages": [],
+  "routes": [
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/watch?v=12345",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/html; charset=utf-8"
+     ]
+    ],
+    "body": "<html><script>ytcfg.set({\"INNERTUBE_API_KEY\": \"KEY1\"})</script></html>"
+   },
+   {
+    "method": "POST",
+    "url": "https://www.youtube.com/youtubei/v1/player?key=KEY1",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "application/json; charset=UTF-8"
+     ]
+    ],
+    "body": "{\"playabilityStatus\": {\"status\": \"OK\"}, \"captions\": {\"playerCaptionsTracklistRenderer\": {\"captionTracks\": [], \"translationLanguages\": []}}}"
+   }
+  ],
+  "transcripts": true,
+  "charset": "windows-1252",
+  "extension": ".html",
+  "html_hex": "3c68746d6c3e3c686561643e3c7363726970743e646f5f6e6f745f72656e6465725f73637269707428293c2f7363726970743e3c7374796c653e2e646f5f6e6f745f72656e6465725f7374796c65207b20636f6c6f723a207265643b207d3c2f7374796c653e3c2f686561643e3c626f64793e3c68313e5361766564207472616e7363726970743c2f68313e3c7461626c653e3c74723e3c74683e54696d653c2f74683e3c74683e546578743c2f74683e3c2f74723e3c74723e3c74643e30303a30313c2f74643e3c74643e636166e93c2f74643e3c2f74723e3c2f7461626c653e3c2f626f64793e3c2f68746d6c3e"
+ },
+ {
+  "name": "fallback_title_plain",
+  "url": "https://www.youtube.com/watch?v=12345",
+  "html": "",
+  "languages": [],
+  "routes": [],
+  "transcripts": false,
+  "charset": "windows-1252",
+  "extension": ".html",
+  "html_hex": "3c68746d6c3e3c686561643e3c7469746c653e3c2f7469746c653e3c7363726970743e646f5f6e6f745f72656e6465725f73637269707428293c2f7363726970743e3c7374796c653e2e646f5f6e6f745f72656e6465725f7374796c65207b20636f6c6f723a207265643b207d3c2f7374796c653e3c2f686561643e3c626f64793e3c68313e5361766564207472616e7363726970743c2f68313e3c7461626c653e3c74723e3c74683e54696d653c2f74683e3c74683e546578743c2f74683e3c2f74723e3c74723e3c74643e30303a30313c2f74643e3c74643e636166e93c2f74643e3c2f74723e3c2f7461626c653e3c2f626f64793e3c2f68746d6c3e"
+ },
+ {
+  "name": "fallback_title_transcripts",
+  "url": "https://www.youtube.com/watch?v=12345",
+  "html": "",
+  "languages": [],
+  "routes": [
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/watch?v=12345",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/html; charset=utf-8"
+     ]
+    ],
+    "body": "<html><script>ytcfg.set({\"INNERTUBE_API_KEY\": \"KEY1\"})</script></html>"
+   },
+   {
+    "method": "POST",
+    "url": "https://www.youtube.com/youtubei/v1/player?key=KEY1",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "application/json; charset=UTF-8"
+     ]
+    ],
+    "body": "{\"playabilityStatus\": {\"status\": \"OK\"}, \"captions\": {\"playerCaptionsTracklistRenderer\": {\"captionTracks\": [], \"translationLanguages\": []}}}"
+   }
+  ],
+  "transcripts": true,
+  "charset": "windows-1252",
+  "extension": ".html",
+  "html_hex": "3c68746d6c3e3c686561643e3c7469746c653e3c2f7469746c653e3c7363726970743e646f5f6e6f745f72656e6465725f73637269707428293c2f7363726970743e3c7374796c653e2e646f5f6e6f745f72656e6465725f7374796c65207b20636f6c6f723a207265643b207d3c2f7374796c653e3c2f686561643e3c626f64793e3c68313e5361766564207472616e7363726970743c2f68313e3c7461626c653e3c74723e3c74683e54696d653c2f74683e3c74683e546578743c2f74683e3c2f74723e3c74723e3c74643e30303a30313c2f74643e3c74643e636166e93c2f74643e3c2f74723e3c2f7461626c653e3c2f626f64793e3c2f68746d6c3e"
+ },
+ {
+  "name": "missing_title_none",
+  "url": "https://www.youtube.com/watch?v=12345",
+  "html": "<html><head></head><body>Video Content</body></html>",
+  "languages": [],
+  "routes": [],
+  "transcripts": false,
+  "charset": null,
+  "extension": ".html"
+ },
+ {
+  "name": "missing_title_empty",
+  "url": "https://www.youtube.com/watch?v=12345",
+  "html": "<html><head><title></title></head><body>Video Content</body></html>",
+  "languages": [],
+  "routes": [],
+  "transcripts": false,
+  "charset": null,
+  "extension": ".html"
+ },
+ {
+  "name": "missing_title_tag",
+  "url": "https://www.youtube.com/watch?v=12345",
+  "html": "<html><head><title>Fallback Title</title></head><body>Video Content</body></html>",
+  "languages": [],
+  "routes": [],
+  "transcripts": false,
+  "charset": null,
+  "extension": ".html"
+ },
+ {
+  "name": "library_transcript_untitled",
+  "url": "https://www.youtube.com/watch?v=12345",
+  "html": "<html><head></head><body>Unused HTML body</body></html>",
+  "languages": [
+   "fr"
+  ],
+  "routes": [
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/watch?v=12345",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/html; charset=utf-8"
+     ]
+    ],
+    "body": "<html><script>ytcfg.set({\"INNERTUBE_API_KEY\": \"KEY1\"})</script></html>"
+   },
+   {
+    "method": "POST",
+    "url": "https://www.youtube.com/youtubei/v1/player?key=KEY1",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "application/json; charset=UTF-8"
+     ]
+    ],
+    "body": "{\"playabilityStatus\": {\"status\": \"OK\"}, \"captions\": {\"playerCaptionsTracklistRenderer\": {\"captionTracks\": [{\"baseUrl\": \"https://www.youtube.com/api/timedtext?v=VID&lang=fr&fmt=srv3\", \"name\": {\"runs\": [{\"text\": \"French\"}]}, \"languageCode\": \"fr\"}], \"translationLanguages\": []}}}"
+   },
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/api/timedtext?v=VID&lang=fr",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/xml; charset=UTF-8"
+     ]
+    ],
+    "body": "<transcript><text start=\"0\">Bonjour</text><text start=\"1\">tout le monde</text></transcript>"
+   }
+  ],
+  "transcripts": true,
+  "charset": "utf-8"
+ },
+ {
+  "name": "library_transcript_titled",
+  "url": "https://www.youtube.com/watch?v=12345",
+  "html": "<html><head><title>Video title</title></head><body>Unused HTML body</body></html>",
+  "languages": [
+   "fr"
+  ],
+  "routes": [
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/watch?v=12345",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/html; charset=utf-8"
+     ]
+    ],
+    "body": "<html><script>ytcfg.set({\"INNERTUBE_API_KEY\": \"KEY1\"})</script></html>"
+   },
+   {
+    "method": "POST",
+    "url": "https://www.youtube.com/youtubei/v1/player?key=KEY1",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "application/json; charset=UTF-8"
+     ]
+    ],
+    "body": "{\"playabilityStatus\": {\"status\": \"OK\"}, \"captions\": {\"playerCaptionsTracklistRenderer\": {\"captionTracks\": [{\"baseUrl\": \"https://www.youtube.com/api/timedtext?v=VID&lang=fr&fmt=srv3\", \"name\": {\"runs\": [{\"text\": \"French\"}]}, \"languageCode\": \"fr\"}], \"translationLanguages\": []}}}"
+   },
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/api/timedtext?v=VID&lang=fr",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/xml; charset=UTF-8"
+     ]
+    ],
+    "body": "<transcript><text start=\"0\">Bonjour</text><text start=\"1\">tout le monde</text></transcript>"
+   }
+  ],
+  "transcripts": true,
+  "charset": "utf-8"
+ },
+ {
+  "name": "full_page",
+  "url": "https://www.youtube.com/watch?v=12345",
+  "html": "<!DOCTYPE html><html lang=\"en\"><head><title>Ignored tag title - YouTube</title><meta name=\"title\" content=\"A &amp; B: the video\"><meta property=\"og:title\" content=\"OG title\"><meta property=\"og:description\" content=\"OG description\"><meta itemprop=\"interactionCount\" content=\"1234567\"><meta name=\"keywords\" content=\"a, b, c\"><meta itemprop=\"duration\" content=\"PT3M2S\"><meta name=\"description\" content=\"\"><meta content=\"x\" name=\"ignored-first-attr-is-content\"><meta charset=\"utf-8\"><meta name=\"\" content=\"empty key\"></head><body><script>var other = 1;</script><script>window[\"ytInitialData\"] = 0; var ytInitialData = {\"contents\": [{\"a\": {}}, {\"b\": {\"attributedDescriptionBodyText\": {\"content\": \"Line one\\nLine two \\u00e9 \\ud83d\\ude00\", \"styleRuns\": []}}}]};</script><script>var ytInitialData = {\"attributedDescriptionBodyText\": {\"content\": \"second script ignored\"}};</script></body></html>",
+  "languages": [],
+  "routes": [],
+  "transcripts": false,
+  "charset": "utf-8"
+ },
+ {
+  "name": "full_page_transcripts",
+  "url": "https://www.youtube.com/watch?v=12345",
+  "html": "<!DOCTYPE html><html lang=\"en\"><head><title>Ignored tag title - YouTube</title><meta name=\"title\" content=\"A &amp; B: the video\"><meta property=\"og:title\" content=\"OG title\"><meta property=\"og:description\" content=\"OG description\"><meta itemprop=\"interactionCount\" content=\"1234567\"><meta name=\"keywords\" content=\"a, b, c\"><meta itemprop=\"duration\" content=\"PT3M2S\"><meta name=\"description\" content=\"\"><meta content=\"x\" name=\"ignored-first-attr-is-content\"><meta charset=\"utf-8\"><meta name=\"\" content=\"empty key\"></head><body><script>var other = 1;</script><script>window[\"ytInitialData\"] = 0; var ytInitialData = {\"contents\": [{\"a\": {}}, {\"b\": {\"attributedDescriptionBodyText\": {\"content\": \"Line one\\nLine two \\u00e9 \\ud83d\\ude00\", \"styleRuns\": []}}}]};</script><script>var ytInitialData = {\"attributedDescriptionBodyText\": {\"content\": \"second script ignored\"}};</script></body></html>",
+  "languages": [],
+  "routes": [
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/watch?v=12345",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/html; charset=utf-8"
+     ]
+    ],
+    "body": "<html><script>ytcfg.set({\"INNERTUBE_API_KEY\": \"KEY1\"})</script></html>"
+   },
+   {
+    "method": "POST",
+    "url": "https://www.youtube.com/youtubei/v1/player?key=KEY1",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "application/json; charset=UTF-8"
+     ]
+    ],
+    "body": "{\"playabilityStatus\": {\"status\": \"OK\"}, \"captions\": {\"playerCaptionsTracklistRenderer\": {\"captionTracks\": [], \"translationLanguages\": []}}}"
+   }
+  ],
+  "transcripts": true,
+  "charset": "utf-8"
+ },
+ {
+  "name": "yt_bad_json",
+  "url": "https://www.youtube.com/watch?v=12345",
+  "html": "<html><head><title>T</title></head><body><script>var ytInitialData = {\"a\": };</script></body></html>",
+  "languages": [],
+  "routes": [],
+  "transcripts": false,
+  "charset": "utf-8"
+ },
+ {
+  "name": "yt_newline",
+  "url": "https://www.youtube.com/watch?v=12345",
+  "html": "<html><head><title>T</title></head><body><script>var ytInitialData = {\"a\":\n1}; var ytInitialData = {\"attributedDescriptionBodyText\": {\"content\": \"after newline\"}};</script></body></html>",
+  "languages": [],
+  "routes": [],
+  "transcripts": false,
+  "charset": "utf-8"
+ },
+ {
+  "name": "yt_number_content",
+  "url": "https://www.youtube.com/watch?v=12345",
+  "html": "<html><head></head><body><script>var ytInitialData = {\"attributedDescriptionBodyText\": {\"content\": 1.5e-7, \"x\": [true, null, {\"k\": \"v'\"}]}};</script></body></html>",
+  "languages": [],
+  "routes": [],
+  "transcripts": false,
+  "charset": "utf-8"
+ },
+ {
+  "name": "yt_list_content",
+  "url": "https://www.youtube.com/watch?v=12345",
+  "html": "<html><head></head><body><script>var ytInitialData = {\"x\": {\"attributedDescriptionBodyText\": {\"content\": [1, -0, 2.50, \"s\", {\"d\": false}, {\"d\": 1, \"d\": 2}]}}};</script></body></html>",
+  "languages": [],
+  "routes": [],
+  "transcripts": false,
+  "charset": "utf-8"
+ },
+ {
+  "name": "yt_no_content",
+  "url": "https://www.youtube.com/watch?v=12345",
+  "html": "<html><head><meta name=\"description\" content=\"meta d\"></head><body><script>var ytInitialData = {\"attributedDescriptionBodyText\": {\"other\": 1}};</script></body></html>",
+  "languages": [],
+  "routes": [],
+  "transcripts": false,
+  "charset": "utf-8"
+ },
+ {
+  "name": "yt_empty_dict",
+  "url": "https://www.youtube.com/watch?v=12345",
+  "html": "<html><head><meta name=\"description\" content=\"meta d\"></head><body><script>var ytInitialData = {\"attributedDescriptionBodyText\": {}};</script></body></html>",
+  "languages": [],
+  "routes": [],
+  "transcripts": false,
+  "charset": "utf-8"
+ },
+ {
+  "name": "yt_deep_falsy",
+  "url": "https://www.youtube.com/watch?v=12345",
+  "html": "<html><head><meta name=\"description\" content=\"meta d\"></head><body><script>var ytInitialData = {\"a\": {\"attributedDescriptionBodyText\": \"\"}, \"b\": [{\"attributedDescriptionBodyText\": {\"content\": \"deep\"}}]};</script></body></html>",
+  "languages": [],
+  "routes": [],
+  "transcripts": false,
+  "charset": "utf-8"
  }
 ]

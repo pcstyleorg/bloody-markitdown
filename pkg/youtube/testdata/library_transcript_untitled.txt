@@ -1,0 +1,40 @@
+REQ GET https://www.youtube.com/watch?v=12345
+H User-Agent: python-requests/2.34.2
+H Accept-Encoding: gzip, deflate
+H Accept: */*
+H Connection: keep-alive
+H Accept-Language: en-US
+REQ POST https://www.youtube.com/youtubei/v1/player?key=KEY1
+H User-Agent: python-requests/2.34.2
+H Accept-Encoding: gzip, deflate
+H Accept: */*
+H Connection: keep-alive
+H Accept-Language: en-US
+H Content-Type: application/json
+B {"context": {"client": {"clientName": "ANDROID", "clientVersion": "20.10.38"}}, "videoId": "12345"}
+REQ GET https://www.youtube.com/watch?v=12345
+H User-Agent: python-requests/2.34.2
+H Accept-Encoding: gzip, deflate
+H Accept: */*
+H Connection: keep-alive
+H Accept-Language: en-US
+REQ POST https://www.youtube.com/youtubei/v1/player?key=KEY1
+H User-Agent: python-requests/2.34.2
+H Accept-Encoding: gzip, deflate
+H Accept: */*
+H Connection: keep-alive
+H Accept-Language: en-US
+H Content-Type: application/json
+B {"context": {"client": {"clientName": "ANDROID", "clientVersion": "20.10.38"}}, "videoId": "12345"}
+REQ GET https://www.youtube.com/api/timedtext?v=VID&lang=fr
+H User-Agent: python-requests/2.34.2
+H Accept-Encoding: gzip, deflate
+H Accept: */*
+H Connection: keep-alive
+H Accept-Language: en-US
+RESULT title=""
+# YouTube
+
+### Transcript
+Bonjour tout le monde
+
