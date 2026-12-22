@@ -191,7 +191,7 @@ priv fn skip_chars(bytes: [u8], at: u64, count: u64) -> u64 {
 priv fn aligned_chunk(data: [u8], candidate: u64, signature: [u8], from: u64, end: u64, text: str) -> str {
     let chunk = decode_piece(data[from..end], candidate, signature)
     if candidate == TRY_UTF_8 || from == 0 || text.is_empty() { return chunk }
-    let near = from * text.len() / data.len()
+    let near = (from.to_f64() / data.len().to_f64() * text.len().to_f64()).to_u64()
     let back: u64 = 1
     while !has_start_of(text, chunk, near) && back <= std.num.min(from, 3) {
         chunk = decode_piece(data[from - back..end], candidate, signature)
@@ -218,8 +218,8 @@ priv fn has_start_of(text: str, chunk: str, near: u64) -> bool {
     let hay: [u8] = text
     let needle: [u8] = chunk
     let reach: u64 = 65536
-    let from = if near > reach { near - reach } else { 0 }
     let to = std.num.min(near + reach, hay.len())
+    let from = if to > 2 * reach { to - 2 * reach } else { 0 }
     std.bytes.find(hay, from, to, needle[..length]) < to || std.bytes.find(hay, 0, hay.len(), needle[..length]) < hay.len()
 }
 
