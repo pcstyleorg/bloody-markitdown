@@ -29,7 +29,8 @@ pub fn Limits.check_pixels(l: Limits, width: f64, height: f64, scale: f64) fails
 /// for any other exception, which escapes `Image.open`.
 @derive(Eq, Show)
 priv enum Probe {
-    Found { format: str, w: i64, h: i64 }
+    /// `layers` is the JPEG frame's component count, which sets Pillow's mode.
+    Found { format: str, w: i64, h: i64, layers: u8 = 0 }
     Skip
     Bad
 }
@@ -192,6 +193,7 @@ priv fn open_jpeg(data: [u8]) -> Probe {
     let at: u64 = 3
     let w: i64 = 0
     let h: i64 = 0
+    let layers: u8 = 0
     // `s` in Pillow: the byte in hand, or none at the end of the data.
     let s: i64 = 0xFF
     while s >= 0 {
@@ -219,7 +221,7 @@ priv fn open_jpeg(data: [u8]) -> Probe {
                     h = u16be(seg, 1)
                     w = u16be(seg, 3)
                     if seg[0] != 8 { return .Skip }
-                    let layers = seg[5]
+                    layers = seg[5]
                     if !(layers == 1 || layers == 3 || layers == 4) { return .Skip }
                 } else if m == 0xFFDB {
                     let q: u64 = 0
@@ -240,7 +242,7 @@ priv fn open_jpeg(data: [u8]) -> Probe {
             return .Skip
         }
     }
-    .Found { format: "JPEG", w, h }
+    .Found { format: "JPEG", w, h, layers }
 }
 
 priv fn next_byte(data: [u8], mut at: u64) -> i64 {
