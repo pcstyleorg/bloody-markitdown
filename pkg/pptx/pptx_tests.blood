@@ -94,6 +94,13 @@ test "the image hook replaces pictures in reading order and sees each picture's 
             }
         }
         assert shown(some) == expected("gif_only")?
+        let svg = std.sys.Fs.read("testdata/files/test_svg_no_fallback.pptx")?
+        let described = provide { markitdown.core.Llm.None } {
+            try convert_with_images<markitdown.core.Error>(svg, pptx_info(), opts, mut budget) { d, i =>
+                .Some("<p>${i.mimetype ?? ""} ${i.extension ?? ""} ${i.filename ?? ""} ${d.len()}</p>")
+            }
+        }
+        assert shown(described) == std.sys.Fs.read_text("pkg/pptx/testdata/svg_hook.md")?
     }
 }
 

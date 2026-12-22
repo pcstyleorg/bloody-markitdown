@@ -269,9 +269,11 @@ priv fn resolve_rels(base: str, raw: Vec<RawRel>, by_name: Map<str, u64>) -> Vec
     out
 }
 
-/// `OpcPackage.open`: loads every part reachable by relationships.
-priv fn open_package(data: [u8], mut budget: markitdown.core.Budget) -> Package fails { markitdown.core.Error } {
-    let pkg_reader = markitdown.archive.open(data, mut budget)?
+/// `OpcPackage.open`: loads every part reachable by relationships from an opened archive.
+///
+/// Python reads every member when it opens the archive, so a damaged member that no
+/// relationship reaches fails there and not here.
+priv fn open_package(move pkg_reader: markitdown.archive.Reader, mut budget: markitdown.core.Budget) -> Package fails { markitdown.core.Error } {
     let index = member_index(pkg_reader.members)
     let types = content_types(parse_xml(read_member(pkg_reader, index, "/[Content_Types].xml", mut budget)?)?)?
     let entries = walk_rels(pkg_reader, index, mut budget)?

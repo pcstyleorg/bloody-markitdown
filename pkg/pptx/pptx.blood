@@ -67,8 +67,9 @@ priv fn read_deck(data: [u8], opts: markitdown.core.Options, mut budget: markitd
 }
 
 priv fn walk_deck(data: [u8], opts: markitdown.core.Options, mut budget: markitdown.core.Budget, mut pieces: Vec<Piece>) fails { markitdown.core.Error } {
-    let pkg = open_package(data, mut budget)?
+    let reader = markitdown.archive.open(data, mut budget)?
     defer markitdown.archive.close(mut budget)
+    let pkg = open_package(move reader, mut budget)?
     let prs = related_by(pkg.rels, "officeDocument")?
     let ct = pkg.parts[prs].content_type.clone()
     if ct != CT_PRS_MAIN && ct != CT_PRS_MACRO {
