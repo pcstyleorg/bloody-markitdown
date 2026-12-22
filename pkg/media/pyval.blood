@@ -190,6 +190,74 @@ pub fn py_int(text: str) -> Option<i64> {
     .Some(if neg { 0 - value } else { value })
 }
 
+/// `bytes.decode("utf-8")`: the text, or `UnicodeDecodeError` with Python's message.
+pub fn py_decode_utf8(b: [u8]) -> str fails { markitdown.core.Error } {
+    let at: u64 = 0
+    while at < b.len() {
+        let c = b[at]
+        if c < 0x80 {
+            at += 1
+            continue
+        }
+        let need: u64 = if c >= 0xC2 && c <= 0xDF { 1 } else if c >= 0xE0 && c <= 0xEF { 2 } else if c >= 0xF0 && c <= 0xF4 { 3 } else { 0 }
+        if need == 0 { fail utf8_error(c, at, 1, "invalid start byte") }
+        let k: u64 = 1
+        while k <= need {
+            if at + k >= b.len() { fail utf8_error(c, at, k, "unexpected end of data") }
+            let n = b[at + k]
+            let lo: u8 = if k == 1 && c == 0xE0 { 0xA0 } else if k == 1 && c == 0xF0 { 0x90 } else { 0x80 }
+            let hi: u8 = if k == 1 && c == 0xED { 0x9F } else if k == 1 && c == 0xF4 { 0x8F } else { 0xBF }
+            if n < lo || n > hi { fail utf8_error(c, at, k, "invalid continuation byte") }
+            k += 1
+        }
+        at += need + 1
+    }
+    std.text.from_utf8_slice(b) catch { _ => fail markitdown.core.failed("UnicodeDecodeError", "invalid utf-8") }
+}
+
+priv fn utf8_error(first: u8, at: u64, len: u64, why: str) -> markitdown.core.Error {
+    let msg = "'utf-8' codec can't decode "
+    if len == 1 {
+        msg.push("byte 0x")
+        push_hex(mut msg, first.to_u64(), 2)
+        msg.push(" in position $at")
+    } else {
+        msg.push("bytes in position $at-${at + len - 1}")
+    }
+    msg.push(": $why")
+    markitdown.core.failed("UnicodeDecodeError", msg)
+}
+
+/// `json.loads(text)`, failing `JSONDecodeError`. The message is Python's when the document is
+/// blank or starts with a character no JSON value starts with; for other bad documents it
+/// names the start, where Python names the exact place it stopped.
+pub fn py_json_loads(text: str) -> std.json.Value fails { markitdown.core.Error } {
+    std.json.Value.parse(text) catch {
+        _ => {
+            let at: u64 = 0
+            while at < text.len() && (text.byte(at) == ' ' || text.byte(at) == '\t' || text.byte(at) == '\n' || text.byte(at) == '\r') { at += 1 }
+            if at < text.len() {
+                let c = text.byte(at)
+                let starts: [u8; 19] = b"{[\"-0123456789tfnNI"
+                for s in starts {
+                    if c == s { at = 0 }
+                }
+            }
+            let line: u64 = 1
+            let line_start: u64 = 0
+            for i in 0..at {
+                if text.byte(i) == '\n' {
+                    line += 1
+                    line_start = i + 1
+                }
+            }
+            let col = markitdown.core.char_len(text[line_start..at]) + 1
+            let ch = markitdown.core.char_len(text[..at])
+            fail markitdown.core.failed("JSONDecodeError", "Expecting value: line $line column $col (char $ch)")
+        },
+    }
+}
+
 /// The type name Python reports for a value `json.loads` made, as in `'int' object ...`.
 pub fn py_type_name(v: std.json.Value) -> str {
     match v {

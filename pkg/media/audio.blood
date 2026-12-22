@@ -1,13 +1,52 @@
 namespace markitdown.media
 
+const AUDIO_FIELDS: [str; 13] = [
+    "Title",
+    "Artist",
+    "Author",
+    "Band",
+    "Album",
+    "Genre",
+    "Track",
+    "DateTimeOriginal",
+    "CreateDate",
+    "NumChannels",
+    "SampleRate",
+    "AvgBytesPerSec",
+    "BitsPerSample",
+]
+
 /// Whether AudioConverter should be tried.
 pub fn accepts_audio(data: [u8], info: markitdown.core.StreamInfo) -> bool {
     let _ = data
     info.matches([".wav", ".mp3", ".m4a", ".mp4"], ["audio/x-wav", "audio/mpeg", "video/mp4"])
 }
 
-/// `AudioConverter.convert`.
+/// The format `AudioConverter` transcribes as: `wav`, `mp3` or `mp4`, decided by the exact
+/// extension or MIME type (so `.WAV` is accepted but not transcribed), or `""`.
+pub fn audio_format(info: markitdown.core.StreamInfo) -> str {
+    let ext = info.extension.clone() ?? ""
+    let mime = info.mimetype.clone() ?? ""
+    let has_ext = info.extension is .Some(_)
+    let has_mime = info.mimetype is .Some(_)
+    if has_ext && ext == ".wav" || has_mime && mime == "audio/x-wav" { return "wav" }
+    if has_ext && ext == ".mp3" || has_mime && mime == "audio/mpeg" { return "mp3" }
+    if has_ext && (ext == ".mp4" || ext == ".m4a") || has_mime && mime == "video/mp4" { return "mp4" }
+    ""
+}
+
+/// `AudioConverter.convert`: exiftool's fields, then the transcript, stripped. The original's
+/// `language` keyword has no option here, so transcription always asks for `en-US`.
 pub fn convert_audio(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options) -> markitdown.core.Converted needs { http.Client, std.sys.Process, std.sys.Fs, std.sys.Env } fails { markitdown.core.Error } {
-    let _ = (data.len(), info.url.is_some(), opts.strict)
-    fail markitdown.core.failed("NotImplementedError", "AudioConverter is not ported yet")
+    let tool = find_exiftool(opts.exiftool_path)
+    let md = metadata_lines(exiftool_metadata(data, tool)?, AUDIO_FIELDS)?
+    let format = audio_format(info)
+    if format != "" {
+        let transcript = transcribe_audio(data, format, "en-US")?
+        if transcript != "" {
+            md.push("\n\n### Audio Transcript:\n")
+            md.push(transcript)
+        }
+    }
+    markitdown.core.Converted { markdown: markitdown.core.strip(md).clone() }
 }

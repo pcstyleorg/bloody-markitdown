@@ -1,0 +1,153 @@
+namespace markitdown.media
+
+/// The directories `MarkItDown.__init__` trusts an `exiftool` found on `PATH` in.
+const TRUSTED_DIRS: [str; 9] = [
+    "/usr/bin",
+    "/usr/local/bin",
+    "/opt",
+    "/opt/bin",
+    "/opt/local/bin",
+    "/opt/homebrew/bin",
+    "C:\\Windows\\System32",
+    "C:\\Program Files",
+    "C:\\Program Files (x86)",
+]
+
+/// The exiftool `MarkItDown` uses: the `exiftool_path` option when given, else `EXIFTOOL_PATH`
+/// when set (even to `""`), else what `shutil.which("exiftool")` finds, made absolute, when it
+/// lies in one of the trusted directories. `.Some("")` means no metadata, as in the original.
+pub fn find_exiftool(option: Option<str>) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if option is .Some(p) { return .Some(p.clone()) }
+    if std.sys.Env.var("EXIFTOOL_PATH") is .Some(p) { return .Some(p) }
+    let .Some(found) = which("exiftool") else { return .None }
+    let cwd = std.sys.Fs.resolve(".") ?? "/"
+    trusted_exiftool(found, cwd)
+}
+
+/// The trusted-directory rule for a path `shutil.which` returned: `os.path.abspath` against
+/// `cwd`, then an exact match of its directory. POSIX compares case-sensitively.
+pub fn trusted_exiftool(found: str, cwd: str) -> Option<str> {
+    let abs = if found.starts_with("/") { normpath(found) } else { normpath("$cwd/$found") }
+    let dir = dirname(abs)
+    for d in TRUSTED_DIRS {
+        if dir == d { return .Some(abs) }
+    }
+    .None
+}
+
+/// `shutil.which(name)` on POSIX: the first `PATH` entry (`/bin:/usr/bin` when `PATH` is unset)
+/// holding an executable non-directory `name`, joined as `os.path.join` joins.
+priv fn which(name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let path = std.sys.Env.var("PATH") ?? "/bin:/usr/bin"
+    if path == "" { return .None }
+    let seen: Vec<str> = []
+    for dir in path.split(":") {
+        if seen.contains(dir) { continue }
+        seen.push(dir.clone())
+        let candidate = if dir == "" { name.clone() } else if dir.ends_with("/") { "$dir$name" } else { "$dir/$name" }
+        if is_executable_file(candidate) { return .Some(candidate) }
+    }
+    .None
+}
+
+/// `exiftool_metadata`: runs `exiftool -ver`, refuses versions before 12.24, then feeds the
+/// file to `exiftool -json -` and returns the first element of the JSON it prints. `.None` when
+/// `path` is unset or empty.
+pub fn exiftool_metadata(data: [u8], path: Option<str>) -> Option<std.json.Value> needs { std.sys.Process } fails { markitdown.core.Error } {
+    let .Some(tool) = path else { return .None }
+    if tool == "" { return .None }
+    let ver = std.sys.command(tool)
+    ver.args.push("-ver")
+    let out = std.sys.Process.run_status(ver) catch {
+        e => fail invoke_failed(tool, e),
+    }
+    let verify = markitdown.core.failed("RuntimeError", "Failed to verify ExifTool version.")
+    if !(out.status is .Code { code: 0 }) { fail verify }
+    let version = markitdown.core.strip(out.stdout).clone()
+    let parts: Vec<i64> = []
+    for piece in version.split(".") {
+        let .Some(n) = py_int(piece) else { fail verify }
+        parts.push(n)
+    }
+    if version_before(parts, [12, 24]) {
+        fail markitdown.core.failed("RuntimeError", "ExifTool version $version is vulnerable to CVE-2021-22204. Please upgrade to version 12.24 or later.")
+    }
+    let argv: [str; 3] = [tool.clone(), "-json", "-"]
+    let run = run_piped(argv, data) catch {
+        e => fail invoke_failed(tool, e),
+    }
+    let text = py_decode_utf8(run.stdout)?
+    let doc = py_json_loads(text)?
+    .Some(first_item(doc)?)
+}
+
+priv fn invoke_failed(tool: str, e: std.sys.IoError) -> markitdown.core.Error {
+    markitdown.core.failed("RuntimeError", "Failed to invoke exiftool at $tool: ${py_oserror_text(e, tool)}")
+}
+
+/// Python's tuple comparison `a < b`.
+priv fn version_before(a: [i64], b: [i64]) -> bool {
+    let n = std.num.min(a.len(), b.len())
+    for i in 0..n {
+        if a[i] != b[i] { return a[i] < b[i] }
+    }
+    a.len() < b.len()
+}
+
+/// `doc[0]`, with the exceptions Python raises for documents that are not a list.
+priv fn first_item(doc: std.json.Value) -> std.json.Value fails { markitdown.core.Error } {
+    match doc {
+        .List { items } => if items.len() == 0 {
+            fail markitdown.core.failed("IndexError", "list index out of range")
+        } else {
+            items.get(0).clone()
+        },
+        .Object { .. } => fail markitdown.core.failed("KeyError", "0"),
+        .Str { value } => if value.len() == 0 {
+            fail markitdown.core.failed("IndexError", "string index out of range")
+        } else {
+            let d = std.text.decode_char(value, 0)
+            std.json.Value.Str { value: value[..d.len].clone() }
+        },
+        _ => fail markitdown.core.failed("TypeError", "'${py_type_name(doc)}' object is not subscriptable"),
+    }
+}
+
+/// Python's truthiness for a value `json.loads` made.
+priv fn truthy(v: std.json.Value) -> bool {
+    match v {
+        .Null => false,
+        .Bool { value } => value,
+        .Number { value } => (std.num.parse_f64(value.text) ?? 1.0) != 0.0,
+        .Str { value } => value.len() > 0,
+        .List { items } => items.len() > 0,
+        .Object { keys, .. } => keys.len() > 0,
+    }
+}
+
+/// The converters' metadata block: `f"{f}: {metadata[f]}\n"` for every field in `fields` that
+/// `metadata` holds, in that order, or `""` when `metadata` is falsy.
+pub fn metadata_lines(metadata: Option<std.json.Value>, fields: [str]) -> str fails { markitdown.core.Error } {
+    let .Some(meta) = metadata else { return "" }
+    if !truthy(meta) { return "" }
+    let out = ""
+    for f in fields {
+        match meta {
+            .Object { .. } => if meta.get_view(f) is .Some(v) {
+                out.push("$f: ${py_str(v)}\n")
+            },
+            .Str { value } => if value.contains(f) {
+                fail markitdown.core.failed("TypeError", "string indices must be integers, not 'str'")
+            },
+            .List { items } => {
+                for i in 0..items.len() {
+                    if items.get(i) is .Str { value } && value == f {
+                        fail markitdown.core.failed("TypeError", "list indices must be integers or slices, not str")
+                    }
+                }
+            },
+            _ => fail markitdown.core.failed("TypeError", "argument of type '${py_type_name(meta)}' is not iterable"),
+        }
+    }
+    out
+}
