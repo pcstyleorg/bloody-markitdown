@@ -3,7 +3,7 @@ Package {
     name: "markitdown.docxread"
     src: "."
     caps: []
-    test_caps: [.Fs, .Env]
+    test_caps: [.Fs]
     deps: [
         Dep { name: "markitdown.core" }
         Dep { name: "markitdown.archive" }

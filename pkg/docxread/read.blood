@@ -40,7 +40,11 @@ priv struct Env { pkg: Pkg, ctypes: ContentTypes, styles: Styles, numbering: Num
 
 priv const REL_BASE: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
 
-/// `mammoth.docx.read(...).value`.
+/// `mammoth.docx.read(...).value`, with mammoth's exceptions as `Error.Failed`. Where it differs:
+/// an XML error has the right exception name but not expat's message, XML in an encoding other
+/// than UTF-8 is not decoded, a negative `w:gridSpan` reads as `0`, and deep nesting fails at
+/// the depths Python's default recursion limit gives when markitdown calls mammoth. mammoth's
+/// paragraph indents and run font sizes are not kept, since nothing renders them.
 pub fn read(parts: Vec<Part>) -> Document fails { markitdown.core.Error } {
     let pkg = pkg_new(parts)
     let package_rels = pkg_rels(pkg, "_rels/.rels")?

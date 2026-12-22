@@ -159,23 +159,3 @@ test "every fixture reads to the tree mammoth reads" {
         assert count == 49
     }
 }
-
-test "the documents listed in DOCXREAD_DUMP are dumped beside themselves" {
-    provide { std.sys.Host } {
-        let .Some(list_path) = std.sys.Env.var("DOCXREAD_DUMP") else { return }
-        let list = std.sys.Fs.read_text(list_path)?
-        for path in list.lines() {
-            if path == "" { continue }
-            let data = std.sys.Fs.read(path)?
-            let parts = unzip(data) catch {
-                markitdown.core.Error.Failed { kind, message } => {
-                    std.sys.write_text("$path.blood.txt", "UNZIP $kind $message\n")?
-                    continue
-                },
-                _ => ?,
-            }
-            std.sys.write_text("$path.blood.txt", dump_text(parts))?
-        }
-        assert true
-    }
-}
