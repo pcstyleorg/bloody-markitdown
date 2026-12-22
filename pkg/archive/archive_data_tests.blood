@@ -1,0 +1,96 @@
+namespace markitdown.archive
+
+// testdata/cases.txt holds what markitdown's _archive.py over Python 3.12's zipfile does with 186
+// generated archives under various budgets: damaged, encrypted, ZIP64, prepended, duplicate names,
+// unsupported methods and more. Each case is `=== <budget>`, `hex <archive>`, then the expected
+// lines, in the form `run_case` writes.
+
+priv fn cmp_err(e: markitdown.core.Error) -> str {
+    match e {
+        .Limit(m) => "Limit: $m",
+        .Unsupported(m) => "Unsupported: $m",
+        .Failed { kind, message } => "Failed: $kind: $message",
+        .AllFailed(m) => "AllFailed: $m",
+    }
+}
+
+priv fn hex8(v: u32) -> str {
+    let s = hex(v.to_u64())
+    while s.len() < 8 { s = "0$s" }
+    s
+}
+
+/// Opens `data` under the budget `cfg` and reads every member by index and by name.
+priv fn run_case(data: [u8], cfg: str) -> str {
+    let f = cfg.trim().split(" ")
+    let b = markitdown.core.Budget.new()
+    b.archive.max_member_bytes = std.num.parse_u64(f[0]) ?? 0
+    b.archive.max_total_bytes = std.num.parse_u64(f[1]) ?? 0
+    b.archive.max_entries = std.num.parse_u64(f[2]) ?? 0
+    b.archive.max_depth = std.num.parse_u64(f[3]) ?? 0
+    b.archive.max_compression_ratio = std.f64.from_bits(std.num.parse_u64(f[4]) ?? 0)
+    b.archive.ratio_grace_bytes = std.num.parse_u64(f[5]) ?? 0
+    let skip = f[6] == "1"
+    let out = ""
+    let opened = try open_with(data, mut b, Options { skip_unsupported_compression: skip })
+    match opened {
+        .Ok(r) => {
+            out.push("open ${r.members.len()} comment=")
+            for c in r.comment { out.push(hex2(c)) }
+            out.push("\n")
+            for m in r.members { out.push("member ${py_repr(m.name)} ${m.method} ${m.size} ${m.compressed_size}\n") }
+            for i in 0..r.members.len() {
+                let got = try r.read_at(i, mut b)
+                match got {
+                    .Ok(v) => out.push("read $i ok ${v.len()} ${hex8(std.hash.crc32(v))} ${b.archive_bytes}\n"),
+                    .Err(e) => out.push("read $i ${cmp_err(e)} | ${b.archive_bytes}\n"),
+                }
+            }
+            let names: Vec<str> = []
+            for m in r.members {
+                if !names.contains(m.name) { names.push(m.name.clone()) }
+            }
+            names.sort()
+            names.push("missing")
+            for name in names {
+                let got = try r.read(name, mut b)
+                match got {
+                    .Ok(v) => out.push("name ${py_repr(name)} ok ${v.len()} ${hex8(std.hash.crc32(v))} ${b.archive_bytes}\n"),
+                    .Err(e) => out.push("name ${py_repr(name)} ${cmp_err(e)} | ${b.archive_bytes}\n"),
+                }
+            }
+            close(mut b)
+            if b.failure is .Some(m) { out.push("open Limit: $m\n") }
+        },
+        .Err(e) => out.push("open ${cmp_err(e)}\n"),
+    }
+    out.push("budget ${b.archive_bytes} ${b.archive_entries} ${b.archive_depth}\n")
+    if b.failure is .Some(m) { out.push("context Limit: $m\n") }
+    out
+}
+
+test "archives open and read as zipfile does" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("pkg/archive/testdata/cases.txt")?
+        let wrong: Vec<str> = []
+        let cfg = ""
+        let data: Vec<u8> = []
+        let want = ""
+        let started = false
+        for line in text.lines() {
+            if line.starts_with("#") { continue }
+            if line.starts_with("=== ") {
+                if started && run_case(data, cfg) != want { wrong.push(cfg.clone()) }
+                cfg = line.replace("=== ", "")
+                want = ""
+                started = true
+            } else if line.starts_with("hex ") {
+                data = std.text.from_hex(line.replace("hex ", ""))?
+            } else {
+                want.push("$line\n")
+            }
+        }
+        if started && run_case(data, cfg) != want { wrong.push(cfg.clone()) }
+        assert wrong == []
+    }
+}

@@ -16,13 +16,16 @@ pub fn decode(data: [u8], charset: str) -> str fails { markitdown.core.Error } {
     run(data, charset, .Strict)?
 }
 
-/// Python's `data.decode(charset, errors="replace")`. An unknown charset decodes as UTF-8.
+/// Python's `data.decode(charset, errors="replace")`. An unknown charset decodes as UTF-8, and so
+/// does every case where Python raises even with `errors="replace"`: the `undefined` codec, the
+/// codecs `decode` does not port, and the "internal codec error" iso2022_jp_2 raises when an
+/// `ESC N` follows a G2 designation of a charset other than ASCII, Latin-1 or Greek.
 pub fn decode_lossy(data: [u8], charset: str) -> str {
     run(data, charset, .Replace) ?? run(data, "utf-8", .Replace) ?? std.text.from_utf8_lossy(data)
 }
 
-/// Python's `data.decode(charset, errors="ignore")`, which charset-normalizer uses. Fails only as
-/// `LookupError`, like `decode`.
+/// Python's `data.decode(charset, errors="ignore")`, which charset-normalizer uses. Fails as
+/// `LookupError` and in the other cases `decode_lossy` lists, with Python's exception.
 pub fn decode_ignore(data: [u8], charset: str) -> str fails { markitdown.core.Error } {
     run(data, charset, .Ignore)?
 }

@@ -1,9 +1,40 @@
 namespace markitdown.xmldom
 
 /// The input is not well-formed XML, or uses a feature that is refused on purpose, such as entity
-/// declarations.
+/// declarations. `message` is the original's: expat's message with its line and column, such as
+/// `mismatched tag: line 1, column 8`.
 @derive(Eq, Show)
-pub struct Error { pub message: str }
+pub struct Error {
+    pub message: str
+    /// The Python exception: `""` for expat's own errors, which ElementTree raises as
+    /// `ParseError` and minidom as `ExpatError`; else `EntitiesForbidden`, `LookupError` for an
+    /// unknown encoding, or `ValueError` for a multi-byte one.
+    pub kind: str = ""
+}
+
+/// Where ElementTree and minidom differ over the same expat parse.
+@derive(Copy, Eq, Show)
+pub struct Options {
+    /// Keep comments inside elements as nodes, as minidom does.
+    pub comments: bool = true
+    /// Keep processing instructions inside elements as nodes, as minidom does.
+    pub pis: bool = true
+    /// Add the attributes the internal DTD subset gives defaults for, as ElementTree does.
+    pub attribute_defaults: bool = false
+    /// Refuse an undefined entity that expat skips because the DTD has an external subset or a
+    /// parameter entity reference, as ElementTree does with `undefined entity &name;`. minidom
+    /// drops it.
+    pub skipped_entity_error: bool = false
+    /// The separator expat splits expanded names with: `' '` for minidom, `'}'` for ElementTree.
+    /// A namespace URI holding it is a syntax error.
+    pub namespace_separator: u32 = ' '
+}
+
+/// ElementTree's choices: no comments or processing instructions, DTD defaults added, and
+/// skipped entities refused.
+pub fn Options.element_tree() -> Options {
+    Options { comments: false, pis: false, attribute_defaults: true, skipped_entity_error: true, namespace_separator: '}' }
+}
 
 @derive(Copy, Eq, Show)
 pub enum Kind { Element, Text, Comment, Pi }
@@ -46,115 +77,18 @@ priv struct Binding { prefix: str, uri: str }
 
 const XML_URI: str = "http://www.w3.org/XML/1998/namespace"
 
-/// Parses a whole document. Namespace prefixes that are not bound are an error.
-pub fn parse(data: [u8]) -> Doc fails { Error } {
-    let s = xml.Scanner.new()
-    s.push(data[bom_len(data)..])
-    s.finish()
-    let doc = Doc { nodes: [], root: 0 }
-    let open: Vec<u64> = []
-    let scopes: Vec<Binding> = [Binding { prefix: "xml", uri: XML_URI }]
-    let marks: Vec<u64> = []
-    let have_root = false
-    loop {
-        let step = s.next() catch { e => fail Error { message: "$e" } }
-        let token = match step {
-            .Token { token } => token,
-            .NeedMore | .Eof => break,
-        }
-        let buf = s.buffer()
-        match token.kind {
-            .StartTag | .EmptyTag => {
-                if open.is_empty() && have_root { fail Error { message: "junk after document element" } }
-                let mark = scopes.len()
-                let node = element(token, buf, mut scopes)?
-                let id = doc.append(top(open), move node)
-                if !have_root { doc.root = id }
-                have_root = true
-                if token.kind is .StartTag {
-                    open.push(id)
-                    marks.push(mark)
-                } else {
-                    scopes.truncate(mark)
-                }
-            },
-            .EndTag => {
-                let id = open.pop() catch { NotFound { .. } => fail Error { message: "mismatched tag" } }
-                if token.qualified(buf) != std.bytes.of_str(doc.nodes[id].qname) { fail Error { message: "mismatched tag" } }
-                scopes.truncate(marks.pop() ?? 1)
-            },
-            .Text | .Cdata => {
-                let raw = token.content(buf)
-                let text = if token.kind is .Text { xml.decode(raw) } else { std.text.from_utf8_lossy(raw) }
-                if open.is_empty() {
-                    if std.text.trim(text) != "" { fail Error { message: "text outside the document element" } }
-                } else {
-                    doc.append_text(open[open.len() - 1], text)
-                }
-            },
-            .Comment => {
-                if !open.is_empty() {
-                    let text = std.text.from_utf8_lossy(token.content(buf))
-                    let _ = doc.append(top(open), Node { kind: .Comment, text })
-                }
-            },
-            .Pi => {},
-            .Declaration => {
-                if std.text.from_utf8_lossy(token.content(buf)).contains("<!ENTITY") { fail Error { message: "entity declarations are forbidden" } }
-            },
-        }
-    }
-    if !have_root { fail Error { message: "no element found" } }
-    if !open.is_empty() { fail Error { message: "no element found: the document ends inside an element" } }
-    doc
-}
+/// Parses a whole document as minidom does, through `defusedxml`: comments and processing
+/// instructions inside elements are kept, entity declarations are refused, and a DOCTYPE is
+/// allowed. `parse_with` chooses ElementTree's behavior instead.
+pub fn parse(data: [u8]) -> Doc fails { Error } { parse_with(data, Options {})? }
 
-priv fn bom_len(data: [u8]) -> u64 {
-    if data.len() >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF { 3 } else { 0 }
-}
-
-priv fn top(open: Vec<u64>) -> Option<u64> {
-    if open.is_empty() { .None } else { .Some(open[open.len() - 1]) }
-}
-
-priv fn element(token: xml.Token, buf: [u8], mut scopes: Vec<Binding>) -> Node fails { Error } {
-    let attrs: Vec<Attr> = []
-    let it = token.attrs(buf)
-    while it.next(buf) is .Some(a) {
-        let qname = std.text.from_utf8_lossy(a.qualified(buf))
-        let local = std.text.from_utf8_lossy(a.local(buf))
-        let value = a.value(buf)
-        if qname == "xmlns" {
-            scopes.push(Binding { prefix: "", uri: value.clone() })
-        } else if qname.starts_with("xmlns:") {
-            scopes.push(Binding { prefix: local.clone(), uri: value.clone() })
-        }
-        attrs.push(Attr { qname, local, uri: "", value })
-    }
-    for a in mut attrs {
-        if a.qname.contains(":") && !a.qname.starts_with("xmlns:") {
-            let prefix = a.qname[..a.qname.len() - a.local.len() - 1]
-            a.uri = lookup(scopes, prefix)?
-        }
-    }
-    let prefix = std.text.from_utf8_lossy(token.prefix(buf))
-    let uri = if prefix == "" { lookup(scopes, "") ?? "" } else { lookup(scopes, prefix)? }
-    Node {
-        kind: .Element
-        qname: std.text.from_utf8_lossy(token.qualified(buf))
-        local: std.text.from_utf8_lossy(token.local(buf))
-        uri
-        attrs
-    }
-}
-
-priv fn lookup(scopes: Vec<Binding>, prefix: str) -> str fails { Error } {
-    let i = scopes.len()
-    while i > 0 {
-        i -= 1
-        if scopes[i].prefix == prefix { return scopes[i].uri.clone() }
-    }
-    fail Error { message: "unbound prefix" }
+/// Parses a whole document. The encoding comes from a byte order mark, a UTF-16 `<`, or the XML
+/// declaration; expat's UTF-8, UTF-16, ISO-8859-1 and US-ASCII are known, and other names go
+/// to Python's single-byte codecs through `markitdown.charset`. Names use expat's character
+/// tables.
+pub fn parse_with(data: [u8], options: Options) -> Doc fails { Error } {
+    let decoded = decode_input(data)
+    parse_document(decoded, options)?
 }
 
 /// Adds a node as the last child of `parent` and answers its index.

@@ -1,0 +1,141 @@
+namespace markitdown.xmldom
+
+// testdata/cases.txt holds what defusedxml's minidom and ElementTree make of 652 documents, over
+// pyexpat with expat 2.8.4: hand-written ones and damaged copies of real-looking ones. Each case is
+// `=== <input as hex>`, the minidom dump, `---`, then the ElementTree dump; `dump` below writes the
+// same form as the generator.
+
+priv fn t_printable(c: u32) -> bool {
+    if c < 0xA1 { return false }
+    if c == 0xAD || c == 0x061C || c == 0x06DD || c == 0x070F || c == 0x180E || c == 0x1680 || c == 0x205F || c == 0x3000 || c == 0xFEFF || c == 0x110BD || c == 0xE0001 { return false }
+    if c >= 0x0600 && c <= 0x0605 { return false }
+    if c >= 0x2000 && c <= 0x200F { return false }
+    if c >= 0x2028 && c <= 0x202F { return false }
+    if c >= 0x2060 && c <= 0x206F { return false }
+    if c >= 0xD800 && c <= 0xF8FF { return false }
+    if c >= 0xFFF9 && c <= 0xFFFB { return false }
+    if c >= 0xF0000 { return false }
+    if (c & 0xFFFE) == 0xFFFE { return false }
+    if c >= 0xFDD0 && c <= 0xFDEF { return false }
+    true
+}
+
+priv fn t_hex(v: u32, width: u64) -> str {
+    let s = ""
+    let x = v
+    let digits: Vec<u32> = []
+    while x > 0 {
+        digits.push(x & 15)
+        x = x >> 4
+    }
+    while digits.len() < width { digits.push(0) }
+    let i = digits.len()
+    while i > 0 {
+        i -= 1
+        let d = digits[i]
+        s.push_scalar(if d < 10 { '0' + d } else { 'a' + d - 10 })
+    }
+    s
+}
+
+priv fn t_repr(s: str) -> str {
+    let quote: u32 = if s.contains("'") && !s.contains("\"") { '"' } else { '\'' }
+    let out = ""
+    out.push_scalar(quote)
+    for c in s.chars() {
+        if c == quote || c == '\\' {
+            out.push("\\")
+            out.push_scalar(c)
+        } else if c == '\t' {
+            out.push("\\t")
+        } else if c == '\n' {
+            out.push("\\n")
+        } else if c == '\r' {
+            out.push("\\r")
+        } else if c < 0x20 || c == 0x7F || (c >= 0x80 && !t_printable(c)) {
+            if c <= 0xFF { out.push("\\x${t_hex(c, 2)}") } else if c <= 0xFFFF { out.push("\\u${t_hex(c, 4)}") } else { out.push("\\U${t_hex(c, 8)}") }
+        } else {
+            out.push_scalar(c)
+        }
+    }
+    out.push_scalar(quote)
+    out
+}
+
+/// A tree as the generator prints it, or the error.
+priv fn dump(data: [u8], et: bool) -> str {
+    let r = try parse_with(data, if et { Options.element_tree() } else { Options {} })
+    let doc = match move r {
+        .Ok(d) => d,
+        .Err(e) => return "ERR ${e.kind}: ${e.message}\n",
+    }
+    let out = ""
+    // An explicit stack: (node, closing).
+    let stack: Vec<(u64, bool)> = [(doc.root, false)]
+    while (try stack.pop()).ok() is .Some((id, closing)) {
+        if closing {
+            out.push("/\n")
+            continue
+        }
+        let n = doc.nodes.get_view(id) ?? continue
+        if n.kind is .Element {
+            if et { out.push("E ${n.uri}|${n.local}\n") } else { out.push("E ${n.qname}|${n.uri}|${n.local}\n") }
+            let lines: Vec<str> = []
+            for a in n.attrs {
+                if et {
+                    if a.qname == "xmlns" || a.qname.starts_with("xmlns:") { continue }
+                    lines.push("A ${a.uri}|${a.local}|${t_repr(a.value)}")
+                } else {
+                    lines.push("A ${a.qname}|${a.uri}|${a.local}|${t_repr(a.value)}")
+                }
+            }
+            lines.sort()
+            for l in lines { out.push("$l\n") }
+            stack.push((id, true))
+            let kids = doc.children(id)
+            let k = kids.len()
+            while k > 0 {
+                k -= 1
+                stack.push((kids[k], false))
+            }
+        } else if n.kind is .Text {
+            out.push("T ${t_repr(n.text)}\n")
+        } else if n.kind is .Comment {
+            out.push("C ${t_repr(n.text)}\n")
+        } else {
+            out.push("P ${n.qname}|${t_repr(n.text)}\n")
+        }
+    }
+    out
+}
+
+test "documents parse as defusedxml's minidom and ElementTree parse them" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("pkg/xmldom/testdata/cases.txt")?
+        let wrong: Vec<str> = []
+        let input: Vec<u8> = []
+        let md = ""
+        let et = ""
+        let in_et = false
+        let started = false
+        for line in text.lines() {
+            if line.starts_with("#") { continue }
+            if line.starts_with("=== ") {
+                if started && (dump(input, false) != md || dump(input, true) != et) { wrong.push(std.text.to_hex(input)) }
+                input = std.text.from_hex(line.replace("=== ", ""))?
+                md = ""
+                et = ""
+                in_et = false
+                started = true
+            } else if line == "---" {
+                in_et = true
+            } else if in_et {
+                et.push("$line\n")
+            } else {
+                md.push("$line\n")
+            }
+        }
+        if started && (dump(input, false) != md || dump(input, true) != et) { wrong.push(std.text.to_hex(input)) }
+        assert wrong == []
+    }
+}
