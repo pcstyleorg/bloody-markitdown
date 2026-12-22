@@ -1,0 +1,318 @@
+namespace markitdown.mcp
+
+// What the server answers, method by method. The original stands on the `mcp` Python SDK 2.4
+// (`MCPServer` with one tool); every message here is the one that SDK sends, recorded from it.
+
+priv const TOOL_NAME: str = "convert_to_markdown"
+priv const TOOL_DESCRIPTION: str = "Convert a resource described by an http:, https:, file: or data: URI to markdown"
+priv const MODERN_VERSION: str = "2026-07-28"
+/// The version a handshake connection answers at before `initialize` (`LATEST_HANDSHAKE_VERSION`).
+priv const LATEST_HANDSHAKE: str = "2025-11-25"
+/// The version the stateless HTTP entry assumes when no `MCP-Protocol-Version` header says one
+/// (`DEFAULT_NEGOTIATED_VERSION`).
+priv const DEFAULT_NEGOTIATED: str = "2025-03-26"
+priv const SERVER_INFO: str = "{\"name\":\"markitdown\",\"version\":\"\"}"
+priv const META_STAMP: str = "\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"markitdown\",\"version\":\"\"}}"
+priv const PV_KEY: str = "io.modelcontextprotocol/protocolVersion"
+priv const CAPS_KEY: str = "io.modelcontextprotocol/clientCapabilities"
+priv const INFO_KEY: str = "io.modelcontextprotocol/clientInfo"
+priv const LEVEL_KEY: str = "io.modelcontextprotocol/logLevel"
+
+priv const PARSE_ERROR: i64 = -32700
+priv const INVALID_REQUEST: i64 = -32600
+priv const METHOD_NOT_FOUND: i64 = -32601
+priv const INVALID_PARAMS: i64 = -32602
+priv const HEADER_MISMATCH: i64 = -32020
+priv const UNSUPPORTED_VERSION: i64 = -32022
+
+/// Whether `v` is one of the protocol revisions reachable through `initialize`.
+priv fn is_handshake_version(v: str) -> bool {
+    v == "2024-11-05" || v == "2025-03-26" || v == "2025-06-18" || v == "2025-11-25"
+}
+
+/// Which protocol era a stream connection serves. The first request decides it.
+@derive(Copy, Eq, Show)
+priv enum Era { Pending, Legacy, Modern }
+
+/// The state of one stdio or SSE connection.
+priv struct Session {
+    era: Era = .Pending
+    /// `initialize` succeeded, or the client sent `notifications/initialized`.
+    accepted: bool = false
+    version: str = LATEST_HANDSHAKE
+    /// Frames read before the first request. The SDK replays the first eight of them into the
+    /// era it picks and drops the rest.
+    early: u64 = 0
+}
+
+/// A conversion the transport runs off the connection's thread.
+@derive(Eq, Show)
+priv struct Call {
+    uri: str
+    modern: bool
+}
+
+/// What one request gets.
+priv enum Answer {
+    /// The JSON of a `result`.
+    Result(str)
+    Error(RpcError)
+    /// Run the tool, then answer with [[tool_result]].
+    Convert(Call)
+}
+
+priv fn invalid_params() -> RpcError {
+    RpcError { code: INVALID_PARAMS, message: "Invalid request parameters", data: "\"\"" }
+}
+
+priv fn method_not_found(method: str) -> RpcError {
+    RpcError { code: METHOD_NOT_FOUND, message: "Method not found", data: jstr(method, false) }
+}
+
+/// Answers one request on a stdio or SSE connection, which serves the era its first request
+/// opens (`serve_dual_era_loop`).
+priv fn stream_request(mut s: Session, method: str, params: Option<std.json.Value>) -> Answer {
+    if s.era is .Pending {
+        s.era = if method != "initialize" && has_envelope(params) { .Modern } else { .Legacy }
+    }
+    if s.era is .Modern {
+        if method == "initialize" {
+            let data = match params_str(params, "protocolVersion") {
+                .Some(v) => "{\"supported\":[\"$MODERN_VERSION\"],\"requested\":${jstr(v, false)}}",
+                .None => "{\"supported\":[\"$MODERN_VERSION\"]}",
+            }
+            return Answer.Error(RpcError { code: UNSUPPORTED_VERSION, message: "connection is serving the 2026-07-28 protocol; the initialize handshake is not accepted", data })
+        }
+        let version = envelope_rung(params) catch { e => return Answer.Error(e) }
+        return dispatch(method, params, version, true)
+    }
+    if method != "initialize" && has_envelope(params) {
+        return Answer.Error(RpcError { code: INVALID_REQUEST, message: "this connection serves the handshake protocol era; requests carrying the 2026-07-28 envelope are not accepted on it" })
+    }
+    let answer = dispatch(method, params, s.version, s.accepted)
+    if method == "initialize" && answer is .Result(_) {
+        s.accepted = true
+        s.version = negotiated(params)
+    }
+    answer
+}
+
+/// Applies one notification to a stream connection. Returns the id a `notifications/cancelled`
+/// names, so the transport can drop that request's answer as the SDK's dispatcher does.
+priv fn stream_notification(mut s: Session, method: str, params: Option<std.json.Value>) -> Option<Id> {
+    if s.era is .Pending {
+        s.early += 1
+        if s.early > 8 { return .None }
+    }
+    if method == "notifications/initialized" && s.era != .Modern {
+        if params_meta_ok(params) { s.accepted = true }
+        return .None
+    }
+    if method == "notifications/cancelled" {
+        let .Some(p) = params else { return .None }
+        return match p.get_view("requestId") {
+            .Some(v) => if v.is_bool() { .None } else { id_of(v) },
+            .None => .None,
+        }
+    }
+    .None
+}
+
+/// Counts a frame that is neither request nor notification against the replay window.
+priv fn stream_other(mut s: Session) {
+    if s.era is .Pending { s.early += 1 }
+}
+
+/// The version `initialize` settles on (`_negotiate_initialize`).
+priv fn negotiated(params: Option<std.json.Value>) -> str {
+    match params_str(params, "protocolVersion") {
+        .Some(v) => if is_handshake_version(v) { v.clone() } else { LATEST_HANDSHAKE },
+        .None => LATEST_HANDSHAKE,
+    }
+}
+
+/// Whether `params._meta` holds the 2026-07-28 protocol-version key (`_has_modern_envelope`).
+priv fn has_envelope(params: Option<std.json.Value>) -> bool {
+    let .Some(p) = params else { return false }
+    let .Some(meta) = p.get_view("_meta") else { return false }
+    meta.is_object() && meta.get_view(PV_KEY) is .Some(_)
+}
+
+priv fn params_str(params: Option<std.json.Value>, key: str) -> Option<str> {
+    match params {
+        .Some(p) => str_field(p, key),
+        .None => .None,
+    }
+}
+
+/// The first rung of `classify_inbound_request`: the envelope must be an object holding the
+/// version and capabilities keys.
+priv fn envelope_keys_rung(params: Option<std.json.Value>) -> std.json.Value fails { RpcError } {
+    let meta: std.json.Value = match params {
+        .Some(p) => field(p, "_meta") ?? std.json.Value.Null,
+        .None => std.json.Value.Null,
+    }
+    if !meta.is_object() {
+        fail RpcError { code: INVALID_PARAMS, message: "params._meta must be an object carrying the required '$PV_KEY' and '$CAPS_KEY' envelope keys" }
+    }
+    let missing: Vec<str> = []
+    if !has_field(meta, PV_KEY) { missing.push(PV_KEY.clone()) }
+    if !has_field(meta, CAPS_KEY) { missing.push(CAPS_KEY.clone()) }
+    if missing.len() > 0 {
+        fail RpcError { code: INVALID_PARAMS, message: "params._meta is missing the required envelope key(s): ${std.text.join(missing, ", ")}" }
+    }
+    meta
+}
+
+/// The last rung: the envelope's version must be a string this server serves.
+priv fn version_rung(meta: std.json.Value) -> str fails { RpcError } {
+    let version = str_field(meta, PV_KEY) ?? {
+        fail RpcError { code: INVALID_PARAMS, message: "the protocol-version envelope value must be a string" }
+    }
+    if version != MODERN_VERSION {
+        fail RpcError { code: UNSUPPORTED_VERSION, message: "Unsupported protocol version", data: "{\"supported\":[\"$MODERN_VERSION\"],\"requested\":${jstr(version, false)}}" }
+    }
+    version
+}
+
+/// `classify_inbound_request` without the header rung, as a stream connection runs it.
+priv fn envelope_rung(params: Option<std.json.Value>) -> str fails { RpcError } {
+    let meta = envelope_keys_rung(params)?
+    version_rung(meta)?
+}
+
+/// Runs one request at `version`, the path every transport shares (`ServerRunner.on_request`).
+/// `accepted` is whether the connection's handshake opened the request gate.
+priv fn dispatch(method: str, params: Option<std.json.Value>, version: str, accepted: bool) -> Answer {
+    let modern = version == MODERN_VERSION
+    if is_spec_method(method) {
+        if !defined_at(method, modern) { return Answer.Error(method_not_found(method)) }
+        let ok = if modern { valid_2026(method, params) } else { valid_2025(method, params) }
+        if !ok { return Answer.Error(invalid_params()) }
+    }
+    if method == "initialize" {
+        return Answer.Result("{\"capabilities\":{\"prompts\":{\"listChanged\":false},\"resources\":{\"listChanged\":false,\"subscribe\":false},\"tools\":{\"listChanged\":false}},\"protocolVersion\":\"${negotiated(params)}\",\"serverInfo\":$SERVER_INFO}")
+    }
+    if !has_handler(method) { return Answer.Error(method_not_found(method)) }
+    if !accepted && method != "ping" {
+        return Answer.Error(RpcError { code: INVALID_PARAMS, message: "Received request before initialization was complete", data: "\"\"" })
+    }
+    match method {
+        "ping" => Answer.Result("{}"),
+        "tools/list" => Answer.Result(tools_list(modern)),
+        "resources/list" => Answer.Result(empty_list("resources", modern)),
+        "resources/templates/list" => Answer.Result(empty_list("resourceTemplates", modern)),
+        "prompts/list" => Answer.Result(empty_list("prompts", modern)),
+        "server/discover" => Answer.Result("{\"cacheScope\":\"private\",\"capabilities\":{\"prompts\":{\"listChanged\":true},\"resources\":{\"listChanged\":true,\"subscribe\":true},\"tools\":{\"listChanged\":true}},\"resultType\":\"complete\",\"supportedVersions\":[\"$MODERN_VERSION\"],\"ttlMs\":0,$META_STAMP}"),
+        "resources/read" => {
+            let uri = params_str(params, "uri") ?? ""
+            Answer.Error(RpcError { code: INVALID_PARAMS, message: "Unknown resource: $uri", data: "{\"uri\":${jstr(uri, false)}}" })
+        },
+        "prompts/get" => {
+            let name = params_str(params, "name") ?? ""
+            Answer.Error(RpcError { code: INVALID_PARAMS, message: "Unknown prompt: $name" })
+        },
+        _ => tools_call(params, modern),
+    }
+}
+
+priv fn tools_call(params: Option<std.json.Value>, modern: bool) -> Answer {
+    let name = params_str(params, "name") ?? ""
+    if name != TOOL_NAME {
+        return Answer.Result(tool_result(ToolOutcome.Failed("Unknown tool: $name"), modern, false))
+    }
+    let args: std.json.Value = match params {
+        .Some(p) => field(p, "arguments") ?? std.json.Value.Null,
+        .None => std.json.Value.Null,
+    }
+    let uri = match args.get_view("uri") {
+        .Some(u) => u.as_str(),
+        .None => {
+            return Answer.Result(tool_result(ToolOutcome.Failed("Error executing tool $TOOL_NAME: ${argument_error("Field required", "missing")}"), modern, false))
+        },
+    }
+    match uri {
+        .Some(u) => Answer.Convert(Call { uri: u, modern }),
+        .None => Answer.Result(tool_result(ToolOutcome.Failed("Error executing tool $TOOL_NAME: ${argument_error("Input should be a valid string", "string_type")}"), modern, false)),
+    }
+}
+
+/// pydantic's report of a bad `uri` argument, with the input hidden as the SDK hides it.
+priv fn argument_error(message: str, kind: str) -> str {
+    "1 validation error for ${TOOL_NAME}Arguments\nuri\n  $message [type=$kind]\n    For further information visit https://errors.pydantic.dev/2.14/v/$kind"
+}
+
+/// How a tool call ended.
+@derive(Eq, Show)
+priv enum ToolOutcome {
+    /// The Markdown.
+    Converted(str)
+    /// The text the client is shown, `isError` set.
+    Failed(str)
+}
+
+/// The `CallToolResult` for `outcome`.
+priv fn tool_result(outcome: ToolOutcome, modern: bool, ascii: bool) -> str {
+    let (text, failed) = match outcome {
+        .Converted(md) => (md.clone(), false),
+        .Failed(m) => (m.clone(), true),
+    }
+    let t = jstr(text, ascii)
+    let out = "{\"content\":[{\"text\":$t,\"type\":\"text\"}],\"isError\":${if failed { "true" } else { "false" }}"
+    if modern { out.push(",\"resultType\":\"complete\"") }
+    if !failed { out.push(",\"structuredContent\":{\"result\":$t}") }
+    if modern { out.push(",$META_STAMP") }
+    out.push("}")
+    out
+}
+
+priv fn tools_list(modern: bool) -> str {
+    let input = if modern {
+        "{\"type\":\"object\",\"properties\":{\"uri\":{\"type\":\"string\"}},\"required\":[\"uri\"]}"
+    } else {
+        "{\"properties\":{\"uri\":{\"type\":\"string\"}},\"required\":[\"uri\"],\"type\":\"object\"}"
+    }
+    let tools = "[{\"description\":\"$TOOL_DESCRIPTION\",\"inputSchema\":$input,\"name\":\"$TOOL_NAME\",\"outputSchema\":{\"properties\":{\"result\":{\"type\":\"string\"}},\"required\":[\"result\"],\"type\":\"object\"}}]"
+    if modern {
+        "{\"cacheScope\":\"private\",\"resultType\":\"complete\",\"tools\":$tools,\"ttlMs\":0,$META_STAMP}"
+    } else {
+        "{\"tools\":$tools}"
+    }
+}
+
+/// `{"<key>":[]}`, with the 2026-07-28 cache hints, result type and server stamp when `modern`.
+/// The keys sort as the SDK's models do, `_meta` last.
+priv fn empty_list(key: str, modern: bool) -> str {
+    if !modern { return "{\"$key\":[]}" }
+    let fields: Vec<str> = ["\"cacheScope\":\"private\"", "\"resultType\":\"complete\"", "\"ttlMs\":0", "\"$key\":[]"]
+    fields.sort()
+    "{${std.text.join(fields, ",")},$META_STAMP}"
+}
+
+/// Whether `method` is in the SDK's spec request table for any version (`SPEC_CLIENT_METHODS`).
+priv fn is_spec_method(method: str) -> bool {
+    match method {
+        "completion/complete" | "initialize" | "logging/setLevel" | "ping" | "prompts/get" | "prompts/list"
+        | "resources/list" | "resources/read" | "resources/subscribe" | "resources/templates/list"
+        | "resources/unsubscribe" | "tools/call" | "tools/list" | "server/discover" | "subscriptions/listen" => true,
+        _ => false,
+    }
+}
+
+/// Whether `method` exists at the connection's protocol era.
+priv fn defined_at(method: str, modern: bool) -> bool {
+    match method {
+        "initialize" | "logging/setLevel" | "ping" | "resources/subscribe" | "resources/unsubscribe" => !modern,
+        "server/discover" | "subscriptions/listen" => modern,
+        _ => true,
+    }
+}
+
+/// Whether `MCPServer` registers a handler for `method`.
+priv fn has_handler(method: str) -> bool {
+    match method {
+        "ping" | "tools/list" | "tools/call" | "resources/list" | "resources/templates/list" | "resources/read"
+        | "prompts/list" | "prompts/get" | "server/discover" => true,
+        _ => false,
+    }
+}

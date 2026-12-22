@@ -1,0 +1,52 @@
+namespace markitdown.mcp
+
+/// Whether `MARKITDOWN_ENABLE_PLUGINS` asks for plugins (`check_plugins_enabled`).
+priv fn plugins_enabled() -> bool needs { std.sys.Env } {
+    let raw = std.sys.Env.var("MARKITDOWN_ENABLE_PLUGINS") ?? "false"
+    let v = std.text.lower(markitdown.core.strip(raw))
+    v == "true" || v == "1" || v == "yes"
+}
+
+/// Runs `convert_to_markdown(uri)` and words its failure the way the original's tool does: what
+/// only restates the client's own input is returned as it is, and the details of the server's
+/// network, paths and converters stay private.
+priv fn run_tool(uri: str, plugins: bool) -> ToolOutcome needs { std.sys.Fs } {
+    let text = try { convert_uri(uri, plugins)? } catch {
+        markitdown.net.Error.BadUri(m) => return failed(m),
+        markitdown.net.Error.Status { code, .. } => return failed("Fetching the resource failed with HTTP status $code."),
+        markitdown.net.Error.Request(_) => return failed("Could not fetch the resource."),
+        markitdown.net.Error.Io { errno, .. } => return failed("Could not read the resource: ${read_detail(errno)}."),
+        // The original has no input limit, so nothing it expects matches this.
+        markitdown.net.Error.Limit(_) => return ToolOutcome.Failed(unexpected_error()),
+        markitdown.core.Error.Unsupported(m) => return failed(m),
+        markitdown.core.Error.Failed { .. } => return failed("File conversion failed."),
+        markitdown.core.Error.AllFailed(_) => return failed("File conversion failed."),
+        // A resource limit is not one of the failures the original's tool words.
+        markitdown.core.Error.Limit(_) => return ToolOutcome.Failed(unexpected_error()),
+    }
+    ToolOutcome.Converted(text)
+}
+
+/// A `ToolError` raised with `message`.
+priv fn failed(message: str) -> ToolOutcome {
+    ToolOutcome.Failed(tool_error(message))
+}
+
+/// The client's text for a `ToolError` raised with `message`.
+priv fn tool_error(message: str) -> str {
+    "Error executing tool $TOOL_NAME: $message"
+}
+
+/// The client's text for an exception the tool does not expect (`UnexpectedToolError`): only
+/// the tool's name.
+priv fn unexpected_error() -> str {
+    "Error executing tool $TOOL_NAME"
+}
+
+/// `os.strerror(errno)` for an `OSError` with an errno, which carries no path.
+priv fn read_detail(errno: Option<i64>) -> str {
+    match errno {
+        .Some(code) => if code == 0 { "the resource could not be read" } else { (std.os.Errno { code: code.to_i32() }).message() },
+        .None => "the resource could not be read",
+    }
+}

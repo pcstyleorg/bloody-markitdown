@@ -1,0 +1,180 @@
+namespace markitdown.mcp
+
+/// A request id as the original echoes it back: an integer's digits (of any size, as Python
+/// keeps them), or a string.
+@derive(Eq, Show)
+priv enum Id {
+    Num(str)
+    Text(str)
+}
+
+/// One decoded JSON-RPC frame, sorted the way the SDK's `jsonrpc_message_adapter` and its
+/// `error_reply` sort it.
+priv enum Frame {
+    /// Not JSON at all.
+    Unparsable
+    /// A request, valid as `JSONRPCRequest`. `params` is an object or absent.
+    Request { id: Id, method: str, params: Option<std.json.Value> }
+    /// A notification, valid as `JSONRPCNotification`.
+    Notification { method: str, params: Option<std.json.Value> }
+    /// A response or an error object from the client. Nobody waits for one.
+    Reply
+    /// JSON that is no JSON-RPC message. `answer` is whether it looks like a request, which is
+    /// when the stdio server answers it, with `id` when the id is usable.
+    Invalid { answer: bool, id: Option<Id> }
+}
+
+/// The id `v` names, under the SDK's `as_request_id`: an integer or a string, never a float or
+/// a boolean.
+priv fn id_of(v: std.json.Value) -> Option<Id> {
+    match v {
+        .Str { value } => .Some(Id.Text(value.clone())),
+        .Number { value } => {
+            let t = value.text.clone()
+            if t.contains(".") || t.contains("e") || t.contains("E") { return .None }
+            let digits: view str = if t.starts_with("-") { t[1..] } else { t[..] }
+            let zero = true
+            for b in std.bytes.of_str(digits) {
+                if b != '0' { zero = false }
+            }
+            if zero { .Some(Id.Num("0")) } else { .Some(Id.Num(t)) }
+        },
+        _ => .None,
+    }
+}
+
+/// The JSON text of `id`.
+priv fn id_json(id: Id, ascii: bool) -> str {
+    match id {
+        .Num(digits) => digits.clone(),
+        .Text(s) => jstr(s, ascii),
+    }
+}
+
+priv fn field(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    match v.get_view(key) {
+        .Some(x) => .Some(x.to_owned()),
+        .None => .None,
+    }
+}
+
+priv fn str_field(v: std.json.Value, key: str) -> Option<str> {
+    match v.get_view(key) {
+        .Some(x) => x.as_str(),
+        .None => .None,
+    }
+}
+
+priv fn has_field(v: std.json.Value, key: str) -> bool {
+    v.get_view(key) is .Some(_)
+}
+
+/// Whether `v` looks like a request to `_is_request`: it has an `id` and a `method`, and a
+/// method under `notifications/` also needs a usable id.
+priv fn looks_like_request(v: std.json.Value) -> bool {
+    let .Some(id) = v.get_view("id") else { return false }
+    if !has_field(v, "method") { return false }
+    if str_field(v, "method") is .Some(m) && m.starts_with("notifications/") {
+        return id_of(id) is .Some(_)
+    }
+    true
+}
+
+/// Reads one frame. `text` is the whole line or body.
+priv fn read_frame(text: [u8]) -> Frame {
+    let v = std.json.decode_value_bytes(text, std.json.MAX_VALUE_DEPTH) catch { std.json.Bad { .. } => return Frame.Unparsable }
+    classify(v)
+}
+
+priv fn classify(v: std.json.Value) -> Frame {
+    if !v.is_object() { return Frame.Invalid { answer: false, id: .None } }
+    let version_ok = str_field(v, "jsonrpc") is .Some(j) && j == "2.0"
+    let method = str_field(v, "method")
+    let params_ok = match v.get_view("params") {
+        .None => true,
+        .Some(p) => p.is_null() || p.is_object(),
+    }
+    let params: Option<std.json.Value> = match v.get_view("params") {
+        .Some(p) => if p.is_object() { .Some(p.to_owned()) } else { .None },
+        .None => .None,
+    }
+    let id: Option<Id> = match v.get_view("id") {
+        .Some(x) => id_of(x),
+        .None => .None,
+    }
+    let usable_id = match v.get_view("id") {
+        .Some(x) => !x.is_bool() && id is .Some(_),
+        .None => false,
+    }
+    if version_ok && params_ok && usable_id && method is .Some(m) {
+        if id is .Some(i) {
+            return Frame.Request { id: i.clone(), method: m.clone(), params }
+        }
+    }
+    if version_ok && params_ok && method is .Some(m) {
+        if looks_like_request(v) {
+            return Frame.Invalid { answer: true, id: recovered(v) }
+        }
+        return Frame.Notification { method: m.clone(), params }
+    }
+    if version_ok && usable_id && v.get_view("result") is .Some(r) && r.is_object() {
+        return Frame.Reply
+    }
+    if version_ok && is_error_object(v) {
+        return Frame.Reply
+    }
+    let answer = looks_like_request(v)
+    Frame.Invalid { answer, id: if answer { recovered(v) } else { .None } }
+}
+
+priv fn is_error_object(v: std.json.Value) -> bool {
+    let id_ok = match v.get_view("id") {
+        .Some(x) => x.is_null() || (!x.is_bool() && id_of(x) is .Some(_)),
+        .None => false,
+    }
+    let .Some(e) = v.get_view("error") else { return false }
+    let code_ok = match e.get_view("code") {
+        .Some(c) => c.is_number() && id_of(c) is .Some(_),
+        .None => false,
+    }
+    let message_ok = str_field(e, "message") is .Some(_)
+    id_ok && e.is_object() && code_ok && message_ok
+}
+
+priv fn recovered(v: std.json.Value) -> Option<Id> {
+    match v.get_view("id") {
+        .Some(x) => if x.is_bool() { .None } else { id_of(x) },
+        .None => .None,
+    }
+}
+
+/// `{"jsonrpc":"2.0","id":ID,"result":RESULT}`.
+priv fn result_message(id: Id, result: str, ascii: bool) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":${id_json(id, ascii)},\"result\":$result}"
+}
+
+/// A JSON-RPC error. `data` is the JSON of the `data` member, or `""` for none. `id_last` puts a
+/// null id after the error, as the 2026-07-28 HTTP entry writes it.
+priv fn error_message(id: Option<Id>, e: RpcError, ascii: bool, id_last: bool) -> str {
+    let id_text = match id {
+        .Some(i) => id_json(i, ascii),
+        .None => "null",
+    }
+    let body = "{\"code\":${e.code},\"message\":${jstr(e.message, ascii)}"
+    if e.data.len() > 0 { body.push(",\"data\":${e.data}") }
+    body.push("}")
+    if id_last && id is .None {
+        "{\"jsonrpc\":\"2.0\",\"error\":$body,\"id\":$id_text}"
+    } else {
+        "{\"jsonrpc\":\"2.0\",\"id\":$id_text,\"error\":$body}"
+    }
+}
+
+/// A JSON-RPC error object's members.
+@derive(Eq, Show)
+priv struct RpcError {
+    code: i64
+    message: str
+    /// The JSON of `data`, or `""` when the error has none.
+    data: str = ""
+}

@@ -1,0 +1,6 @@
+namespace markitdown.mcp
+
+priv fn serve_http(host: str, port: i64) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("not yet $host $port")
+    1
+}
