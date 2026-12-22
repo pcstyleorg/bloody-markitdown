@@ -1,0 +1,46 @@
+namespace markitdown.cli
+
+/// Parses a command line written with `|` between its arguments.
+priv fn parsed(line: str) -> Args fails { Exit } { parse(line.split("|"), Args { cu_endpoint: .Some("from-env") }, 80)? }
+
+/// The message after `markitdown: error: `.
+priv fn mistake(line: str) -> str {
+    let _ = parsed(line) catch { e => {
+        assert e.status == 2 && e.out == "" && e.err.starts_with(usage())
+        return e.err[usage().len() + "markitdown: error: ".len()..e.err.len() - 1].clone()
+    } }
+    "no mistake"
+}
+
+test "help is the original's at two widths" {
+    provide { std.sys.SystemFs } {
+        assert help_text(specs(), 80) == std.sys.Fs.read_text("testdata/cli/help-80.txt")?
+        assert help_text(specs(), 40) == std.sys.Fs.read_text("testdata/cli/help-40.txt")?
+    }
+}
+
+test "values follow an option, join it, or come after an equals sign" {
+    let env = Args { cu_endpoint: .Some("from-env") }
+    let named = Args { extension: .Some("pdf"), filename: .Some("a"), ..env.clone() }
+    for line in ["-x|pdf|a", "a|-xpdf", "--extension=pdf|a", "--ext|pdf|--|a", "-x=x|a|-xpdf"] { assert parsed(line)? == named }
+    assert parsed("-pdox=y")? == Args { use_plugins: true, use_docintel: true, output: .Some("x=y"), ..env.clone() }
+    assert parsed("-x|-5|-")? == Args { extension: .Some("-5"), filename: .Some("-"), ..env.clone() }
+    assert parsed("--|-v")? == Args { filename: .Some("-v"), ..env.clone() }
+    assert parsed("--cu-endpoint=|")? == Args { cu_endpoint: .Some(""), filename: .Some(""), ..env.clone() }
+    assert parsed("-foo bar")? == Args { filename: .Some("-foo bar"), ..env }
+}
+
+test "mistakes are reported in argparse's words" {
+    assert mistake("--foobar|a|b|--|c") == "unrecognized arguments: --foobar b -- c"
+    assert mistake("-px") == "argument -x/--extension: expected one argument"
+    assert mistake("-o|-x") == "argument -o/--output: expected one argument"
+    assert mistake("--use-cu|-d") == "argument -d/--use-docintel: not allowed with argument --use-cu/--use-content-understanding"
+    assert mistake("--cu=5") == "ambiguous option: --cu=5 could match --cu-endpoint, --cu-analyzer, --cu-file-types"
+    assert mistake("--use-plugins=it's") == "argument -p/--use-plugins: ignored explicit argument \"it's\""
+    assert mistake("-pé") == "unrecognized arguments: -é"
+}
+
+test "help and the version end the program before later mistakes" {
+    assert (try parsed("--foobar|-v|-o")) == .Err(Exit { status: 0, out: "markitdown 0.1.10\n" })
+    assert (try parsed("-hz")) == .Err(Exit { status: 0, out: help_text(specs(), 80) })
+}

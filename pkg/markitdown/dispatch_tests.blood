@@ -1,0 +1,113 @@
+namespace markitdown
+
+/// Converts with no network, no vision model and the default settings.
+priv fn convert_alone(md: MarkItDown, data: [u8], hint: markitdown.core.StreamInfo) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error } {
+    provide { http.Client.Stub(http.ClientStubConfig {}), markitdown.core.Llm.None } {
+        md.convert_bytes(data, hint, markitdown.core.Options.default())?.markdown
+    }
+}
+
+priv fn archive_info(name: str) -> markitdown.core.StreamInfo {
+    markitdown.core.StreamInfo { extension: .Some(".zip"), filename: .Some(name.clone()) }
+}
+
+priv fn zipped(members: [(str, Vec<u8>)]) -> Vec<u8> fails { zip.Error } {
+    let z = zip.Archive.new()
+    for (name, data) in members { z.put(name, data, .Deflated)? }
+    z.to_bytes()
+}
+
+test "converters are tried in the original's order" {
+    let md = MarkItDown {
+        enable_plugins: true
+        docintel: .Some(markitdown.azure.DocIntel { endpoint: "https://x" })
+        understanding: .Some(markitdown.azure.Understanding { endpoint: "https://y" })
+    }
+    assert std.text.join([converter_name(c) for c in registered(md)], " ") == "XlsxConverterWithOCR PptxConverterWithOCR DocxConverterWithOCR PdfConverterWithOCR RtfConverter ContentUnderstandingConverter DocumentIntelligenceConverter CsvConverter EpubConverter OutlookMsgConverter PdfConverter IpynbConverter ImageConverter AudioConverter PptxConverter XlsConverter XlsxConverter DocxConverter BingSerpConverter YouTubeConverter WikipediaConverter RssConverter HtmlConverter ZipConverter PlainTextConverter"
+    assert registered(MarkItDown { enable_builtins: false }).is_empty()
+}
+
+test "text and tables convert, and the result is cleaned up" {
+    provide { std.sys.Host } {
+        let md = MarkItDown.new()
+        assert convert_alone(md, b" \n\n\n\n a  \r\n\r\n\r\n\r\nb\t\n", markitdown.core.StreamInfo { extension: .Some(".txt") })? == "\n\n a\n\nb\n"
+        assert convert_alone(md, b"value,note\nNone,missing\n", markitdown.core.StreamInfo { extension: .Some(".csv") })? == "| value | note |\n| --- | --- |\n| None | missing |"
+        assert convert_alone(md, b"   \n\n\n<html><body><h1>Test</h1></body></html>", markitdown.core.StreamInfo {})? == "# Test"
+    }
+}
+
+test "a failure lists every attempt" {
+    provide { std.sys.Host } {
+        let bytes = std.sys.Fs.read("testdata/files/random.bin")?
+        let none = try convert_alone(MarkItDown.new(), bytes, markitdown.core.StreamInfo {})
+        assert none is .Err(markitdown.core.Error.Unsupported(_))
+        let bad = try convert_alone(MarkItDown.new(), bytes, markitdown.core.StreamInfo { extension: .Some(".zip") })
+        assert bad == .Err(markitdown.core.Error.AllFailed("File conversion failed after 1 attempts:\n - ZipConverter threw BadZipFile with message: File is not a zip file\n"))
+    }
+    let e = markitdown.core.failed("UnicodeDecodeError", "bad byte")
+    assert attempt_line(.Text, e) == " - PlainTextConverter threw UnicodeDecodeError with message: bad byte\nThe charset may have been automatically guessed incorrectly. If you didn't specify the charset, please retry with an explicitly defined one.\n"
+}
+
+test "an archive keeps every readable member under its own name" {
+    provide { std.sys.Host } {
+        let md = MarkItDown.new()
+        let inner = zipped([("message.txt", b"hello"), ("data.bin", b"\xFF\x00\xFE\x01")])?
+        let outer = zipped([("dir/", []), ("dir/a.txt", b"first  \n\n\n\nx"), ("inner.zip", inner), ("t.csv", b"a,b\n1,2")])?
+        assert convert_alone(md, outer, archive_info("o.zip"))? == "Content from the zip file `o.zip`:\n\n## File: dir/a.txt\n\nfirst\n\nx\n\n## File: inner.zip\n\nContent from the zip file `inner.zip`:\n\n## File: message.txt\n\nhello\n\n## File: t.csv\n\n| a | b |\n| --- | --- |\n| 1 | 2 |"
+        assert convert_alone(md, zipped([])?, markitdown.core.StreamInfo { mimetype: .Some("application/zip") })? == "Content from the zip file `(unknown)`:"
+    }
+}
+
+test "nested archives share the limits, and a limit ends the conversion" {
+    provide { std.sys.Host } {
+        let inner = zipped([("message.txt", b"hello")])?
+        let outer = zipped([("inner.zip", inner.clone())])?
+        let defaults = markitdown.core.ArchiveLimits {}
+        let cases: [(markitdown.core.ArchiveLimits, str); 3] = [
+            (markitdown.core.ArchiveLimits { max_depth: 1, ..defaults }, "Archive nesting depth limit exceeded"),
+            (markitdown.core.ArchiveLimits { max_entries: 1, ..defaults }, "Archive entry count limit exceeded"),
+            (markitdown.core.ArchiveLimits { max_total_bytes: inner.len() + 4, ..defaults }, "Archive total expansion limit exceeded"),
+        ]
+        for (archive_limits, message) in cases {
+            let got = try convert_alone(MarkItDown { archive_limits }, outer, archive_info("o.zip"))
+            assert got == .Err(markitdown.core.Error.Limit(message.clone()))
+        }
+        // Each conversion starts a new budget.
+        let exact = MarkItDown { archive_limits: markitdown.core.ArchiveLimits { max_total_bytes: inner.len() + 5, ..defaults } }
+        for _ in 0..2 { assert convert_alone(exact, outer, archive_info("o.zip"))?.contains("hello") }
+    }
+}
+
+test "impossible limits are refused" {
+    provide { std.sys.Host } {
+        let zero = MarkItDown { archive_limits: markitdown.core.ArchiveLimits { max_entries: 0 } }
+        assert (try convert_alone(zero, b"x", markitdown.core.StreamInfo {})) == .Err(markitdown.core.failed("ValueError", "max_entries must be a positive integer"))
+        for ratio in [0.5f64, std.f64.INFINITY, std.f64.NAN] {
+            let md = MarkItDown { archive_limits: markitdown.core.ArchiveLimits { max_compression_ratio: ratio } }
+            assert (try convert_alone(md, b"x", markitdown.core.StreamInfo {})).is_err()
+        }
+    }
+}
+
+test "standard input that is a PDF stops at the input limit" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig {}), markitdown.core.Llm.None } {
+        let md = MarkItDown { pdf_limits: markitdown.core.PdfLimits { max_input_bytes: 100 } }
+        let opts = markitdown.core.Options.default()
+        let text = std.text.repeat("words and ", 20)
+        provide { std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.feed_text("%PDF-1.7\n$text")
+            let stopped = try {
+                let _ = md.convert_stdin(markitdown.core.StreamInfo {}, opts)?
+                false
+            } catch {
+                markitdown.core.Error.Limit(message) => message == "PDF input byte limit exceeded",
+                _ => false,
+            }
+            assert stopped
+        }
+        provide { std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.feed_text(text)
+            assert md.convert_stdin(markitdown.core.StreamInfo { extension: .Some(".txt") }, opts)?.markdown == markitdown.core.rstrip(text)
+        }
+    }
+}
