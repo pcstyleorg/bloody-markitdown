@@ -180,3 +180,112 @@ test "urljoin resolves redirect targets as Python does" {
     assert py_urljoin("http://a/b/c/", "..//x")? == "http://a/b/x"
     assert py_urljoin("https://a/b", "http:g")? == "http:g"
 }
+
+priv fn reply(status: u16, names: [str], values: [str], body: [u8]) -> http.StubReply {
+    let headers = http.ClientHeaders.new()
+    for i in 0..names.len() {
+        headers.append_bytes(names[i], std.bytes.of_str(values[i])) catch { _ => () }
+    }
+    http.StubReply.Ok { status, headers, body: body.to_vec() }
+}
+
+priv fn route(path: str, move r: http.StubReply) -> http.StubRoute {
+    http.StubRoute.any(http.StubMatch.Exact { path: path.clone() }, move r)
+}
+
+priv fn stub_site() -> http.ClientStubConfig {
+    let gz = std.compress.gzip.compress(b"zipped text")
+    let two: Vec<u8> = std.compress.gzip.compress(b"one ")
+    two.push_bytes(std.compress.gzip.compress(b"two"))
+    two.push_bytes(b"\x00\x00garbage")
+    let trunc = std.compress.gzip.compress(b"truncated stream here")
+    trunc.truncate(trunc.len() - 6)
+    let layered = std.compress.gzip.compress(std.compress.deflate.deflate_zlib(b"two layers"))
+    let latin1_name: Vec<u8> = std.bytes.of_str("inline; filename=\"caf")
+    latin1_name.push_bytes(b"\xc3\xa9.txt\"")
+    let cd2 = http.ClientHeaders.new()
+    cd2.append_bytes("Content-Disposition", latin1_name) catch { _ => () }
+    http.ClientStubConfig.empty()
+        .with_default_reply(reply(200, [], [], b"default"))
+        .with_route(route("/plain", reply(200, ["Content-Type"], ["text/plain; charset=ISO-8859-1"], b"hello")))
+        .with_route(route("/r1", reply(302, ["Location"], ["/r2#keep"], b"moved")))
+        .with_route(route("/r2", reply(301, ["Location"], ["//example.com/a%20b/./doc.html?x=1"], b"")))
+        .with_route(route("/gz", reply(200, ["Content-Encoding", "Content-Type"], ["gzip", "text/plain"], gz)))
+        .with_route(route("/gz2", reply(200, ["Content-Encoding"], ["x-gzip"], two)))
+        .with_route(route("/gztrunc", reply(200, ["Content-Encoding"], ["gzip"], trunc)))
+        .with_route(route("/zlib", reply(200, ["Content-Encoding"], ["deflate"], std.compress.deflate.deflate_zlib(b"zlib body"))))
+        .with_route(route("/raw", reply(200, ["Content-Encoding"], ["Deflate"], std.compress.deflate.deflate(b"raw body"))))
+        .with_route(route("/multi", reply(200, ["Content-Encoding"], ["deflate, gzip"], layered)))
+        .with_route(route("/bad", reply(200, ["Content-Encoding"], ["gzip"], b"not gzip at all")))
+        .with_route(route("/cd", reply(200, ["Content-Disposition", "Content-Type"], ["attachment; filename*=UTF-8''r%C3%A9sum%C3%A9.PDF", "application/octet-stream"], b"x")))
+        .with_route(route("/cd2", http.StubReply.Ok { status: 200, headers: cd2, body: b"x" }))
+        .with_route(route("/dup", reply(200, ["Content-Type", "Content-Type"], ["text/plain", "charset=utf-8"], b"x")))
+        .with_route(route("/404", reply(404, [], [], b"nope")))
+        .with_route(route("/503", reply(503, [], [], b"down")))
+        .with_route(route("/loop", reply(302, ["Location"], ["/loop"], b"")))
+        .with_route(route("/noloc", reply(302, [], [], b"no location")))
+        .with_route(route("/identity", reply(200, ["Content-Encoding"], ["identity"], b"plain")))
+}
+
+priv fn get(path: str) -> Result<Fetched, Error> needs { std.sys.Fs, http.Client } {
+    try fetch("http://example.com$path", markitdown.core.PdfLimits {})
+}
+
+priv fn url_info(path: str) -> markitdown.core.StreamInfo {
+    markitdown.core.StreamInfo { url: .Some("http://example.com$path") }
+}
+
+test "responses start the guess as convert_response does" {
+    provide { std.sys.SystemFs, http.Client.Stub(stub_site()) } {
+        let plain = get("/plain")?
+        assert plain.data == std.bytes.of_str("hello")
+        assert plain.info == markitdown.core.StreamInfo { mimetype: .Some("text/plain"), charset: .Some("ISO-8859-1"), url: .Some("http://example.com/plain") }
+        let cd = get("/cd")?
+        assert cd.info == markitdown.core.StreamInfo { mimetype: .Some("application/octet-stream"), extension: .Some(".PDF"), filename: .Some("résumé.PDF"), url: .Some("http://example.com/cd") }
+        let cd2 = get("/cd2")?
+        assert cd2.info == markitdown.core.StreamInfo { extension: .Some(".txt"), filename: .Some("cafÃ©.txt"), url: .Some("http://example.com/cd2") }
+        assert get("/dup")?.info.mimetype == .Some("text/plain, charset=utf-8")
+        let tar = get("/path/file.tar.gz")?
+        assert tar.info == markitdown.core.StreamInfo { extension: .Some(".gz"), filename: .Some("file.tar.gz"), url: .Some("http://example.com/path/file.tar.gz") }
+        assert get("/noloc")?.data == std.bytes.of_str("no location")
+    }
+}
+
+test "redirects end at requests' final URL" {
+    provide { std.sys.SystemFs, http.Client.Stub(stub_site()) } {
+        let r = get("/r1")?
+        assert r.data == std.bytes.of_str("default")
+        assert r.info == markitdown.core.StreamInfo { extension: .Some(".html"), filename: .Some("doc.html"), url: .Some("http://example.com/a%20b/./doc.html?x=1#keep") }
+        assert get("/loop").err() == .Some(Error.Request("Exceeded 30 redirects."))
+        assert get("/404").err() == .Some(Error.Status { code: 404, message: "404 Client Error: Not Found for url: http://example.com/404" })
+        assert get("/503").err() == .Some(Error.Status { code: 503, message: "503 Server Error: Service Unavailable for url: http://example.com/503" })
+    }
+}
+
+test "the session's headers go with every request" {
+    provide { std.sys.SystemFs, http.Client.Stub(stub_site()) } {
+        let _ = get("/r1")?
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 3
+        for req in sent {
+            assert req.headers.get("Accept") == .Some(ACCEPT)
+            assert req.headers.get("Accept-Encoding") == .Some("gzip, deflate, br")
+            assert req.headers.get("Connection") == .Some("keep-alive")
+        }
+        assert sent[2].url == "http://example.com/a%20b/./doc.html?x=1"
+    }
+}
+
+test "compressed bodies decode as urllib3 decodes them" {
+    provide { std.sys.SystemFs, http.Client.Stub(stub_site()) } {
+        assert get("/gz")?.data == std.bytes.of_str("zipped text")
+        assert get("/gz2")?.data == std.bytes.of_str("one two")
+        assert get("/gztrunc")?.data == std.bytes.of_str("truncated stream here")
+        assert get("/zlib")?.data == std.bytes.of_str("zlib body")
+        assert get("/raw")?.data == std.bytes.of_str("raw body")
+        assert get("/multi")?.data == std.bytes.of_str("two layers")
+        assert get("/identity")?.data == std.bytes.of_str("plain")
+        let bad = Error.Request("('Received response with content-encoding: gzip, but failed to decode it.', error('Error -3 while decompressing data: incorrect header check'))")
+        assert get("/bad").err() == .Some(bad)
+    }
+}
