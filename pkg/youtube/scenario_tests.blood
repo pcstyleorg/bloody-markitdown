@@ -101,12 +101,27 @@ priv fn run_scenario(sc: std.json.Value) -> str {
     if sc.get_view("languages") is .Some(l) {
         for item in py_iter(l.to_owned()) ?? [] { langs.push(py_str(item)) }
     }
-    let html = json_text(sc, "html")
-    let info = markitdown.core.StreamInfo { mimetype: .Some("text/html"), charset: .Some("utf-8"), url: .Some(json_text(sc, "url")) }
+    let data: Vec<u8> = match sc.get_view("html_hex") {
+        .Some(h) => std.text.from_hex(h.as_str() ?? "") ?? [],
+        .None => std.bytes.of_str(json_text(sc, "html")),
+    }
+    let charset: Option<str> = match sc.get_view("charset") {
+        .Some(c) => c.as_str(),
+        .None => .Some("utf-8"),
+    }
+    let extension: Option<str> = match sc.get_view("extension") {
+        .Some(e) => e.as_str(),
+        .None => .None,
+    }
+    let transcripts = match sc.get_view("transcripts") {
+        .Some(t) => t.as_bool() ?? true,
+        .None => true,
+    }
+    let info = markitdown.core.StreamInfo { mimetype: .Some("text/html"), charset, extension, url: .Some(json_text(sc, "url")) }
     let opts = markitdown.core.Options { youtube_languages: langs }
     let lines: Vec<str> = []
     provide { http.Client.Stub(stub_config(sc)), Console.Record } {
-        let outcome = try convert_with(std.bytes.of_str(html), info, opts)
+        let outcome = try convert_with(data, info, opts, transcripts)
         lines = request_lines(http.ClientStubCtrl.requests())
         for l in ConsoleLog.lines() { lines.push(l.clone()) }
         match outcome {
@@ -133,13 +148,18 @@ test "every scenario sends, prints and returns what the original did" {
     provide { std.sys.SystemFs } {
         let spec = std.sys.Fs.read("$TESTDATA/scenarios.json")?
         let scenarios = py_iter(std.json.Value.parse_bytes(spec)?) ?? []
-        assert scenarios.len() == 30
+        assert scenarios.len() == 55
+        let failed: Vec<str> = []
         for sc in scenarios {
             let name = json_text(sc, "name")
             let want = std.text.from_utf8_lossy(std.sys.Fs.read("$TESTDATA/$name.txt")?)
             let got = run_scenario(sc)
-            if got != want { dbg(name) }
-            assert got == want
+            if got != want {
+                dbg(name.clone())
+                dbg(got)
+                failed.push(name)
+            }
         }
+        assert failed.len() == 0
     }
 }
