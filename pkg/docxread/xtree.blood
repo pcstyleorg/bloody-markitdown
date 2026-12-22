@@ -48,10 +48,8 @@ priv fn convert_name(uri: str, local: str) -> str {
 }
 
 /// `office_xml.read`: parses a part and collapses `mc:AlternateContent` to its `mc:Fallback`.
-/// Only UTF-8 input is read; expat also takes the encodings an XML declaration names.
 priv fn parse_xml(data: [u8]) -> XTree fails { markitdown.core.Error } {
-    let normalized = normalize_xml(data)
-    let src = markitdown.xmldom.parse(normalized.view_of()) catch { e => fail markitdown.core.failed("ExpatError", e.message) }
+    let src = markitdown.xmldom.parse_with(data, markitdown.xmldom.Options { cdata: false }) catch { e => fail markitdown.core.failed(if e.kind == "" { "ExpatError" } else { e.kind }, e.message) }
     let t = XTree { nodes: [], root: 0 }
     let top = convert(src, src.root, true, mut t, 0)?
     let .Some(root) = top.get_cloned(0) else { fail markitdown.core.failed("IndexError", "list index out of range") }
@@ -95,82 +93,6 @@ priv fn convert(src: markitdown.xmldom.Doc, id: u64, collapse: bool, mut t: XTre
     let at = t.nodes.len()
     t.nodes.push(XNode { name, attrs, children })
     [at]
-}
-
-/// The XML line-end and attribute-value normalization expat does and `xmldom` does not: `\r\n`
-/// and `\r` become `\n` everywhere, and a literal tab or line end inside an attribute value
-/// becomes a space. Character references such as `&#10;` are left alone, so they still decode to
-/// the character. CDATA sections are dropped, as minidom's tree has them as nodes mammoth skips.
-priv fn normalize_xml(data: [u8]) -> std.bytes.Bytes {
-    let out = std.bytes.Bytes.with_capacity(data.len())
-    let n = data.len()
-    let i: u64 = 0
-    // 0: text, 1: tag, 2: comment, 3: CDATA, 4: other markup (`<?`, `<!`).
-    let state: u8 = 0
-    let quote: u8 = 0
-    while i < n {
-        let c = data[i]
-        if c == '\r' {
-            if i + 1 < n && data[i + 1] == '\n' { i += 1 }
-            if state != 3 { out.push_byte(if state == 1 && quote != 0 { ' ' } else { '\n' }) }
-            i += 1
-            continue
-        }
-        if state == 0 {
-            if c == '<' {
-                if has_at(data, i, "<!--") {
-                    state = 2
-                } else if has_at(data, i, "<![CDATA[") {
-                    state = 3
-                    i += 9
-                    continue
-                } else if has_at(data, i, "<!") || has_at(data, i, "<?") {
-                    state = 4
-                } else {
-                    state = 1
-                }
-            }
-            out.push_byte(c)
-        } else if state == 1 {
-            if quote != 0 {
-                if c == quote {
-                    quote = 0
-                    out.push_byte(c)
-                } else if c == '\n' || c == '\t' {
-                    out.push_byte(' ')
-                } else {
-                    out.push_byte(c)
-                }
-            } else {
-                if c == '"' || c == '\'' { quote = c }
-                if c == '>' { state = 0 }
-                out.push_byte(c)
-            }
-        } else if state == 2 {
-            if c == '>' && i >= 2 && data[i - 1] == '-' && data[i - 2] == '-' { state = 0 }
-            out.push_byte(c)
-        } else if state == 3 {
-            if has_at(data, i, "]]>") {
-                state = 0
-                i += 3
-                continue
-            }
-        } else {
-            if c == '>' { state = 0 }
-            out.push_byte(c)
-        }
-        i += 1
-    }
-    out
-}
-
-priv fn has_at(data: [u8], at: u64, word: str) -> bool {
-    let w = std.bytes.of_str(word)
-    if at + w.len() > data.len() { return false }
-    for k in 0..w.len() {
-        if data[at + k] != w[k] { return false }
-    }
-    true
 }
 
 priv fn recursion_error() -> markitdown.core.Error {

@@ -298,9 +298,9 @@ priv fn visit_image<E>(
     image: markitdown.docxread.Image -> Option<Vec<(str, str)>> fails E,
 ) -> Vec<Node> fails { markitdown.core.Error, E } {
     if img.missing is .Some(why) {
-        // `ExternalFileAccessIsDisabledError` and `InvalidFileReferenceError` become warnings.
-        if why.starts_with("could not open external image") || why.starts_with("could not find external image") { return [] }
-        fail markitdown.core.failed("KeyError", why)
+        // mammoth turns this one into a warning.
+        if img.missing_error == "ExternalFileAccessIsDisabledError" { return [] }
+        fail markitdown.core.failed(img.missing_error, why)
     }
     let attrs: Vec<(str, str)> = []
     match image(img)? {

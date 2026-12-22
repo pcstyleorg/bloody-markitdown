@@ -1,9 +1,5 @@
 namespace markitdown.feed
 
-/// Cases where `markitdown.xmldom` still reads the bytes differently from expat: character
-/// encodings other than UTF-8, characters XML forbids, line-end and attribute-value normalization.
-const XMLDOM_GAPS: [str; 5] = ["unicode line breaks in title", "latin1 declaration", "utf16 bom", "crlf text", "attribute whitespace"]
-
 priv fn opt(s: str) -> Option<str> { if s.is_empty() { .None } else { .Some(s.clone()) } }
 
 /// Runs every case in `testdata/feed/cases.json`, written by the original: `accepts`, and
@@ -13,7 +9,6 @@ priv fn check_cases(text: str, trace: bool) -> Vec<str> fails { std.json.Bad, st
     let all = std.json.Cursor.new(std.bytes.of_str(text))
     while all.next_elem()? is .Some(c) {
         let name = c.str_or("name", "")?
-        if listed(XMLDOM_GAPS, name) { continue }
         let hex = c.str_or("hex", "")?
         let data = if hex.is_empty() { std.bytes.of_str(c.str_or("input", "")?) } else { std.text.from_hex(hex)? }
         let info = markitdown.core.StreamInfo { extension: opt(c.str_or("ext", "")?), mimetype: opt(c.str_or("mime", "")?), url: opt(c.str_or("url", "")?) }

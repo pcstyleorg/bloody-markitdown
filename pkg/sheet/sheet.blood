@@ -29,6 +29,7 @@ pub struct Sheet {
     pub rows: Vec<Vec<Cell>>
     /// Pandas drops empty rows and columns at the end of what openpyxl reads, and keeps them in
     /// what xlrd reads, where they become `NaN` rows and `Unnamed: n` columns. Set this for xlrd.
+    /// It also keeps a whole `Cell.Float` a float, which pandas turns into an integer for openpyxl.
     pub keep_blank_edges: bool = false
 }
 
@@ -104,7 +105,9 @@ priv fn val_at(s: Sheet, r: u64, c: u64) -> Val {
         .Str(text) => .Str(text.clone()),
         .Int(n) => .Int(n),
         .BigInt(digits) => .Big(digits.clone()),
-        .Float(x) => whole_or_float(x),
+        // From xlrd, the reader has already made whole numbers integers. What it left alone, such
+        // as a date out of range, stays a float.
+        .Float(x) => if s.keep_blank_edges && !x.is_nan() { .Float(x) } else { whole_or_float(x) },
         .Bool(b) => .Bool(b),
         .DateTime(t) => .DateTime(t),
         .Date(d) => .Date(d),

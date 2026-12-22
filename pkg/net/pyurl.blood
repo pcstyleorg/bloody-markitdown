@@ -83,12 +83,6 @@ priv fn split_scheme(url: str) -> (str, str) {
     (std.text.ascii_lower_str(head), url[colon + 1..].clone())
 }
 
-/// Python's `urlparse(url).scheme`: what `convert` and `convert_uri` dispatch on.
-pub fn py_scheme(url: str) -> str {
-    let (scheme, _) = split_scheme(lstrip_c0(drop_unsafe(url)))
-    scheme
-}
-
 priv fn lstrip_c0(s: str) -> str {
     let at: u64 = 0
     while at < s.len() && is_c0_or_space(s.byte(at)) { at += 1 }

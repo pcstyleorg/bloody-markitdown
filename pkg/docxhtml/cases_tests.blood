@@ -239,7 +239,7 @@ test "a missing image part fails" {
 }
 
 test "an external image is dropped" {
-    let doc = markitdown.docxread.Document { children: [.Paragraph(markitdown.docxread.Paragraph { children: [.Run(markitdown.docxread.Run { children: [.Text("x"), .Image(markitdown.docxread.Image { content_type: .Some("image/png"), data: [137, 80, 78, 71], missing: .Some("could not open external image 'a.png', external file access is disabled") })] })] })] }
+    let doc = markitdown.docxread.Document { children: [.Paragraph(markitdown.docxread.Paragraph { children: [.Run(markitdown.docxread.Run { children: [.Text("x"), .Image(markitdown.docxread.Image { content_type: .Some("image/png"), data: [137, 80, 78, 71], missing: .Some("could not open external image 'a.png', external file access is disabled"), missing_error: "ExternalFileAccessIsDisabledError" })] })] })] }
     assert convert<Never>(doc, "", { _ => .None })? == "<p>x</p>"
 }
 

@@ -113,7 +113,7 @@ priv fn extract_all(data: [u8], mut budget: markitdown.core.Budget) -> str fails
     let out = TextBuffer {}
     for i in 0..refs.len() {
         let page = markitdown.pdfinterp.run_page(mut doc, refs[i], i + 1, mut budget)?
-        out.write(markitdown.pdflayout.page_text(page), mut budget)?
+        out.write(markitdown.pdflayout.page_text_checked(page)?, mut budget)?
     }
     out.text
 }

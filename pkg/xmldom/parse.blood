@@ -705,11 +705,12 @@ priv fn Parser.char_data(mut p: Parser, s: str) fails { Error } {
     p.pos = i
 }
 
-/// Reads `<![CDATA[ ... ]]>` into the pending text.
+/// Reads `<![CDATA[ ... ]]>` into the pending text, or past it.
 priv fn Parser.cdata(mut p: Parser, s: str) fails { Error } {
     let i = p.pos + 9
     let from = i
     let body = i
+    let text = ""
     loop {
         if i >= p.limit {
             // expat's last token is the `]`, `]]` or CR the input ends in, else empty.
@@ -721,8 +722,8 @@ priv fn Parser.cdata(mut p: Parser, s: str) fails { Error } {
         let b = s.byte(i)
         if b == ']' && i + 2 < p.limit && s.byte(i + 1) == ']' && s.byte(i + 2) == '>' { break }
         if b == '\r' {
-            p.text.push(s[from..i])
-            p.text.push("\n")
+            text.push(s[from..i])
+            text.push("\n")
             if i + 1 < p.limit && s.byte(i + 1) == '\n' { i += 1 }
             i += 1
             from = i
@@ -736,7 +737,8 @@ priv fn Parser.cdata(mut p: Parser, s: str) fails { Error } {
         }
         i += 1
     }
-    p.text.push(s[from..i])
+    text.push(s[from..i])
+    if p.options.cdata { p.text.push(text) }
     p.pos = i + 3
 }
 

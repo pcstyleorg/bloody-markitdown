@@ -8,8 +8,7 @@ pub fn accepts(data: [u8], info: markitdown.core.StreamInfo) -> bool {
 
 /// `EpubConverter.convert`. Chapters go through `markitdown.htmlmd.convert` with a `StreamInfo`
 /// that sets no charset, as in the original. A malformed `container.xml` or OPF fails as
-/// `ExpatError` with `markitdown.xmldom`'s message, not expat's, and defusedxml's
-/// `EntitiesForbidden` is reported the same way.
+/// `ExpatError`, and one that declares entities as `EntitiesForbidden`.
 pub fn convert(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options, mut budget: markitdown.core.Budget) -> markitdown.core.Converted fails { markitdown.core.Error } {
     let _ = info
     budget.check()?
@@ -84,7 +83,7 @@ priv fn convert_open(r: markitdown.archive.Reader, opts: markitdown.core.Options
 }
 
 priv fn parse_xml(data: [u8]) -> markitdown.xmldom.Doc fails { markitdown.core.Error } {
-    markitdown.xmldom.parse(data) catch { e => fail markitdown.core.failed("ExpatError", e.message) }
+    markitdown.xmldom.parse(data) catch { e => fail markitdown.core.failed(if e.kind == "" { "ExpatError" } else { e.kind }, e.message) }
 }
 
 /// `str.capitalize` for the ASCII keys of the metadata block.

@@ -19,6 +19,8 @@ pub struct Options {
     pub comments: bool = true
     /// Keep processing instructions inside elements as nodes, as minidom does.
     pub pis: bool = true
+    /// Read CDATA sections as text. minidom gives them nodes of their own, which mammoth skips.
+    pub cdata: bool = true
     /// Add the attributes the internal DTD subset gives defaults for, as ElementTree does.
     pub attribute_defaults: bool = false
     /// Refuse an undefined entity that expat skips because the DTD has an external subset or a

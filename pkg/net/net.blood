@@ -32,9 +32,10 @@ pub const PDF_LIMIT_MESSAGE: str = "PDF input byte limit exceeded"
 pub const INPUT_LIMIT_MESSAGE: str = "Input byte limit exceeded"
 
 /// The scheme of a source, lowercased, when `convert` should treat it as a URI: one of `http`,
-/// `https`, `file` and `data`.
-pub fn uri_scheme(source: str) -> Option<str> {
-    let scheme = py_scheme(markitdown.core.strip(source))
+/// `https`, `file` and `data`. Fails as `urlparse` does on a malformed host in brackets, whatever
+/// the scheme, so a path such as `//[x` fails too.
+pub fn uri_scheme(source: str) -> Option<str> fails { Error } {
+    let scheme = py_urlparse(markitdown.core.strip(source))?.scheme
     if scheme == "http" || scheme == "https" || scheme == "file" || scheme == "data" { .Some(scheme.clone()) } else { .None }
 }
 
@@ -85,7 +86,7 @@ pub fn fetch(uri: str, limits: markitdown.core.PdfLimits) -> Fetched needs { std
 /// before the PDF limit is applied.
 pub fn fetch_hinted(uri: str, hints: markitdown.core.StreamInfo, limits: markitdown.core.PdfLimits) -> Fetched needs { std.sys.Fs, http.Client } fails { Error } {
     let u: str = markitdown.core.strip(uri).clone()
-    let scheme = py_scheme(u)
+    let scheme = py_urlparse(u)?.scheme
     if scheme == "file" {
         let fp = file_uri_to_path(u)?
         if fp.netloc is .Some(n) {

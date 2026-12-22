@@ -259,14 +259,11 @@ priv const USES_PARAMS: [str; 16] = ["", "ftp", "hdl", "prospero", "http", "imap
 /// Python 3.12's `urllib.parse.urlparse(url)`. Python raises `ValueError` for unbalanced
 /// brackets in the network location; this answers `.None` there.
 pub fn py_urlparse(raw: str) -> Option<UrlParts> {
-    // Leading C0 controls and spaces go; tabs and line breaks go everywhere.
+    // Tabs and line breaks go everywhere, then leading C0 controls and spaces.
+    let url = raw.replace("\t", "").replace("\r", "").replace("\n", "")
     let start: u64 = 0
-    while start < raw.len() && raw.byte(start) <= ' ' { start += 1 }
-    let url: str = ""
-    for i in start..raw.len() {
-        let b = raw.byte(i)
-        if b != '\t' && b != '\r' && b != '\n' { url.push(raw[i..i + 1]) }
-    }
+    while start < url.len() && url.byte(start) <= ' ' { start += 1 }
+    url = url[start..].clone()
     let parts = UrlParts {}
     if find_opt(url, ":") is .Some(i) {
         if i > 0 && std.text.is_ascii_alpha(url.byte(0)) {

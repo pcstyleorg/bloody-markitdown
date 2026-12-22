@@ -49,14 +49,17 @@ test "fetch refuses a file URI with a remote host before touching the file" {
 }
 
 test "the scheme is read as urlparse reads it" {
-    assert uri_scheme("HTTP://x") == .Some("http")
-    assert uri_scheme(" https://x") == .Some("https")
-    assert uri_scheme("ht\ttp://x") == .Some("http")
-    assert uri_scheme("DATA:,x") == .Some("data")
-    assert uri_scheme("1http://x") == .None
-    assert uri_scheme("c:/x") == .None
-    assert uri_scheme("mailto:x") == .None
-    assert uri_scheme("/tmp/a.pdf") == .None
+    assert uri_scheme("HTTP://x")? == .Some("http")
+    assert uri_scheme(" https://x")? == .Some("https")
+    assert uri_scheme("ht\ttp://x")? == .Some("http")
+    assert uri_scheme("DATA:,x")? == .Some("data")
+    assert uri_scheme("1http://x")? == .None
+    assert uri_scheme("c:/x")? == .None
+    assert uri_scheme("mailto:x")? == .None
+    assert uri_scheme("/tmp/a.pdf")? == .None
+    for source in ["http://[::1", "http://[::1]x/", "http://a]b/", "//[x"] { assert (try uri_scheme(source)) == .Err(Error.BadUri("Invalid IPv6 URL")) }
+    assert (try uri_scheme("http://[zz]/")) == .Err(Error.BadUri("'zz' does not appear to be an IPv4 or IPv6 address"))
+    assert (try uri_scheme("http://[1.2.3.4]/")) == .Err(Error.BadUri("An IPv4 address cannot be in brackets"))
 }
 
 priv fn data_bytes(uri: str) -> Vec<u8> fails { Error } {

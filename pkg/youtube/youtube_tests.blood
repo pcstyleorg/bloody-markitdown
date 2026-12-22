@@ -17,6 +17,7 @@ test "video IDs come from the URL forms the original reads" {
     assert video_id("https://www.youtube.com:443/watch?v=a") == .None
     assert video_id("  https://youtu.be/sp") == .Some("sp")
     assert video_id("https://you\ttu.be/tab") == .Some("tab")
+    assert video_id("https://www.youtube.com/watch?v=é\n日") == .Some("é日")
     assert video_id("youtu.be/x") == .None
     assert video_id("//youtu.be/x") == .Some("x")
     assert video_id("https://www.youtube.com/watch/?v=q") == .Some("q")

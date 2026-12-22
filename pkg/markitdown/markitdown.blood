@@ -31,7 +31,7 @@ pub fn MarkItDown.convert(
     hint: markitdown.core.StreamInfo,
     opts: markitdown.core.Options,
 ) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error, markitdown.net.Error } {
-    if markitdown.net.uri_scheme(source) is .Some(_) { md.convert_uri(source, hint, opts)? } else { md.convert_local(source, hint, opts)? }
+    if markitdown.net.uri_scheme(source)? is .Some(_) { md.convert_uri(source, hint, opts)? } else { md.convert_local(source, hint, opts)? }
 }
 
 /// `convert_local`. Fields set in `hint` replace what the path says.

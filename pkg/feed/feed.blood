@@ -45,11 +45,9 @@ priv fn convert_with(data: [u8], info: markitdown.core.StreamInfo, opts: markitd
     fail markitdown.core.failed("ValueError", "Unknown feed type")
 }
 
-/// The exception `defusedxml.minidom.parse` raises: `EntitiesForbidden` for an entity
-/// declaration, `ExpatError` for anything else that is not well-formed.
+/// The exception `defusedxml.minidom.parse` raises.
 priv fn parse_error(e: markitdown.xmldom.Error) -> markitdown.core.Error {
-    let kind = if e.message.contains("entity declaration") { "EntitiesForbidden" } else { "ExpatError" }
-    markitdown.core.failed(kind, e.message)
+    markitdown.core.failed(if e.kind == "" { "ExpatError" } else { e.kind }, e.message)
 }
 
 /// `_feed_type`: `"rss"`, `"atom"` or `""`.

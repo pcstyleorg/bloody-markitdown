@@ -46,18 +46,14 @@ priv fn push_hex(mut out: std.text.Builder, c: u32, width: u64) {
 /// The digits of a Python numeric literal with `_` allowed between digits, or `.None`.
 priv fn strip_underscores(s: str) -> Option<str> {
     if !s.contains("_") { return .Some(s.clone()) }
-    let out = ""
     for i in 0..s.len() {
-        let b = s.byte(i)
-        if b == '_' {
+        if s.byte(i) == '_' {
             let before = i > 0 && s.byte(i - 1) >= '0' && s.byte(i - 1) <= '9'
             let after = i + 1 < s.len() && s.byte(i + 1) >= '0' && s.byte(i + 1) <= '9'
             if !before || !after { return .None }
-        } else {
-            out.push(s[i..i + 1])
         }
     }
-    .Some(out)
+    .Some(s.replace("_", ""))
 }
 
 /// Python's `int(s)` for base 10, saturating at the ends of `i64` where Python would keep a

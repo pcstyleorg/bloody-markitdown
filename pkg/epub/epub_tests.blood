@@ -61,10 +61,8 @@ priv fn fixture_diff(dir: str, name: str) -> str needs { std.sys.Fs } fails { st
     if budget.archive_depth != 0 { return "$name: archive left open" }
     if std.sys.Fs.exists("$path.error")? {
         let want = std.sys.Fs.read_text("$path.error")?
-        let kind = want.lines()[0].clone()
         return match got {
-            // expat's messages are not reproduced; every other one is.
-            .Err(.Failed { kind: k, message }) => if k == kind && (kind == "ExpatError" || "$k\n$message\n" == want) { "" } else { "$name: $k $message" },
+            .Err(.Failed { kind, message }) => if "$kind\n$message\n" == want { "" } else { "$name: $kind $message" },
             .Err(e) => "$name: $e",
             .Ok(c) => "$name: ${c.markdown}",
         }
