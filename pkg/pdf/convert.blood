@@ -65,24 +65,33 @@ priv fn plumber_markdown(data: [u8], mut budget: markitdown.core.Budget) -> Opti
 pub struct Pages {
     pub doc: markitdown.pdfdoc.Document
     pub refs: Vec<markitdown.pdfdoc.PageRef>
-    /// The heights of the pages taken so far: the next page's `doctop`.
-    pub doctop: f64 = 0.0
+    pub geometries: Vec<markitdown.pdfplumb.Geometry>
+    /// The `doctop` of each page: the heights of the pages before it.
+    pub doctops: Vec<f64>
 }
 
-/// `open_pdf`: opens the document and lists its pages. Nothing is interpreted yet.
+/// `open_pdf` and `pdf.pages`: opens the document and builds every page, as pdfplumber does
+/// before it runs the first, so a page whose boxes pdfplumber refuses fails the whole document.
+/// Nothing is interpreted yet.
 pub fn open_pdf(data: [u8]) -> Pages fails { markitdown.core.Error } {
     let doc = markitdown.pdfdoc.open(data)?
     let refs = doc.pages()?
-    Pages { doc, refs }
+    let geometries: Vec<markitdown.pdfplumb.Geometry> = []
+    let doctops: Vec<f64> = []
+    let doctop: f64 = 0.0
+    for r in refs {
+        let g = markitdown.pdfplumb.geometry(mut doc, r)?
+        doctops.push(doctop)
+        doctop += g.height()
+        geometries.push(g)
+    }
+    Pages { doc, refs, geometries, doctops }
 }
 
-/// Page `i` (from 0) as pdfplumber sees it, interpreted with the character budget. Its
-/// `doctop` is right when the pages are taken in order, as every caller takes them.
+/// Page `i` (from 0) as pdfplumber sees it, interpreted with the character budget.
 pub fn Pages.page(mut pages: Pages, i: u64, mut budget: markitdown.core.Budget) -> markitdown.pdfplumb.Page fails { markitdown.core.Error } {
     let p = markitdown.pdfinterp.run_page(mut pages.doc, pages.refs[i], i + 1, mut budget)?
-    let page = markitdown.pdfplumb.page(p, pages.doctop)
-    pages.doctop += page.height
-    page
+    markitdown.pdfplumb.page_at(p, pages.geometries[i], pages.doctops[i])
 }
 
 /// `converter_utils._pdf.extract_text`: pdfminer's text for the whole file with the default
