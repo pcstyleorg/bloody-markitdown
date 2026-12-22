@@ -294,13 +294,13 @@ priv fn render_atom_content(value: str, is_markup: bool, base_url: str, opts: ma
 
 /// `_get_flattened_text`: a value shown as a heading or a metadata line. Layout whitespace goes,
 /// block boundaries become single spaces, and a value that is only whitespace is absent.
-priv fn flattened_text(doc: markitdown.xmldom.Doc, element: u64, tag: str, atom_text: bool) -> Option<str> {
+priv fn flattened_text(doc: markitdown.xmldom.Doc, element: u64, tag: str, atom_text: bool) -> Option<str> fails { markitdown.core.Error } {
     let value: Option<str> = .None
     if atom_text {
         let (v, is_markup) = atom_content(doc, element, tag)
         value = v
         if value is .Some(markup) && is_markup && !markup.is_empty() {
-            let dom = markitdown.html.parse(markup)
+            let dom = markitdown.html.try_parse(markup)?
             for block in dom.find_all(markitdown.html.ROOT, TEXT_BREAK_ELEMENTS) {
                 let before = dom.new_text("\n")
                 dom.insert_before(block, before)
@@ -339,16 +339,16 @@ priv fn push_body(mut md: str, parts: Vec<str>) {
 /// `_parse_rss_type`.
 priv fn parse_rss(doc: markitdown.xmldom.Doc, url: str, opts: markitdown.core.Options, trace: bool) -> markitdown.core.Converted fails { markitdown.core.Error } {
     let .Some(channel) = child(doc, doc.root, "channel") else { fail markitdown.core.failed("ValueError", "No channel found in RSS feed") }
-    let channel_title = flattened_text(doc, channel, "title", false)
+    let channel_title = flattened_text(doc, channel, "title", false)?
     // A channel description is a text field kept with its whitespace; item descriptions are HTML.
     let channel_description = data_by_tag(doc, channel, "description", .Text)
     let md = ""
     if channel_title is .Some(t) { md.push("# $t\n") }
     if channel_description is .Some(d) { md.push("$d\n") }
     for item in children(doc, channel, "item") {
-        let title = flattened_text(doc, item, "title", false)
+        let title = flattened_text(doc, item, "title", false)?
         let description = data_by_tag(doc, item, "description", .Html)
-        let pub_date = flattened_text(doc, item, "pubDate", false)
+        let pub_date = flattened_text(doc, item, "pubDate", false)?
         let content = data_by_tag(doc, item, "content:encoded", .Html)
         if title is .Some(t) { md.push("\n## $t\n") }
         if pub_date is .Some(d) { md.push("Published on: $d\n") }
@@ -363,15 +363,15 @@ priv fn parse_rss(doc: markitdown.xmldom.Doc, url: str, opts: markitdown.core.Op
 /// `_parse_atom_type`.
 priv fn parse_atom(doc: markitdown.xmldom.Doc, url: str, opts: markitdown.core.Options, trace: bool) -> markitdown.core.Converted fails { markitdown.core.Error } {
     let root = doc.root
-    let title = flattened_text(doc, root, "title", true)
-    let subtitle = flattened_text(doc, root, "subtitle", true)
+    let title = flattened_text(doc, root, "title", true)?
+    let subtitle = flattened_text(doc, root, "subtitle", true)?
     let md = ""
     if title is .Some(t) { md.push("# $t\n") }
     if subtitle is .Some(s) { md.push("$s\n") }
     for entry in children(doc, root, "entry") {
-        let entry_title = flattened_text(doc, entry, "title", true)
+        let entry_title = flattened_text(doc, entry, "title", true)?
         let (summary, summary_is_markup) = atom_content(doc, entry, "summary")
-        let updated = flattened_text(doc, entry, "updated", false)
+        let updated = flattened_text(doc, entry, "updated", false)?
         let (content, content_is_markup) = atom_content(doc, entry, "content")
         if entry_title is .Some(t) { md.push("\n## $t\n") }
         if updated is .Some(u) { md.push("Updated on: $u\n") }
@@ -385,10 +385,15 @@ priv fn parse_atom(doc: markitdown.xmldom.Doc, url: str, opts: markitdown.core.O
 
 /// `_parse_content`: item HTML through the HTML parser and markdownify. Content nested too deeply
 /// for markdownify falls back to its plain text unless `opts.strict`; any other failure but a
-/// resource limit gives the content back unchanged.
+/// resource limit gives the content back unchanged. Differs: `htmlmd.convert_node` counts the
+/// Python frames of the HTML converter, so the fallback starts at 492 nested tags where the
+/// original's command line starts it at 488 for feed content.
 priv fn parse_content(content: str, base_url: str, opts: markitdown.core.Options, trace: bool) -> str fails { markitdown.core.Error } {
     if trace { return "[[$base_url|$content]]" }
-    let dom = markitdown.html.parse(content)
+    let dom = markitdown.html.try_parse(content) catch {
+        markitdown.core.Error.Failed { .. } => return content.clone(),
+        _ => ?,
+    }
     resolve_content_links(mut dom, base_url)
     let rendered = try markitdown.htmlmd.convert_node(dom, markitdown.html.ROOT, opts)
     match rendered {
@@ -396,7 +401,7 @@ priv fn parse_content(content: str, base_url: str, opts: markitdown.core.Options
         .Err(e) => match e {
             .Failed { kind, .. } if kind == "RecursionError" => {
                 if opts.strict { fail e }
-                markitdown.html.parse(content).get_text(markitdown.html.ROOT, "\n", true)
+                dom.get_text(markitdown.html.ROOT, "\n", true)
             },
             .Limit(_) => fail e,
             _ => content.clone(),

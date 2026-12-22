@@ -7,8 +7,8 @@ const XMLDOM_GAPS: [str; 5] = ["unicode line breaks in title", "latin1 declarati
 priv fn opt(s: str) -> Option<str> { if s.is_empty() { .None } else { .Some(s.clone()) } }
 
 /// Runs every case in `testdata/feed/cases.json`, written by the original: `accepts`, and
-/// `convert` with body fields traced. Answers one line per mismatch.
-priv fn check_cases(text: str) -> Vec<str> fails { std.json.Bad, std.Malformed } {
+/// `convert`, with body fields traced or rendered. Answers one line per mismatch.
+priv fn check_cases(text: str, trace: bool) -> Vec<str> fails { std.json.Bad, std.Malformed } {
     let bad: Vec<str> = []
     let all = std.json.Cursor.new(std.bytes.of_str(text))
     while all.next_elem()? is .Some(c) {
@@ -20,10 +20,10 @@ priv fn check_cases(text: str) -> Vec<str> fails { std.json.Bad, std.Malformed }
         let opts = markitdown.core.Options { strict: c.bool_or("strict", false)? }
         let want_accepts = c.bool_or("accepts", false)?
         if accepts(data, info) != want_accepts { bad.push("$name: accepts should be ${want_accepts}") }
-        let t = c.field("trace")?
-        if t.bool_or("flatten_html", false)? { continue }
+        let t = c.field(if trace { "trace" } else { "full" })?
+        if trace && t.bool_or("flatten_html", false)? { continue }
         let want_error = t.str_or("error", "")?
-        let got = try convert_with(data, info, opts, true)
+        let got = try convert_with(data, info, opts, trace)
         match got {
             .Ok(r) => {
                 if !want_error.is_empty() {
@@ -49,8 +49,28 @@ priv fn check_cases(text: str) -> Vec<str> fails { std.json.Bad, std.Malformed }
 
 test "accepts and traced conversions match the original on its tests and on edge cases" {
     provide { std.sys.SystemFs } {
-        let bad = check_cases(std.sys.Fs.read_text("testdata/feed/cases.json")?)?
+        let bad = check_cases(std.sys.Fs.read_text("testdata/feed/cases.json")?, true)?
         for b in bad { dbg(b.clone()) }
         assert bad == []
+    }
+}
+
+test "conversions match the original on its tests and on edge cases" {
+    provide { std.sys.SystemFs } {
+        let bad = check_cases(std.sys.Fs.read_text("testdata/feed/cases.json")?, false)?
+        for b in bad { dbg(b.clone()) }
+        assert bad == []
+    }
+}
+
+test "the RSS fixture converts as the original's command line converts it" {
+    provide { std.sys.SystemFs } {
+        let data = std.sys.Fs.read("testdata/files/test_rss.xml")?
+        let want = std.sys.Fs.read_text("testdata/expected/test_rss.xml.md")?
+        let info = markitdown.core.StreamInfo { extension: .Some(".xml"), filename: .Some("test_rss.xml") }
+        assert accepts(data, info)
+        let got = convert(data, info, markitdown.core.Options {})?
+        assert got.title == Option.Some("The Official Microsoft Blog")
+        assert markitdown.core.normalize_output(got.markdown) == want
     }
 }
