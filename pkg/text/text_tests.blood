@@ -1,0 +1,75 @@
+namespace markitdown.text
+
+// Expected values were printed by the original (markitdown 0.1.10 on Python 3.12).
+
+priv fn csv_md(data: [u8]) -> str fails { markitdown.core.Error } {
+    convert_csv(data, markitdown.core.StreamInfo { extension: .Some(".csv"), charset: .Some("utf-8") }, markitdown.core.Options {})?.markdown
+}
+
+priv fn nb(data: [u8]) -> markitdown.core.Converted fails { markitdown.core.Error } {
+    convert_ipynb(data, markitdown.core.StreamInfo { extension: .Some(".ipynb"), charset: .Some("utf-8") }, markitdown.core.Options {})?
+}
+
+priv fn nb_error(data: [u8]) -> str {
+    let _ = nb(data) catch {
+        markitdown.core.Error.Failed { kind, message } => return "$kind: $message",
+        e => return "other: $e",
+    }
+    "converted"
+}
+
+test "csv line breaks, blank runs and the widest row" {
+    assert csv_md(b"name,notes\r\nAlice,\"first\r\nsecond\"\r\nBob,plain")? == "| name | notes |\n| --- | --- |\n| Alice | first second |\n| Bob | plain |"
+    assert csv_md(b"\n\nname,value\n\n\nAlice,1\n\nBob,2,extra\n\n")? == "| name | value |  |\n| --- | --- | --- |\n| Alice | 1 |  |\n|  |  |  |\n| Bob | 2 | extra |"
+    assert csv_md(b"")? == ""
+}
+
+test "csv quotes, pipes and the BOM" {
+    assert csv_md(b"name,d\nW,\"left\\\\|right\"\n")? == r"| name | d |
+| --- | --- |
+| W | left\\\\\|right |"
+    assert csv_md(b"a,\"b\"\"c\nd")? == "| a | b\"c d |\n| --- | --- |"
+    assert csv_md(b"\xef\xbb\xbfx|y\r")? == r"| x\|y |
+| --- |"
+}
+
+test "a csv field over the size limit fails as csv.Error" {
+    let big: Vec<u8> = []
+    for _ in 0..131073u64 { big.push('x') }
+    let r = try csv_md(big)
+    assert r.err() == .Some(markitdown.core.failed("Error", "field larger than field limit (131072)"))
+}
+
+test "notebook cells, heading title and metadata title" {
+    let c = nb(b"{\"cells\":[{\"cell_type\":\"markdown\",\"source\":[\"# #hash \\n\",\"x\"]},{\"cell_type\":\"code\",\"source\":\"print(1)\"},{\"cell_type\":\"raw\",\"source\":[]}],\"metadata\":{\"title\":1.5e-7}}")?
+    assert c.markdown == "# #hash \nx\n\n```python\nprint(1)\n```\n\n```\n\n```"
+    assert c.title == .Some("1.5e-07")
+    let d = nb(b"\xef\xbb\xbf{\"cells\":[{\"cell_type\":\"markdown\",\"source\":[\"# A\"]}],\"metadata\":{\"title\":\"B\",\"title\":\"C\"}}")?
+    assert d.markdown == "# A" && d.title == .Some("C")
+}
+
+test "notebook errors carry Python's messages" {
+    assert nb_error(b"{\"a\":1,}") == "JSONDecodeError: Expecting property name enclosed in double quotes: line 1 column 8 (char 7)"
+    assert nb_error(b"[1]") == "FileConversionException: Error converting .ipynb file: 'list' object has no attribute 'get'"
+    assert nb_error(b"{\"cells\":5}") == "FileConversionException: Error converting .ipynb file: 'int' object is not iterable"
+    assert nb_error(b"{\"cells\":[{\"cell_type\":\"code\",\"source\":[\"a\",1]}]}") == "FileConversionException: Error converting .ipynb file: sequence item 1: expected str instance, int found"
+}
+
+test "accepts_ipynb reads JSON content for nbformat" {
+    let json = markitdown.core.StreamInfo { mimetype: .Some("application/json"), charset: .Some("utf-8") }
+    assert accepts_ipynb(b"{\"nbformat\": 4, \"nbformat_minor\": 5, \"cells\": []}", json)
+    assert !accepts_ipynb(b"\x80\x81\x82\x83", json)
+    assert !accepts_ipynb(b"{\"nbformat\": 4}", json)
+    assert accepts_ipynb(b"", markitdown.core.StreamInfo { extension: .Some(".IPYNB") })
+}
+
+test "the notebook and JSON fixtures match the original" {
+    let ascii = markitdown.core.StreamInfo { mimetype: .Some("application/json"), charset: .Some("ascii") }
+    provide { std.sys.SystemFs } {
+        let notebook = std.sys.Fs.read("testdata/files/test_notebook.ipynb")?
+        let want = std.sys.Fs.read_text("testdata/expected/test_notebook.ipynb.md")?
+        assert convert_ipynb(notebook, markitdown.core.StreamInfo { extension: .Some(".ipynb"), ..ascii.clone() }, markitdown.core.Options {})?.markdown == want
+        let json = std.sys.Fs.read("testdata/files/test.json")?
+        assert convert_text(json, ascii, markitdown.core.Options {})?.markdown == std.sys.Fs.read_text("testdata/expected/test.json.md")?
+    }
+}
