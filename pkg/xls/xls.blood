@@ -69,6 +69,9 @@ priv fn parse_cell(value: Raw, ty: u8, datemode: u16) -> markitdown.sheet.Cell f
         },
         .Num(v) => {
             if ty == XL_CELL_DATE { return xldate_cell(v, datemode)? }
+            // A number whose XF names a format that does not exist is typed as text, and pandas
+            // leaves its value alone.
+            if ty != XL_CELL_NUMBER { return .Float(v) }
             if v.is_finite() && v.trunc() == v {
                 if v >= -9223372036854775808.0 && v < 9223372036854775808.0 { return .Int(v.to_i64()) }
                 return .BigInt(std.text.fmt_f64_fixed(v, 0))
