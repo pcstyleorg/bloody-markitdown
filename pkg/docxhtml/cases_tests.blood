@@ -233,7 +233,7 @@ test "images become data URIs" {
 }
 
 test "a missing image part fails" {
-    let doc = markitdown.docxread.Document { children: [.Paragraph(markitdown.docxread.Paragraph { children: [.Run(markitdown.docxread.Run { children: [.Text("x"), .Image(markitdown.docxread.Image { content_type: .Some("image/png"), data: [137, 80, 78, 71], missing: .Some("There is no item named 'word/media/a.png' in the archive") })] })] })] }
+    let doc = markitdown.docxread.Document { children: [.Paragraph(markitdown.docxread.Paragraph { children: [.Run(markitdown.docxread.Run { children: [.Text("x"), .Image(markitdown.docxread.Image { content_type: .Some("image/png"), data: [137, 80, 78, 71], missing: .Some("\"There is no item named 'word/media/a.png' in the archive\"") })] })] })] }
     let r = try convert<Never>(doc, "", { _ => .None })
     assert r == .Err(markitdown.core.failed("KeyError", "\"There is no item named 'word/media/a.png' in the archive\""))
 }
