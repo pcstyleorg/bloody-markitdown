@@ -1,0 +1,40 @@
+REQ GET https://www.youtube.com/watch?v=a%20b
+H User-Agent: python-requests/2.34.2
+H Accept-Encoding: gzip, deflate
+H Accept: */*
+H Connection: keep-alive
+H Accept-Language: en-US
+REQ POST https://www.youtube.com/youtubei/v1/player?key=KEY1
+H User-Agent: python-requests/2.34.2
+H Accept-Encoding: gzip, deflate
+H Accept: */*
+H Connection: keep-alive
+H Accept-Language: en-US
+H Content-Type: application/json
+B {"context": {"client": {"clientName": "ANDROID", "clientVersion": "20.10.38"}}, "videoId": "a b"}
+REQ GET https://www.youtube.com/watch?v=a%20b
+H User-Agent: python-requests/2.34.2
+H Accept-Encoding: gzip, deflate
+H Accept: */*
+H Connection: keep-alive
+H Accept-Language: en-US
+REQ POST https://www.youtube.com/youtubei/v1/player?key=KEY1
+H User-Agent: python-requests/2.34.2
+H Accept-Encoding: gzip, deflate
+H Accept: */*
+H Connection: keep-alive
+H Accept-Language: en-US
+H Content-Type: application/json
+B {"context": {"client": {"clientName": "ANDROID", "clientVersion": "20.10.38"}}, "videoId": "a b"}
+REQ GET https://www.youtube.com/api/timedtext?v=VID&lang=en&kind=asr
+H User-Agent: python-requests/2.34.2
+H Accept-Encoding: gzip, deflate
+H Accept: */*
+H Connection: keep-alive
+H Accept-Language: en-US
+RESULT title=""
+# YouTube
+
+### Transcript
+Hello & world second 'quoted' café ab
+

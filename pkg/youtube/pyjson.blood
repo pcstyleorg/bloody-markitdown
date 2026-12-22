@@ -1,0 +1,242 @@
+namespace markitdown.youtube
+
+// What Python does with the result of `json.loads`: dict lookups, subscripts, `str()`, truth,
+// iteration and `in`, each failing with the exception Python raises.
+
+/// How deep `py_str` and `find_key` go before they stop. `std.json` refuses documents nested
+/// more deeply than this, so nothing they see is deeper.
+priv const MAX_DEPTH: u64 = 300
+
+/// Python's `type(v).__name__` for what `json.loads` returns.
+pub fn py_type(v: std.json.Value) -> str {
+    match v {
+        .Null => "NoneType",
+        .Bool { .. } => "bool",
+        .Number { value } => if is_float_text(value.text) { "float" } else { "int" },
+        .Str { .. } => "str",
+        .List { .. } => "list",
+        .Object { .. } => "dict",
+    }
+}
+
+priv fn is_float_text(t: str) -> bool {
+    t.contains(".") || t.contains("e") || t.contains("E")
+}
+
+/// The first index of each distinct key, in order, and the index of the value Python keeps for
+/// it (the last one written).
+priv fn dict_slots(keys: buf<str>) -> Vec<(u64, u64)> {
+    let last: Map<str, u64> = Map.new()
+    for i in 0..keys.len() {
+        last.insert(keys.get(i).clone(), i)
+    }
+    let out: Vec<(u64, u64)> = []
+    let seen: Set<str> = Set.new()
+    for i in 0..keys.len() {
+        let k = keys.get(i)
+        if seen.contains(k) { continue }
+        seen.insert(k.clone())
+        out.push((i, last.get_cloned(k) ?? i))
+    }
+    out
+}
+
+/// `d.get(key, default)` on a dict, or `AttributeError` when `v` is not one.
+pub fn py_get(v: std.json.Value, key: str, default: std.json.Value) -> std.json.Value fails { markitdown.core.Error } {
+    match v {
+        .Object { .. } => match v.get_view(key) {
+            .Some(found) => found.to_owned(),
+            .None => default.clone(),
+        },
+        _ => fail no_attribute(v, "get"),
+    }
+}
+
+/// `AttributeError: '<type>' object has no attribute '<name>'`.
+pub fn no_attribute(v: std.json.Value, name: str) -> markitdown.core.Error {
+    markitdown.core.failed("AttributeError", "'${py_type(v)}' object has no attribute '$name'")
+}
+
+/// `v[key]` for a `str` key.
+pub fn py_item(v: std.json.Value, key: str) -> std.json.Value fails { markitdown.core.Error } {
+    match v {
+        .Object { .. } => match v.get_view(key) {
+            .Some(found) => found.to_owned(),
+            .None => fail markitdown.core.failed("KeyError", py_repr_str(key)),
+        },
+        .List { .. } => fail markitdown.core.failed("TypeError", "list indices must be integers or slices, not str"),
+        .Str { .. } => fail markitdown.core.failed("TypeError", "string indices must be integers, not 'str'"),
+        _ => fail markitdown.core.failed("TypeError", "'${py_type(v)}' object is not subscriptable"),
+    }
+}
+
+/// `v[0]`.
+pub fn py_first(v: std.json.Value) -> std.json.Value fails { markitdown.core.Error } {
+    match v {
+        .List { items } => {
+            if items.len() == 0 { fail markitdown.core.failed("IndexError", "list index out of range") }
+            items.get(0).clone()
+        },
+        .Str { value } => {
+            if value.is_empty() { fail markitdown.core.failed("IndexError", "string index out of range") }
+            let d = std.text.decode_char(value, 0)
+            std.json.Value.Str { value: value[..d.len].clone() }
+        },
+        .Object { .. } => match v.get_view("0") {
+            // JSON keys are strings, so the integer key 0 is never there.
+            _ => fail markitdown.core.failed("KeyError", "0"),
+        },
+        _ => fail markitdown.core.failed("TypeError", "'${py_type(v)}' object is not subscriptable"),
+    }
+}
+
+/// What `for x in v` visits: list items, dict keys, or a string's characters.
+pub fn py_iter(v: std.json.Value) -> Vec<std.json.Value> fails { markitdown.core.Error } {
+    match v {
+        .List { items } => {
+            let out: Vec<std.json.Value> = []
+            for i in 0..items.len() { out.push(items.get(i).clone()) }
+            out
+        },
+        .Object { keys, .. } => {
+            let out: Vec<std.json.Value> = []
+            for slot in dict_slots(keys) {
+                let (k, _) = slot
+                out.push(std.json.Value.Str { value: keys.get(k).clone() })
+            }
+            out
+        },
+        .Str { value } => {
+            let out: Vec<std.json.Value> = []
+            let at: u64 = 0
+            while at < value.len() {
+                let d = std.text.decode_char(value, at)
+                out.push(std.json.Value.Str { value: value[at..at + d.len].clone() })
+                at += d.len
+            }
+            out
+        },
+        _ => fail markitdown.core.failed("TypeError", "'${py_type(v)}' object is not iterable"),
+    }
+}
+
+/// `needle in v` for a `str` needle.
+pub fn py_contains(v: std.json.Value, needle: str) -> bool fails { markitdown.core.Error } {
+    match v {
+        .Object { .. } => v.get_view(needle).is_some(),
+        .List { items } => {
+            for i in 0..items.len() {
+                if items.get(i) is .Str { value } && value == needle { return true }
+            }
+            false
+        },
+        .Str { value } => value.contains(needle),
+        _ => fail markitdown.core.failed("TypeError", "argument of type '${py_type(v)}' is not iterable"),
+    }
+}
+
+/// Python's truth value of `v`.
+pub fn py_truthy(v: std.json.Value) -> bool {
+    match v {
+        .Null => false,
+        .Bool { value } => value,
+        .Number { value } => if is_float_text(value.text) {
+            let f = std.num.parse_f64(value.text) ?? 1.0
+            f != 0.0
+        } else {
+            let t = value.text.clone()
+            !(t == "0" || t == "-0")
+        },
+        .Str { value } => !value.is_empty(),
+        .List { items } => items.len() > 0,
+        .Object { keys, .. } => keys.len() > 0,
+    }
+}
+
+/// Python's `str(v)`.
+pub fn py_str(v: std.json.Value) -> str {
+    match v {
+        .Str { value } => value.clone(),
+        _ => {
+            let out: str = ""
+            push_repr(mut out, v, 0)
+            out
+        },
+    }
+}
+
+/// Python's `repr(int(text))` for JSON integer text.
+priv fn int_repr(t: str) -> str {
+    if t == "-0" { "0" } else { t.clone() }
+}
+
+priv fn push_repr(mut out: str, v: std.json.Value, depth: u64) {
+    if depth > MAX_DEPTH {
+        out.push("...")
+        return
+    }
+    match v {
+        .Null => out.push("None"),
+        .Bool { value } => out.push(if value { "True" } else { "False" }),
+        .Number { value } => if is_float_text(value.text) {
+            // Python reads every JSON float, overflowing to infinity.
+            let f = std.num.parse_f64(value.text) ?? 0.0
+            out.push(py_float_repr(f))
+        } else {
+            out.push(int_repr(value.text))
+        },
+        .Str { value } => out.push(py_repr_str(value)),
+        .List { items } => {
+            out.push("[")
+            for i in 0..items.len() {
+                if i > 0 { out.push(", ") }
+                push_repr(mut out, items.get(i), depth + 1)
+            }
+            out.push("]")
+        },
+        .Object { keys, values } => {
+            out.push("{")
+            let first = true
+            for slot in dict_slots(keys) {
+                let (k, val) = slot
+                if !first { out.push(", ") }
+                first = false
+                out.push(py_repr_str(keys.get(k)))
+                out.push(": ")
+                push_repr(mut out, values.get(val), depth + 1)
+            }
+            out.push("}")
+        },
+    }
+}
+
+/// `YouTubeConverter._findKey(json, key)`: depth first, dict entries in order. A direct hit is
+/// returned whatever its value; a hit found deeper inside a dict must be truthy.
+pub fn find_key(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    find_key_at(v, key, 0)
+}
+
+priv fn find_key_at(v: std.json.Value, key: str, depth: u64) -> Option<std.json.Value> {
+    if depth > MAX_DEPTH { return .None }
+    match v {
+        .List { items } => {
+            for i in 0..items.len() {
+                if find_key_at(items.get(i), key, depth + 1) is .Some(found) {
+                    if !(found is .Null) { return .Some(found) }
+                }
+            }
+            .None
+        },
+        .Object { keys, values } => {
+            for slot in dict_slots(keys) {
+                let (k, val) = slot
+                if keys.get(k) == key { return .Some(values.get(val).clone()) }
+                if find_key_at(values.get(val), key, depth + 1) is .Some(found) {
+                    if py_truthy(found) { return .Some(found) }
+                }
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
