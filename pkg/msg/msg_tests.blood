@@ -54,7 +54,7 @@ priv fn run(data: [u8]) -> str {
 
 /// Compares `run` on every `<name>.bin` in `dir` with the `<name>.out` the original wrote,
 /// writing each result that differs to `/tmp/msggot`. Answers how many differ.
-pub fn check_out_dir(dir: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+priv fn check_out_dir(dir: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let bad: u64 = 0
     for n in std.sys.Fs.list(dir)? {
         if !n.name.ends_with(".bin") { continue }
