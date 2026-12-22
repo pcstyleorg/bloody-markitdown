@@ -1,0 +1,282 @@
+namespace markitdown.xlsx
+
+// `openpyxl.reader.excel.ExcelReader`, with the arguments pandas passes.
+
+/// A sheet of the workbook that can be read.
+@derive(Eq, Show)
+priv enum Part {
+    Worksheet { name: str, path: str }
+    Chartsheet
+}
+
+/// A workbook with everything but its rows read.
+priv struct Workbook {
+    package: Package
+    context: Context
+    sheets: Vec<Part>
+}
+
+/// `load_workbook(data, read_only=True, data_only=True, keep_links=False)`. `filename` is what a
+/// message calls the file.
+priv fn open_workbook(data: [u8], filename: str, mut budget: markitdown.core.Budget) -> Workbook fails { markitdown.core.Error } {
+    let p = open_package(data)?
+    let action = "read manifest"
+    try { load(move p, mut action, mut budget)? } catch {
+        e => {
+            // These three are all `ValueError` to Python.
+            if !is_failure(e, "ValueError") && !is_failure(e, "EntitiesForbidden") && !is_failure(e, "UnicodeDecodeError") { fail e }
+            fail value_error("Unable to read workbook: could not $action from $filename.\nThis is most probably because the workbook source files contain some invalid XML.\nPlease see the exception for more details.")
+        },
+    }
+}
+
+/// `ExcelReader.read`. `action` names the step it is at.
+priv fn load(move p: Package, mut action: str, mut budget: markitdown.core.Budget) -> Workbook fails { markitdown.core.Error } {
+    let s = load_schema()
+    let manifest = parse_part(read_part(p, "[Content_Types].xml", mut budget)?)?
+    let _ = check_element(s, "Manifest", manifest, manifest.root, .Lxml)?
+
+    action = "read strings"
+    let strings: Vec<str> = []
+    if find_part(manifest, "application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml") is .Some(path) {
+        strings = read_strings(s, read_part(p, path, mut budget)?)?
+    }
+
+    action = "read workbook"
+    let book_path = workbook_path(manifest)?
+    let book = parse_part(read_part(p, book_path, mut budget)?)?
+    let _ = check_element(s, "WorkbookPackage", book, book.root, .Lxml)?
+    let mac = if last_child(book, book.root, "workbookPr") is .Some(pr) { py_bool(attribute(book, pr, "date1904")) } else { false }
+
+    action = "read properties"
+    if has_part(p, "docProps/core.xml") {
+        let d = parse_part(read_part(p, "docProps/core.xml", mut budget)?)?
+        let _ = check_element(s, "DocumentProperties", d, d.root, .Lxml)?
+    }
+    action = "read custom properties"
+    if has_part(p, "docProps/custom.xml") {
+        let d = parse_part(read_part(p, "docProps/custom.xml", mut budget)?)?
+        check_custom_properties(s, d)?
+    }
+    action = "read theme"
+    if has_part(p, "xl/theme/theme1.xml") { let _ = read_part(p, "xl/theme/theme1.xml", mut budget)? }
+    action = "read stylesheet"
+    let styles = DateStyles {}
+    if has_part(p, "xl/styles.xml") { styles = read_styles(s, parse_part(read_part(p, "xl/styles.xml", mut budget)?)?)? }
+
+    action = "read worksheets"
+    let sheets = read_sheets(p, s, book, book_path, mut budget)?
+    action = "assign names"
+    check_print_titles(book, sheets.len())?
+    let epoch = if mac { MAC_EPOCH } else { WINDOWS_EPOCH }
+    Workbook { package: move p, context: Context { schema: move s, strings: move strings, styles: move styles, epoch }, sheets: move sheets }
+}
+
+/// `Bool`: three spellings are false, and every other text is true.
+priv fn py_bool(v: Option<str>) -> bool {
+    let .Some(t) = v else { return false }
+    !(t == "" || t == "false" || t == "f" || t == "0")
+}
+
+/// `Manifest.find`, as the member name the original opens.
+priv fn find_part(manifest: markitdown.xmldom.Doc, content_type: str) -> Option<str> {
+    for c in manifest.children_named(manifest.root, "", "Override") {
+        if (attribute(manifest, c, "ContentType") ?? "") == content_type { return .Some(after_first(attribute(manifest, c, "PartName") ?? "")) }
+    }
+    .None
+}
+
+/// Python's `s[1:]`.
+priv fn after_first(s: str) -> str {
+    if s == "" { return "" }
+    s[std.text.decode_char(s, 0).len..].clone()
+}
+
+const WORKBOOK_TYPES: [str; 4] = [
+    "application/vnd.ms-excel.template.macroEnabled.main+xml",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.template.main+xml",
+    "application/vnd.ms-excel.sheet.macroEnabled.main+xml",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml",
+]
+
+/// `_find_workbook_part`.
+priv fn workbook_path(manifest: markitdown.xmldom.Doc) -> str fails { markitdown.core.Error } {
+    for t in WORKBOOK_TYPES { if find_part(manifest, t) is .Some(path) { return path } }
+    for c in manifest.children_named(manifest.root, "", "Default") {
+        if names_one_of(WORKBOOK_TYPES, attribute(manifest, c, "ContentType") ?? "") { return "xl/workbook.xml" }
+    }
+    fail markitdown.core.failed("OSError", "File contains no valid workbook part")
+}
+
+/// `CustomPropertyList.from_tree`.
+priv fn check_custom_properties(s: Schema, d: markitdown.xmldom.Doc) fails { markitdown.core.Error } {
+    let _ = check_element(s, "_CustomDocumentPropertyList", d, d.root, .Lxml)?
+    for p in d.children_named(d.root, "", "property") {
+        // The last keyword the constructor got decides the type.
+        let kind = ""
+        for a in d.nodes[p].attrs {
+            let known = a.local == "name" || a.local == "pid" || a.local == "fmtid" || a.local == "linkTarget" || a.local == "xmlns"
+            if a.uri == "" && !known && !a.qname.starts_with("xmlns:") { kind = a.local.clone() }
+        }
+        let empty = false
+        for c in d.elements(p) {
+            let local: view str = d.nodes[c].local
+            if names_one_of(["lpwstr", "i4", "r8", "filetime", "bool"], local) {
+                kind = local.to_owned()
+                empty = node_text(d, c, .Lxml) is .None
+            }
+        }
+        let linked = attribute(d, p, "linkTarget").is_some()
+        if kind == "" && linked { kind = "linkTarget" }
+        let class = if linked { "LinkProperty" } else {
+            match kind {
+                "lpwstr" => "StringProperty",
+                "i4" => "IntProperty",
+                "r8" => "FloatProperty",
+                "filetime" => "DateTimeProperty",
+                "bool" => "BoolProperty",
+                _ => "",
+            }
+        }
+        if class == "" || !names_one_of(["lpwstr", "i4", "r8", "filetime", "bool", "linkTarget"], kind) { continue }
+        if attribute(d, p, "name") is .None { fail none_error("openpyxl.packaging.custom.$class", "name", "str") }
+        if !empty || linked { continue }
+        match kind {
+            "i4" => fail type_error("expected <class 'int'>"),
+            "r8" => fail type_error("expected <class 'float'>"),
+            "filetime" => fail none_error("openpyxl.packaging.custom.$class", "value", "datetime.datetime"),
+            _ => {},
+        }
+    }
+}
+
+priv fn none_error(class: str, field: str, expected: str) -> markitdown.core.Error {
+    type_error("<class '$class'>.$field should be <class '$expected'> but value is <class 'NoneType'>")
+}
+
+/// `find_sheets` and `read_worksheets`.
+priv fn read_sheets(p: Package, s: Schema, book: markitdown.xmldom.Doc, book_path: str, mut budget: markitdown.core.Budget) -> Vec<Part> fails { markitdown.core.Error } {
+    let out: Vec<Part> = []
+    let rels: Option<Vec<Relation>> = .None
+    let .Some(list) = last_child(book, book.root, "sheets") else { return out }
+    for e in book.elements(list) {
+        let id = book.attr_ns(e, REL_NS, "id") ?? (attribute(book, e, "id") ?? "")
+        if id == "" { continue }
+        if rels is .None { rels = .Some(read_relations(p, s, rels_path(book_path), mut budget)?) }
+        let known = rels.clone() ?? []
+        let .Some(i) = find_relation(known, id) else { fail markitdown.core.failed("KeyError", repr(id)) }
+        let path = known[i].target.clone()
+        if !has_part(p, path) { continue }
+        let name = attribute(book, e, "name") ?? ""
+        if known[i].kind.contains("chartsheet") {
+            read_chartsheet(p, s, name, path, mut budget)?
+            out.push(.Chartsheet)
+            continue
+        }
+        if has_part(p, rels_path(path)) { let _ = read_relations(p, s, rels_path(path), mut budget)? }
+        check_dimension(s, read_part(p, path, mut budget)?)?
+        out.push(.Worksheet { name, path })
+    }
+    out
+}
+
+/// `read_chartsheet`. A chartsheet gives no table, but one that openpyxl cannot read stops the
+/// conversion. The charts themselves are not checked, which the original does.
+priv fn read_chartsheet(p: Package, s: Schema, name: str, path: str, mut budget: markitdown.core.Budget) fails { markitdown.core.Error } {
+    let rels: Option<Vec<Relation>> = .None
+    if has_part(p, rels_path(path)) { rels = .Some(read_relations(p, s, rels_path(path), mut budget)?) }
+    let d = parse_part(read_part(p, path, mut budget)?)?
+    let _ = check_element(s, "Chartsheet", d, d.root, .Lxml)?
+    if name == "" { fail value_error("Title must have at least one character") }
+    for b in std.bytes.of_str(name) {
+        match b {
+            '\\' | '*' | '?' | ':' | '/' | '[' | ']' => fail value_error("Invalid character in sheet title"),
+            _ => {},
+        }
+    }
+    let .Some(known) = rels else { fail markitdown.core.failed("AttributeError", "'list' object has no attribute 'find'") }
+    for r in known {
+        if r.kind == "$REL_NS/drawing" { let _ = parse_part(read_part(p, r.target, mut budget)?)? }
+    }
+}
+
+/// `assign_names`: of all defined names, only a sheet's print titles are looked at.
+priv fn check_print_titles(book: markitdown.xmldom.Doc, sheets: u64) fails { markitdown.core.Error } {
+    let .Some(list) = last_child(book, book.root, "definedNames") else { return }
+    // For each sheet the last name of its kind counts.
+    let titles: std.BTreeMap<(i64, str), Option<str>> = std.BTreeMap.new()
+    for e in book.children_named(list, "", "definedName") {
+        let name = attribute(book, e, "name") ?? ""
+        if !name.starts_with("_xlnm.Print_Titles") { continue }
+        let .Some(n) = parse_int(attribute(book, e, "localSheetId") ?? "") else { continue }
+        titles.insert((order_of(n), name), node_text(book, e, .Lxml))
+    }
+    for entry in titles.entries_cloned() {
+        let n = entry.0.0
+        let size = sheets.to_i64()
+        if n >= size || n < -size { continue }
+        let .Some(text) = entry.1 else { fail type_error("expected string or bytes-like object, got 'NoneType'") }
+        check_print_title(text)?
+    }
+}
+
+/// `PrintTitles.from_string`: every part of `'Sheet'!$1:$2,Sheet!$A:$B` that the original's
+/// expression finds. It wants a name, or at least says so differently when there is a range.
+priv fn check_print_title(text: str) fails { markitdown.core.Error } {
+    let b: [u8] = text
+    let i: u64 = 0
+    let named = false
+    let ranged = false
+    while i < b.len() {
+        let end = title_end(b, i, mut named)
+        if end == 0 {
+            i += 1
+            continue
+        }
+        i = end
+        let rows = span_end(b, i, false)
+        if rows > 0 { i = rows }
+        if byte_at(b, i) == ',' { i += 1 }
+        let cols = span_end(b, i, true)
+        if cols > 0 { i = cols }
+        if byte_at(b, i) == ',' { i += 1 }
+        if rows > 0 || cols > 0 { ranged = true }
+    }
+    if named { return }
+    if ranged { fail none_error("openpyxl.worksheet.print_settings.PrintTitles", "title", "str") }
+    fail value_error("$text is not a valid print titles definition")
+}
+
+/// Where a sheet name with its `!` ends, or 0.
+priv fn title_end(b: [u8], i: u64, mut named: bool) -> u64 {
+    if b[i] == '\'' {
+        let k = i + 1
+        while k < b.len() && (b[k] != '\'' || byte_at(b, k + 1) == '\'') { k += if b[k] == '\'' { 2 } else { 1 } }
+        if byte_at(b, k) != '\'' || byte_at(b, k + 1) != '!' { return 0 }
+        if k > i + 1 { named = true }
+        return k + 2
+    }
+    let k = i
+    while k < b.len() && b[k] != '\'' && b[k] != '^' && b[k] != ' ' && b[k] != '!' { k += 1 }
+    if byte_at(b, k) != '!' { return 0 }
+    if k > i { named = true }
+    k + 1
+}
+
+/// Where `$1:$2` or `$A:$B` starting at `i` ends, or 0.
+priv fn span_end(b: [u8], i: u64, letters: bool) -> u64 {
+    let first = span_side(b, i, letters)
+    if first == 0 || byte_at(b, first) != ':' { return 0 }
+    span_side(b, first + 1, letters)
+}
+
+priv fn span_side(b: [u8], i: u64, letters: bool) -> u64 {
+    let from = if byte_at(b, i) == '$' { i + 1 } else { i }
+    let k = from
+    if letters {
+        while k < from + 3 && is_letter(byte_at(b, k)) { k += 1 }
+    } else {
+        while is_digit(byte_at(b, k)) { k += 1 }
+    }
+    if k == from { 0 } else { k }
+}

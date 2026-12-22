@@ -1,0 +1,336 @@
+namespace markitdown.xlsx
+
+// `openpyxl.utils.datetime` and the date rules of `openpyxl.styles.numbers`.
+
+const DAY_MICROS: i64 = 86_400_000_000
+
+/// 1899-12-30 and 1904-01-01, in days since 1970-01-01.
+const WINDOWS_EPOCH: i64 = -25_569
+const MAC_EPOCH: i64 = -24_107
+
+/// 0001-01-01 and 9999-12-31, the first and last `datetime` days.
+const FIRST_DAY: i64 = -719_162
+const LAST_DAY: i64 = 2_932_896
+
+/// `from_excel`: what a number in a date cell means, or `.None` where the original finds it
+/// outside the limits for dates. Durations beyond 292,000 years count as outside too, though
+/// Python can hold ten times that.
+priv fn from_excel(value: Number, epoch: i64, duration: bool) -> Option<markitdown.sheet.Cell> {
+    if duration { return .Some(.Delta(to_milliseconds(days_to_micros(value)?))) }
+    let day: i64 = 0
+    let fraction: f64 = 0.0
+    match value {
+        .Int(.Small(n)) => { day = n },
+        .Int(.Big(_)) => return .None,
+        .Float(x) => {
+            if !x.is_finite() || x.abs() > 1e10 { return .None }
+            let whole = x.floor()
+            day = whole.to_i64()
+            // Python's float `divmod`: the remainder comes from `fmod`, then moves above zero.
+            fraction = x - x.trunc()
+            if fraction < 0.0 { fraction += 1.0 }
+        },
+    }
+    let ms = round_half_even(fraction * 86400.0 * 1000.0)
+    let under_one = match value {
+        .Int(.Small(n)) => n == 0,
+        .Int(.Big(_)) => false,
+        .Float(x) => x >= 0.0 && x < 1.0,
+    }
+    if under_one && ms < 86_400_000 { return .Some(.Time(ms * 1000)) }
+    let under_sixty = match value {
+        .Int(.Small(n)) => n > 0 && n < 60,
+        .Int(.Big(_)) => false,
+        .Float(x) => x > 0.0 && x < 60.0,
+    }
+    if under_sixty && epoch == WINDOWS_EPOCH { day += 1 }
+    // Python adds the whole days first, so that sum has to be a date on its own.
+    if day < FIRST_DAY - epoch || day > LAST_DAY - epoch { return .None }
+    let micros = (epoch + day) * DAY_MICROS + ms * 1000
+    if micros >= (LAST_DAY + 1) * DAY_MICROS { return .None }
+    .Some(.DateTime(micros))
+}
+
+/// Python's `round(x)`, for `x` that fits.
+priv fn round_half_even(x: f64) -> i64 {
+    let low = x.floor()
+    let n = low.to_i64()
+    let rest = x - low
+    if rest > 0.5 || (rest == 0.5 && n % 2 != 0) { n + 1 } else { n }
+}
+
+/// `timedelta(days=value)` in microseconds.
+priv fn days_to_micros(value: Number) -> Option<i64> {
+    match value {
+        .Int(.Small(n)) => if n.abs() > 106_000_000 { .None } else { .Some(n * DAY_MICROS) },
+        .Int(.Big(_)) => .None,
+        .Float(x) => {
+            if !x.is_finite() || x.abs() > 106_000_000.0 { return .None }
+            let left: f64 = 0.0
+            let sum = accumulate(x, 86_400_000_000.0, mut left)
+            .Some(settle(sum, left))
+        },
+    }
+}
+
+/// One step of CPython's `timedelta` constructor: `x` units of `factor` microseconds. The part
+/// below a microsecond goes to `left`.
+priv fn accumulate(x: f64, factor: f64, mut left: f64) -> i64 {
+    let whole = x.trunc()
+    let part = factor * (x - whole)
+    let micros = part.trunc()
+    left += part - micros
+    whole.to_i64() * factor.to_i64() + micros.to_i64()
+}
+
+/// Its last step: rounds what is left to an even total.
+priv fn settle(sum: i64, left: f64) -> i64 {
+    if left == 0.0 { return sum }
+    let whole = left.round()
+    if (whole - left).abs() == 0.5 {
+        let odd: f64 = if sum % 2 != 0 { 1.0 } else { 0.0 }
+        whole = 2.0 * ((left + odd) * 0.5).round() - odd
+    }
+    sum + whole.to_i64()
+}
+
+/// `from_excel` keeps milliseconds of a duration that has a fraction of a second.
+priv fn to_milliseconds(t: i64) -> i64 {
+    let second = t % 1_000_000
+    if second < 0 { second += 1_000_000 }
+    if second == 0 { return t }
+    let ms = second / 1000
+    let rest = second % 1000
+    if rest > 500 || (rest == 500 && ms % 2 == 1) { ms += 1 }
+    (t.to_f64() / 1_000_000.0).floor().to_i64() * 1_000_000 + ms * 1000
+}
+
+/// Days from 1970-01-01 to a date (Howard Hinnant's `days_from_civil`).
+priv fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = y / 400
+    let yoe = y - era * 400
+    let mp = if month > 2 { month - 3 } else { month + 9 }
+    let doy = (153 * mp + 2) / 5 + day - 1
+    era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
+}
+
+priv fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        2 => if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) { 29 } else { 28 },
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// The number written with exactly `n` digits at `i`.
+priv fn fixed_digits(b: [u8], i: u64, n: u64) -> Option<i64> {
+    if i + n > b.len() { return .None }
+    let out: i64 = 0
+    for k in i..i + n {
+        if !is_digit(b[k]) { return .None }
+        out = out * 10 + (b[k] - '0').to_i64()
+    }
+    .Some(out)
+}
+
+priv fn byte_at(b: [u8], i: u64) -> u8 { if i < b.len() { b[i] } else { 0 } }
+
+/// `from_ISO8601` for text that is not empty: a date, a time, both, or a duration.
+priv fn from_iso8601(text: str) -> markitdown.sheet.Cell fails { markitdown.core.Error } {
+    let b: [u8] = text
+    let i: u64 = 0
+    let date: Option<i64> = .None
+    if iso_date(b) is .Some(ymd) {
+        // The calendar is checked only after the whole text matched, but nothing in between can fail.
+        date = .Some(checked_date(ymd.0, ymd.1, ymd.2)?)
+        i = 10
+    }
+    if byte_at(b, i) == 'T' { i += 1 }
+    if iso_time(b, i)? is .Some(t) {
+        if date is .Some(d) { return .DateTime(d * DAY_MICROS + t) }
+        return .Time(t)
+    }
+    if date is .Some(d) { return .Date(d) }
+    if iso_duration(b) is .Some(t) { return .Delta(t) }
+    fail markitdown.core.failed("ValueError", "Invalid datetime value $text")
+}
+
+priv fn iso_date(b: [u8]) -> Option<(i64, i64, i64)> {
+    let y = fixed_digits(b, 0, 4)?
+    let m = fixed_digits(b, 5, 2)?
+    let d = fixed_digits(b, 8, 2)?
+    if b[4] != '-' || b[7] != '-' { return .None }
+    .Some((y, m, d))
+}
+
+priv fn checked_date(y: i64, m: i64, d: i64) -> i64 fails { markitdown.core.Error } {
+    if y < 1 { fail markitdown.core.failed("ValueError", "year $y is out of range") }
+    if m < 1 || m > 12 { fail markitdown.core.failed("ValueError", "month must be in 1..12") }
+    if d < 1 || d > days_in_month(y, m) { fail markitdown.core.failed("ValueError", "day is out of range for month") }
+    days_from_civil(y, m, d)
+}
+
+priv fn iso_time(b: [u8], i: u64) -> Option<i64> fails { markitdown.core.Error } {
+    let .Some(h) = fixed_digits(b, i, 2) else { return .None }
+    let .Some(m) = fixed_digits(b, i + 3, 2) else { return .None }
+    if b[i + 2] != ':' { return .None }
+    let s: i64 = 0
+    let micros: i64 = 0
+    if byte_at(b, i + 5) == ':' {
+        if fixed_digits(b, i + 6, 2) is .Some(n) {
+            s = n
+            micros = iso_fraction(b, i + 8)
+        }
+    }
+    if h > 23 { fail markitdown.core.failed("ValueError", "hour must be in 0..23") }
+    if m > 59 { fail markitdown.core.failed("ValueError", "minute must be in 0..59") }
+    if s > 59 { fail markitdown.core.failed("ValueError", "second must be in 0..59") }
+    .Some(((h * 60 + m) * 60 + s) * 1_000_000 + micros)
+}
+
+/// Up to three decimals after a point at `i`, as the original turns them into microseconds.
+priv fn iso_fraction(b: [u8], i: u64) -> i64 {
+    if byte_at(b, i) != '.' || !is_digit(byte_at(b, i + 1)) { return 0 }
+    let text = "0."
+    let k = i + 1
+    while k <= i + 3 && is_digit(byte_at(b, k)) {
+        text.push_byte(b[k])
+        k += 1
+    }
+    ((std.num.parse_f64(text) ?? 0.0) * 1_000_000.0).to_i64()
+}
+
+/// `PT1H2M3.5S`, any part of which may be missing, but not all.
+priv fn iso_duration(b: [u8]) -> Option<i64> {
+    if byte_at(b, 0) != 'P' || byte_at(b, 1) != 'T' { return .None }
+    let i: u64 = 2
+    let amounts: [f64; 3] = [0.0, 0.0, 0.0]
+    let found = false
+    for part in 0..3 {
+        let unit: u8 = if part == 0 { 'H' } else if part == 1 { 'M' } else { 'S' }
+        let k = i
+        let text = "0"
+        while is_digit(byte_at(b, k)) {
+            text.push_byte(b[k])
+            k += 1
+        }
+        if k == i { continue }
+        if part == 2 && byte_at(b, k) == '.' && is_digit(byte_at(b, k + 1)) {
+            text.push(".")
+            let last = k + 3
+            k += 1
+            while k <= last && is_digit(byte_at(b, k)) {
+                text.push_byte(b[k])
+                k += 1
+            }
+        }
+        if byte_at(b, k) != unit { continue }
+        amounts[part] = std.num.parse_f64(text) ?? 0.0
+        // Longer durations do not fit a cell; see `from_excel`.
+        if amounts[part] > 1e9 { return .None }
+        found = true
+        i = k + 1
+    }
+    if !found { return .None }
+    let left: f64 = 0.0
+    let sum = accumulate(amounts[2], 1_000_000.0, mut left)
+    sum += accumulate(amounts[1], 60_000_000.0, mut left)
+    sum += accumulate(amounts[0], 3_600_000_000.0, mut left)
+    .Some(settle(sum, left))
+}
+
+/// `BUILTIN_FORMATS`, for the entries that can hold a date.
+priv fn builtin_format(id: i64) -> str {
+    match id {
+        14 => "mm-dd-yy",
+        15 => "d-mmm-yy",
+        16 => "d-mmm",
+        17 => "mmm-yy",
+        18 => "h:mm AM/PM",
+        19 => "h:mm:ss AM/PM",
+        20 => "h:mm",
+        21 => "h:mm:ss",
+        22 => "m/d/yy h:mm",
+        45 => "mm:ss",
+        46 => "[h]:mm:ss",
+        47 => "mmss.0",
+        _ => "",
+    }
+}
+
+/// The format for positive numbers, which is the only one the original looks at.
+priv fn first_section(fmt: str) -> str { fmt[..fmt.find(";") ?? fmt.len()].clone() }
+
+/// `is_date_format`.
+priv fn is_date_format(fmt: str) -> bool {
+    let first = first_section(fmt)
+    let b: [u8] = strip_literals(first)
+    for i in 0..b.len() {
+        match b[i] {
+            'd' | 'm' | 'h' | 'y' | 's' | 'D' | 'M' | 'H' | 'Y' | 'S' => {
+                if i == 0 || (b[i - 1] != '_' && b[i - 1] != '\\') { return true }
+            },
+            _ => {},
+        }
+    }
+    false
+}
+
+/// `STRIP_RE.sub("", fmt)`: drops quoted text and groups in brackets, except `[h]`, `[mm]` and
+/// their like.
+priv fn strip_literals(fmt: str) -> str {
+    let b: [u8] = fmt
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < b.len() {
+        let end = if b[i] == '"' { quoted_end(b, i) } else if b[i] == '[' && elapsed_end(b, i, false) == 0 { bracket_end(b, i) } else { 0 }
+        if end > i {
+            i = end
+        } else {
+            out.push_byte(b[i])
+            i += 1
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Where the text quoted from `i` ends, or 0. It does not run past a line.
+priv fn quoted_end(b: [u8], i: u64) -> u64 {
+    let k = i + 1
+    while k < b.len() && b[k] != '\n' {
+        if b[k] == '"' { return k + 1 }
+        k += 1
+    }
+    0
+}
+
+priv fn bracket_end(b: [u8], i: u64) -> u64 {
+    let k = i + 1
+    while k < b.len() {
+        if b[k] == ']' { return k + 1 }
+        k += 1
+    }
+    0
+}
+
+/// Where a group such as `[h]` or `[ss]` starting at `i` ends, or 0.
+priv fn elapsed_end(b: [u8], i: u64, any_case: bool) -> u64 {
+    let c = byte_at(b, i + 1)
+    let low = if any_case && c >= 'A' && c <= 'Z' { c + 32 } else { c }
+    if low != 'h' && low != 'm' && low != 's' { return 0 }
+    let k = i + 2
+    let next = byte_at(b, k)
+    if next == c || (any_case && (next ^ 32) == c) { k += 1 }
+    if byte_at(b, k) == ']' { k + 1 } else { 0 }
+}
+
+/// `is_timedelta_format`: whether the first section counts elapsed time.
+priv fn is_timedelta_format(fmt: str) -> bool {
+    let first = first_section(fmt)
+    let b: [u8] = first
+    for i in 0..b.len() {
+        if b[i] == '[' && elapsed_end(b, i, true) > 0 { return true }
+    }
+    false
+}
