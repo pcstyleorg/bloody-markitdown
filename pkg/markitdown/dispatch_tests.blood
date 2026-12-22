@@ -126,3 +126,22 @@ test "a custom analyzer is looked up before the input is read" {
         assert message.starts_with("ValueError: Failed to resolve analyzer 'mine': ")
     }
 }
+
+/// The report of a conversion in which every converter failed.
+priv fn failure_report(md: MarkItDown, data: [u8], hint: markitdown.core.StreamInfo) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let result = try convert_alone(md, data, hint)
+    match result {
+        .Err(markitdown.core.Error.AllFailed(message)) => message.clone(),
+        _ => "",
+    }
+}
+
+test "an archive cut at the start fails as its source does" {
+    provide { std.sys.Host } {
+        let whole = zipped([("a.txt", b"hello".to_vec())])?
+        let md = MarkItDown.new()
+        assert failure_report(md, whole[7..], archive_info("a.zip")).contains("threw ValueError with message: negative seek value -7\n")
+        let on_disk = markitdown.core.StreamInfo { extension: .Some(".zip"), local_path: .Some("a.zip") }
+        assert failure_report(md, whole[7..], on_disk).contains("threw OSError with message: [Errno 22] Invalid argument\n")
+    }
+}

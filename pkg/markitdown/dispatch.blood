@@ -35,6 +35,7 @@ priv fn convert_guessed(
 ) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error } {
     let converters = registered(md)
     let unknown = markitdown.core.StreamInfo {}
+    let on_disk = guesses.len() > 0 && guesses[0].local_path is .Some(_)
     let attempts: u64 = 0
     let report = ""
     for i in 0..=guesses.len() {
@@ -45,7 +46,7 @@ priv fn convert_guessed(
                 markitdown.core.Error.Limit(message) => fail markitdown.core.Error.Limit(message),
                 e => {
                     attempts += 1
-                    report.push(attempt_line(c, e))
+                    report.push(attempt_line(c, if on_disk { as_file_error(e) } else { e }))
                     continue
                 },
             }
@@ -54,6 +55,15 @@ priv fn convert_guessed(
     }
     if attempts > 0 { fail markitdown.core.Error.AllFailed("File conversion failed after $attempts attempts:\n$report") }
     fail markitdown.core.Error.Unsupported(NO_CONVERTER)
+}
+
+/// The converters report a seek before the start as Python's in-memory streams do. The original
+/// reads a local path from the open file, where the operating system refuses that seek.
+priv fn as_file_error(e: markitdown.core.Error) -> markitdown.core.Error {
+    match e {
+        .Failed { kind, message } if kind == "ValueError" && message.starts_with("negative seek value ") => markitdown.core.failed("OSError", "[Errno 22] Invalid argument"),
+        _ => e.clone(),
+    }
 }
 
 /// What `FileConversionException` says about one failed converter.
