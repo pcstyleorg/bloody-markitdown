@@ -1,0 +1,13 @@
+stream __SUBSTG1.0_0037001f 10
+stream __substg1.0_1000001f 20
+read __SUBSTG1.0_0037001f 10 b790fb3044e86c87
+read __SUBSTG1.0_0037001F 10 b790fb3044e86c87
+read __substg1.0_0037001f 10 b790fb3044e86c87
+read __substg1.0_1000001f 20 a0dc9a4a6363f0c6
+read __SUBSTG1.0_1000001F 20 a0dc9a4a6363f0c6
+read __substg1.0_1000001f 20 a0dc9a4a6363f0c6
+exists Root Entry False
+exists nope False
+exists  False
+exists Root Entry/__substg1.0_0037001F False
+exists __substg1.0_0037001F/__substg1.0_1000001F False
