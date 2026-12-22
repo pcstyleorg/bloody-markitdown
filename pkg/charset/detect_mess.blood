@@ -25,24 +25,14 @@ priv fn is_common_cjk(c: u32) -> bool {
 
 /// What an accented Latin letter is without its accent, and any other character unchanged.
 priv fn without_accent(c: u32) -> u32 {
-    let low: u64 = 0
-    let high = ACCENTED.len()
-    while low < high {
-        let mid = (low + high) / 2
-        if ACCENTED[mid] < c { low = mid + 1 } else { high = mid }
-    }
-    if low < ACCENTED.len() && ACCENTED[low] == c { UNACCENTED[low].to_u32() } else { c }
+    let i = ACCENTED.partition_point { known => known < c }
+    if i < ACCENTED.len() && ACCENTED[i] == c { UNACCENTED[i].to_u32() } else { c }
 }
 
 /// The family of the Unicode range a character is in, or 0 outside every range.
 priv fn family_of(c: u32) -> u8 {
-    let low: u64 = 0
-    let high = FAMILY_STARTS.len()
-    while high - low > 1 {
-        let mid = (low + high) / 2
-        if FAMILY_STARTS[mid] <= c { low = mid } else { high = mid }
-    }
-    FAMILIES[low]
+    if c >= 32 && c < 128 { return FAMILIES[1] }
+    FAMILIES[FAMILY_STARTS.partition_point { start => start <= c } - 1]
 }
 
 /// `is_suspiciously_successive_range`, which only depends on the families of the two ranges.
