@@ -5,8 +5,321 @@ namespace markitdown.docxread
 @derive(Show)
 pub struct Part { pub name: str, pub data: Vec<u8> }
 
+/// The parts by name. A name given twice answers its last part, as `zipfile` does.
+priv struct Pkg { parts: view Vec<Part>, index: Map<str, u64> }
+
+/// `relationships_xml.Relationships`.
+priv struct Rels { by_id: Map<str, str> = Map.new(), by_type: Map<str, Vec<str>> = Map.new() }
+
+/// `content_types_xml._ContentTypes`.
+priv struct ContentTypes { defaults: Map<str, str> = Map.new(), overrides: Map<str, str> = Map.new() }
+
+/// `styles_xml.Styles`: style names by id, and the `w:numId` of each numbering style.
+priv struct Styles {
+    paragraph: Map<str, Option<str>> = Map.new()
+    character: Map<str, Option<str>> = Map.new()
+    table: Map<str, Option<str>> = Map.new()
+    numbering: Map<str, Option<str>> = Map.new()
+}
+
+priv struct Level { index: str, ordered: bool, pstyle: Option<str> }
+
+priv struct AbstractNum { levels: Map<str, Level>, link: Option<str> }
+
+/// `numbering_xml.Numbering`. Keys that may be Python's `None` go through `opt_key`.
+priv struct Numbering {
+    abstracts: Map<str, AbstractNum> = Map.new()
+    nums: Map<str, str> = Map.new()
+    by_pstyle: Map<str, NumberingLevel> = Map.new()
+    /// The numbering styles' `w:numId`s, from `Styles`.
+    num_styles: Map<str, Option<str>> = Map.new()
+}
+
+/// What every part's body reader shares.
+priv struct Env { pkg: Pkg, ctypes: ContentTypes, styles: Styles, numbering: Numbering }
+
+priv const REL_BASE: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+
 /// `mammoth.docx.read(...).value`.
 pub fn read(parts: Vec<Part>) -> Document fails { markitdown.core.Error } {
-    let _ = parts.len()
-    fail markitdown.core.failed("NotImplementedError", "docxread is not ported yet")
+    let pkg = pkg_new(parts)
+    let package_rels = pkg_rels(pkg, "_rels/.rels")?
+    let doc_path = find_part_path(pkg, package_rels, "${REL_BASE}officeDocument", "", "word/document.xml")
+    if !pkg_exists(pkg, doc_path) { fail markitdown.core.failed("OSError", "Could not find main document part. Are you sure this is a valid .docx file?") }
+    let doc_rels = pkg_rels(pkg, rels_path_for(doc_path))?
+    let base = split_path(doc_path).0
+    let comments_path = find_part_path(pkg, doc_rels, "${REL_BASE}comments", base, "word/comments.xml")
+    let endnotes_path = find_part_path(pkg, doc_rels, "${REL_BASE}endnotes", base, "word/endnotes.xml")
+    let footnotes_path = find_part_path(pkg, doc_rels, "${REL_BASE}footnotes", base, "word/footnotes.xml")
+    let numbering_path = find_part_path(pkg, doc_rels, "${REL_BASE}numbering", base, "word/numbering.xml")
+    let styles_path = find_part_path(pkg, doc_rels, "${REL_BASE}styles", base, "word/styles.xml")
+
+    let ctypes = if pkg_exists(pkg, "[Content_Types].xml") { read_content_types(pkg_xml(pkg, "[Content_Types].xml")?)? } else { ContentTypes {} }
+    let styles = if pkg_exists(pkg, styles_path) { read_styles(pkg_xml(pkg, styles_path)?)? } else { Styles {} }
+    let numbering = if pkg_exists(pkg, numbering_path) { read_numbering(pkg_xml(pkg, numbering_path)?, styles)? } else { Numbering {} }
+    let env = Env { pkg, ctypes, styles, numbering }
+
+    let notes: Vec<Note> = []
+    let note_index: Map<str, u64> = Map.new()
+    if pkg_exists(env.pkg, footnotes_path) { read_notes(env, footnotes_path, .Footnote, mut notes, mut note_index)? }
+    if pkg_exists(env.pkg, endnotes_path) { read_notes(env, endnotes_path, .Endnote, mut notes, mut note_index)? }
+    let comments = if pkg_exists(env.pkg, comments_path) { read_comments(env, comments_path)? } else { [] }
+
+    let px = part_xml(env, doc_path)?
+    let t = px.tree
+    let .Some(body) = x_child(t, .Some(t.root), "w:body") else {
+        fail markitdown.core.failed("ValueError", "Could not find the body element: are you sure this is a docx file?")
+    }
+    let s = State {}
+    let children = read_all(env, px, mut s, px.tree.nodes[body].children)?.elements
+    Document { children, notes, comments }
+}
+
+/// `mammoth.read_embedded_style_map(...)`: the text of the `mammoth/style-map` part, if there is
+/// one.
+pub fn read_embedded_style_map(parts: Vec<Part>) -> Option<str> fails { markitdown.core.Error } {
+    let pkg = pkg_new(parts)
+    let .Some(i) = pkg.index.lookup("mammoth/style-map") else { return .None }
+    .Some(decode_utf8(pkg.parts[i].data)?)
+}
+
+priv fn pkg_new(parts: view Vec<Part>) -> Pkg {
+    let index: Map<str, u64> = Map.new()
+    for i in 0..parts.len() { index.insert(parts[i].name.clone(), i) }
+    Pkg { parts, index }
+}
+
+priv fn pkg_exists(p: Pkg, name: str) -> bool { p.index.contains(name) }
+
+/// The bytes of a part, or `.None` when there is no part by that name.
+priv fn pkg_bytes(p: Pkg, name: str) -> Option<Vec<u8>> {
+    let .Some(i) = p.index.lookup(name) else { return .None }
+    .Some(p.parts[i].data.clone())
+}
+
+/// Parses a part that exists.
+priv fn pkg_xml(p: Pkg, name: str) -> XTree fails { markitdown.core.Error } {
+    let .Some(i) = p.index.lookup(name) else { fail markitdown.core.failed("KeyError", py_repr("There is no item named ${py_repr(name)} in the archive")) }
+    parse_xml(p.parts[i].data)?
+}
+
+/// `_read_relationships`: the relationships part `name`, or none when it is missing.
+priv fn pkg_rels(p: Pkg, name: str) -> Rels fails { markitdown.core.Error } {
+    if !pkg_exists(p, name) { return Rels {} }
+    let t = pkg_xml(p, name)?
+    let r = Rels {}
+    for id in x_children(t, .Some(t.root), "relationships:Relationship") {
+        let rid = required(t, id, "Id")?
+        let target = required(t, id, "Target")?
+        let kind = required(t, id, "Type")?
+        r.by_id.insert(rid, target.clone())
+        if r.by_type.get_view(kind) is .Some(_) {
+            let list = r.by_type.lookup(kind) ?? []
+            list.push(target)
+            r.by_type.insert(kind, list)
+        } else {
+            r.by_type.insert(kind, [target])
+        }
+    }
+    r
+}
+
+/// `element.attributes[name]`, failing with Python's `KeyError`.
+priv fn required(t: XTree, id: u64, name: str) -> str fails { markitdown.core.Error } {
+    let .Some(v) = x_attr(t, .Some(id), name) else { fail markitdown.core.failed("KeyError", py_repr(name)) }
+    v
+}
+
+/// `find_target_by_relationship_id`.
+priv fn rels_target(r: Rels, id: str) -> str fails { markitdown.core.Error } {
+    let .Some(v) = r.by_id.lookup(id) else { fail markitdown.core.failed("KeyError", py_repr(id)) }
+    v
+}
+
+/// `zips.split_path`.
+priv fn split_path(path: str) -> (str, str) {
+    let i = path.len()
+    while i > 0 {
+        i -= 1
+        if path.byte(i) == '/' { return (path[..i].clone(), path[i + 1..].clone()) }
+    }
+    ("", path.clone())
+}
+
+/// `zips.join_path`.
+priv fn join_path(parts: Vec<str>) -> str {
+    let kept: Vec<str> = []
+    for p in parts {
+        if p == "" { continue }
+        if p.starts_with("/") { kept.clear() }
+        kept.push(p.clone())
+    }
+    std.text.join(kept, "/")
+}
+
+priv fn rels_path_for(name: str) -> str {
+    let (dir, base) = split_path(name)
+    join_path([dir, "_rels", "$base.rels"])
+}
+
+/// `_find_part_path`: the first target of that type that exists, else `fallback`.
+priv fn find_part_path(pkg: Pkg, rels: Rels, kind: str, base: str, fallback: str) -> str {
+    let targets = rels.by_type.lookup(kind) ?? []
+    for target in targets {
+        let path = lstrip_slashes(join_path([base.clone(), target.clone()])).clone()
+        if pkg_exists(pkg, path) { return path }
+    }
+    fallback.clone()
+}
+
+priv fn lstrip_slashes(s: str) -> str {
+    let i: u64 = 0
+    while i < s.len() && s.byte(i) == '/' { i += 1 }
+    s[i..]
+}
+
+priv fn read_content_types(t: XTree) -> ContentTypes fails { markitdown.core.Error } {
+    let c = ContentTypes {}
+    for id in x_children(t, .Some(t.root), "content-types:Default") {
+        let ext = required(t, id, "Extension")?
+        let kind = required(t, id, "ContentType")?
+        c.defaults.insert(ext, kind)
+    }
+    for id in x_children(t, .Some(t.root), "content-types:Override") {
+        let part = required(t, id, "PartName")?
+        let kind = required(t, id, "ContentType")?
+        c.overrides.insert(lstrip_slashes(part).clone(), kind)
+    }
+    c
+}
+
+/// `_ContentTypes.find_content_type`.
+priv fn ctype_find(c: ContentTypes, path: str) -> Option<str> {
+    if c.overrides.lookup(path) is .Some(v) { return .Some(v) }
+    let i = path.len()
+    let dot = 0
+    let found = false
+    while i > 0 {
+        i -= 1
+        if path.byte(i) == '.' {
+            dot = i + 1
+            found = true
+            break
+        }
+    }
+    let ext: str = if found { path[dot..].clone() } else { path.clone() }
+    if c.defaults.lookup(ext) is .Some(v) { return .Some(v) }
+    let image = match ascii_lower(ext) {
+        "png" => "png",
+        "gif" => "gif",
+        "jpeg" | "jpg" => "jpeg",
+        "tif" | "tiff" => "tiff",
+        "bmp" => "bmp",
+        _ => return .None,
+    }
+    .Some("image/$image")
+}
+
+/// Python's `str.lower` for the ASCII names it is compared with here.
+priv fn ascii_lower(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    for c in std.bytes.of_str(s) {
+        b.push_byte(if c >= 'A' && c <= 'Z' { c + 32 } else { c })
+    }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+priv fn read_styles(t: XTree) -> Styles fails { markitdown.core.Error } {
+    let s = Styles {}
+    for id in x_children(t, .Some(t.root), "w:style") {
+        let kind = required(t, id, "w:type")?
+        let style_id = required(t, id, "w:styleId")?
+        if kind == "numbering" {
+            let num_pr = x_child(t, x_child(t, .Some(id), "w:pPr"), "w:numPr")
+            let num_id = x_attr(t, x_child(t, num_pr, "w:numId"), "w:val")
+            if !s.numbering.contains(style_id) { s.numbering.insert(style_id, num_id) }
+        } else {
+            let name = x_attr(t, x_child(t, .Some(id), "w:name"), "w:val")
+            match kind {
+                "paragraph" => if !s.paragraph.contains(style_id) { s.paragraph.insert(style_id, name) },
+                "character" => if !s.character.contains(style_id) { s.character.insert(style_id, name) },
+                "table" => if !s.table.contains(style_id) { s.table.insert(style_id, name) },
+                _ => {},
+            }
+        }
+    }
+    s
+}
+
+/// A dict key that may be `None`.
+priv fn opt_key(v: Option<str>) -> str {
+    match v {
+        .Some(s) => "=$s",
+        .None => "!",
+    }
+}
+
+priv fn read_numbering(t: XTree, styles: Styles) -> Numbering fails { markitdown.core.Error } {
+    let n = Numbering {}
+    for id in x_children(t, .Some(t.root), "w:abstractNum") {
+        let abstract_id = x_attr(t, .Some(id), "w:abstractNumId")
+        let levels: Map<str, Level> = Map.new()
+        let without_index: Option<Level> = .None
+        for lid in x_children(t, .Some(id), "w:lvl") {
+            let index = x_attr(t, .Some(lid), "w:ilvl")
+            let fmt = x_attr(t, x_child(t, .Some(lid), "w:numFmt"), "w:val")
+            let ordered = !(fmt is .Some(f) && f == "bullet")
+            let pstyle = x_attr(t, x_child(t, .Some(lid), "w:pStyle"), "w:val")
+            match index {
+                .Some(i) => levels.insert(i.clone(), Level { index: i, ordered, pstyle }),
+                .None => without_index = .Some(Level { index: "0", ordered, pstyle }),
+            }
+        }
+        if without_index is .Some(l) {
+            if !levels.contains("0") { levels.insert("0", l) }
+        }
+        let link = x_attr(t, x_child(t, .Some(id), "w:numStyleLink"), "w:val")
+        n.abstracts.insert(opt_key(abstract_id), AbstractNum { levels, link })
+    }
+    for id in x_children(t, .Some(t.root), "w:num") {
+        let num_id = x_attr(t, .Some(id), "w:numId")
+        let .Some(abstract_id) = x_attr(t, x_child(t, .Some(id), "w:abstractNumId"), "w:val") else {
+            fail markitdown.core.failed("KeyError", "'w:val'")
+        }
+        n.nums.insert(opt_key(num_id), abstract_id)
+    }
+    let by_pstyle: Map<str, NumberingLevel> = Map.new()
+    for a in n.abstracts.values_view() {
+        for l in a.levels.values_view() {
+            if l.pstyle is .Some(p) { by_pstyle.insert(p.clone(), NumberingLevel { level_index: l.index.clone(), is_ordered: l.ordered }) }
+        }
+    }
+    n.by_pstyle = by_pstyle
+    n.num_styles = styles.numbering.clone()
+    n
+}
+
+/// `Numbering.find_level`.
+priv fn find_level(n: Numbering, num_id: Option<str>, level: str) -> Option<NumberingLevel> fails { markitdown.core.Error } {
+    let seen: Set<str> = Set.new()
+    let current = num_id.clone()
+    loop {
+        let key = opt_key(current)
+        if seen.contains(key) { return .None }
+        seen.insert(key.clone())
+        let .Some(abstract_id) = n.nums.lookup(key) else { return .None }
+        let .Some(a) = n.abstracts.get_view("=$abstract_id") else { return .None }
+        match a.link {
+            .None => {
+                let .Some(l) = a.levels.get_view(level) else { return .None }
+                return .Some(NumberingLevel { level_index: l.index.clone(), is_ordered: l.ordered })
+            },
+            .Some(link) => {
+                let .Some(style_num) = n.num_styles.lookup(link) else {
+                    fail markitdown.core.failed("AttributeError", "'NoneType' object has no attribute 'num_id'")
+                }
+                current = style_num
+            },
+        }
+    }
 }

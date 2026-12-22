@@ -1,0 +1,5 @@
+Document
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+Notes
+Comments
+StyleMap None
