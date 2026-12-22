@@ -1,0 +1,28 @@
+namespace markitdown.pdfplumb
+
+/// `make_cluster_dict`: the cluster each value belongs to. Clusters are numbered from the lowest,
+/// and a value joins the one below it when the gap is at most `tolerance`.
+priv fn cluster_ids(values: Vec<f64>, tolerance: f64) -> Vec<u64> {
+    let order = Vec.from_fn(values.len(), { i => i })
+    order.sort_by { a, b => values[a].cmp(values[b]) }
+    let ids: Vec<u64> = Vec.filled(values.len(), 0)
+    let id: u64 = 0
+    for k in 1..order.len() {
+        if !(values[order[k]] <= values[order[k - 1]] + tolerance) { id += 1 }
+        ids[order[k]] = id
+    }
+    ids
+}
+
+/// `cluster_objects`: the indices of the objects in each cluster, given the key of each object.
+/// Clusters go from the lowest key up; the objects of one keep their order.
+priv fn cluster(keys: Vec<f64>, tolerance: f64) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    if keys.is_empty() { return out }
+    let ids = cluster_ids(keys, tolerance)
+    let last: u64 = 0
+    for id in ids { last = if id > last { id } else { last } }
+    for _ in 0..=last { out.push([]) }
+    for i in 0..ids.len() { out[ids[i]].push(i) }
+    out
+}

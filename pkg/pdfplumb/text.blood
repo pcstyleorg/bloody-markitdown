@@ -1,0 +1,156 @@
+namespace markitdown.pdfplumb
+
+@derive(Eq, Show)
+pub struct Word {
+    pub text: str
+    pub x0: f64
+    pub x1: f64
+    pub top: f64
+    pub bottom: f64
+    pub doctop: f64
+    pub upright: bool
+}
+
+/// The parameters of `extract_words` that callers set.
+@derive(Copy, Eq, Show)
+pub struct WordOptions {
+    pub x_tolerance: f64 = 3.0
+    pub y_tolerance: f64 = 3.0
+    pub keep_blank_chars: bool = false
+}
+
+/// `page.extract_words(...)`.
+pub fn Page.extract_words(p: Page, opts: WordOptions) -> Vec<Word> {
+    words_of(p.chars, Vec.from_fn(p.chars.len(), { i => i }), opts)
+}
+
+/// `page.extract_text()`. Words stay in the order `extract_words` gives them, and a new line starts
+/// where the next word falls in another cluster of tops.
+pub fn Page.extract_text(p: Page) -> str {
+    let words = p.extract_words(WordOptions {})
+    let lines = cluster_ids(words.map { w => w.top }, 3.0)
+    let out = std.text.Builder.with_capacity(p.chars.len())
+    let started = false
+    for i in 0..words.len() {
+        if i > 0 && lines[i] != lines[i - 1] {
+            out.push_byte('\n')
+            started = false
+        }
+        // An empty word takes no room, so no space follows one that starts a line.
+        if started { out.push_byte(' ') }
+        if !words[i].text.is_empty() { started = true }
+        out.push_str(words[i].text)
+    }
+    out.finish()
+}
+
+/// `pdfplumber.utils.extract_text` for the chars of a table cell. Unlike `Page.extract_text` it
+/// gathers every word of a line, wherever the word comes in the list.
+priv fn cell_text(chars: Vec<Char>, picked: Vec<u64>) -> str {
+    let words = words_of(chars, picked, WordOptions {})
+    let out = ""
+    let lines = cluster(words.map { w => w.top }, 3.0)
+    for l in 0..lines.len() {
+        if l > 0 { out.push("\n") }
+        for w in 0..lines[l].len() {
+            if w > 0 { out.push(" ") }
+            out.push(words[lines[l][w]].text)
+        }
+    }
+    out
+}
+
+/// `WordExtractor.extract_words` over `chars[i]` for each `i` in `picked`, in that order. Text runs
+/// left to right, or top to bottom where chars are rotated: the original never asks for another
+/// direction.
+priv fn words_of(chars: Vec<Char>, picked: Vec<u64>, opts: WordOptions) -> Vec<Word> {
+    let out: Vec<Word> = []
+    let from: u64 = 0
+    while from < picked.len() {
+        let upright = chars[picked[from]].upright
+        let to = from + 1
+        while to < picked.len() && chars[picked[to]].upright == upright { to += 1 }
+        let keys: Vec<f64> = Vec.with_capacity(to - from)
+        for k in from..to {
+            let c = picked[k]
+            keys.push(if upright { chars[c].top } else { chars[c].x0 })
+        }
+        for group in cluster(keys, if upright { opts.y_tolerance } else { opts.x_tolerance }) {
+            let line: Vec<u64> = group.map { k => picked[from + k] }
+            if upright {
+                line.sort_by { a, b => chars[a].x0.cmp(chars[b].x0) }
+            } else {
+                line.sort_by { a, b => chars[a].top.cmp(chars[b].top).then(chars[a].bottom.cmp(chars[b].bottom)) }
+            }
+            split_line(chars, line, upright, opts, mut out)
+        }
+        from = to
+    }
+    out
+}
+
+/// `iter_chars_to_words`.
+priv fn split_line(chars: Vec<Char>, line: Vec<u64>, upright: bool, opts: WordOptions, mut out: Vec<Word>) {
+    let start: u64 = 0
+    for i in 0..line.len() {
+        let text: view str = chars[line[i]].text
+        if !opts.keep_blank_chars && is_blank(text) {
+            finish_word(chars, line[start..i], mut out)
+            start = i + 1
+        } else if text.is_empty() {
+            // Python finds "" in the empty list of punctuation, so such a char is a word by itself.
+            finish_word(chars, line[start..i], mut out)
+            finish_word(chars, line[i..i + 1], mut out)
+            start = i + 1
+        } else if i > start && begins_word(chars[line[i - 1]], chars[line[i]], upright, opts) {
+            finish_word(chars, line[start..i], mut out)
+            start = i
+        }
+    }
+    finish_word(chars, line[start..], mut out)
+}
+
+/// `char_begins_new_word`. For rotated text the two axes and the two tolerances trade places.
+priv fn begins_word(prev: Char, cur: Char, upright: bool, opts: WordOptions) -> bool {
+    if upright {
+        cur.x0 < prev.x0 || cur.x0 > prev.x1 + opts.x_tolerance || (cur.top - prev.top).abs() > opts.y_tolerance
+    } else {
+        cur.top < prev.top || cur.top > prev.bottom + opts.y_tolerance || (cur.x0 - prev.x0).abs() > opts.x_tolerance
+    }
+}
+
+/// `merge_chars`, for a word that has chars.
+priv fn finish_word(chars: Vec<Char>, word: [u64], mut out: Vec<Word>) {
+    if word.len() == 0 { return }
+    let w = Word { text: "", x0: chars[word[0]].x0, x1: chars[word[0]].x1, top: chars[word[0]].top, bottom: chars[word[0]].bottom, doctop: 0.0, upright: chars[word[0]].upright }
+    for i in word {
+        w.text.push(expanded(chars[i].text))
+        if chars[i].x0 < w.x0 { w.x0 = chars[i].x0 }
+        if chars[i].x1 > w.x1 { w.x1 = chars[i].x1 }
+        if chars[i].top < w.top { w.top = chars[i].top }
+        if chars[i].bottom > w.bottom { w.bottom = chars[i].bottom }
+    }
+    w.doctop = w.top + (chars[word[0]].doctop - chars[word[0]].top)
+    out.push(move w)
+}
+
+/// `LIGATURES`.
+priv fn expanded(text: str) -> view str {
+    match text {
+        "\u{FB00}" => "ff",
+        "\u{FB03}" => "ffi",
+        "\u{FB04}" => "ffl",
+        "\u{FB01}" => "fi",
+        "\u{FB02}" => "fl",
+        "\u{FB06}" | "\u{FB05}" => "st",
+        _ => text,
+    }
+}
+
+/// Python's `str.isspace`, which does not hold for `""`.
+priv fn is_blank(text: str) -> bool {
+    for c in text.chars() {
+        if !markitdown.core.is_py_space(c) { return false }
+    }
+    !text.is_empty()
+}
