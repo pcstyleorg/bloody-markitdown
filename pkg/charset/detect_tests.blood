@@ -1,0 +1,44 @@
+namespace markitdown.charset
+
+// `testdata/generate_detect.py` wrote the expected answers with the original.
+
+test "detect answers what charset_normalizer answers" {
+    provide { std.sys.SystemFs } {
+        let wrong: Vec<str> = []
+        let cases: u64 = 0
+        for line in std.sys.Fs.read_text("pkg/charset/testdata/detect.tsv")?.split("\n") {
+            if line.is_empty() { continue }
+            let fields = line.split("\t")
+            let repeat = std.num.parse_u64(fields[1])?
+            let unit = std.text.from_hex(fields[2])?
+            let data: Vec<u8> = []
+            let text = ""
+            for _ in 0..repeat {
+                data.push_bytes(unit)
+                text.push(fields[4])
+            }
+            let want: Option<Detected> = if fields[3] == "None" { .None } else { .Some(Detected { charset: fields[3].clone(), text }) }
+            let got = detect(data)
+            if got != want {
+                let charset = if got is .Some(g) { g.charset } else { "None" }
+                wrong.push("${fields[0]}: want ${fields[3]}, got $charset")
+            }
+            cases += 1
+        }
+        assert std.text.join(wrong, "\n") == ""
+        assert cases == 78
+    }
+}
+
+test "no bytes are UTF-8" {
+    assert detect(b"") == .Some(Detected { charset: "utf-8", text: "" })
+}
+
+test "rounding sends exact halves to the even digit" {
+    assert round_places(0.0625, 125, 3) == 0.062
+    assert round_places(0.1875, 125, 3) == 0.188
+    assert round_places(0.03125, 625, 4) == 0.0312
+    assert round_places(0.0005, 125, 3) == 0.001
+    assert round_places(0.00049, 125, 3) == 0.0
+    assert round_places(8.0, 125, 3) == 8.0
+}
