@@ -9,9 +9,11 @@ priv fn put_cell(mut b: Book, mut sh: XSheet, rowx: u64, colx: u64, ctype: u8, m
     if ty == 255 {
         ty = b.xf_types.lookup(xf_index) ?? { fail markitdown.core.failed("KeyError", "$xf_index") }
     }
+    let slot = sh.pool.len().to_u32()
     if rowx < sh.types.len() && colx < sh.types[rowx].len() {
         sh.types[rowx][colx] = ty
-        sh.values[rowx][colx] = value
+        sh.values[rowx][colx] = slot
+        sh.pool.push(value)
         return
     }
     let nr = rowx + 1
@@ -31,15 +33,15 @@ priv fn put_cell(mut b: Book, mut sh: XSheet, rowx: u64, colx: u64, ctype: u8, m
         if rowx >= sh.types.len() { fail list_index() }
         while sh.types[rowx].len() < sh.ncols {
             sh.types[rowx].push(XL_CELL_EMPTY)
-            sh.values[rowx].push(.Text(""))
+            sh.values[rowx].push(0)
         }
     } else {
         for _ in sh.nrows..nr {
             let trow: Vec<u8> = []
-            let vrow: Vec<Raw> = []
+            let vrow: Vec<u32> = []
             for _ in 0..sh.ncols {
                 trow.push(XL_CELL_EMPTY)
-                vrow.push(.Text(""))
+                vrow.push(0)
             }
             sh.types.push(trow)
             sh.values.push(vrow)
@@ -48,7 +50,8 @@ priv fn put_cell(mut b: Book, mut sh: XSheet, rowx: u64, colx: u64, ctype: u8, m
     }
     if rowx >= sh.types.len() || colx >= sh.types[rowx].len() { fail list_index() }
     sh.types[rowx][colx] = ty
-    sh.values[rowx][colx] = value
+    sh.values[rowx][colx] = slot
+    sh.pool.push(value)
 }
 
 /// `Sheet.tidy_dimensions`, without merged cells (read only with formatting_info).
@@ -60,7 +63,7 @@ priv fn tidy_dimensions(mut sh: XSheet) {
         if r < sh.types.len() {
             while sh.types[r].len() < sh.ncols {
                 sh.types[r].push(XL_CELL_EMPTY)
-                sh.values[r].push(.Text(""))
+                sh.values[r].push(0)
             }
         }
         rowx += 1

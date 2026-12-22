@@ -13,7 +13,7 @@ pub fn convert(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.co
     let md = std.bytes.Bytes.new()
     for s in sheets {
         md.push_str("## ${s.name}\n")
-        let html = s.to_html()
+        let html = s.try_to_html()?
         let converted = markitdown.htmlmd.convert_string(html, opts)?
         md.push_str(markitdown.core.strip(converted.markdown))
         md.push_str("\n\n")
@@ -24,9 +24,6 @@ pub fn convert(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.co
 
 /// `pd.read_excel(data, sheet_name=None, engine="xlrd")` up to the frames: each sheet's name and
 /// the cells pandas' `XlrdReader.get_sheet_data` hands to its parser, in sheet order.
-///
-/// Differs from pandas: a whole number too large for an `i64` stays a `Cell.Float`, where Python
-/// makes it an `int`.
 pub fn read_workbook(data: [u8]) -> Vec<markitdown.sheet.Sheet> fails { markitdown.core.Error } {
     let b = open_workbook(data)?
     let out: Vec<markitdown.sheet.Sheet> = []
@@ -45,12 +42,13 @@ pub fn read_workbook(data: [u8]) -> Vec<markitdown.sheet.Sheet> fails { markitdo
             if r >= s.types.len() { fail list_index() }
             let row: Vec<markitdown.sheet.Cell> = []
             for c in 0..s.types[r].len() {
-                row.push(parse_cell(s.values[r][c], s.types[r][c], b.datemode)?)
+                row.push(parse_cell(s.pool[s.values[r][c].to_u64()], s.types[r][c], b.datemode)?)
             }
             rows.push(row)
         }
-        out.push(markitdown.sheet.Sheet { name, rows })
+        out.push(markitdown.sheet.Sheet { name, rows, keep_blank_edges: true })
     }
+    if out.is_empty() { fail markitdown.core.failed("ValueError", "Sheet name is an empty list") }
     out
 }
 
@@ -71,9 +69,9 @@ priv fn parse_cell(value: Raw, ty: u8, datemode: u16) -> markitdown.sheet.Cell f
         },
         .Num(v) => {
             if ty == XL_CELL_DATE { return xldate_cell(v, datemode)? }
-            if v.is_finite() && v >= -9223372036854775808.0 && v < 9223372036854775808.0 {
-                let i = v.to_i64()
-                if i.to_f64() == v { return .Int(i) }
+            if v.is_finite() && v.trunc() == v {
+                if v >= -9223372036854775808.0 && v < 9223372036854775808.0 { return .Int(v.to_i64()) }
+                return .BigInt(std.text.fmt_f64_fixed(v, 0))
             }
             .Float(v)
         },
