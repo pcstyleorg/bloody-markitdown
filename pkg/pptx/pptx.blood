@@ -66,6 +66,9 @@ priv fn read_deck(data: [u8], opts: markitdown.core.Options, mut budget: markitd
     pieces
 }
 
+/// `Presentation(file_stream)` and the slide loop of `PptxConverter.convert`. The error for a
+/// main part that is not a presentation names the stream `<_io.BytesIO object>`, without the
+/// address Python prints.
 priv fn walk_deck(data: [u8], opts: markitdown.core.Options, mut budget: markitdown.core.Budget, mut pieces: Vec<Piece>) fails { markitdown.core.Error } {
     let reader = markitdown.archive.open(data, mut budget)?
     defer markitdown.archive.close(mut budget)
