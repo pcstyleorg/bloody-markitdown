@@ -1,0 +1,248 @@
+namespace markitdown.charset
+
+// How charset_normalizer decodes the data and picks the chunks it measures (`utils.py`).
+
+/// Data up to 5 chunks of this many bytes is one chunk.
+priv const CHUNK_BYTES: u64 = 512
+
+/// How many characters of a chunk have to occur in the decoded text for it to be aligned.
+priv const ALIGNMENT_CHARS: u64 = 16
+
+/// In a codec's table, a byte that is not a character.
+priv const NO_CHAR: u32 = 0xFFFD
+
+/// The text of the data in one codec.
+priv enum Decoded {
+    /// The character of each byte, for a codec that has one for each.
+    Table(Vec<u32>)
+    Text(str)
+}
+
+/// A chunk with what was measured of it. Many codecs decode a chunk to the same text.
+priv struct Probe {
+    chars: Vec<u32>
+    mess: f64
+    /// The languages it could be in, by the set of languages its codec is for.
+    coherence: Map<u64, Vec<LanguageScore>>
+}
+
+/// The bytes that occur in some data, one bit for each.
+priv struct ByteSet { bits: [u64; 4] }
+
+priv fn byte_set(data: [u8]) -> ByteSet {
+    let seen: [bool; 256] = [false; 256]
+    for b in data { seen[b.to_u64()] = true }
+    let set = ByteSet { bits: [0, 0, 0, 0] }
+    for b in 0..256 {
+        if seen[b] { set.bits[b >> 6] |= 1 << (b & 63) }
+    }
+    set
+}
+
+priv fn ByteSet.has(set: ByteSet, b: u64) -> bool { set.bits[b >> 6] >> (b & 63) & 1 == 1 }
+
+/// Whether the codec has a character for each of these bytes.
+priv fn knows_bytes(decoded: Decoded, bytes: ByteSet) -> bool {
+    let .Table(table) = decoded else { return true }
+    for b in 0..256 {
+        if table[b] == NO_CHAR && bytes.has(b) { return false }
+    }
+    true
+}
+
+/// Whether two codecs give the data the same text. `seen` are the bytes of the data.
+priv fn same_text(a: Decoded, b: Decoded, data: [u8], seen: ByteSet) -> bool {
+    match (a, b) {
+        (.Text(x), .Text(y)) => x == y,
+        (.Text(text), .Table(table)) => is_table_text(table, text, data),
+        (.Table(table), .Text(text)) => is_table_text(table, text, data),
+        (.Table(x), .Table(y)) => {
+            for i in 0..256 {
+                if x[i] != y[i] && seen.has(i) { return false }
+            }
+            true
+        }
+    }
+}
+
+priv fn is_table_text(table: Vec<u32>, text: str, data: [u8]) -> bool {
+    let at: u64 = 0
+    for c in text.chars() {
+        if at == data.len() || table[data[at].to_u64()] != c { return false }
+        at += 1
+    }
+    at == data.len()
+}
+
+/// The whole text.
+priv fn decoded_text(decoded: Decoded, data: [u8]) -> str {
+    match decoded {
+        .Text(text) => text.clone(),
+        .Table(table) => {
+            let out = std.text.Builder.with_capacity(data.len() + data.len() / 8)
+            for b in data { let _ = out.push_scalar(table[b.to_u64()]) }
+            out.finish()
+        }
+    }
+}
+
+/// The character of each byte in a single-byte codec.
+priv fn codec_table(candidate: u64) -> Vec<u32> {
+    let bytes: Vec<u8> = [b.to_u8() for b in 0..256]
+    let table = scalars(decode_lossy(bytes, CANDIDATES[candidate].name))
+    // Each byte is a character of its own; this only keeps the table's size a fact.
+    while table.len() < 256 { table.push(NO_CHAR) }
+    table
+}
+
+/// Decodes the data without its signature, which is `skip` bytes long.
+priv fn decode_payload(data: [u8], candidate: u64, skip: u64) -> Option<str> {
+    if candidate == TRY_UTF_8 { return (try std.text.from_utf8_slice(data[skip..])).ok() }
+    let name = CANDIDATES[candidate].name
+    // These two read the signature to learn the byte order.
+    if candidate == TRY_UTF_16 || candidate == TRY_UTF_32 { return (try decode(data, name)).ok() }
+    if candidate == TRY_UTF_7 {
+        // The signature shares its last byte with the character after it.
+        let text = (try decode(data, name)).ok()?
+        if text.starts_with("\u{feff}") { return .Some(text[3..].clone()) }
+        return .Some(text)
+    }
+    (try decode(data[skip..], name)).ok()
+}
+
+/// Measures up to six chunks of the data and answers which of `probes` they are; `.None` when a
+/// chunk has a byte the codec does not know. It stops early once the codec is out.
+priv fn sample(data: [u8], candidate: u64, skip: u64, decoded: Decoded, chars: u64, mut probes: Vec<Probe>) -> Option<Vec<u64>> {
+    let size = data.len()
+    let short = size <= 5 * CHUNK_BYTES
+    let step = if short { size } else { size / 5 }
+    let length = if short { size } else { CHUNK_BYTES }
+    let byte_ordered = candidate == TRY_UTF_16 || candidate == TRY_UTF_32
+    let sampled: Vec<u64> = []
+    let messy: u64 = 0
+    let at = skip
+    while at < size {
+        let from = at
+        at += step
+        let end = std.num.min(from + length, size)
+        let past_end = from + length > size + 8
+        let chunk: Vec<u32> = []
+        match decoded {
+            .Table(table) => {
+                if past_end && size >= LARGE_DATA { continue }
+                for b in data[from..end] {
+                    let c = table[b.to_u64()]
+                    if c == NO_CHAR { return .None }
+                    chunk.push(c)
+                }
+            }
+            .Text(text) => {
+                let name = CANDIDATES[candidate].name
+                if candidate == TRY_UTF_7 || name.starts_with("iso2022_") {
+                    // These have a state, so the chunk comes from the text.
+                    chunk = char_range(text, from * chars / size, length)
+                    if chunk.is_empty() { break }
+                } else {
+                    if past_end { continue }
+                    let signature: [u8] = if byte_ordered { data[..skip] } else { data[..0] }
+                    chunk = scalars(aligned_chunk(data, candidate, signature, from, end, text))
+                }
+            }
+        }
+        let i = probe(mut probes, move chunk)
+        sampled.push(i)
+        if probes[i].mess >= MESS_LIMIT { messy += 1 }
+        if messy >= MESSY_CHUNKS || byte_ordered { break }
+    }
+    .Some(sampled)
+}
+
+/// The characters of `text`.
+priv fn scalars(text: str) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(text.len())
+    for c in text.chars() {
+        let scalar: u32 = c
+        out.push(scalar)
+    }
+    out
+}
+
+/// Up to `count` characters of `text` from character `from`.
+priv fn char_range(text: str, from: u64, count: u64) -> Vec<u32> {
+    let start = skip_chars(text, 0, from)
+    scalars(text[start..skip_chars(text, start, count)])
+}
+
+/// The byte offset `count` characters after `at`, or the length.
+priv fn skip_chars(bytes: [u8], at: u64, count: u64) -> u64 {
+    let end = at
+    let left = count
+    while end < bytes.len() {
+        if bytes[end] & 0xC0 != 0x80 {
+            if left == 0 { break }
+            left -= 1
+        }
+        end += 1
+    }
+    end
+}
+
+/// Decodes `data[from..end]`, starting up to three bytes earlier if the text has no such start:
+/// then `from` is inside a character.
+priv fn aligned_chunk(data: [u8], candidate: u64, signature: [u8], from: u64, end: u64, text: str) -> str {
+    let chunk = decode_piece(data[from..end], candidate, signature)
+    if candidate == TRY_UTF_8 || from == 0 || text.is_empty() { return chunk }
+    let near = from * text.len() / data.len()
+    let back: u64 = 1
+    while !has_start_of(text, chunk, near) && back <= std.num.min(from, 3) {
+        chunk = decode_piece(data[from - back..end], candidate, signature)
+        back += 1
+    }
+    chunk
+}
+
+/// Decodes a piece of the data, leaving out what is not a character.
+priv fn decode_piece(piece: [u8], candidate: u64, signature: [u8]) -> str {
+    let bytes: Vec<u8> = Vec.with_capacity(signature.len() + piece.len())
+    bytes.push_bytes(signature)
+    bytes.push_bytes(piece)
+    decode_ignore(bytes, CANDIDATES[candidate].name) ?? ""
+}
+
+/// Whether the first characters of `chunk` occur in `text`, looking around `near` first.
+priv fn has_start_of(text: str, chunk: str, near: u64) -> bool {
+    let length: u64 = 0
+    for _ in 0..ALIGNMENT_CHARS {
+        if length < chunk.len() { length += std.text.decode_char(chunk, length).len }
+    }
+    if length == 0 { return true }
+    let hay: [u8] = text
+    let needle: [u8] = chunk
+    let reach: u64 = 65536
+    let from = if near > reach { near - reach } else { 0 }
+    let to = std.num.min(near + reach, hay.len())
+    std.bytes.find(hay, from, to, needle[..length]) < to || std.bytes.find(hay, 0, hay.len(), needle[..length]) < hay.len()
+}
+
+/// The index of the probe for this chunk, measured now if it is new.
+priv fn probe(mut probes: Vec<Probe>, move chunk: Vec<u32>) -> u64 {
+    for i in 0..probes.len() {
+        if probes[i].chars == chunk { return i }
+    }
+    let mess = mess_ratio(chunk)
+    probes.push(Probe { chars: chunk, mess, coherence: Map.new() })
+    probes.len() - 1
+}
+
+/// The score of the best language over the sampled chunks, or 0 without one.
+priv fn best_coherence(mut probes: Vec<Probe>, sampled: Vec<u64>, languages: u64) -> f64 {
+    let chunks: Vec<Vec<LanguageScore>> = []
+    for i in sampled {
+        if !probes[i].coherence.contains(languages) {
+            let scores = coherence_ratio(probes[i].chars, languages)
+            probes[i].coherence.insert(languages, scores)
+        }
+        chunks.push(probes[i].coherence.get(languages) ?? [])
+    }
+    merge_coherence(chunks)
+}
