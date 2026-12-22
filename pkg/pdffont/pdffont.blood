@@ -14,6 +14,14 @@ pub struct Glyph {
     pub disp: Option<(Option<f64>, f64)> = .None
 }
 
+/// How a font turns the bytes of a string into character ids, and ids into glyphs.
+@derive(Show)
+pub enum Codes {
+    /// A simple font: one byte is one id, and all 256 glyphs are ready.
+    Simple(Vec<Glyph>)
+    Cid(CidCodes)
+}
+
 /// A loaded font.
 @derive(Show)
 pub struct Font {
@@ -23,16 +31,317 @@ pub struct Font {
     /// `get_ascent()` and `get_descent()`, already scaled.
     pub ascent: f64 = 0.0
     pub descent: f64 = 0.0
+    /// What `decode` reads; `load` fills it in.
+    pub codes: Codes = .Simple([])
 }
 
+/// A `Type0` font whose descendant is a `Type0` font again is followed this deep.
+const MAX_DESCENDANTS: u64 = 100
+
 /// `PDFResourceManager.get_font` for a resolved font dictionary.
+///
+/// Where pdfminer keeps a value of the wrong type and raises `TypeError` once a character needs it
+/// (a `DW` that is not a number), the value counts as 0 here.
 pub fn load(mut doc: markitdown.pdfdoc.Document, spec: markitdown.pdfdoc.Dict) -> Font fails { markitdown.core.Error } {
-    let _ = doc.lookup(spec, "BaseFont")
-    fail markitdown.core.failed("NotImplementedError", "pdffont is not ported yet")
+    let current = spec.clone()
+    for _ in 0..MAX_DESCENDANTS {
+        let subtype = if present(current, "Subtype") { literal(current.get("Subtype")) } else { "Type1" }
+        match subtype {
+            "Type3" => return load_type3(mut doc, current)?,
+            "CIDFontType0" | "CIDFontType2" => return load_cid(mut doc, current)?,
+            "Type0" => { current = descendant(mut doc, current)? },
+            _ => return load_type1(mut doc, current)?,
+        }
+    }
+    fail markitdown.core.failed("RecursionError", "maximum recursion depth exceeded")
 }
 
 /// Splits a shown string into its glyphs.
 pub fn Font.decode(f: Font, bytes: [u8]) -> Vec<Glyph> {
-    let _ = (f.vertical, bytes.len())
-    []
+    match f.codes {
+        .Simple(glyphs) => {
+            let out: Vec<Glyph> = []
+            for b in bytes {
+                if b < glyphs.len() { out.push(glyphs[b.to_u64()].clone()) }
+            }
+            out
+        },
+        .Cid(codes) => codes.decode(bytes),
+    }
+}
+
+/// The font a `Type0` font shows its characters with, under the outer encoding and `ToUnicode`.
+priv fn descendant(mut doc: markitdown.pdfdoc.Document, spec: markitdown.pdfdoc.Dict) -> markitdown.pdfdoc.Dict fails { markitdown.core.Error } {
+    if !present(spec, "DescendantFonts") { fail missing("DescendantFonts") }
+    let .Array(fonts) = doc.lookup(spec, "DescendantFonts") else { fail markitdown.core.failed("AssertionError", "") }
+    if fonts.is_empty() { fail markitdown.core.failed("AssertionError", "") }
+    let sub = dict_value(mut doc, fonts[0])
+    for key in ["Encoding", "ToUnicode"] {
+        if !present(spec, key) { continue }
+        let value = doc.lookup(spec, key)
+        // A reference to nothing stays as it is, so that the key still counts as present.
+        if value is .Null { value = spec.get(key) }
+        set(mut sub, key, move value)
+    }
+    sub
+}
+
+priv fn set(mut d: markitdown.pdfdoc.Dict, key: str, move value: markitdown.pdfdoc.Obj) {
+    d.entries.retain { e => e.0 != key }
+    d.entries.push((key.clone(), value))
+}
+
+/// `key in spec`. pdfminer drops entries that are plainly `null`.
+priv fn present(spec: markitdown.pdfdoc.Dict, key: str) -> bool { !(spec.get(key) is .Null) }
+
+/// `literal_name` of a value that is compared with known names: what is not a name matches none.
+priv fn literal(o: markitdown.pdfdoc.Obj) -> str {
+    match o {
+        .Name(n) => n.clone(),
+        _ => "<not a name>",
+    }
+}
+
+priv fn missing(key: str) -> markitdown.core.Error { markitdown.core.failed("KeyError", "'$key'") }
+
+/// `safe_float`.
+priv fn float(o: markitdown.pdfdoc.Obj) -> Option<f64> {
+    match o {
+        .Bool(b) => .Some(if b { 1.0 } else { 0.0 }),
+        .Str(text) => {
+            let digits = std.text.trim(std.text.from_utf8_lossy(text))
+            (try std.num.parse_f64(digits)).ok()
+        },
+        _ => o.number(),
+    }
+}
+
+/// `isinstance(o, (int, float))`.
+priv fn number(o: markitdown.pdfdoc.Obj) -> Option<f64> { if o is .Str(_) { .None } else { float(o) } }
+
+priv fn num_value(mut doc: markitdown.pdfdoc.Document, d: markitdown.pdfdoc.Dict, key: str) -> f64 {
+    number(doc.lookup(d, key)) ?? 0.0
+}
+
+/// `isinstance(o, int)`.
+priv fn integer(o: markitdown.pdfdoc.Obj) -> Option<i64> {
+    match o {
+        .Int(n) => .Some(n),
+        .Bool(b) => .Some(if b { 1 } else { 0 }),
+        _ => .None,
+    }
+}
+
+priv fn int_value(mut doc: markitdown.pdfdoc.Document, d: markitdown.pdfdoc.Dict, key: str) -> i64 {
+    integer(doc.lookup(d, key)) ?? 0
+}
+
+priv fn list_value(mut doc: markitdown.pdfdoc.Document, d: markitdown.pdfdoc.Dict, key: str) -> Vec<markitdown.pdfdoc.Obj> {
+    match move doc.lookup(d, key) {
+        .Array(items) => items,
+        _ => [],
+    }
+}
+
+priv fn dict_value(mut doc: markitdown.pdfdoc.Document, o: markitdown.pdfdoc.Obj) -> markitdown.pdfdoc.Dict {
+    match move doc.resolve(o) {
+        .Dict(d) => d,
+        _ => markitdown.pdfdoc.Dict { entries: [] },
+    }
+}
+
+/// `stream_value(spec[key]).get_data()`: nothing for what is not a stream.
+priv fn stream_bytes(mut doc: markitdown.pdfdoc.Document, d: markitdown.pdfdoc.Dict, key: str) -> Vec<u8> fails { markitdown.core.Error } {
+    match doc.lookup(d, key) {
+        .Stream(s) => doc.stream_data(s)?,
+        _ => [],
+    }
+}
+
+/// `PDFFont._parse_bbox`.
+priv fn font_bbox(mut doc: markitdown.pdfdoc.Document, d: markitdown.pdfdoc.Dict) -> (f64, f64, f64, f64) {
+    let zero: (f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0)
+    let items = list_value(mut doc, d, "FontBBox")
+    if items.len() < 4 { return zero }
+    let v: Vec<f64> = []
+    for i in 0..4 {
+        let .Some(x) = float(doc.resolve(items[i])) else { return zero }
+        v.push(x)
+    }
+    (v[0], v[1], v[2], v[3])
+}
+
+/// What `PDFFont.__init__` reads from a descriptor.
+priv struct Descriptor {
+    name: str
+    ascent: f64
+    descent: f64
+    missing_width: f64
+}
+
+priv fn descriptor(mut doc: markitdown.pdfdoc.Document, d: markitdown.pdfdoc.Dict) -> Descriptor {
+    let name = match doc.lookup(d, "FontName") {
+        .Name(n) => n.clone(),
+        .Str(b) => std.text.from_utf8_lossy(b),
+        .Null => if present(d, "FontName") { "None" } else { "unknown" },
+        _ => "unknown",
+    }
+    let descent = num_value(mut doc, d, "Descent")
+    Descriptor {
+        name
+        ascent: num_value(mut doc, d, "Ascent")
+        // Some writers give the depth below the baseline as a positive number.
+        descent: if descent > 0.0 { -descent } else { descent }
+        missing_width: num_value(mut doc, d, "MissingWidth")
+    }
+}
+
+/// `PDFSimpleFont`'s `cid2unicode`: the encoding the dictionary names, with its differences.
+priv fn simple_encoding(mut doc: markitdown.pdfdoc.Document, spec: markitdown.pdfdoc.Dict) -> Vec<Option<str>> {
+    // TrueType fonts without an encoding default to WinAnsiEncoding.
+    let name = if literal(spec.get("Subtype")) == "TrueType" { "WinAnsiEncoding" } else { "StandardEncoding" }
+    let differences: Vec<markitdown.pdfdoc.Obj> = []
+    if present(spec, "Encoding") {
+        match doc.lookup(spec, "Encoding") {
+            .Dict(d) => {
+                if present(d, "BaseEncoding") { name = literal(d.get("BaseEncoding")) }
+                differences = list_value(mut doc, d, "Differences")
+            },
+            o => { name = literal(o) },
+        }
+    }
+    let table = base_encoding(name)
+    let out: Vec<Option<str>> = []
+    for c in table { out.push(if c == 0 { .None } else { .Some(std.text.from_scalar(c.to_u32())) }) }
+    let code: i64 = 0
+    for o in differences {
+        if integer(o) is .Some(n) { code = n }
+        if o is .Name(glyph) {
+            if code >= 0 && code < 256 {
+                if (try name_to_unicode(glyph)).ok() is .Some(text) { out[code.to_u64()] = .Some(text.clone()) }
+            }
+            if code < std.i64.MAX { code += 1 }
+        }
+    }
+    out
+}
+
+/// `Widths`, from `FirstChar` on, for the ids 0 to 255.
+priv fn simple_widths(mut doc: markitdown.pdfdoc.Document, spec: markitdown.pdfdoc.Dict) -> Vec<Option<f64>> {
+    let first = int_value(mut doc, spec, "FirstChar")
+    let listed = present(spec, "Widths")
+    let items = list_value(mut doc, spec, "Widths")
+    let out: Vec<Option<f64>> = Vec.filled(256, .None)
+    if first > 255 || first < -1_000_000_000 { return out }
+    for code in 0..256 {
+        let at = code.to_i64() - first
+        if at < 0 { continue }
+        let i = at.to_u64()
+        if listed {
+            if i < items.len() { out[code] = float(doc.resolve(items[i])) }
+        } else if i < 256 {
+            // Without `Widths` every one of 256 characters is 0 wide.
+            out[code] = .Some(0.0)
+        }
+    }
+    out
+}
+
+/// The 256 glyphs of a simple font. `ToUnicode` goes before the encoding.
+priv fn simple_glyphs(texts: Vec<Option<str>>, to_unicode: Option<UnicodeMap>, width: (u64, Option<str>) -> f64 from { width }) -> Codes {
+    let glyphs: Vec<Glyph> = []
+    for cid in 0..256 {
+        let text: Option<str> = .None
+        if to_unicode is .Some(map) { text = unicode_of(map, cid) }
+        if text is .None { text = texts[cid].clone() }
+        let w = width(cid, text)
+        glyphs.push(Glyph { cid, text, width: w })
+    }
+    .Simple(glyphs)
+}
+
+priv fn to_unicode_map(mut doc: markitdown.pdfdoc.Document, spec: markitdown.pdfdoc.Dict) -> Option<UnicodeMap> fails { markitdown.core.Error } {
+    if !present(spec, "ToUnicode") { return .None }
+    .Some(parse_to_unicode(stream_bytes(mut doc, spec, "ToUnicode")?)?)
+}
+
+/// `PDFType1Font`, which also serves TrueType, MMType1 and unknown fonts.
+priv fn load_type1(mut doc: markitdown.pdfdoc.Document, spec: markitdown.pdfdoc.Dict) -> Font fails { markitdown.core.Error } {
+    let texts = simple_encoding(mut doc, spec)
+    if standard_font(literal(spec.get("BaseFont"))) is .Some(standard) {
+        let map = to_unicode_map(mut doc, spec)?
+        let face = standard.face
+        let (ascent, descent) = standard_extent(face)
+        return Font {
+            name: standard.name.clone()
+            ascent: ascent * 0.001
+            descent: descent * 0.001
+            codes: simple_glyphs(texts, map, { _, text =>
+                match text {
+                    .Some(t) => (standard_width(face, t) ?? 0.0) * 0.001,
+                    .None => 0.0,
+                }
+            })
+        }
+    }
+    let dict = dict_value(mut doc, spec.get("FontDescriptor"))
+    let widths = simple_widths(mut doc, spec)
+    let map = to_unicode_map(mut doc, spec)?
+    let d = descriptor(mut doc, dict)
+    if !present(spec, "Encoding") && present(dict, "FontFile") {
+        texts = embedded_encoding(mut doc, dict)?
+    }
+    Font {
+        name: d.name.clone()
+        ascent: d.ascent * 0.001
+        descent: d.descent * 0.001
+        codes: simple_glyphs(texts, map, { cid, _ => (widths[cid] ?? d.missing_width) * 0.001 })
+    }
+}
+
+/// The encoding in the clear text of an embedded Type 1 font.
+priv fn embedded_encoding(mut doc: markitdown.pdfdoc.Document, dict: markitdown.pdfdoc.Dict) -> Vec<Option<str>> fails { markitdown.core.Error } {
+    let no_length = markitdown.core.failed("PDFKeyError", "PDF stream object does not have attribute 'Length1'")
+    let .Stream(file) = doc.lookup(dict, "FontFile") else { fail no_length }
+    if !present(file.dict, "Length1") { fail no_length }
+    let length = int_value(mut doc, file.dict, "Length1")
+    let data = doc.stream_data(file)?
+    // Python's `data[:length]`.
+    let n = data.len().to_i64()
+    let end = if length < 0 { std.num.max(n + length, 0) } else { std.num.min(length, n) }
+    type1_encoding(data.view_of()[..end.to_u64()])?
+}
+
+/// `PDFType3Font`: its box gives ascent and descent, and its matrix the scale.
+priv fn load_type3(mut doc: markitdown.pdfdoc.Document, spec: markitdown.pdfdoc.Dict) -> Font fails { markitdown.core.Error } {
+    let widths = simple_widths(mut doc, spec)
+    let dict = markitdown.pdfdoc.Dict { entries: [] }
+    if present(spec, "FontDescriptor") {
+        dict = dict_value(mut doc, spec.get("FontDescriptor"))
+    } else {
+        if !present(spec, "FontBBox") { fail missing("FontBBox") }
+        set(mut dict, "FontBBox", spec.get("FontBBox"))
+    }
+    let texts = simple_encoding(mut doc, spec)
+    let map = to_unicode_map(mut doc, spec)?
+    let d = descriptor(mut doc, dict)
+    let bbox = font_bbox(mut doc, dict)
+    let matrix = list_value(mut doc, spec, "FontMatrix")
+    if matrix.len() != 6 {
+        let problem = if matrix.len() > 6 { "too many values to unpack (expected 6)" } else { "not enough values to unpack (expected 6, got ${matrix.len()})" }
+        fail markitdown.core.failed("ValueError", problem)
+    }
+    let m: Vec<f64> = []
+    for i in 0..4 {
+        let .Some(x) = number(matrix[i]) else { fail markitdown.core.failed("TypeError", "unsupported operand type(s) for *") }
+        m.push(x)
+    }
+    let hscale = m[0] + m[2]
+    let vscale = m[1] + m[3]
+    Font {
+        name: d.name.clone()
+        ascent: bbox.3 * vscale
+        descent: bbox.1 * vscale
+        codes: simple_glyphs(texts, map, { cid, _ => (widths[cid] ?? d.missing_width) * hscale })
+    }
 }
