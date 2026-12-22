@@ -1,0 +1,10 @@
+catalog {'Pages': <PDFObjRef:3>, 'Type': /'Catalog'}
+info {'Empty': b'', 'Nested': [b'a', {'B': b'b'}], 'Title': b'Secret title'}
+1 {'Pages': <PDFObjRef:3>, 'Type': /'Catalog'}
+2 {'Empty': b'', 'Nested': [b'a', {'B': b'b'}], 'Title': b'Secret title'}
+3 {'Count': 1, 'Kids': [<PDFObjRef:4>], 'Type': /'Pages'}
+4 {'Contents': <PDFObjRef:5>, 'MediaBox': [0, 0, 612, 792], 'Parent': <PDFObjRef:3>, 'Resources': {}, 'Type': /'Page'}
+5 <PDFStream(5): raw=24, {'Length': 24, 'Filter': /'FlateDecode'}>
+  b'BT (Hello) Tj ET'
+6 {'CF': {'StdCF': {'AuthEvent': /'DocOpen', 'CFM': /'V2', 'Length': 16}}, 'EncryptMetadata': False, 'Filter': /'Standard', 'Length': 128, 'O': b'Vo\xa8s\xee3\xc7\x97\xcd;\x90O\xda\xdf\x81J\xfa4\xdf\x9a8\xf6\xedA\xb9\x84\xe2\xc6\xda*\xa6\xf5', 'OE': b'', 'P': -1028, 'R': 4, 'StmF': /'StdCF', 'StrF': /'StdCF', 'U': b'0x\x19=\xcc\xf8\x89\x88$$\xe9m\r\xa0\xbf\xf1\x00!Di\x90\xb9\xe4\x11@q\xa4\xd9\x10I\x84\xc1', 'UE': b'', 'V': 4}
+page 4 [0.0, 0.0, 612.0, 792.0, 0.0, 0.0, 612.0, 792.0] 0 {}

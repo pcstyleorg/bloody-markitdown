@@ -1,0 +1,10 @@
+catalog {'Pages': <PDFObjRef:3>, 'Type': /'Catalog'}
+info {'Empty': b'', 'Nested': [b'a', {'B': b'b'}], 'Title': b'Secret title'}
+1 {'Pages': <PDFObjRef:3>, 'Type': /'Catalog'}
+2 {'Empty': b'', 'Nested': [b'a', {'B': b'b'}], 'Title': b'Secret title'}
+3 {'Count': 1, 'Kids': [<PDFObjRef:4>], 'Type': /'Pages'}
+4 {'Contents': <PDFObjRef:5>, 'MediaBox': [0, 0, 612, 792], 'Parent': <PDFObjRef:3>, 'Resources': {}, 'Type': /'Page'}
+5 <PDFStream(5): raw=24, {'Length': 24, 'Filter': /'FlateDecode'}>
+  b'BT (Hello) Tj ET'
+6 {'Filter': /'Standard', 'Length': 40, 'O': b'\xc9$"h\x7f\xac\xeehn7?\x10\xb5\xc7\xd0G8\x051R\xf7\xe2\xee0\xe1\x1ci\xecD%v\xab', 'P': -12, 'R': 2, 'U': b'#\xa5\xf1\x82\x96\x97\x92;\xaf\x12O3\xbeo\x8dC~\xb5\xa3\xea\x18c\xda\x1e\x9d\xa3\x8f-\x83v\xbc\x9b', 'V': 1}
+page 4 [0.0, 0.0, 612.0, 792.0, 0.0, 0.0, 612.0, 792.0] 0 {}

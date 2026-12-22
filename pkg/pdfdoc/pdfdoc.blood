@@ -453,6 +453,7 @@ priv fn Document.read_stream(mut d: Document) fails { markitdown.core.Error } {
     let .Some(line) = d.parser.lex.next_line(d.data) else { return }
     let size = d.data.len()
     let from = std.num.min<u64>(line.1, size)
+    if length == std.i64.MAX { fail py_error("OverflowError", "cannot fit 'int' into an index-sized integer") }
     if length > std.i64.MAX - from.to_i64() { fail overflow_error() }
     // Python reads everything for a negative length, but still goes back by it.
     let rest = (size - from).to_i64()

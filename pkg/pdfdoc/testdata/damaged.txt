@@ -1,0 +1,11 @@
+catalog {'Type': /'Catalog', 'Pages': <PDFObjRef:2>}
+1 {'Type': /'Catalog', 'Pages': <PDFObjRef:2>}
+2 {'Type': /'Pages', 'Kids': [<PDFObjRef:3>], 'Count': 1}
+3 {'Type': /'Page', 'Parent': <PDFObjRef:2>, 'MediaBox': [0, 0, 612, 792], 'Contents': <PDFObjRef:4>}
+4 <PDFStream(4): raw=28, {'Length': 3}>
+  b'second, with a wrong length\n'
+5 <PDFStream(5): raw=33, {'Length': 32, 'Type': /'ObjStm', 'N': 2, 'First': 8, 'Filter': /'FlateDecode'}>
+  b'6 0 8 9 (packed) [4 0 R] '
+6 b'packed'
+8 [<PDFObjRef:4>]
+page 3 [0.0, 0.0, 612.0, 792.0, 0.0, 0.0, 612.0, 792.0] 0 {}
