@@ -99,18 +99,29 @@ priv fn compare_popularity(language: u64, letters: Vec<SharedLetter>, text_lette
             approved += 1
             continue
         }
-        let before: u64 = 0
-        let after: u64 = 0
-        for other in letters {
-            if other.language_rank < rank {
-                if other.text_rank < letter.text_rank { before += 1 }
-            } else if other.text_rank >= letter.text_rank {
-                after += 1
-            }
-        }
-        if 5 * before >= 2 * rank || 5 * after >= 2 * (size - rank) { approved += 1 }
+        if keeps_order(letters, letter, size) { approved += 1 }
     }
     per(approved, text_letters)
+}
+
+/// Whether at least 40% of the letters a language ranks before `letter`, or of the ones it ranks
+/// from there on, are on the same side of it in the text.
+priv fn keeps_order(letters: Vec<SharedLetter>, letter: SharedLetter, size: u64) -> bool {
+    let rank = letter.language_rank
+    let before: u64 = 0
+    let after: u64 = 0
+    for other in letters {
+        if other.language_rank < rank {
+            if other.text_rank < letter.text_rank {
+                before += 1
+                if 5 * before >= 2 * rank { return true }
+            }
+        } else if other.text_rank >= letter.text_rank {
+            after += 1
+            if 5 * after >= 2 * (size - rank) { return true }
+        }
+    }
+    false
 }
 
 /// For each language, the letters it shares with a text.
@@ -118,14 +129,9 @@ priv fn shared_letters(popular: Vec<u32>) -> Vec<Vec<SharedLetter>> {
     let shared: Vec<Vec<SharedLetter>> = Vec.from_fn(LANGUAGE_SIZES.len()) { _ => [] }
     for text_rank in 0..popular.len() {
         let c = popular[text_rank]
-        let low: u64 = 0
-        let high = LETTERS.len()
-        while low < high {
-            let mid = (low + high) / 2
-            if LETTERS[mid] < c { low = mid + 1 } else { high = mid }
-        }
-        if low == LETTERS.len() || LETTERS[low] != c { continue }
-        for i in LETTER_STARTS[low].to_u64()..LETTER_STARTS[low + 1].to_u64() {
+        let at = LETTERS.partition_point { known => known < c }
+        if at == LETTERS.len() || LETTERS[at] != c { continue }
+        for i in LETTER_STARTS[at].to_u64()..LETTER_STARTS[at + 1].to_u64() {
             let language_rank = LETTER_RANKS[i].to_u64()
             shared[LETTER_LANGUAGES[i].to_u64()].push(SharedLetter { language_rank, text_rank })
         }

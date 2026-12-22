@@ -1,0 +1,15 @@
+accepts False
+title None
+# Email Message
+
+**From:** ana.lopez@example.com
+**To:** carlos.ruiz@example.com
+
+## Content
+
+Hola Carlos,
+
+Te confirmo la reunión del martes a las diez en la oficina de Bilbao. He adjuntado el informe de facturación del último trimestre para que puedas revisarlo antes, junto con la propuesta de calendario que comentamos por teléfono la semana pasada.
+
+Un saludo,
+Ana
