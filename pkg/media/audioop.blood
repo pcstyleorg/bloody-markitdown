@@ -1,0 +1,136 @@
+namespace markitdown.media
+
+/// `audioop.error` and its text.
+@derive(Eq, Show)
+pub struct AudioopError {
+    pub message: str
+}
+
+priv fn check_params(len: u64, width: u64) fails { AudioopError } {
+    if width < 1 || width > 4 { fail AudioopError { message: "Size should be 1, 2, 3 or 4" } }
+    if len % width != 0 { fail AudioopError { message: "not a whole number of frames" } }
+}
+
+/// The signed sample of `width` bytes at `at`, little-endian.
+priv fn get_raw(d: [u8], width: u64, at: u64) -> i64 {
+    match width {
+        1 => d[at].to_i8().to_i64(),
+        2 => (d[at].to_u16() | (d[at + 1].to_u16() << 8)).to_i16().to_i64(),
+        3 => {
+            let v = d[at].to_u32() | (d[at + 1].to_u32() << 8) | (d[at + 2].to_u32() << 16)
+            ((v << 8).to_i32() >> 8).to_i64()
+        },
+        _ => (d[at].to_u32() | (d[at + 1].to_u32() << 8) | (d[at + 2].to_u32() << 16) | (d[at + 3].to_u32() << 24)).to_i32().to_i64(),
+    }
+}
+
+priv fn put_raw(mut out: std.bytes.Bytes, width: u64, v: i64) {
+    let u = v.to_u32()
+    out.push_byte(u.to_u8())
+    if width >= 2 { out.push_byte((u >> 8).to_u8()) }
+    if width >= 3 { out.push_byte((u >> 16).to_u8()) }
+    if width >= 4 { out.push_byte((u >> 24).to_u8()) }
+}
+
+/// `GETSAMPLE32`: the sample scaled to 32 bits.
+priv fn get32(d: [u8], width: u64, at: u64) -> i64 {
+    let v = get_raw(d, width, at)
+    match width {
+        1 => v * 16_777_216,
+        2 => v * 65_536,
+        3 => v * 256,
+        _ => v,
+    }
+}
+
+/// `SETSAMPLE32`: a 32-bit sample cut down to `width` bytes by an arithmetic shift.
+priv fn put32(mut out: std.bytes.Bytes, width: u64, v: i64) {
+    let s = match width {
+        1 => v >> 24,
+        2 => v >> 16,
+        3 => v >> 8,
+        _ => v,
+    }
+    put_raw(mut out, width, s)
+}
+
+/// `audioop.bias(data, 1, b)`: adds `b` to every byte, wrapping.
+pub fn bias8(data: [u8], b: i64) -> Vec<u8> {
+    let add = b.to_u8()
+    let out: Vec<u8> = Vec.with_capacity(data.len())
+    for x in data { out.push(x.wrapping_add(add)) }
+    out
+}
+
+/// `audioop.tomono(data, width, 1, 1)`: the sum of each left and right sample, clipped. A frame
+/// cut short at the end is dropped; CPython reads past the buffer there.
+pub fn tomono(data: [u8], width: u64) -> Vec<u8> fails { AudioopError } {
+    check_params(data.len(), width)?
+    let max: i64 = match width {
+        1 => 127,
+        2 => 32_767,
+        3 => 8_388_607,
+        _ => 2_147_483_647,
+    }
+    let min = 0 - max - 1
+    let out = std.bytes.Bytes.with_capacity(data.len() / 2)
+    let at: u64 = 0
+    while at + 2 * width <= data.len() {
+        let v = get_raw(data, width, at) + get_raw(data, width, at + width)
+        put_raw(mut out, width, std.num.clamp(v, min, max))
+        at += 2 * width
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// `audioop.lin2lin(data, width, new_width)`.
+pub fn lin2lin(data: [u8], width: u64, new_width: u64) -> Vec<u8> fails { AudioopError } {
+    check_params(data.len(), width)?
+    check_params(0, new_width)?
+    let out = std.bytes.Bytes.with_capacity(data.len() / width * new_width)
+    let at: u64 = 0
+    while at < data.len() {
+        put32(mut out, new_width, get32(data, width, at))
+        at += width
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn gcd(a: u64, b: u64) -> u64 {
+    loop (x: u64 = a, y: u64 = b) {
+        if y == 0 { break x }
+        continue(y, x % y)
+    }
+}
+
+/// `audioop.ratecv(data, width, 1, inrate, outrate, None)[0]`: CPython's linear interpolation
+/// for one channel, weights `1` and `0`.
+pub fn ratecv(data: [u8], width: u64, inrate: u64, outrate: u64) -> Vec<u8> fails { AudioopError } {
+    check_params(0, width)?
+    if data.len() % width != 0 { fail AudioopError { message: "not a whole number of frames" } }
+    let d0 = gcd(inrate, outrate)
+    let inr = (inrate / d0).to_i64()
+    let outr = (outrate / d0).to_i64()
+    let frames = data.len() / width
+    let out = std.bytes.Bytes.new()
+    let prev: i64 = 0
+    let cur: i64 = 0
+    let d: i64 = 0 - outr
+    let at: u64 = 0
+    let left = frames
+    loop {
+        while d < 0 {
+            if left == 0 { return std.bytes.Bytes.into_vec(move out) }
+            prev = cur
+            cur = get32(data, width, at)
+            at += width
+            left -= 1
+            d += outr
+        }
+        while d >= 0 {
+            let v = (prev.to_f64() * d.to_f64() + cur.to_f64() * (outr - d).to_f64()) / outr.to_f64()
+            put32(mut out, width, v.to_i64())
+            d -= inr
+        }
+    }
+}

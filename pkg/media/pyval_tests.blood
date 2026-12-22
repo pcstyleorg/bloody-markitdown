@@ -1,0 +1,24 @@
+namespace markitdown.media
+
+priv fn json_str(text: str) -> str {
+    let v = std.json.Value.parse(text) catch { _ => return "<bad json>" }
+    py_str(v)
+}
+
+test "JSON values print the way Python's str prints what json.loads made" {
+    assert json_str("[1, 2.5, \"x\", null, true, {\"k\": [1e16, 1.5e-7, -0, 0.0001, 1E5]}]") == "[1, 2.5, 'x', None, True, {'k': [1e+16, 1.5e-07, 0, 0.0001, 100000.0]}]"
+    assert json_str("{\"a\":1,\"b\":2,\"a\":3}") == "{'a': 3, 'b': 2}"
+    assert json_str("[\"a'b\", \"a\\\"b'\", \"e\u{e9}\u{a0}\\u0007\u{2028}\u{1F600}\\\\\"]") == "[\"a'b\", 'a\"b\\'', 'e\u{e9}\\xa0\\x07\\u2028\u{1F600}\\\\']"
+    assert json_str("[0.1, 100.0, 1e22, 5e-324, 123456789.125, -0.0]") == "[0.1, 100.0, 1e+22, 5e-324, 123456789.125, -0.0]"
+    assert json_str("123456789012345678901234567890") == "123456789012345678901234567890"
+    assert json_str("\"plain text\"") == "plain text"
+}
+
+test "version numbers parse the way int() does" {
+    assert py_int(" 12 ") == .Some(12)
+    assert py_int("1_2") == .Some(12)
+    assert py_int("\n13\t") == .Some(13)
+    assert py_int("+5") == .Some(5) && py_int("-3") == .Some(-3)
+    assert py_int("_1") == .None && py_int("1__2") == .None && py_int("1_") == .None
+    assert py_int("") == .None && py_int("12a") == .None && py_int("-") == .None
+}

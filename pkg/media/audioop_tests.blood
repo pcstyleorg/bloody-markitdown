@@ -1,0 +1,34 @@
+namespace markitdown.media
+
+priv fn hex(b: [u8]) -> str {
+    let digits: [u8; 16] = b"0123456789abcdef"
+    let out = std.bytes.Bytes.new()
+    for x in b {
+        out.push_byte(digits[(x >> 4).to_u64()])
+        out.push_byte(digits[(x & 15).to_u64()])
+    }
+    out.to_str() ?? ""
+}
+
+const SAMPLES: [u8; 12] = b"\x01\x80\xff\x7f\x00\x80\x34\x12\x10\x00\xf0\xff"
+
+test "audioop conversions match CPython's" {
+    assert hex(tomono(SAMPLES, 2)?) == "000034920000"
+    assert hex(tomono(SAMPLES, 1)?) == "817e804610ef"
+    assert hex(lin2lin(SAMPLES, 2, 1)?) == "807f801200ff"
+    assert hex(lin2lin(SAMPLES, 1, 2)?) == "0001008000ff007f00000080003400120010000000f000ff"
+    assert hex(lin2lin(SAMPLES, 3, 2)?) == "80ff00801210f0ff"
+    assert hex(lin2lin(SAMPLES, 4, 2)?) == "ff7f3412f0ff"
+    assert hex(lin2lin(SAMPLES, 2, 4)?) == "000001800000ff7f0000008000003412000010000000f0ff"
+    assert hex(ratecv(SAMPLES, 2, 5000, 8000)?) == "0180ff1fff3fff9f1ac9ef0f99040400f0ff"
+    assert hex(ratecv(SAMPLES, 1, 7000, 8000)?) == "0190df4f3fd0ad2f121004f6f7"
+    let up = ratecv(SAMPLES, 3, 1, 8000)?
+    assert up.len() == 72003
+    assert hex(up.view_of()[0..30]) == "0180ffec7bffd877ffc373ffaf6fff9a6bff8667ff7163ff5d5fff485bff"
+    assert hex(bias8(SAMPLES, -128)) == "81007fff8000b4929080707f"
+}
+
+test "audioop refuses what CPython refuses, with its words" {
+    assert (try tomono(SAMPLES[0..3], 2)) == .Err(AudioopError { message: "not a whole number of frames" })
+    assert (try tomono(SAMPLES, 5)) == .Err(AudioopError { message: "Size should be 1, 2, 3 or 4" })
+}
