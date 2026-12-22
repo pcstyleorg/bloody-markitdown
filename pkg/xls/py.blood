@@ -1,0 +1,197 @@
+namespace markitdown.xls
+
+// Python's rules for the operations xlrd performs on bytes: slicing that clamps, `struct.unpack`
+// that fails on a short buffer, indexing that fails, and the codecs xlrd names.
+
+/// The bounds `[lo, hi)` that Python's `d[a:b]` selects from `n` bytes.
+@derive(Copy)
+priv struct Span { lo: u64, hi: u64 }
+
+priv fn clamp_index(n: u64, i: i64) -> u64 {
+    let len = n.to_i64()
+    let j = if i < 0 { i + len } else { i }
+    if j < 0 { 0 } else if j > len { n } else { j.to_u64() }
+}
+
+priv fn span(n: u64, a: i64, b: i64) -> Span {
+    let lo = clamp_index(n, a)
+    let hi = clamp_index(n, b)
+    if hi < lo { Span { lo, hi: lo } } else { Span { lo, hi } }
+}
+
+/// Python's `d[a:b]`.
+priv fn pyslice(d: [u8], a: i64, b: i64) -> Vec<u8> {
+    let s = span(d.len(), a, b)
+    d[s.lo..s.hi].to_vec()
+}
+
+/// Python's `d[i]` on bytes.
+priv fn pyindex(d: [u8], i: i64) -> u8 fails { markitdown.core.Error } {
+    let len = d.len().to_i64()
+    let j = if i < 0 { i + len } else { i }
+    if j < 0 || j >= len { fail markitdown.core.failed("IndexError", "index out of range") }
+    d[j.to_u64()]
+}
+
+priv fn xlrd_error(message: str) -> markitdown.core.Error { markitdown.core.failed("XLRDError", message) }
+
+priv fn assertion() -> markitdown.core.Error { markitdown.core.failed("AssertionError", "") }
+
+priv fn list_index() -> markitdown.core.Error { markitdown.core.failed("IndexError", "list index out of range") }
+
+/// `struct.unpack(fmt, d[at:at+size])`: the slice must hold `size` bytes.
+priv fn need(d: [u8], at: i64, size: u64) fails { markitdown.core.Error } {
+    let s = span(d.len(), at, at + size.to_i64())
+    if s.hi - s.lo != size { fail markitdown.core.failed("error", "unpack requires a buffer of $size bytes") }
+}
+
+/// `struct.unpack(fmt, d)`: the whole buffer must be `size` bytes.
+priv fn need_exact(d: [u8], size: u64) fails { markitdown.core.Error } {
+    if d.len() != size { fail markitdown.core.failed("error", "unpack requires a buffer of $size bytes") }
+}
+
+// Little-endian reads; the caller has checked the bounds with `need`.
+priv fn u8_at(d: [u8], at: u64) -> u8 { d[at] }
+priv fn u16_at(d: [u8], at: u64) -> u16 { d[at].to_u16() | (d[at + 1].to_u16() << 8) }
+priv fn u32_at(d: [u8], at: u64) -> u32 { u16_at(d, at).to_u32() | (u16_at(d, at + 2).to_u32() << 16) }
+priv fn i32_at(d: [u8], at: u64) -> i32 { u32_at(d, at).to_i32() }
+priv fn u64_at(d: [u8], at: u64) -> u64 { u32_at(d, at).to_u64() | (u32_at(d, at + 4).to_u64() << 32) }
+priv fn f64_at(d: [u8], at: u64) -> f64 { std.f64.from_bits(u64_at(d, at)) }
+
+/// Python's `repr(bytes)`.
+priv fn bytes_repr(d: [u8]) -> str {
+    let has_single = false
+    let has_double = false
+    for b in d {
+        if b == '\'' { has_single = true }
+        if b == '"' { has_double = true }
+    }
+    let quote: u8 = if has_single && !has_double { '"' } else { '\'' }
+    let out = std.bytes.Bytes.new()
+    out.push_byte('b')
+    out.push_byte(quote)
+    for b in d {
+        if b == quote || b == '\\' {
+            out.push_byte('\\')
+            out.push_byte(b)
+        } else if b == '\t' {
+            out.push_str("\\t")
+        } else if b == '\n' {
+            out.push_str("\\n")
+        } else if b == '\r' {
+            out.push_str("\\r")
+        } else if b < 0x20 || b >= 0x7F {
+            out.push_str("\\x")
+            push_hex2(mut out, b)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push_byte(quote)
+    out.to_str() ?? ""
+}
+
+priv fn push_hex2(mut out: std.bytes.Bytes, b: u8) {
+    let digits = b"0123456789abcdef"
+    out.push_byte(digits[(b >> 4).to_u64()])
+    out.push_byte(digits[(b & 15).to_u64()])
+}
+
+/// `"0x%02x" % b`, or `"0x%04x" % w` with `width` 4.
+priv fn hex(v: u64, width: u64) -> str {
+    let digits = b"0123456789abcdef"
+    let out = std.bytes.Bytes.new()
+    let n: u64 = 0
+    let x = v
+    let rev: Vec<u8> = []
+    loop {
+        rev.push(digits[(x & 15)])
+        x = x >> 4
+        n += 1
+        if x == 0 && n >= width { break }
+    }
+    out.push_str("0x")
+    let i = rev.len()
+    while i > 0 {
+        i -= 1
+        out.push_byte(rev[i])
+    }
+    out.to_str() ?? ""
+}
+
+/// `"0x%04X" % v`.
+priv fn hex_upper4(v: u64) -> str { std.text.upper(hex(v, 4)).replace("0X", "0x") }
+
+/// Appends the code point `c` to `out` as UTF-8.
+priv fn push_char(mut out: std.bytes.Bytes, c: u32) {
+    if c < 0x80 {
+        out.push_byte(c.to_u8())
+    } else if c < 0x800 {
+        out.push_byte((0xC0 | (c >> 6)).to_u8())
+        out.push_byte((0x80 | (c & 0x3F)).to_u8())
+    } else if c < 0x10000 {
+        out.push_byte((0xE0 | (c >> 12)).to_u8())
+        out.push_byte((0x80 | ((c >> 6) & 0x3F)).to_u8())
+        out.push_byte((0x80 | (c & 0x3F)).to_u8())
+    } else {
+        out.push_byte((0xF0 | (c >> 18)).to_u8())
+        out.push_byte((0x80 | ((c >> 12) & 0x3F)).to_u8())
+        out.push_byte((0x80 | ((c >> 6) & 0x3F)).to_u8())
+        out.push_byte((0x80 | (c & 0x3F)).to_u8())
+    }
+}
+
+/// `d.decode("latin_1")`.
+priv fn latin1(d: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(d.len())
+    for b in d { push_char(mut out, b.to_u32()) }
+    out.to_str() ?? ""
+}
+
+priv fn utf16_error(d: [u8], start: u64, end: u64, reason: str) -> markitdown.core.Error {
+    let where = if end - start == 1 {
+        "byte ${hex(d[start].to_u64(), 2)} in position $start"
+    } else {
+        "bytes in position $start-${end - 1}"
+    }
+    markitdown.core.failed("UnicodeDecodeError", "'utf-16-le' codec can't decode $where: $reason")
+}
+
+/// `d.decode("utf_16_le")`, failing with CPython's messages.
+priv fn utf16le(d: [u8]) -> str fails { markitdown.core.Error } {
+    let out = std.bytes.Bytes.with_capacity(d.len())
+    let i: u64 = 0
+    let n = d.len()
+    while i < n {
+        if n - i < 2 { fail utf16_error(d, i, n, "truncated data") }
+        let u = u16_at(d, i).to_u32()
+        if u < 0xD800 || u > 0xDFFF {
+            push_char(mut out, u)
+            i += 2
+        } else if u <= 0xDBFF {
+            if n - i < 4 { fail utf16_error(d, i, n, "unexpected end of data") }
+            let v = u16_at(d, i + 2).to_u32()
+            if v < 0xDC00 || v > 0xDFFF { fail utf16_error(d, i, i + 2, "illegal UTF-16 surrogate") }
+            push_char(mut out, 0x10000 + ((u - 0xD800) << 10) + (v - 0xDC00))
+            i += 4
+        } else {
+            fail utf16_error(d, i, i + 2, "illegal encoding")
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// `unicode(d, encoding)`: xlrd's `bytes.decode` with a codec it derived from the codepage.
+priv fn decode(d: [u8], encoding: str) -> str fails { markitdown.core.Error } {
+    if encoding == "utf_16_le" { return utf16le(d)? }
+    if encoding == "iso-8859-1" || encoding == "latin_1" { return latin1(d) }
+    markitdown.charset.decode(d, encoding)?
+}
+
+/// Python's `len(s)`.
+priv fn char_count(s: str) -> u64 { markitdown.core.char_len(s) }
+
+/// Appends `more` to `v`.
+priv fn push_bytes(mut v: Vec<u8>, more: [u8]) {
+    for b in more { v.push(b) }
+}

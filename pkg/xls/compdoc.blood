@@ -1,0 +1,328 @@
+namespace markitdown.xls
+
+// A port of `xlrd/compdoc.py`: the part of an OLE2 compound document reader that finds the
+// workbook stream. xlrd uses its own reader rather than olefile, and its corruption checks and
+// messages are part of what a damaged file prints, so this does not use `markitdown.cfb`.
+
+const EOCSID: i64 = -2
+const FREESID: i64 = -1
+const MSATSID: i64 = -4
+const EVILSID: i64 = -5
+
+/// Python's default recursion limit, less the frames already on the stack when xlrd builds its
+/// directory tree. Deeper trees fail with `RecursionError` there.
+const MAX_TREE_DEPTH: u64 = 960
+
+priv struct DirNode {
+    name: str
+    etype: u8
+    left: i64
+    right: i64
+    root: i64
+    first_sid: i64
+    tot_size: i64
+    children: Vec<u64>
+}
+
+priv struct CompDoc {
+    sec_size: i64
+    short_sec_size: i64
+    min_size_std_stream: i64
+    mem_data_len: i64
+    seen: Vec<i64>
+    sat: Vec<i64>
+    ssat: Vec<i64>
+    sscs: Vec<u8>
+    dirlist: Vec<DirNode>
+}
+
+/// The workbook stream: `mem` holds it from offset `base` on.
+priv struct Located {
+    mem: Vec<u8>
+    base: u64
+}
+
+priv fn compdoc_error(message: str) -> markitdown.core.Error { markitdown.core.failed("CompDocError", message) }
+
+priv fn zero_division() -> markitdown.core.Error { markitdown.core.failed("ZeroDivisionError", "integer division or modulo by zero") }
+
+/// Python's `a // b` for `b != 0`.
+priv fn floordiv(a: i64, b: i64) -> i64 { std.i64.div_floor(a, b) }
+
+/// `unpack("<%di" % n, mem[at:at+size])`, appended to `out`.
+priv fn unpack_sids(mem: [u8], at: i64, size: i64, n: i64, mut out: Vec<i64>) fails { markitdown.core.Error } {
+    let s = span(mem.len(), at, at + size)
+    let want = (n * 4).to_u64()
+    if s.hi - s.lo != want { fail markitdown.core.failed("error", "unpack requires a buffer of $want bytes") }
+    let i = s.lo
+    while i < s.hi {
+        out.push(i32_at(mem, i).to_i64())
+        i += 4
+    }
+}
+
+priv fn seen_at(seen: Vec<i64>, s: i64) -> i64 fails { markitdown.core.Error } {
+    if s < 0 || s.to_u64() >= seen.len() { fail markitdown.core.failed("IndexError", "array index out of range") }
+    seen[s.to_u64()]
+}
+
+priv fn mark_seen(mut seen: Vec<i64>, s: i64, id: i64) fails { markitdown.core.Error } {
+    let _ = seen_at(seen, s)?
+    if id > 255 { fail markitdown.core.failed("OverflowError", "unsigned byte integer is greater than maximum") }
+    seen[s.to_u64()] = id
+}
+
+priv fn sat_at(sat: Vec<i64>, s: i64) -> Option<i64> {
+    if s < 0 || s.to_u64() >= sat.len() { .None } else { .Some(sat[s.to_u64()]) }
+}
+
+/// `CompDoc.__init__`.
+priv fn compdoc_open(mem: [u8]) -> CompDoc fails { markitdown.core.Error } {
+    let n = mem.len().to_i64()
+    if pyslice(mem, 0, 8) != SIGNATURE.to_vec() { fail compdoc_error("Not an OLE2 compound document") }
+    let marker = pyslice(mem, 28, 30)
+    if marker != b"\xFE\xFF".to_vec() { fail compdoc_error("Expected \"little-endian\" marker, found ${bytes_repr(marker)}") }
+    need(mem, 24, 4)?
+    need(mem, 30, 4)?
+    let ssz = u16_at(mem, 30).to_i64()
+    let sssz = u16_at(mem, 32).to_i64()
+    if ssz > 20 { ssz = 9 }
+    if sssz > ssz { sssz = 6 }
+    let sec_size: i64 = 1 << ssz
+    let short_sec_size: i64 = 1 << sssz
+    need(mem, 44, 32)?
+    let dir_first_sec_sid = i32_at(mem, 48).to_i64()
+    let min_size_std_stream = i32_at(mem, 56).to_i64()
+    let ssat_first_sec_sid = i32_at(mem, 60).to_i64()
+    let ssat_tot_secs = i32_at(mem, 64).to_i64()
+    let msatx_first_sec_sid = i32_at(mem, 68).to_i64()
+    let msatx_tot_secs = i32_at(mem, 72).to_i64()
+    let mem_data_len = n - 512
+    let mem_data_secs = floordiv(mem_data_len, sec_size)
+    if mem_data_len - mem_data_secs * sec_size != 0 { mem_data_secs += 1 }
+    let seen: Vec<i64> = []
+    if mem_data_secs > 0 {
+        for _ in 0..mem_data_secs.to_u64() { seen.push(0) }
+    }
+    let nent = sec_size / 4
+    let msat: Vec<i64> = []
+    unpack_sids(mem, 76, 436, 109, mut msat)?
+    if nent == 0 { fail zero_division() }
+    let sat_sectors_reqd = floordiv(mem_data_secs + nent - 1, nent)
+    if nent - 1 == 0 { fail zero_division() }
+    let _ = floordiv(sat_sectors_reqd - 109 + nent - 2, nent - 1)
+    if !(msatx_tot_secs == 0 && (msatx_first_sec_sid == EOCSID || msatx_first_sec_sid == FREESID || msatx_first_sec_sid == 0)) {
+        let sid = msatx_first_sec_sid
+        while sid != EOCSID && sid != FREESID && sid != MSATSID {
+            if sid >= mem_data_secs {
+                fail compdoc_error("MSAT extension: accessing sector $sid but only $mem_data_secs in file")
+            } else if sid < 0 {
+                fail compdoc_error("MSAT extension: invalid sector id: $sid")
+            }
+            let was = seen[sid.to_u64()]
+            if was != 0 { fail compdoc_error("MSAT corruption: seen[$sid] == $was") }
+            seen[sid.to_u64()] = 1
+            unpack_sids(mem, 512 + sec_size * sid, sec_size, nent, mut msat)?
+            sid = msat.pop() ?? EOCSID
+        }
+    }
+    let sat: Vec<i64> = []
+    for msidx in 0..msat.len() {
+        let msid = msat[msidx]
+        if msid == FREESID || msid == EOCSID { continue }
+        if msid >= mem_data_secs {
+            msat[msidx] = EVILSID
+            continue
+        } else if msid < -2 {
+            fail compdoc_error("MSAT: invalid sector id: $msid")
+        }
+        let was = seen[msid.to_u64()]
+        if was != 0 { fail compdoc_error("MSAT extension corruption: seen[$msid] == $was") }
+        seen[msid.to_u64()] = 2
+        unpack_sids(mem, 512 + sec_size * msid, sec_size, nent, mut sat)?
+    }
+    let cd = CompDoc {
+        sec_size, short_sec_size, min_size_std_stream, mem_data_len,
+        seen, sat, ssat: [], sscs: [], dirlist: [],
+    }
+    let dbytes = get_stream(mut cd, mem, 512, false, sec_size, dir_first_sec_sid, .None, "directory", 3)?
+    let pos: u64 = 0
+    while pos < dbytes.len() {
+        let end = std.num.min(pos + 128, dbytes.len())
+        cd.dirlist.push(dir_node(dbytes[pos..end])?)
+        pos += 128
+    }
+    if cd.dirlist.is_empty() { fail list_index() }
+    let root = cd.dirlist[0].root
+    build_family_tree(mut cd.dirlist, 0, root, 0)?
+    if cd.dirlist[0].etype != 5 { fail assertion() }
+    let sscs_first = cd.dirlist[0].first_sid
+    let sscs_size = cd.dirlist[0].tot_size
+    if !(sscs_first < 0 || sscs_size == 0) {
+        cd.sscs = get_stream(mut cd, mem, 512, false, sec_size, sscs_first, .Some(sscs_size), "SSCS", 4)?
+    }
+    if sscs_size > 0 {
+        let sid = ssat_first_sec_sid
+        let nsecs = ssat_tot_secs
+        while sid >= 0 && nsecs > 0 {
+            let was = seen_at(cd.seen, sid)?
+            if was != 0 { fail compdoc_error("SSAT corruption: seen[$sid] == $was") }
+            cd.seen[sid.to_u64()] = 5
+            nsecs -= 1
+            unpack_sids(mem, 512 + sid * sec_size, sec_size, nent, mut cd.ssat)?
+            sid = sat_at(cd.sat, sid) ?? { fail list_index() }
+        }
+        if !(nsecs == 0 && sid == EOCSID) { fail assertion() }
+    }
+    cd
+}
+
+/// `DirNode.__init__`.
+priv fn dir_node(dent: [u8]) -> DirNode fails { markitdown.core.Error } {
+    need(dent, 64, 16)?
+    let cbufsize = u16_at(dent, 64).to_i64()
+    let node = DirNode {
+        name: "",
+        etype: dent[66],
+        left: i32_at(dent, 68).to_i64(),
+        right: i32_at(dent, 72).to_i64(),
+        root: i32_at(dent, 76).to_i64(),
+        first_sid: 0,
+        tot_size: 0,
+        children: [],
+    }
+    need(dent, 116, 8)?
+    node.first_sid = i32_at(dent, 116).to_i64()
+    node.tot_size = i32_at(dent, 120).to_i64()
+    if cbufsize != 0 { node.name = utf16le(pyslice(dent, 0, cbufsize - 2))? }
+    need(dent, 100, 16)?
+    node
+}
+
+/// `_build_family_tree`.
+priv fn build_family_tree(mut dirlist: Vec<DirNode>, parent: u64, child: i64, depth: u64) fails { markitdown.core.Error } {
+    if child < 0 { return }
+    if depth >= MAX_TREE_DEPTH { fail markitdown.core.failed("RecursionError", "maximum recursion depth exceeded") }
+    if child.to_u64() >= dirlist.len() { fail list_index() }
+    let c = child.to_u64()
+    let left = dirlist[c].left
+    build_family_tree(mut dirlist, parent, left, depth + 1)?
+    dirlist[parent].children.push(c)
+    let right = dirlist[c].right
+    build_family_tree(mut dirlist, parent, right, depth + 1)?
+    if dirlist[c].etype == 1 {
+        let root = dirlist[c].root
+        build_family_tree(mut dirlist, c, root, depth + 1)?
+    }
+}
+
+/// `CompDoc._get_stream`. `short` reads from the short-stream container through the SSAT; it
+/// is the only caller without a `seen_id`. A cycle there makes xlrd loop until memory runs out;
+/// this fails with `MemoryError` once the chain is longer than the table.
+priv fn get_stream(mut cd: CompDoc, file: [u8], base: i64, short: bool, sec_size: i64, start_sid: i64, size: Option<i64>, name: str, seen_id: i64) -> Vec<u8> fails { markitdown.core.Error } {
+    let out: Vec<u8> = []
+    let s = start_sid
+    let todo = size ?? 0
+    let steps: u64 = 0
+    while s >= 0 {
+        if !short {
+            let was = seen_at(cd.seen, s)?
+            if was != 0 { fail compdoc_error("$name corruption: seen[$s] == $was") }
+            cd.seen[s.to_u64()] = seen_id
+        } else {
+            steps += 1
+            if steps > cd.ssat.len() + 1 { fail markitdown.core.failed("MemoryError", "") }
+        }
+        let start_pos = base + s * sec_size
+        let grab = sec_size
+        if size.is_some() {
+            if grab > todo { grab = todo }
+            todo -= grab
+        }
+        let piece = if short { pyslice(cd.sscs, start_pos, start_pos + grab) } else { pyslice(file, start_pos, start_pos + grab) }
+        out.append_move(move piece)
+        let next = if short { sat_at(cd.ssat, s) } else { sat_at(cd.sat, s) }
+        s = next ?? { fail compdoc_error("OLE2 stream '$name': sector allocation table invalid entry ($s)") }
+    }
+    if s != EOCSID { fail assertion() }
+    out
+}
+
+/// Python's `str.lower()` for comparing directory names with an ASCII name: ASCII letters, and
+/// the Kelvin sign, which lowers to `k`.
+priv fn lower_for_match(s: str) -> str { std.text.lower(s).replace("\u{212A}", "k") }
+
+/// `CompDoc._dir_search` for a one-part path.
+priv fn dir_search(cd: CompDoc, name: str) -> Option<u64> fails { markitdown.core.Error } {
+    let want = std.text.lower(name)
+    for child in cd.dirlist[0].children {
+        if lower_for_match(cd.dirlist[child].name) == want {
+            let et = cd.dirlist[child].etype
+            if et == 2 { return .Some(child) }
+            if et == 1 { fail compdoc_error("Requested component is a 'storage'") }
+            fail compdoc_error("Requested stream is not a 'user stream'")
+        }
+    }
+    .None
+}
+
+/// `CompDoc.locate_named_stream`: `.None` when there is no such stream.
+priv fn locate_named_stream(mut cd: CompDoc, file: [u8], qname: str) -> Option<Located> fails { markitdown.core.Error } {
+    let .Some(did) = dir_search(cd, qname)? else { return .None }
+    let first_sid = cd.dirlist[did].first_sid
+    let tot_size = cd.dirlist[did].tot_size
+    if tot_size > cd.mem_data_len {
+        fail compdoc_error("'$qname' stream length ($tot_size bytes) > file data size (${cd.mem_data_len} bytes)")
+    }
+    if tot_size >= cd.min_size_std_stream {
+        return .Some(locate_stream(mut cd, file, first_sid, tot_size, qname, did.to_i64() + 6)?)
+    }
+    let ssz = cd.short_sec_size
+    let mem = get_stream(mut cd, file, 0, true, ssz, first_sid, .Some(tot_size), "$qname (from SSCS)", 0)?
+    .Some(Located { mem, base: 0 })
+}
+
+/// `CompDoc._locate_stream`.
+priv fn locate_stream(mut cd: CompDoc, file: [u8], start_sid: i64, expected: i64, qname: str, seen_id: i64) -> Located fails { markitdown.core.Error } {
+    let sec_size = cd.sec_size
+    let s = start_sid
+    if s < 0 { fail compdoc_error("_locate_stream: start_sid ($start_sid) is -ve") }
+    let p: i64 = -99
+    let start_pos: i64 = -9999
+    let end_pos: i64 = -8888
+    let slices: Vec<Span> = []
+    let tot_found: i64 = 0
+    let found_limit = floordiv(expected + sec_size - 1, sec_size)
+    while s >= 0 {
+        let was = seen_at(cd.seen, s)?
+        if was != 0 { fail compdoc_error("$qname corruption: seen[$s] == $was") }
+        mark_seen(mut cd.seen, s, seen_id)?
+        tot_found += 1
+        if tot_found > found_limit {
+            fail compdoc_error("$qname: size exceeds expected ${found_limit * sec_size} bytes; corrupt?")
+        }
+        if s == p + 1 {
+            end_pos += sec_size
+        } else {
+            if p >= 0 { slices.push(span(file.len(), start_pos, end_pos)) }
+            start_pos = 512 + s * sec_size
+            end_pos = start_pos + sec_size
+        }
+        p = s
+        s = sat_at(cd.sat, s) ?? { fail list_index() }
+    }
+    if s != EOCSID { fail assertion() }
+    if tot_found != found_limit { fail assertion() }
+    if slices.is_empty() {
+        // The stream is contiguous: xlrd reads it in place, and reads past its end run on into
+        // the rest of the file.
+        if start_pos < 0 { fail assertion() }
+        return Located { mem: file.to_vec(), base: start_pos.to_u64() }
+    }
+    slices.push(span(file.len(), start_pos, end_pos))
+    let mem: Vec<u8> = []
+    for sl in slices { push_bytes(mut mem, file[sl.lo..sl.hi]) }
+    Located { mem, base: 0 }
+}
+
+const SIGNATURE: [u8; 8] = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1"

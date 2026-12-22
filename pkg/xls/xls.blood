@@ -8,7 +8,109 @@ pub fn accepts(data: [u8], info: markitdown.core.StreamInfo) -> bool {
 
 /// `XlsConverter.convert`.
 pub fn convert(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options) -> markitdown.core.Converted fails { markitdown.core.Error } {
-    let _ = (data.len(), opts.keep_data_uris)
     let _ = info.url.is_some()
-    fail markitdown.core.failed("NotImplementedError", "XlsConverter is not ported yet")
+    let sheets = read_workbook(data)?
+    let md = std.bytes.Bytes.new()
+    for s in sheets {
+        md.push_str("## ${s.name}\n")
+        let html = s.to_html()
+        let converted = markitdown.htmlmd.convert_string(html, opts)?
+        md.push_str(markitdown.core.strip(converted.markdown))
+        md.push_str("\n\n")
+    }
+    let text = md.to_str() ?? ""
+    markitdown.core.Converted { markdown: markitdown.core.strip(text).clone() }
+}
+
+/// `pd.read_excel(data, sheet_name=None, engine="xlrd")` up to the frames: each sheet's name and
+/// the cells pandas' `XlrdReader.get_sheet_data` hands to its parser, in sheet order.
+///
+/// Differs from pandas: a whole number too large for an `i64` stays a `Cell.Float`, where Python
+/// makes it an `int`.
+pub fn read_workbook(data: [u8]) -> Vec<markitdown.sheet.Sheet> fails { markitdown.core.Error } {
+    let b = open_workbook(data)?
+    let out: Vec<markitdown.sheet.Sheet> = []
+    let seen: Vec<str> = []
+    for i in 0..b.sheet_names.len() {
+        let name = b.sheet_names[i].clone()
+        // `sheet_by_name` finds the first sheet of a name, and the dict keeps one entry per name.
+        if seen.contains(name) { continue }
+        seen.push(name.clone())
+        let x = first_index(b.sheet_names, name)
+        if x >= b.sheets.len() { fail list_index() }
+        let .Some(sh) = b.sheets.get_view(x) else { fail list_index() }
+        let .Some(s) = sh else { fail list_index() }
+        let rows: Vec<Vec<markitdown.sheet.Cell>> = []
+        for r in 0..s.nrows {
+            if r >= s.types.len() { fail list_index() }
+            let row: Vec<markitdown.sheet.Cell> = []
+            for c in 0..s.types[r].len() {
+                row.push(parse_cell(s.values[r][c], s.types[r][c], b.datemode)?)
+            }
+            rows.push(row)
+        }
+        out.push(markitdown.sheet.Sheet { name, rows })
+    }
+    out
+}
+
+priv fn first_index(names: Vec<str>, name: str) -> u64 {
+    for i in 0..names.len() {
+        if names[i] == name { return i }
+    }
+    names.len()
+}
+
+/// `_parse_cell` in pandas' `XlrdReader.get_sheet_data`.
+priv fn parse_cell(value: Raw, ty: u8, datemode: u16) -> markitdown.sheet.Cell fails { markitdown.core.Error } {
+    if ty == XL_CELL_EMPTY { return .Empty }
+    match value {
+        .Text(s) => .Str(s.clone()),
+        .Code(c) => {
+            if ty == XL_CELL_ERROR { .Float(std.f64.from_bits(0x7FF8000000000000)) } else { .Bool(c != 0) }
+        },
+        .Num(v) => {
+            if ty == XL_CELL_DATE { return xldate_cell(v, datemode)? }
+            if v.is_finite() && v >= -9223372036854775808.0 && v < 9223372036854775808.0 {
+                let i = v.to_i64()
+                if i.to_f64() == v { return .Int(i) }
+            }
+            .Float(v)
+        },
+    }
+}
+
+const MICROS_PER_DAY: i64 = 86_400_000_000
+/// Days from 1970-01-01 to 0001-01-01 and to 10000-01-01: the range of `datetime`.
+const FIRST_DAY: i64 = -719_162
+const END_DAY: i64 = 2_932_897
+
+/// Python's `round(x)` for a float: to the nearest integer, ties to even.
+priv fn round_half_even(x: f64) -> f64 {
+    let f = x.floor()
+    let diff = x - f
+    if diff > 0.5 { return f + 1.0 }
+    if diff < 0.5 { return f }
+    if (f / 2.0).floor() * 2.0 == f { f } else { f + 1.0 }
+}
+
+/// `xldate.xldate_as_datetime(v, datemode)`, and pandas' handling of it: a time of day for a
+/// date on the epoch, and the number itself when the date is out of range.
+priv fn xldate_cell(v: f64, datemode: u16) -> markitdown.sheet.Cell fails { markitdown.core.Error } {
+    let epoch: i64 = if datemode != 0 { -24_107 } else if v < 60.0 { -25_568 } else { -25_569 }
+    if v.is_nan() { fail markitdown.core.failed("ValueError", "cannot convert float NaN to integer") }
+    // `int(v)` of an infinity, and any timedelta or datetime out of range, raise OverflowError,
+    // which pandas turns back into the number.
+    if !v.is_finite() || v.abs() > 1.0e15 { return .Float(v) }
+    let days = v.to_i64()
+    let fraction = v - days.to_f64()
+    let ms_total = round_half_even(fraction * 86400000.0).to_i64()
+    let day = epoch + days
+    if day < FIRST_DAY - 2 || day > END_DAY + 2 { return .Float(v) }
+    let micros = day * MICROS_PER_DAY + ms_total * 1000
+    if micros < FIRST_DAY * MICROS_PER_DAY || micros >= END_DAY * MICROS_PER_DAY { return .Float(v) }
+    let date = std.i64.div_floor(micros, MICROS_PER_DAY)
+    let on_epoch = if datemode != 0 { date == -24_107 } else { date == -25_568 }
+    if on_epoch { return .Time(micros - date * MICROS_PER_DAY) }
+    .DateTime(micros)
 }
