@@ -330,7 +330,9 @@ priv fn query_param(query: str, key: str) -> Option<str> {
 }
 
 /// The 32 lowercase hex digits of the UUID `text` names, read as Python's `UUID(hex=...)` reads
-/// it: `urn:` and `uuid:` dropped, braces stripped, dashes ignored.
+/// it: `urn:` and `uuid:` dropped, braces stripped, dashes ignored. Python's `int` also takes
+/// surrounding spaces, a `+` and `_` between digits there; this does not, so such an id is
+/// "Invalid session ID" rather than "Could not find session".
 priv fn uuid_hex(text: str) -> Option<str> {
     let s = text.replace("urn:", "").replace("uuid:", "")
     let a: u64 = 0

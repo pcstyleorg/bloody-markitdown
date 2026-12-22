@@ -1,8 +1,10 @@
 namespace markitdown.mcp
 
 // The HTTP server: one thread waits on every socket, and conversions run on worker tasks, so a
-// slow conversion never holds up another client's request. It speaks HTTP/1.1 the way uvicorn
-// does for the routes in httproute.blood.
+// slow conversion never holds up another client's request. The original differs here: its async
+// tool calls the blocking library on uvicorn's event loop, so one slow fetch stalls every
+// client until it ends. It speaks HTTP/1.1 the way uvicorn does for the routes in
+// httproute.blood.
 
 /// The listener's poll token; client tokens are their descriptor plus one.
 priv const LISTENER: u64 = 9223372036854775808
@@ -376,7 +378,8 @@ priv fn stream_response() -> Response {
     }
 }
 
-/// Starts an SSE session on `c` and sends the endpoint its client posts to (`connect_sse`).
+/// Starts an SSE session on `c` and sends the endpoint its client posts to (`connect_sse`). A
+/// `HEAD` gets the headers and no session, where the original opens one nobody can learn the id of.
 priv fn open_stream(mut s: Server, fd: i32, mut c: Conn, head: bool, close: bool) needs { std.sys.Clock, std.sys.Random } {
     put_response(mut c.outbox, stream_response(), true, close)
     if head {
@@ -403,7 +406,8 @@ priv fn new_session_id() -> str needs { std.sys.Random } {
     out.to_str() ?? ""
 }
 
-/// Writes `resp`. `head` leaves out the body; `close` says the connection ends after it.
+/// Writes `resp`. `head` leaves out the body; `close` says the connection ends after it. Unlike
+/// uvicorn, it sends no `server: uvicorn` header.
 priv fn put_response(mut out: std.bytes.Bytes, resp: Response, head: bool, close: bool) needs { std.sys.Clock } {
     out.push_str("HTTP/1.1 ${resp.status} ${reason(resp.status)}\r\ndate: ${http_date()}\r\n")
     for hd in resp.headers {
