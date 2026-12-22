@@ -8,9 +8,10 @@ pub fn accepts(data: [u8], info: markitdown.core.StreamInfo) -> bool {
 
 /// `XlsxConverter.convert`: a heading and a table for every worksheet, hidden ones included.
 ///
-/// Known differences from the original: charts on chartsheets are not checked, a part whose
-/// XML declares entities is always refused, and a sheet that spans more than 20,000,000 cells
-/// fails with `MemoryError`.
+/// Known differences from the original: what charts on chartsheets hold is not checked, a part
+/// whose XML declares entities is always refused, attribute defaults in a DOCTYPE are ignored,
+/// parts compressed with bzip2 or LZMA cannot be read, and a sheet that spans more than
+/// 20,000,000 cells fails with `MemoryError`.
 pub fn convert(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options, mut budget: markitdown.core.Budget) -> markitdown.core.Converted fails { markitdown.core.Error } {
     let book = read_tables(data, info, mut budget)?
     let out = ""

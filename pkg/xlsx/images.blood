@@ -31,12 +31,7 @@ priv fn read_pictures(data: [u8], mut budget: markitdown.core.Budget) -> Picture
 
 /// `defusedxml.ElementTree.fromstring`.
 priv fn parse_tree(data: [u8]) -> markitdown.xmldom.Doc fails { markitdown.core.Error } {
-    markitdown.xmldom.parse(data) catch {
-        e => {
-            let kind = if e.message.contains("entity declarations are forbidden") { "EntitiesForbidden" } else { "ParseError" }
-            fail markitdown.core.failed(kind, e.message)
-        },
-    }
+    markitdown.xmldom.parse(data) catch { e => fail tree_error(e.message) }
 }
 
 priv fn must_have(d: markitdown.xmldom.Doc, id: u64, name: str) -> str fails { markitdown.core.Error } {

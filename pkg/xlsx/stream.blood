@@ -119,12 +119,12 @@ priv fn next_event(mut s: Stream, data: [u8]) -> Event fails { markitdown.core.E
 /// Reads a DOCTYPE as the parser for the smaller parts does, which refuses entities. Defaults it
 /// gives to attributes are not applied.
 priv fn check_doctype(content: str) fails { markitdown.core.Error } {
-    let _ = markitdown.xmldom.parse(std.bytes.of_str("<!$content><a/>")) catch {
-        e => {
-            let kind = if std.text.ascii_lower_str(e.message).contains("forbidden") { "EntitiesForbidden" } else { "ParseError" }
-            fail markitdown.core.failed(kind, e.message)
-        },
-    }
+    let _ = markitdown.xmldom.parse(std.bytes.of_str("<!$content><a/>")) catch { e => fail tree_error(e.message) }
+}
+
+/// What `defusedxml.ElementTree` raises where `markitdown.xmldom` says `message`.
+priv fn tree_error(message: str) -> markitdown.core.Error {
+    if std.text.ascii_lower_str(message).contains("forbidden") { markitdown.core.failed("EntitiesForbidden", message) } else { parse_error(message) }
 }
 
 priv fn names_one_of(names: [str], name: str) -> bool {
