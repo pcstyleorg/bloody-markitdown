@@ -72,7 +72,7 @@ priv fn quote_path(path: str) -> str {
     for i in 0..n {
         let b = bytes[i]
         let escaped = b == '%' && i + 2 < n && std.text.is_ascii_hexdigit(bytes[i + 1]) && std.text.is_ascii_hexdigit(bytes[i + 2])
-        if escaped || std.text.is_ascii_alnum(b) || b == '/' || b == '_' || b == '.' || b == '-' || b == '~' {
+        if b < 128 && (escaped || std.text.is_ascii_alnum(b) || b == '/' || b == '_' || b == '.' || b == '-' || b == '~') {
             out.push_byte(b)
         } else {
             out.push_byte('%')

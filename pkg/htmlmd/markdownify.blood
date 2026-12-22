@@ -36,6 +36,8 @@ priv fn render(dom: markitdown.html.Dom, id: u64, opts: markitdown.core.Options,
 
 /// `process_tag`. The recursion stops at about 500 levels, where the original's does.
 priv fn process_tag(dom: markitdown.html.Dom, id: u64, mut run: Run, parents: Parents, frame: u64) -> str fails { markitdown.core.Error } {
+    // The least any tag needs. Checked before going deeper; the exact need is checked after.
+    if frame + 3 > RECURSION_LIMIT { fail recursion_error() }
     let name = tag_name(dom, id)
     let inner = Parents {
         pre: parents.pre || name == "pre"
@@ -54,6 +56,7 @@ priv fn process_tag(dom: markitdown.html.Dom, id: u64, mut run: Run, parents: Pa
         let is_tag = dom.nodes[child].kind is .Element
         if !is_tag && can_ignore(dom, child) { continue }
         let text = if is_tag { process_tag(dom, child, mut run, inner, frame + 2)? } else { process_text(dom, child, inner, frame + 2)? }
+        if text.is_empty() { continue }
         if in_pre {
             out.push_str(text)
             continue
@@ -69,22 +72,22 @@ priv fn process_tag(dom: markitdown.html.Dom, id: u64, mut run: Run, parents: Pa
         }
         for _ in 0..newlines { out.push_byte('\n') }
         out.push_str(text[lead..])
-        if !text.is_empty() { trailing = if end > lead { text.len() - end } else { 0 } }
+        trailing = if end > lead { text.len() - end } else { 0 }
     }
 
-    if frame + frames_below(dom, id, name, parents.pre || run.below_pre, !out.is_empty()) > RECURSION_LIMIT { fail recursion_error() }
+    if frame + frames_below(dom, id, name, parents, parents.pre || run.below_pre, !out.is_empty()) > RECURSION_LIMIT { fail recursion_error() }
     convert_tag(dom, id, name, out.finish(), mut run, parents)?
 }
 
 /// How many more stack frames the original opens to finish a tag after its children. Nearly all of
 /// it is spent in BeautifulSoup's `find_*` methods, which go deeper when a candidate matches.
-priv fn frames_below(dom: markitdown.html.Dom, id: u64, name: str, in_pre: bool, has_text: bool) -> u64 {
+priv fn frames_below(dom: markitdown.html.Dom, id: u64, name: str, parents: Parents, in_pre: bool, has_text: bool) -> u64 {
     let find_parent: u64 = if in_pre { 9 } else if dom.nodes[id].parent is .None { 6 } else { 7 }
     match name {
         "pre" => 3,
         "a" if has_text => find_parent + 1,
         "tr" => if prev_element(dom, id) is .Some(_) { 11 } else { 9 },
-        "video" => if (dom.attr(id, "src") ?? "").is_empty() && dom.find(id, "source") is .Some(_) { 11 } else { find_parent },
+        "video" => if !parents.inline && (dom.attr(id, "src") ?? "").is_empty() && dom.find(id, "source") is .Some(_) { 11 } else { find_parent },
         _ => find_parent,
     }
 }
@@ -105,8 +108,8 @@ priv fn can_ignore(dom: markitdown.html.Dom, id: u64) -> bool {
 /// `process_text`.
 priv fn process_text(dom: markitdown.html.Dom, id: u64, parents: Parents, frame: u64) -> str fails { markitdown.core.Error } {
     let node: view markitdown.html.Node = dom.nodes[id]
-    let beside_tag = is_element(dom, node.prev) || is_element(dom, node.next)
-    if frame + (if beside_tag { 3 } else { 2 }) > RECURSION_LIMIT { fail recursion_error() }
+    let alone = is_falsy(dom, node.prev) && is_falsy(dom, node.next)
+    if frame + (if alone { 2 } else { 3 }) > RECURSION_LIMIT { fail recursion_error() }
 
     let text = normalize_text(node.text, !parents.pre, !parents.noformat)
     let in_block = is_block(dom, node.parent)
@@ -178,10 +181,6 @@ priv fn has_ancestor(dom: markitdown.html.Dom, id: u64, name: str) -> bool {
         at = dom.nodes[p].parent
     }
     false
-}
-
-priv fn is_element(dom: markitdown.html.Dom, id: Option<u64>) -> bool {
-    if id is .Some(n) { dom.nodes[n].kind is .Element } else { false }
 }
 
 /// `not el`: true for a missing node, and also for an empty string such as the comment `<!---->`.
