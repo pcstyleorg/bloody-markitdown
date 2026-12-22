@@ -84,7 +84,7 @@ priv fn is_xml_class(class: str) -> bool {
 priv fn py(kind: str, message: str) -> markitdown.core.Error { markitdown.core.failed(kind, message) }
 
 /// Python's `str(KeyError(message))`.
-priv fn key_error(message: str) -> markitdown.core.Error { py("KeyError", "'$message'") }
+priv fn key_error(message: str) -> markitdown.core.Error { py("KeyError", py_repr(message)) }
 
 priv fn no_attribute(class: str, name: str) -> markitdown.core.Error {
     py("AttributeError", "'$class' object has no attribute '$name'")
