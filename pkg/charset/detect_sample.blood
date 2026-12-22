@@ -27,6 +27,7 @@ priv struct Probe {
 }
 
 /// The bytes that occur in some data, one bit for each.
+@derive(Copy)
 priv struct ByteSet { bits: [u64; 4] }
 
 priv fn byte_set(data: [u8]) -> ByteSet {
@@ -89,10 +90,8 @@ priv fn decoded_text(decoded: Decoded, data: [u8]) -> str {
 /// The character of each byte in a single-byte codec.
 priv fn codec_table(candidate: u64) -> Vec<u32> {
     let bytes: Vec<u8> = [b.to_u8() for b in 0..256]
-    let table = scalars(decode_lossy(bytes, CANDIDATES[candidate].name))
-    // Each byte is a character of its own; this only keeps the table's size a fact.
-    while table.len() < 256 { table.push(NO_CHAR) }
-    table
+    let chars = scalars(decode_lossy(bytes, CANDIDATES[candidate].name))
+    [if b < chars.len() { chars[b] } else { NO_CHAR } for b in 0..256]
 }
 
 /// Decodes the data without its signature, which is `skip` bytes long.

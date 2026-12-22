@@ -174,7 +174,6 @@ priv struct OpenWord {
 }
 
 /// `SuperWeirdWordPlugin`.
-@derive(Copy)
 priv struct WordMess {
     words: u64 = 0
     foreign_long: u64 = 0
