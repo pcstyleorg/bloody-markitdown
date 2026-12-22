@@ -1,0 +1,230 @@
+namespace markitdown.charset
+
+// charset_normalizer's `cd.py`: which languages the letters of a text could be, by how often each
+// letter occurs.
+
+/// Layers and texts of this many letters or fewer say nothing about their language.
+priv const TOO_FEW_LETTERS: u64 = 32
+
+/// The least a language has to score to be a match.
+priv const LANGUAGE_LIMIT: f64 = 0.1
+
+/// How well one language fits.
+@derive(Copy)
+priv struct LanguageScore { language: u8, ratio: f64 }
+
+/// Letters of a text that belong together. `family` is the range family of its first letter.
+priv struct Layer { family: u8, letters: Vec<u32> }
+
+/// `alpha_unicode_split`: the letters of a text, by alphabet. Each letter goes to the first layer
+/// whose range it may stand next to.
+priv fn split_alphabets(chars: [u32]) -> Vec<Layer> {
+    let layers: Vec<Layer> = []
+    let last_family: u8 = 0
+    let target: u64 = 0
+    for c in chars {
+        if char_flags(c) & IS_ALPHA == 0 { continue }
+        let family = family_of(c)
+        if family == 0 { continue }
+        if family != last_family {
+            target = 0
+            while target < layers.len() && is_suspicious_pair(layers[target].family, family) { target += 1 }
+            if target == layers.len() { layers.push(Layer { family, letters: [] }) }
+            last_family = family
+        }
+        layers[target].letters.push(c)
+    }
+    for layer in mut layers { layer.letters = lower_letters(layer.letters) }
+    layers
+}
+
+/// Python's `str.lower` for a run of letters: a capital sigma that ends a word becomes a final
+/// sigma, and U+0130 becomes two characters.
+priv fn lower_letters(letters: [u32]) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(letters.len())
+    for i in 0..letters.len() {
+        let c = letters[i]
+        if c == 0x3A3 {
+            let before = i
+            while before > 0 && char_flags(letters[before - 1]) & IS_IGNORABLE != 0 { before -= 1 }
+            let after = i + 1
+            while after < letters.len() && char_flags(letters[after]) & IS_IGNORABLE != 0 { after += 1 }
+            let final_sigma = before > 0
+                && char_flags(letters[before - 1]) & IS_CASED != 0
+                && (after == letters.len() || char_flags(letters[after]) & IS_CASED == 0)
+            out.push(if final_sigma { 0x3C2 } else { 0x3C3 })
+        } else if c == 0x130 {
+            out.push('i')
+            out.push(0x307)
+        } else if std.text.Char.check(c) is .Some(letter) {
+            let lower: u32 = std.text.lower_char(letter)
+            out.push(lower)
+        }
+    }
+    out
+}
+
+/// The distinct letters, the most frequent first and equally frequent ones in order of appearance.
+priv fn by_popularity(letters: Vec<u32>) -> Vec<u32> {
+    let counts: Map<u32, u64> = Map.new()
+    for c in letters {
+        let _ = counts.update_or_insert(c, { => 1 }) { n => n += 1 }
+    }
+    let entries = counts.into_entries()
+    entries.sort_by { a, b => b.1.cmp(a.1) }
+    [e.0 for e in entries]
+}
+
+/// A letter both a language and a text use, with its rank in each.
+@derive(Copy)
+priv struct SharedLetter { language_rank: u64, text_rank: u64 }
+
+/// `characters_popularity_compare`: how much the order of the letters of a text looks like that of
+/// a language, from 0 to 1. `letters` are the ones they share, by their rank in the text.
+priv fn compare_popularity(language: u64, letters: Vec<SharedLetter>, text_letters: u64) -> f64 {
+    let size = LANGUAGE_SIZES[language].to_u64()
+    let projection = per(size, text_letters)
+    let approved: u64 = 0
+    for letter in letters {
+        let rank = letter.language_rank
+        let projected = (letter.text_rank.to_f64() * projection).to_u64()
+        let distance = if projected > rank { projected - rank } else { rank - projected }
+        if size <= 26 {
+            if distance > 4 { continue }
+        } else if distance.to_f64() < size.to_f64() / 3.0 {
+            approved += 1
+            continue
+        }
+        if rank == 0 {
+            approved += 1
+            continue
+        }
+        if keeps_order(letters, letter, size) { approved += 1 }
+    }
+    per(approved, text_letters)
+}
+
+/// Whether at least 40% of the letters a language ranks before `letter`, or of the ones it ranks
+/// from there on, are on the same side of it in the text.
+priv fn keeps_order(letters: Vec<SharedLetter>, letter: SharedLetter, size: u64) -> bool {
+    let rank = letter.language_rank
+    let before: u64 = 0
+    let after: u64 = 0
+    for other in letters {
+        if other.language_rank < rank {
+            if other.text_rank < letter.text_rank {
+                before += 1
+                if 5 * before >= 2 * rank { return true }
+            }
+        } else if other.text_rank >= letter.text_rank {
+            after += 1
+            if 5 * after >= 2 * (size - rank) { return true }
+        }
+    }
+    false
+}
+
+/// For each language, the letters it shares with a text.
+priv fn shared_letters(popular: Vec<u32>) -> Vec<Vec<SharedLetter>> {
+    let shared: Vec<Vec<SharedLetter>> = Vec.from_fn(LANGUAGE_SIZES.len()) { _ => [] }
+    for text_rank in 0..popular.len() {
+        let c = popular[text_rank]
+        let at = LETTERS.partition_point { known => known < c }
+        if at == LETTERS.len() || LETTERS[at] != c { continue }
+        for i in LETTER_STARTS[at].to_u64()..LETTER_STARTS[at + 1].to_u64() {
+            let language_rank = LETTER_RANKS[i].to_u64()
+            shared[LETTER_LANGUAGES[i].to_u64()].push(SharedLetter { language_rank, text_rank })
+        }
+    }
+    shared
+}
+
+/// The languages to compare the letters of a text with: the ones its codec is for, or else
+/// (`alphabet_languages`) the ones that share enough letters with it, the most alike first.
+priv fn languages_to_compare(popular: Vec<u32>, shared: Vec<Vec<SharedLetter>>, languages: u64) -> Vec<u8> {
+    let named = languages & (LATIN_BASED - 1)
+    let found: Vec<LanguageScore> = []
+    let accented = false
+    for c in popular {
+        if char_flags(c) & IS_ACCENTUATED != 0 { accented = true }
+    }
+    for i in 0..shared.len() {
+        let bit: u64 = 1 << i
+        if named != 0 {
+            if named & bit != 0 { found.push(LanguageScore { language: i.to_u8(), ratio: 1.0 }) }
+            continue
+        }
+        if languages & LATIN_BASED != 0 && LANGUAGES_LATIN & bit == 0 { continue }
+        if accented && LANGUAGES_ACCENTED & bit == 0 { continue }
+        let ratio = per(shared[i].len(), LANGUAGE_SIZES[i].to_u64())
+        if ratio >= 0.2 { found.push(LanguageScore { language: i.to_u8(), ratio }) }
+    }
+    sort_scores(mut found)
+    [s.language for s in found]
+}
+
+/// Best first; equal ones keep their order.
+priv fn sort_scores(mut scores: Vec<LanguageScore>) {
+    scores.sort_by { a, b => if a.ratio > b.ratio { .Less } else if a.ratio < b.ratio { .Greater } else { .Equal } }
+}
+
+/// `coherence_ratio`: the languages a text could be in. `languages` has a bit for each one its
+/// codec is for, or is 0.
+priv fn coherence_ratio(chars: [u32], languages: u64) -> Vec<LanguageScore> {
+    let results: Vec<LanguageScore> = []
+    let sufficient: u64 = 0
+    for layer in split_alphabets(chars) {
+        if layer.letters.len() <= TOO_FEW_LETTERS { continue }
+        let popular = by_popularity(layer.letters)
+        let shared = shared_letters(popular)
+        for language in languages_to_compare(popular, shared, languages) {
+            let ratio = compare_popularity(language.to_u64(), shared[language.to_u64()], popular.len())
+            if ratio < LANGUAGE_LIMIT { continue }
+            if ratio >= 0.8 { sufficient += 1 }
+            add_score(mut results, LANGUAGE_BASES[language.to_u64()], round_places(ratio, 625, 4))
+            if sufficient >= 3 { break }
+        }
+    }
+    results
+}
+
+/// Keeps the best score of each language, as `filter_alt_coherence_matches` does.
+priv fn add_score(mut scores: Vec<LanguageScore>, language: u8, ratio: f64) {
+    for s in mut scores {
+        if s.language == language {
+            if ratio > s.ratio { s.ratio = ratio }
+            return
+        }
+    }
+    scores.push(LanguageScore { language, ratio })
+}
+
+/// The score of the best language over every chunk (`merge_coherence_ratios`), or 0 without one.
+priv fn merge_coherence(chunks: Vec<Vec<LanguageScore>>) -> f64 {
+    let best: f64 = 0.0
+    for language in 0..LANGUAGE_SIZES.len() {
+        let ratios: Vec<f64> = []
+        for scores in chunks {
+            for s in scores {
+                if s.language == language { ratios.push(s.ratio) }
+            }
+        }
+        if ratios.is_empty() { continue }
+        let mean = if chunks.len() == 1 { ratios[0] } else { round_places(python_mean(ratios), 625, 4) }
+        best = std.num.max(best, mean)
+    }
+    best
+}
+
+/// Python's `sum(xs) / len(xs)`. Since 3.12 `sum` carries the rounding error along.
+priv fn python_mean(xs: Vec<f64>) -> f64 {
+    if xs.is_empty() { return 0.0 }
+    let sum: f64 = 0.0
+    let lost: f64 = 0.0
+    for x in xs {
+        let next = sum + x
+        lost += if sum >= x { (sum - next) + x } else { (x - next) + sum }
+        sum = next
+    }
+    (sum + lost) / xs.len().to_f64()
+}
