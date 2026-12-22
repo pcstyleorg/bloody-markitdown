@@ -20,12 +20,14 @@ pub struct CodeTable { priv rows: Vec<u32> }
 
 const LEAF: u32 = 0x8000_0000
 
-/// `CMap.decode`. A byte that leads nowhere is dropped, along with those that led to it.
-pub fn CodeTable.decode(t: CodeTable, bytes: [u8]) -> Vec<u32> {
+/// `CMap.decode`, up to `limit` ids. A byte that leads nowhere is dropped, along with those that
+/// led to it.
+pub fn CodeTable.decode(t: CodeTable, bytes: [u8], limit: u64) -> Vec<u32> {
     let out: Vec<u32> = []
     if t.rows.is_empty() { return out }
     let row: u32 = 0
     for b in bytes {
+        if out.len() >= limit { break }
         let next = t.rows[(row * 256 + b.to_u32()).to_u64()]
         if next >= LEAF { out.push(next - LEAF) }
         row = if next >= LEAF { 0 } else { next }

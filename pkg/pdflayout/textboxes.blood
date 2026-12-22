@@ -188,8 +188,15 @@ priv fn Merger.is_any(mut m: Merger, a: u32, b: u32) -> bool {
     false
 }
 
-/// `group_textboxes`: merges the nearest two boxes or groups until one is left, and answers the
-/// order in which `IndexAssigner` numbers the boxes.
+/// The boxes in the order in which `IndexAssigner` numbers them.
+priv struct Reading {
+    order: Vec<u32> = []
+    /// How many groups are around the box that lies deepest.
+    depth: u64 = 0
+}
+
+/// `group_textboxes`: merges the nearest two boxes or groups until one is left, and then reads
+/// that one.
 ///
 /// The original puts every pair on a heap. Of equally distant pairs it takes the one whose
 /// objects have the lowest addresses, and these depend on where the operating system put the
@@ -199,7 +206,7 @@ priv fn Merger.is_any(mut m: Merger, a: u32, b: u32) -> bool {
 /// A pair with a third object between is put back behind all other pairs, once. So a row's pairs
 /// are read twice: first nearest to farthest, testing each, and, when no untested pair is left
 /// on the page, again without the test.
-priv fn box_order(page: markitdown.pdfinterp.Box, boxes: [markitdown.pdfinterp.Box]) -> Vec<u32> {
+priv fn read_boxes(page: markitdown.pdfinterp.Box, boxes: [markitdown.pdfinterp.Box]) -> Reading {
     let m = Merger {
         page
         boxes: boxes.len()
@@ -240,7 +247,7 @@ priv fn box_order(page: markitdown.pdfinterp.Box, boxes: [markitdown.pdfinterp.B
             .None => heap.pop(),
         }
     }
-    m.read_order()
+    m.read()
 }
 
 /// The first of the heap's pairs and `p`. The heap keeps the others.
@@ -260,24 +267,21 @@ priv fn Merger.next_pair(mut m: Merger, id: u32, skip: bool) -> Option<Pair> {
 /// The key `LTTextGroupLRTB.analyze` sorts by, with a `boxes_flow` of 0.5.
 priv fn flow(b: markitdown.pdfinterp.Box) -> f64 { 0.5 * b.x0 - 1.5 * (b.y0 + b.y1) }
 
-/// The boxes from top left to bottom right within each group.
-priv fn Merger.read_order(m: Merger) -> Vec<u32> {
-    let order: Vec<u32> = []
-    if m.objs.len() == 0 { return order }
-    let stack: Vec<u32> = [m.objs.len().to_u32() - 1]
-    while stack.try_pop() is .Some(id) {
+/// Goes through each group from top left to bottom right.
+priv fn Merger.read(m: Merger) -> Reading {
+    let r = Reading {}
+    if m.objs.len() == 0 { return r }
+    let stack: Vec<(u32, u64)> = [(m.objs.len().to_u32() - 1, 0)]
+    while stack.try_pop() is .Some((id, depth)) {
         if id < m.boxes {
-            order.push(id)
+            r.order.push(id)
+            r.depth = std.num.max(r.depth, depth)
             continue
         }
         let (a, b) = m.members[id - m.boxes.to_u32()]
-        if flow(m.objs[b].bbox) < flow(m.objs[a].bbox) {
-            stack.push(a)
-            stack.push(b)
-        } else {
-            stack.push(b)
-            stack.push(a)
-        }
+        let (first, second) = if flow(m.objs[b].bbox) < flow(m.objs[a].bbox) { (b, a) } else { (a, b) }
+        stack.push((second, depth + 1))
+        stack.push((first, depth + 1))
     }
-    order
+    r
 }
