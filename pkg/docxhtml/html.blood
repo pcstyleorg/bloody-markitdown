@@ -1,0 +1,178 @@
+namespace markitdown.docxhtml
+
+/// `mammoth.html.nodes.Tag`. `attrs` holds each name once, sorted by name: the order the writer
+/// prints them in, and the order that makes `==` compare them the way Python compares dicts.
+@derive(Eq, Show)
+priv struct Tag {
+    names: Vec<str>
+    attrs: Vec<(str, str)> = []
+    collapsible: bool = false
+    separator: Option<str> = .None
+}
+
+/// `mammoth.html.nodes`: a text node, an element, or the marker that keeps an element that would
+/// otherwise be dropped as empty.
+@derive(Show)
+priv enum Node {
+    Text(str)
+    Element(HtmlElement)
+    ForceWrite
+}
+
+@derive(Show)
+priv struct HtmlElement { tag: Tag, children: Vec<Node> }
+
+/// `attrs[name] = value` on a sorted attribute list.
+priv fn set_attr(mut attrs: Vec<(str, str)>, name: str, value: str) {
+    let at: u64 = 0
+    while at < attrs.len() {
+        match std.text.cmp(attrs[at].0, name) {
+            .Less => at += 1,
+            .Equal => {
+                attrs[at] = (name.clone(), value.clone())
+                return
+            },
+            .Greater => break,
+        }
+    }
+    attrs.push((name.clone(), value.clone()))
+    let i = attrs.len() - 1
+    while i > at {
+        attrs.swap(i - 1, i)
+        i -= 1
+    }
+}
+
+/// The value of `attrs[name]`, if set.
+priv fn get_attr(attrs: [(str, str)], name: str) -> Option<str> {
+    for a in attrs {
+        if a.0 == name { return .Some(a.1.clone()) }
+    }
+    .None
+}
+
+/// `html.element(name, attrs, children)`: not collapsible.
+priv fn element(name: str, move attrs: Vec<(str, str)>, move children: Vec<Node>) -> Node {
+    Node.Element(HtmlElement { tag: Tag { names: [name.clone()], attrs }, children })
+}
+
+/// `html.collapsible_element(name, attrs, children)`.
+priv fn collapsible_element(name: str, move attrs: Vec<(str, str)>, move children: Vec<Node>) -> Node {
+    Node.Element(HtmlElement { tag: Tag { names: [name.clone()], attrs, collapsible: true }, children })
+}
+
+priv fn is_void(e: HtmlElement) -> bool {
+    if !e.children.is_empty() { return false }
+    let name = e.tag.names[0]
+    name == "br" || name == "hr" || name == "img" || name == "input"
+}
+
+/// `html.strip_empty`: empty text goes, and so does an element left without children unless it
+/// is void. Whether it is void is decided before its children are stripped, as mammoth does.
+priv fn strip_empty(move nodes: Vec<Node>) -> Vec<Node> {
+    let out: Vec<Node> = []
+    for node in move nodes {
+        match move node {
+            .Text(t) => {
+                if !t.is_empty() { out.push(Node.Text(t)) }
+            },
+            .ForceWrite => out.push(Node.ForceWrite),
+            .Element(e) => {
+                let void = is_void(e)
+                let children = strip_empty(e.children)
+                if !children.is_empty() || void {
+                    out.push(Node.Element(HtmlElement { tag: e.tag, children }))
+                }
+            },
+        }
+    }
+    out
+}
+
+/// `html.collapse`: a collapsible element merges into the element before it when that one's
+/// first tag name is among its names and their attributes are equal.
+priv fn collapse(move nodes: Vec<Node>) -> Vec<Node> {
+    let collapsed: Vec<Node> = []
+    for node in move nodes { collapsing_add(mut collapsed, node) }
+    collapsed
+}
+
+priv fn collapse_node(move node: Node) -> Node {
+    match move node {
+        .Element(e) => Node.Element(HtmlElement { tag: e.tag, children: collapse(e.children) }),
+        .Text(t) => Node.Text(t),
+        .ForceWrite => Node.ForceWrite,
+    }
+}
+
+priv fn collapsing_add(mut collapsed: Vec<Node>, move added: Node) {
+    let node = collapse_node(added)
+    if !can_collapse(collapsed, node) {
+        collapsed.push(node)
+        return
+    }
+    let last = collapsed.pop() catch { NotFound { .. } => return }
+    let .Element(into) = last else { return }
+    let .Element(from) = node else { return }
+    let children = into.children
+    if from.tag.separator is .Some(sep) { children.push(Node.Text(sep.clone())) }
+    for child in move from.children { collapsing_add(mut children, child) }
+    collapsed.push(Node.Element(HtmlElement { tag: into.tag, children }))
+}
+
+priv fn can_collapse(collapsed: Vec<Node>, node: Node) -> bool {
+    if collapsed.is_empty() { return false }
+    let .Element(last) = collapsed[collapsed.len() - 1] else { return false }
+    let .Element(next) = node else { return false }
+    if !next.tag.collapsible { return false }
+    next.tag.names.contains(last.tag.names[0]) && last.tag.attrs == next.tag.attrs
+}
+
+/// `html.write` with mammoth's `HtmlWriter`.
+priv fn write_html(nodes: [Node], mut out: std.text.Builder) {
+    for node in nodes {
+        match node {
+            .Text(t) => push_escaped(mut out, t),
+            .ForceWrite => {},
+            .Element(e) => {
+                let name = e.tag.names[0]
+                out.push_byte('<')
+                out.push_str(name)
+                for a in e.tag.attrs {
+                    out.push_byte(' ')
+                    out.push_str(a.0)
+                    out.push_str("=\"")
+                    push_escaped(mut out, a.1)
+                    out.push_byte('"')
+                }
+                if is_void(e) {
+                    out.push_str(" />")
+                } else {
+                    out.push_byte('>')
+                    write_html(e.children, mut out)
+                    out.push_str("</")
+                    out.push_str(name)
+                    out.push_byte('>')
+                }
+            },
+        }
+    }
+}
+
+/// `xml.sax.saxutils.escape(text, {'"': "&quot;"})`.
+priv fn push_escaped(mut out: std.text.Builder, text: str) {
+    let start: u64 = 0
+    for i in 0..text.len() {
+        let rep = match text.byte(i) {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            '"' => "&quot;",
+            _ => continue,
+        }
+        out.push_str(text[start..i])
+        out.push_str(rep)
+        start = i + 1
+    }
+    out.push_str(text[start..])
+}

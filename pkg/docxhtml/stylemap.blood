@@ -1,0 +1,479 @@
+namespace markitdown.docxhtml
+
+/// `mammoth.document_matchers.StringMatcher`: `[style-name='x']` or `[style-name^='x']`.
+@derive(Eq, Show)
+priv struct NameMatcher { prefix: bool, value: str }
+
+/// The left side of a style mapping (`mammoth.document_matchers`).
+@derive(Eq, Show)
+priv enum Matcher {
+    Paragraph { style_id: Option<str>, style_name: Option<NameMatcher>, numbering: Option<markitdown.docxread.NumberingLevel> }
+    Run { style_id: Option<str>, style_name: Option<NameMatcher> }
+    Table { style_id: Option<str>, style_name: Option<NameMatcher> }
+    Bold
+    Italic
+    Underline
+    Strikethrough
+    AllCaps
+    SmallCaps
+    CommentReference
+    Highlight(Option<str>)
+    Break(markitdown.docxread.BreakKind)
+}
+
+/// The right side of a style mapping (`mammoth.html_paths`): `!`, or the elements to wrap in,
+/// outermost first.
+@derive(Eq, Show)
+priv enum HtmlPath {
+    Ignore
+    Elements(Vec<Tag>)
+}
+
+@derive(Eq, Show)
+priv struct Style { matcher: Matcher, path: HtmlPath }
+
+/// The style map mammoth adds after the caller's (`mammoth/options.py`).
+const DEFAULT_STYLE_MAP: str = """
+    p.Heading1 => h1:fresh
+    p.Heading2 => h2:fresh
+    p.Heading3 => h3:fresh
+    p.Heading4 => h4:fresh
+    p.Heading5 => h5:fresh
+    p.Heading6 => h6:fresh
+    p[style-name='Heading 1'] => h1:fresh
+    p[style-name='Heading 2'] => h2:fresh
+    p[style-name='Heading 3'] => h3:fresh
+    p[style-name='Heading 4'] => h4:fresh
+    p[style-name='Heading 5'] => h5:fresh
+    p[style-name='Heading 6'] => h6:fresh
+    p[style-name='heading 1'] => h1:fresh
+    p[style-name='heading 2'] => h2:fresh
+    p[style-name='heading 3'] => h3:fresh
+    p[style-name='heading 4'] => h4:fresh
+    p[style-name='heading 5'] => h5:fresh
+    p[style-name='heading 6'] => h6:fresh
+
+    # Apple Pages
+    p.Heading => h1:fresh
+    p[style-name='Heading'] => h1:fresh
+
+    r[style-name='Strong'] => strong
+
+    p[style-name='footnote text'] => p:fresh
+    r[style-name='footnote reference'] =>
+    p[style-name='endnote text'] => p:fresh
+    r[style-name='endnote reference'] =>
+    p[style-name='annotation text'] => p:fresh
+    r[style-name='annotation reference'] =>
+
+    # LibreOffice
+    p[style-name='Footnote'] => p:fresh
+    r[style-name='Footnote anchor'] =>
+    p[style-name='Endnote'] => p:fresh
+    r[style-name='Endnote anchor'] =>
+
+    p:unordered-list(1) => ul > li:fresh
+    p:unordered-list(2) => ul|ol > li > ul > li:fresh
+    p:unordered-list(3) => ul|ol > li > ul|ol > li > ul > li:fresh
+    p:unordered-list(4) => ul|ol > li > ul|ol > li > ul|ol > li > ul > li:fresh
+    p:unordered-list(5) => ul|ol > li > ul|ol > li > ul|ol > li > ul|ol > li > ul > li:fresh
+    p:ordered-list(1) => ol > li:fresh
+    p:ordered-list(2) => ul|ol > li > ol > li:fresh
+    p:ordered-list(3) => ul|ol > li > ul|ol > li > ol > li:fresh
+    p:ordered-list(4) => ul|ol > li > ul|ol > li > ul|ol > li > ol > li:fresh
+    p:ordered-list(5) => ul|ol > li > ul|ol > li > ul|ol > li > ul|ol > li > ol > li:fresh
+
+    r[style-name='Hyperlink'] =>
+
+    p[style-name='Normal'] => p:fresh
+
+    # Apple Pages
+    p.Body => p:fresh
+    p[style-name='Body'] => p:fresh
+    """
+
+/// `options.read_options`: the caller's rules, then the default ones. Lines mammoth does not
+/// understand are left out; mammoth records a warning for each, which no output shows.
+priv fn style_rules(style_map: str) -> Vec<Style> {
+    let rules = read_style_map(style_map)
+    rules.append_move(read_style_map(DEFAULT_STYLE_MAP))
+    rules
+}
+
+/// `options._read_style_map`.
+priv fn read_style_map(text: str) -> Vec<Style> {
+    let out: Vec<Style> = []
+    for raw in text.split("\n") {
+        let line = markitdown.core.strip(raw)
+        if line.is_empty() || line.starts_with("#") { continue }
+        if read_style_mapping(line) is .Some(style) { out.push(style) }
+    }
+    out
+}
+
+/// `styles.parser.read_style_mapping`, without the warning.
+priv fn read_style_mapping(line: str) -> Option<Style> {
+    let t = Tokens { tokens: tokenise(line) }
+    let style = parse_style_mapping(mut t) catch { LineParse { .. } => return .None }
+    .Some(style)
+}
+
+// The tokeniser (`styles/parser/tokeniser.py`).
+
+@derive(Copy, Eq, Show)
+priv enum Kind { Identifier, Symbol, Whitespace, Str, Unterminated, Integer, Unknown, End }
+
+@derive(Show)
+priv struct Token { kind: Kind, value: str }
+
+@derive(Copy)
+priv struct LineParse {}
+
+priv fn is_ident_start(c: u32) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' || c == '_'
+}
+
+priv fn is_digit(c: u32) -> bool { c >= '0' && c <= '9' }
+
+priv fn char_at(s: str, at: u64) -> std.text.Decoded { std.text.decode_char(s, at) }
+
+/// The length of the identifier at `at`, or 0. `\` followed by any character counts as one.
+priv fn ident_len(s: str, at: u64) -> u64 {
+    let end = at
+    let first = true
+    while end < s.len() {
+        let d = char_at(s, end)
+        if is_ident_start(d.c) || (!first && is_digit(d.c)) {
+            end += d.len
+        } else if d.c == '\\' && end + 1 < s.len() {
+            end += 1 + char_at(s, end + 1).len
+        } else {
+            break
+        }
+        first = false
+    }
+    end - at
+}
+
+priv fn symbol_len(s: str, at: u64) -> u64 {
+    let c = s.byte(at)
+    let next: u8 = if at + 1 < s.len() { s.byte(at + 1) } else { 0 }
+    match c {
+        ':' | '>' | '(' | ')' | '[' | ']' | '|' | '!' | '.' => 1,
+        '=' => if next == '>' { 2 } else { 1 },
+        '^' => if next == '=' { 2 } else { 0 },
+        _ => 0,
+    }
+}
+
+/// The length of the string at `at`, and whether it is closed; `(0, false)` if none starts there.
+priv fn string_len(s: str, at: u64) -> (u64, bool) {
+    if s.byte(at) != '\'' { return (0, false) }
+    let end = at + 1
+    while end < s.len() {
+        let c = s.byte(end)
+        if c == '\'' { return (end + 1 - at, true) }
+        if c == '\\' {
+            end += 1
+            if end < s.len() { end += char_at(s, end).len }
+        } else {
+            end += char_at(s, end).len
+        }
+    }
+    (end - at, false)
+}
+
+priv fn tokenise(s: str) -> Vec<Token> {
+    let tokens: Vec<Token> = []
+    let at: u64 = 0
+    while at < s.len() {
+        let kind: Kind = .Unknown
+        let n = ident_len(s, at)
+        if n > 0 {
+            kind = .Identifier
+        } else {
+            n = symbol_len(s, at)
+            if n > 0 {
+                kind = .Symbol
+            } else if markitdown.core.is_py_space(char_at(s, at).c) {
+                kind = .Whitespace
+                while at + n < s.len() && markitdown.core.is_py_space(char_at(s, at + n).c) { n += char_at(s, at + n).len }
+            } else if s.byte(at) == '\'' {
+                let (len, closed) = string_len(s, at)
+                n = len
+                kind = if closed { .Str } else { .Unterminated }
+            } else if is_digit(char_at(s, at).c) {
+                kind = .Integer
+                while at + n < s.len() && is_digit(char_at(s, at + n).c) { n += 1 }
+            } else {
+                n = char_at(s, at).len
+            }
+        }
+        tokens.push(Token { kind, value: s[at..at + n].clone() })
+        at += n
+    }
+    tokens.push(Token { kind: .End, value: "" })
+    tokens
+}
+
+// The parser (`styles/parser/*.py`). The token list always ends with `End`, which nothing
+// consumes, so the index stays in range.
+
+priv struct Tokens { tokens: Vec<Token>, at: u64 = 0 }
+
+priv fn Tokens.is_next(t: Tokens, kind: Kind, value: str) -> bool {
+    let token = t.tokens[t.at]
+    token.kind == kind && token.value == value
+}
+
+priv fn Tokens.is_next_kind(t: Tokens, kind: Kind) -> bool { t.tokens[t.at].kind == kind }
+
+priv fn Tokens.try_skip(mut t: Tokens, kind: Kind, value: str) -> bool {
+    if t.is_next(kind, value) {
+        t.at += 1
+        true
+    } else {
+        false
+    }
+}
+
+priv fn Tokens.skip(mut t: Tokens, kind: Kind, value: str) fails { LineParse } {
+    if !t.try_skip(kind, value) { fail LineParse {} }
+}
+
+priv fn Tokens.skip_kind(mut t: Tokens, kind: Kind) fails { LineParse } {
+    if !t.is_next_kind(kind) { fail LineParse {} }
+    t.at += 1
+}
+
+priv fn Tokens.next_value(mut t: Tokens, kind: Kind) -> str fails { LineParse } {
+    if !t.is_next_kind(kind) { fail LineParse {} }
+    t.at += 1
+    t.tokens[t.at - 1].value.clone()
+}
+
+/// `try_skip_many(((WHITESPACE, None), (SYMBOL, ">")))`.
+priv fn Tokens.try_skip_child(mut t: Tokens) -> bool {
+    if t.is_next_kind(.Whitespace) && t.at + 1 < t.tokens.len() {
+        let next = t.tokens[t.at + 1]
+        if next.kind == .Symbol && next.value == ">" {
+            t.at += 2
+            return true
+        }
+    }
+    false
+}
+
+/// `try_skip_many(((SYMBOL, ":"), (IDENTIFIER, word)))`.
+priv fn Tokens.try_skip_modifier(mut t: Tokens, word: str) -> bool {
+    if t.is_next(.Symbol, ":") && t.at + 1 < t.tokens.len() {
+        let next = t.tokens[t.at + 1]
+        if next.kind == .Identifier && next.value == word {
+            t.at += 2
+            return true
+        }
+    }
+    false
+}
+
+/// `decode_escape_sequences`: `\n`, `\r` and `\t` are control characters, and `\` before any
+/// other character stands for that character.
+priv fn decode_escapes(value: str) -> str {
+    if !value.contains("\\") { return value.clone() }
+    let out = std.text.Builder.with_capacity(value.len())
+    let at: u64 = 0
+    while at < value.len() {
+        let c = value.byte(at)
+        if c == '\\' && at + 1 < value.len() {
+            let d = char_at(value, at + 1)
+            match d.c {
+                'n' => out.push_byte('\n'),
+                'r' => out.push_byte('\r'),
+                't' => out.push_byte('\t'),
+                _ => out.push_str(value[at + 1..at + 1 + d.len]),
+            }
+            at += 1 + d.len
+        } else {
+            let n = char_at(value, at).len
+            out.push_str(value[at..at + n])
+            at += n
+        }
+    }
+    out.finish()
+}
+
+priv fn parse_identifier(mut t: Tokens) -> str fails { LineParse } {
+    decode_escapes(t.next_value(.Identifier)?)
+}
+
+priv fn parse_string(mut t: Tokens) -> str fails { LineParse } {
+    let raw = t.next_value(.Str)?
+    decode_escapes(raw[1..raw.len() - 1].clone())
+}
+
+priv fn try_parse_class_name(mut t: Tokens) -> Option<str> fails { LineParse } {
+    if t.try_skip(.Symbol, ".") { .Some(parse_identifier(mut t)?) } else { .None }
+}
+
+priv fn parse_style_mapping(mut t: Tokens) -> Style fails { LineParse } {
+    let matcher = parse_document_matcher(mut t)?
+    t.skip_kind(.Whitespace)?
+    t.skip(.Symbol, "=>")?
+    let _ = t.try_skip_kind(.Whitespace)
+    let path = parse_html_path(mut t)?
+    t.skip_kind(.End)?
+    Style { matcher, path }
+}
+
+priv fn Tokens.try_skip_kind(mut t: Tokens, kind: Kind) -> bool {
+    if t.is_next_kind(kind) {
+        t.at += 1
+        true
+    } else {
+        false
+    }
+}
+
+priv fn parse_document_matcher(mut t: Tokens) -> Matcher fails { LineParse } {
+    if t.try_skip(.Identifier, "p") {
+        let style_id = try_parse_class_name(mut t)?
+        let style_name = parse_style_name(mut t)?
+        let numbering = parse_numbering(mut t)?
+        return .Paragraph { style_id, style_name, numbering }
+    }
+    if t.try_skip(.Identifier, "r") {
+        let style_id = try_parse_class_name(mut t)?
+        let style_name = parse_style_name(mut t)?
+        return .Run { style_id, style_name }
+    }
+    if t.try_skip(.Identifier, "table") {
+        let style_id = try_parse_class_name(mut t)?
+        let style_name = parse_style_name(mut t)?
+        return .Table { style_id, style_name }
+    }
+    if t.try_skip(.Identifier, "b") { return .Bold }
+    if t.try_skip(.Identifier, "i") { return .Italic }
+    if t.try_skip(.Identifier, "u") { return .Underline }
+    if t.try_skip(.Identifier, "strike") { return .Strikethrough }
+    if t.try_skip(.Identifier, "all-caps") { return .AllCaps }
+    if t.try_skip(.Identifier, "small-caps") { return .SmallCaps }
+    if t.try_skip(.Identifier, "highlight") {
+        if !t.try_skip(.Symbol, "[") { return .Highlight(.None) }
+        t.skip(.Identifier, "color")?
+        t.skip(.Symbol, "=")?
+        let color = parse_string(mut t)?
+        t.skip(.Symbol, "]")?
+        return .Highlight(.Some(color))
+    }
+    if t.try_skip(.Identifier, "comment-reference") { return .CommentReference }
+    if t.try_skip(.Identifier, "br") {
+        t.skip(.Symbol, "[")?
+        t.skip(.Identifier, "type")?
+        t.skip(.Symbol, "=")?
+        let name = parse_string(mut t)?
+        t.skip(.Symbol, "]")?
+        if name == "line" { return .Break(.Line) }
+        if name == "page" { return .Break(.Page) }
+        if name == "column" { return .Break(.Column) }
+        fail LineParse {}
+    }
+    fail LineParse {}
+}
+
+priv fn parse_style_name(mut t: Tokens) -> Option<NameMatcher> fails { LineParse } {
+    if !t.try_skip(.Symbol, "[") { return .None }
+    t.skip(.Identifier, "style-name")?
+    let prefix = if t.try_skip(.Symbol, "=") {
+        false
+    } else if t.try_skip(.Symbol, "^=") {
+        true
+    } else {
+        fail LineParse {}
+    }
+    let value = parse_string(mut t)?
+    t.skip(.Symbol, "]")?
+    .Some(NameMatcher { prefix, value })
+}
+
+priv fn parse_numbering(mut t: Tokens) -> Option<markitdown.docxread.NumberingLevel> fails { LineParse } {
+    if !t.try_skip(.Symbol, ":") { return .None }
+    let list_type = t.next_value(.Identifier)?
+    let is_ordered = if list_type == "ordered-list" {
+        true
+    } else if list_type == "unordered-list" {
+        false
+    } else {
+        fail LineParse {}
+    }
+    t.skip(.Symbol, "(")?
+    let level = t.next_value(.Integer)?
+    t.skip(.Symbol, ")")?
+    .Some(markitdown.docxread.NumberingLevel { level_index: decimal_minus_one(level), is_ordered })
+}
+
+/// `str(int(digits) - 1)` for a run of ASCII digits of any length.
+priv fn decimal_minus_one(digits: str) -> str {
+    let from: u64 = 0
+    while from + 1 < digits.len() && digits.byte(from) == '0' { from += 1 }
+    let d: Vec<u8> = std.bytes.of_str(digits[from..])
+    if d.len() == 1 && d[0] == '0' { return "-1" }
+    let i = d.len()
+    while i > 0 {
+        i -= 1
+        if d[i] == '0' {
+            d[i] = '9'
+        } else {
+            d[i] = d[i] - 1
+            break
+        }
+    }
+    let start: u64 = if d.len() > 1 && d[0] == '0' { 1 } else { 0 }
+    std.text.from_utf8_lossy(d.view_of()[start..])
+}
+
+priv fn parse_html_path(mut t: Tokens) -> HtmlPath fails { LineParse } {
+    if t.try_skip(.Symbol, "!") { return .Ignore }
+    let elements: Vec<Tag> = []
+    if t.is_next_kind(.Identifier) {
+        elements.push(parse_element(mut t)?)
+        while t.try_skip_child() {
+            t.skip_kind(.Whitespace)?
+            elements.push(parse_element(mut t)?)
+        }
+    }
+    .Elements(elements)
+}
+
+priv fn parse_element(mut t: Tokens) -> Tag fails { LineParse } {
+    let names: Vec<str> = [parse_identifier(mut t)?]
+    while t.try_skip(.Symbol, "|") { names.push(parse_identifier(mut t)?) }
+    let attrs: Vec<(str, str)> = []
+    loop {
+        if t.is_next(.Symbol, "[") {
+            t.at += 1
+            let name = parse_identifier(mut t)?
+            t.skip(.Symbol, "=")?
+            let value = parse_string(mut t)?
+            t.skip(.Symbol, "]")?
+            set_attr(mut attrs, name, value)
+        } else if t.is_next(.Symbol, ".") {
+            t.at += 1
+            let class_name = parse_identifier(mut t)?
+            let joined = match get_attr(attrs, "class") {
+                .Some(old) => if old.is_empty() { class_name } else { "$old $class_name" },
+                .None => class_name,
+            }
+            set_attr(mut attrs, "class", joined)
+        } else {
+            break
+        }
+    }
+    let fresh = t.try_skip_modifier("fresh")
+    let separator: Option<str> = .None
+    if t.try_skip_modifier("separator") {
+        t.skip(.Symbol, "(")?
+        separator = .Some(parse_string(mut t)?)
+        t.skip(.Symbol, ")")?
+    }
+    Tag { names, attrs, collapsible: !fresh, separator }
+}
