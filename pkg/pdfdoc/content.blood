@@ -1,0 +1,182 @@
+namespace markitdown.pdfdoc
+
+/// `PDFContentParser`: the operands and operators of a list of content streams, read as if they were
+/// one. Each stream is decoded when the one before it ends.
+///
+/// ```
+/// let p = ContentParser.new(move streams)
+/// while p.next(mut doc)? is .Some(v) {
+///     match v { .Obj(o) => args.push(o), .Keyword(op) => run(op, args) }
+/// }
+/// ```
+pub struct ContentParser {
+    priv streams: Vec<Stream>
+    /// How many streams have been opened.
+    priv opened: u64 = 0
+    /// The current stream's data, if one is open.
+    priv data: Vec<u8> = []
+    priv is_open: bool = false
+    priv done: bool = false
+    priv parser: StackParser = StackParser.new()
+    /// Values that are ready, last one first.
+    priv ready: Vec<Val> = []
+}
+
+pub fn ContentParser.new(move streams: Vec<Stream>) -> ContentParser { ContentParser { streams } }
+
+/// A parser for data that is already decoded.
+pub fn ContentParser.from_data(move data: Vec<u8>) -> ContentParser {
+    ContentParser { streams: [], data, is_open: true }
+}
+
+/// The next operand or operator, or `.None` at the end. An inline image is a stream, whose
+/// dictionary has the keys as written, followed by the operator `EI`. An operator loses the bytes
+/// that are not UTF-8, as `keyword_name` drops them. What an unclosed array or dictionary held at
+/// the end is lost.
+pub fn ContentParser.next(mut p: ContentParser, mut d: Document) -> Option<Val> fails { markitdown.core.Error } {
+    loop {
+        if p.ready.try_pop() is .Some(v) { return .Some(move v) }
+        if p.done { return .None }
+        let token = p.next_token(mut d)?
+        let kw: Option<str> = match move token {
+            .Some(t) => accept_token(mut p.parser, move t)?,
+            .None => .None,
+        }
+        match move kw {
+            .Some(kw) => {
+                if kw == "BI" {
+                    open_group(mut p.parser, .Inline)
+                } else if kw == "ID" {
+                    p.inline_image(mut d)?
+                } else {
+                    p.parser.push(.Keyword(if kw.contains("\u{FFFD}") { kw.replace("\u{FFFD}", "") } else { move kw }))
+                }
+            },
+            .None => {},
+        }
+        if !p.parser.nested() {
+            while p.parser.items.try_pop() is .Some(item) { p.ready.push(move item.val) }
+        }
+    }
+}
+
+/// `fillbuf`: whether there is more to read, and whether it is in another stream.
+priv fn ContentParser.fill(mut p: ContentParser, mut d: Document) -> Option<bool> fails { markitdown.core.Error } {
+    if p.parser.lex.at < p.parser.lex.buf_end { return .Some(false) }
+    loop {
+        let changed = !p.is_open
+        if changed {
+            if p.opened >= p.streams.len() { return .None }
+            p.data = d.stream_data(p.streams[p.opened])?
+            p.opened += 1
+            p.is_open = true
+            rewind(mut p.parser.lex)
+        }
+        if refill(mut p.parser.lex, p.data.len()) { return .Some(changed && p.opened > 1) }
+        p.is_open = false
+    }
+}
+
+/// `nexttoken`. Where one stream ends and the next begins, a token that is under way ends as if
+/// there were a line end between them.
+priv fn ContentParser.next_token(mut p: ContentParser, mut d: Document) -> Option<Token> fails { markitdown.core.Error } {
+    loop {
+        let more = p.fill(mut d)?
+        let token = match more {
+            .Some(changed) => if changed && !p.parser.lex.cur.is_empty() { end_line(mut p.parser.lex)? } else { advance(mut p.parser.lex, p.data)? },
+            .None => {
+                p.done = true
+                return end_line(mut p.parser.lex)?
+            },
+        }
+        if token.is_some() { return move token }
+    }
+}
+
+/// The `ID` keyword: makes the dictionary and reads the data up to `EI`.
+priv fn ContentParser.inline_image(mut p: ContentParser, mut d: Document) fails { markitdown.core.Error } {
+    let pos = p.parser.lex.token_pos
+    let items: Vec<Item> = match move end_group(mut p.parser, .Inline) {
+        .Some(done) => {
+            let (_, items) = move done
+            move items
+        },
+        .None => return,
+    }
+    if items.len() % 2 != 0 { return }
+    let dict = into_dict(move items)
+    // Data in ASCII85 ends with its own marker, which stays part of it.
+    let ascii85 = match dict.get_view("F") {
+        .Some(.Name(n)) => is_ascii85(n),
+        .Some(.Array(v)) => {
+            if v.is_empty() { fail py_error("IndexError", "list index out of range") }
+            if v[0] is .Name(n) { is_ascii85(n) } else { false }
+        },
+        .Some(.Str(b)) => {
+            if b.is_empty() { fail py_error("IndexError", "index out of range") }
+            false
+        },
+        .Some(.Dict(_)) => fail py_error("KeyError", "0"),
+        .Some(o) => fail py_error("TypeError", "'${py_type(o)}' object is not subscriptable"),
+        .None => false,
+    }
+    let target: [u8; 2] = if ascii85 { b"~>" } else { b"EI" }
+    p.parser.seek(pos + 3)
+    let .Some(raw) = p.inline_data(target, mut d)? else {
+        p.done = true
+        return
+    }
+    if ascii85 { raw.push_bytes(target) }
+    p.parser.push(.Obj(.Stream(Stream { dict, raw })))
+    if !ascii85 { p.parser.push(.Keyword("EI")) }
+}
+
+priv fn is_ascii85(name: str) -> bool { name == "ASCII85Decode" || name == "A85" }
+
+/// `get_inline_data`: the data before `target` and a whitespace character, or `.None` if the
+/// streams end first.
+priv fn ContentParser.inline_data(mut p: ContentParser, target: [u8; 2], mut d: Document) -> Option<Vec<u8>> fails { markitdown.core.Error } {
+    let out: Vec<u8> = []
+    let matched: u64 = 0
+    while matched < 3 {
+        if p.fill(mut d)?.is_none() { return .None }
+        let at = p.parser.lex.at
+        let end = p.parser.lex.buf_end
+        if matched == 0 {
+            let found = std.bytes.find_byte(p.data, at, end, target[0])
+            let to = if found < end { found + 1 } else { end }
+            out.push_bytes(p.data.view_of()[at..to])
+            p.parser.lex.at = to
+            if found < end { matched = 1 }
+            continue
+        }
+        let c = p.data[at]
+        out.push_byte(c)
+        p.parser.lex.at = at + 1
+        let fits = if matched == 2 { is_space(c) } else { c == target[1] }
+        matched = if fits { matched + 1 } else { 0 }
+    }
+    out.truncate(out.len() - 3)
+    strip_line_end(mut out)
+    .Some(move out)
+}
+
+/// `re.sub(rb"(\x0d\x0a|[\x0d\x0a])$", b"", data)`. `$` also matches before a last `\n`, so two line
+/// ends can go.
+priv fn strip_line_end(mut data: Vec<u8>) {
+    let n = data.len()
+    if n == 0 || (data[n - 1] != '\n' && data[n - 1] != '\r') { return }
+    if data[n - 1] == '\n' {
+        if n >= 2 && data[n - 2] == '\r' {
+            data.truncate(n - 2)
+            return
+        }
+        n -= 1
+        if n == 0 || data[n - 1] != '\n' {
+            data.truncate(n)
+            return
+        }
+        if n >= 2 && data[n - 2] == '\r' { n -= 1 }
+    }
+    data.truncate(n - 1)
+}

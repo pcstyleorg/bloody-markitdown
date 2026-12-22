@@ -1,0 +1,178 @@
+namespace markitdown.pdfdoc
+
+priv fn is_inherited(key: str) -> bool { key == "Resources" || key == "MediaBox" || key == "CropBox" || key == "Rotate" }
+
+/// A node of the page tree that is still to be visited, with what it inherits.
+priv struct Node { obj: Obj, inherited: Dict, depth: u64 }
+
+/// `PDFPage.create_pages`: every page in order. When the tree has none, every page object that the
+/// xrefs list, without inheritance; pdfminer finds a page twice when two xrefs have it.
+pub fn Document.pages(mut d: Document) -> Vec<PageRef> fails { markitdown.core.Error } {
+    let labels = d.page_labels()?
+    let out: Vec<PageRef> = []
+    let seen: std.BTreeSet<i64> = std.BTreeSet.new()
+    let todo: Vec<Node> = []
+    if d.catalog.has("Pages") {
+        todo.push(Node { obj: d.catalog.get("Pages"), inherited: d.catalog.clone(), depth: 0 })
+    }
+    while todo.try_pop() is .Some(node) {
+        if node.depth > MAX_PYTHON_DEPTH { fail recursion_error() }
+        let (num, dict) = d.page_node(node.obj)?
+        if !seen.insert(num) { continue }
+        for e in node.inherited.entries {
+            let (key, value) = e
+            if is_inherited(key) && !dict.has(key) { dict.entries.push((key.clone(), value.clone())) }
+        }
+        let kind = if dict.has("Type") { dict.get("Type") } else { dict.get("type") }
+        if kind == Obj.Name("Pages") && dict.has("Kids") {
+            let kids = d.list_value(dict.get("Kids"))?
+            let inherited = Dict { entries: [] }
+            for e in dict.entries {
+                if is_inherited(e.0) { inherited.entries.push((e.0.clone(), e.1.clone())) }
+            }
+            let i = kids.len()
+            while i > 0 {
+                i -= 1
+                todo.push(Node { obj: kids[i].clone(), inherited: inherited.clone(), depth: node.depth + 1 })
+            }
+        } else if kind == Obj.Name("Page") {
+            d.check_label(labels, out.len())?
+            out.push(d.page(num, move dict)?)
+        }
+    }
+    if !out.is_empty() { return out }
+    for i in 0..d.xrefs.len() {
+        for num in object_numbers(d.xrefs[i], MAX_OBJECTS)? {
+            let slot = load(mut d, num) catch {
+                e => {
+                    if is_kind(e, "PDFObjectNotFound") { continue }
+                    fail e
+                },
+            }
+            let .Dict(dict) = d.objs[slot] else { continue }
+            if !(dict.get_view("Type") is .Some(.Name("Page"))) { continue }
+            let dict = dict.clone()
+            d.check_label(labels, out.len())?
+            out.push(d.page(num, move dict)?)
+        }
+    }
+    out
+}
+
+/// The object number and a copy of the dictionary of a node, which has to be a reference.
+priv fn Document.page_node(mut d: Document, o: Obj) -> (i64, Dict) fails { markitdown.core.Error } {
+    match o {
+        .Ref { num, .. } => (num.to_i64(), d.dict_value(o)?),
+        .Int(_) | .Bool(_) => {
+            let num = safe_number(o) ?? 0
+            let slot = load(mut d, num)?
+            (num, if d.objs[slot] is .Dict(x) { x.clone() } else { Dict { entries: [] } })
+        },
+        .Stream(s) => ((s.num ?? 0).to_i64(), Dict { entries: [] }),
+        _ => fail py_error("AttributeError", "'${py_type(o)}' object has no attribute 'objid'"),
+    }
+}
+
+/// `PDFPage.__init__`.
+priv fn Document.page(mut d: Document, num: i64, move dict: Dict) -> PageRef fails { markitdown.core.Error } {
+    let _ = d.try_resolve(dict.get("LastModified"))?
+    let resources = d.dict_value(dict.get("Resources"))?
+    let mediabox = d.rect(dict, "MediaBox", (0.0, 0.0, 612.0, 792.0))?
+    let cropbox = d.rect(dict, "CropBox", mediabox)?
+    let _ = d.try_resolve(dict.get("Contents"))?
+    let turn = int_of(mut d, dict, "Rotate", 0)? % 360
+    PageRef { dict, resources, mediabox, cropbox, rotate: (turn + 360) % 360, num: num.to_u64() }
+}
+
+/// `_parse_mediabox` and `_parse_cropbox`: the box under `key`, or `default` if it is missing or is
+/// not four numbers. Values of the wrong type are an error rather than the default.
+priv fn Document.rect(mut d: Document, dict: Dict, key: str, default: (f64, f64, f64, f64)) -> (f64, f64, f64, f64) fails { markitdown.core.Error } {
+    let .Some(value) = dict.get_view(key) else { return default }
+    if value is .Null { fail py_error("TypeError", "'PSKeyword' object is not iterable") }
+    let r = d.try_resolve(value)?
+    let parts: Vec<Obj> = match move r {
+        .Array(v) => v,
+        // Python iterates over the bytes of a string and the keys of a dictionary.
+        .Str(b) => [Obj.Int(c.to_i64()) for c in b],
+        .Dict(x) => [Obj.Str(std.bytes.of_str(e.0)) for e in x.entries],
+        .Stream(s) => fail stream_key_error(s, "0"),
+        o => fail py_error("TypeError", "'${py_type(o)}' object is not iterable"),
+    }
+    // Unpacking looks at a fifth value before it gives up.
+    let all: Vec<Obj> = []
+    for i in 0..std.num.min<u64>(parts.len(), 5) { all.push(d.try_resolve(parts[i])?) }
+    if all.len() != 4 { return default }
+    let xs: [f64; 4] = [0.0; 4]
+    for i in 0..4 {
+        match all[i] {
+            .Int(n) => xs[i] = n.to_f64(),
+            .Real(x) => xs[i] = x,
+            .Bool(b) => xs[i] = if b { 1.0 } else { 0.0 },
+            .Str(b) => {
+                let .Some(x) = py_parse_float(b) else { return default }
+                xs[i] = x
+            },
+            o => fail py_error("TypeError", "float() argument must be a string or a real number, not '${py_type(o)}'"),
+        }
+    }
+    (xs[0], xs[1], xs[2], xs[3])
+}
+
+/// `float(b)` for a bytes object. `inf`, `nan` and digit separators are not read.
+priv fn py_parse_float(b: [u8]) -> Option<f64> {
+    let (from, to) = strip_range(b, 0, b.len())
+    let text = std.bytes.to_str(b[from..to]) catch { std.Malformed { .. } => return .None }
+    try { .Some(std.num.parse_f64(text)?) } catch { std.Malformed { .. } => .None }
+}
+
+/// Where a range of page labels starts, and what its style and first number are.
+priv struct LabelRange { start: i64, style: str, first: i64 }
+
+/// The ranges of `/PageLabels`, sorted. No label is ever printed, but pdfminer makes one for every
+/// page and stops at a number it cannot write, such as a Roman zero.
+priv fn Document.page_labels(mut d: Document) -> Vec<LabelRange> fails { markitdown.core.Error } {
+    if !d.catalog.has("PageLabels") { return [] }
+    let nums: Vec<(i64, Obj)> = []
+    // The nodes on the way from the root, to find a circle.
+    let todo: Vec<(Obj, u64)> = [(d.catalog.get("PageLabels"), 0)]
+    while todo.try_pop() is .Some(next) {
+        if next.1 > MAX_PYTHON_DEPTH { fail recursion_error() }
+        let node = d.dict_value(next.0)?
+        let leaves = d.list_value(node.get("Nums"))?
+        for i in 0..leaves.len() / 2 { nums.push((d.int_value(leaves[i * 2])?, leaves[i * 2 + 1].clone())) }
+        let kids = d.list_value(node.get("Kids"))?
+        let i = kids.len()
+        while i > 0 {
+            i -= 1
+            todo.push((kids[i].clone(), next.1 + 1))
+        }
+        if nums.len() + todo.len() > MAX_OBJECTS { fail markitdown.core.Error.Limit("PDF object limit exceeded") }
+    }
+    let out: Vec<LabelRange> = []
+    for e in nums {
+        let label = d.dict_value(e.1)?
+        let style = if label.get("S") is .Name(s) { s.clone() } else { "" }
+        out.push(LabelRange { start: e.0, style, first: int_of(mut d, label, "St", 1)? })
+    }
+    out.sort_by { a, b => a.start.cmp(b.start) }
+    out
+}
+
+/// Fails if page `index` has a label that pdfminer cannot write.
+priv fn Document.check_label(d: Document, labels: Vec<LabelRange>, index: u64) fails { markitdown.core.Error } {
+    let _ = d.opened
+    let n = index.to_i64()
+    if labels.is_empty() { return }
+    // Without a range for the first page, the pages before the first range have empty labels.
+    let at: u64 = 0
+    while at + 1 < labels.len() && labels[at + 1].start <= n { at += 1 }
+    let r = labels[at]
+    if r.start > n { return }
+    let value = r.first.saturating_add(n - r.start)
+    let ok = match r.style {
+        "R" | "r" => value > 0 && value < 4000,
+        "A" | "a" => value > 0,
+        _ => true,
+    }
+    if !ok { fail py_error("AssertionError", "") }
+}
