@@ -1,5 +1,7 @@
 namespace markitdown.archive
 
+priv fn fixture_bytes(parts: str) -> Vec<u8> { std.enc.hex_decode_vec(parts) ?? [] }
+
 test "members read back and charge the budget" {
     let z = zip.Archive.new()
     z.put("a.txt", b"hello", .Deflated)?
@@ -9,5 +11,115 @@ test "members read back and charge the budget" {
     assert b.archive_bytes == 5 && b.archive_entries == 1 && b.archive_depth == 1
     close(mut b)
     assert b.archive_depth == 0
-    assert (try r.read("b.txt", mut b)) is .Err(_)
+    let missing = try r.read("b.txt", mut b)
+    assert missing == .Err(markitdown.core.failed("KeyError", "\"There is no item named 'b.txt' in the archive\""))
+}
+
+// zipfile.ZipFile on b"#!" + an archive holding notes "First" then "Second" under one name,
+// with the comment b"hi".
+priv fn duplicate_names() -> Vec<u8> {
+    let s = ""
+    s.push("2321504b030414000000080091b6965d53c1b0530700000005000000050000006e2e74787473cb2c2a2e0100504b0304")
+    s.push("14000000080091b6965d5f14b3b10800000006000000050000006e2e7478740b4e4dcecf4b0100504b01021403140000")
+    s.push("00080091b6965d53c1b05307000000050000000500000000000000000000008001000000006e2e747874504b01021403")
+    s.push("14000000080091b6965d5f14b3b1080000000600000005000000000000000000000080012a0000006e2e747874504b05")
+    s.push("060000000002000200660000005500000002006869")
+    fixture_bytes(s)
+}
+
+test "duplicate names are all listed and the last wins by name, past prepended data" {
+    let b = markitdown.core.Budget.new()
+    let r = open(duplicate_names(), mut b)?
+    assert r.names() == ["n.txt", "n.txt"]
+    assert r.comment == b"hi"
+    assert r.read_at(0, mut b)? == b"First"
+    assert r.read("n.txt", mut b)? == b"Second"
+    assert b.archive_bytes == 11
+}
+
+// A bzip2 member "bz.txt", then a stored "ok.txt".
+priv fn bzip2_member() -> Vec<u8> {
+    let s = ""
+    s.push("504b03042e0000000c0091b6965d8f5d0e5e270000006400000006000000627a2e747874425a6839314159265359d184")
+    s.push("ad7b00000201804000004020002100820b177245385090d184ad7b504b030414000000000091b6965d47dddc79020000")
+    s.push("0002000000060000006f6b2e7478746f6b504b01022e032e0000000c0091b6965d8f5d0e5e2700000064000000060000")
+    s.push("000000000000000000800100000000627a2e747874504b0102140314000000000091b6965d47dddc7902000000020000")
+    s.push("0006000000000000000000000080014b0000006f6b2e747874504b0506000000000200020068000000710000000000")
+    fixture_bytes(s)
+}
+
+test "unsupported compression is terminal unless the caller skips it" {
+    let message = "Unsupported ZIP compression method 12: 'bz.txt'; only stored and deflated members are supported"
+    let b = markitdown.core.Budget.new()
+    let r = open(bzip2_member(), mut b)?
+    assert (try r.read_at(0, mut b)) == .Err(markitdown.core.Error.Limit(message.clone()))
+    assert (try r.read("ok.txt", mut b)) == .Err(markitdown.core.Error.Limit(message.clone()))
+    let lenient = markitdown.core.Budget.new()
+    let skipping = open_with(bzip2_member(), mut lenient, Options { skip_unsupported_compression: true })?
+    assert (try skipping.read_at(0, mut lenient)) == .Err(markitdown.core.Error.Unsupported(message))
+    assert skipping.read("ok.txt", mut lenient)? == b"ok"
+}
+
+// Stored "bad" and "good", 100 bytes of "a" each, with the CRC of "bad" flipped in both headers.
+priv fn bad_crc() -> Vec<u8> {
+    let s = ""
+    s.push("504b030414000000000091b6965d657a70af640000006400000003000000626164616161616161616161616161616161")
+    s.push("616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161")
+    s.push("61616161616161616161616161616161616161616161616161616161616161616161616161504b030414000000000091")
+    s.push("b6965d647a70af640000006400000004000000676f6f6461616161616161616161616161616161616161616161616161")
+    s.push("616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161")
+    s.push("616161616161616161616161616161616161616161616161616161504b0102140314000000000091b6965d657a70af64")
+    s.push("00000064000000030000000000000000000000800100000000626164504b0102140314000000000091b6965d647a70af")
+    s.push("6400000064000000040000000000000000000000800185000000676f6f64504b05060000000002000200630000000b01")
+    s.push("00000000")
+    fixture_bytes(s)
+}
+
+test "a failed CRC keeps its whole reservation" {
+    let b = markitdown.core.Budget.new()
+    let r = open(bad_crc(), mut b)?
+    assert (try r.read("bad", mut b)) == .Err(markitdown.core.failed("BadZipFile", "Bad CRC-32 for file 'bad'"))
+    assert b.archive_bytes == 69_631
+    assert r.read("good", mut b)?.len() == 100
+    assert b.archive_bytes == 69_731
+}
+
+// A deflated member whose block header was damaged.
+priv fn damaged_deflate() -> Vec<u8> {
+    let s = ""
+    s.push("504b030414000000080091b6965de3513d8d0a000000170000000100000077cd48cdc9c957c8402701504b0102140314")
+    s.push("000000080091b6965de3513d8d0a0000001700000001000000000000000000000080010000000077504b050600000000")
+    s.push("010001002f000000290000000000")
+    fixture_bytes(s)
+}
+
+test "damaged deflate data fails with zlib's message" {
+    let b = markitdown.core.Budget.new()
+    let r = open(damaged_deflate(), mut b)?
+    assert (try r.read_at(0, mut b)) == .Err(markitdown.core.failed("error", "Error -3 while decompressing data: invalid code lengths set"))
+    assert b.archive_bytes == 69_631
+}
+
+test "the ratio limit spares members up to its grace size" {
+    let a128: Vec<u8> = []
+    a128.resize_u8(128, 'a')
+    let a129: Vec<u8> = []
+    a129.resize_u8(129, 'a')
+    let z = zip.Archive.new()
+    z.put("r", a128, .Deflated)?
+    z.put("s", a129, .Deflated)?
+    let b = markitdown.core.Budget.new()
+    b.archive.max_compression_ratio = 2.0
+    b.archive.ratio_grace_bytes = 128
+    let r = open(z.to_bytes(), mut b)?
+    assert r.read("r", mut b)?.len() == 128
+    assert (try r.read("s", mut b)) == .Err(markitdown.core.Error.Limit("Archive compression ratio limit exceeded: 's'"))
+}
+
+test "an archive that is not a zip fails as BadZipFile" {
+    let b = markitdown.core.Budget.new()
+    assert (try open(b"PK\x05\x06 not really", mut b)) is .Err(_)
+    let empty = try open(b"", mut b)
+    assert empty.err() == .Some(markitdown.core.failed("BadZipFile", "File is not a zip file"))
+    assert b.archive_depth == 0
 }
