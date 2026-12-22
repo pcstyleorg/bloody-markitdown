@@ -36,7 +36,7 @@ test "the first guess for each fixture is the original's" {
         ("test.pdf", "application/pdf", .None),
         ("test.epub", "application/epub+zip", .None),
         ("test.jpg", "image/jpeg", .None),
-        ("test.m4a", "audio/mp4", .None),
+        ("test.mp3", "audio/mpeg", .None),
         ("test_files.zip", "application/zip", .None),
         ("test_blog.html", "text/html", .Some("utf-8")),
         ("test_mskanji.csv", "text/csv", .Some("cp932")),
