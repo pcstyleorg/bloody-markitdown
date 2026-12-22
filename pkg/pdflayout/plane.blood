@@ -1,0 +1,107 @@
+namespace markitdown.pdflayout
+
+/// Python's `min(a, b)`, which keeps `a` when either is NaN.
+@inline
+priv fn py_min(a: f64, b: f64) -> f64 { if b < a { b } else { a } }
+
+/// Python's `max(a, b)`, which keeps `a` when either is NaN.
+@inline
+priv fn py_max(a: f64, b: f64) -> f64 { if b > a { b } else { a } }
+
+/// The smallest box around both, as `LTExpandableContainer.add` grows `a` by `b`.
+@inline
+priv fn union(a: markitdown.pdfinterp.Box, b: markitdown.pdfinterp.Box) -> markitdown.pdfinterp.Box {
+    markitdown.pdfinterp.Box { x0: py_min(a.x0, b.x0), y0: py_min(a.y0, b.y0), x1: py_max(a.x1, b.x1), y1: py_max(a.y1, b.y1) }
+}
+
+/// Whether `a` and `b` share more than an edge: the test at the end of `Plane.find`.
+@inline
+priv fn overlaps(a: markitdown.pdfinterp.Box, b: markitdown.pdfinterp.Box) -> bool {
+    !(b.x1 <= a.x0 || a.x1 <= b.x0 || b.y1 <= a.y0 || a.y1 <= b.y0)
+}
+
+/// Whether `Plane.add` files the box at all, and `Plane.find` looks anywhere for it. Two such
+/// boxes that overlap always share one of the plane's cells, as pages start at (0, 0); so what
+/// `find` answers follows from `overlaps` alone.
+@inline
+priv fn on_page(page: markitdown.pdfinterp.Box, b: markitdown.pdfinterp.Box) -> bool { overlaps(page, b) }
+
+/// The row or column of the first cell of pdfminer's `Plane` that `find` visits and that holds
+/// a box, from where the area and the box start. Cells are 50 points wide and high.
+@inline
+priv fn first_cell(area: f64, start: f64) -> u64 { py_max(area, start).to_u64() / 50 }
+
+/// The most buckets a grid has in each direction.
+const MAX_SIDE: u64 = 128
+
+/// An index of boxes by position. It stands in for the dictionary of cells in pdfminer's
+/// `Plane`, whose size depends on the page and not on what is on it: a page may claim to be a
+/// million points wide.
+priv struct Grid {
+    x0: f64
+    y0: f64
+    /// Buckets per point.
+    sx: f64
+    sy: f64
+    nx: u64
+    ny: u64
+    buckets: Vec<Vec<u32>>
+}
+
+/// The buckets a box touches. Both ends are inclusive.
+@derive(Copy)
+priv struct Span { x0: u64, x1: u64, y0: u64, y1: u64 }
+
+/// How many buckets of the mean box's size fit in `length`, at most `most`.
+priv fn side(length: f64, total: f64, count: u64, most: u64) -> u64 {
+    let fit = length * count.to_f64() / total
+    // Also catches NaN, from boxes without a size.
+    if !(fit < most.to_f64()) { most } else if fit < 1.0 { 1 } else { fit.to_u64() }
+}
+
+/// An empty grid with bucket sizes suited to `boxes`.
+priv fn new_grid(page: markitdown.pdfinterp.Box, boxes: [markitdown.pdfinterp.Box]) -> Grid {
+    let area = markitdown.pdfinterp.Box { x0: page.x1, y0: page.y1, x1: page.x0, y1: page.y0 }
+    let widths: f64 = 0.0
+    let heights: f64 = 0.0
+    for b in boxes {
+        if !on_page(page, b) { continue }
+        area = union(area, b)
+        widths += b.x1 - b.x0
+        heights += b.y1 - b.y0
+    }
+    let x0 = py_max(page.x0, area.x0)
+    let y0 = py_max(page.y0, area.y0)
+    let width = py_max(py_min(page.x1, area.x1) - x0, 1.0)
+    let height = py_max(py_min(page.y1, area.y1) - y0, 1.0)
+    let most: u64 = 1
+    while most < MAX_SIDE && most * most < boxes.len() { most += 1 }
+    let nx = side(width, widths, boxes.len(), most)
+    let ny = side(height, heights, boxes.len(), most)
+    Grid { x0, y0, sx: nx.to_f64() / width, sy: ny.to_f64() / height, nx, ny, buckets: Vec.from_fn(nx * ny) { _ => [] } }
+}
+
+/// The bucket along one axis, clamped to the grid. It never decreases as `at` grows, so boxes
+/// that overlap always share a bucket.
+@inline
+priv fn bucket(at: f64, origin: f64, per_point: f64, count: u64) -> u64 {
+    let b = ((at - origin) * per_point).to_u64()
+    if b < count { b } else { count - 1 }
+}
+
+@inline
+priv fn span(g: Grid, b: markitdown.pdfinterp.Box) -> Span {
+    Span {
+        x0: bucket(b.x0, g.x0, g.sx, g.nx)
+        x1: bucket(b.x1, g.x0, g.sx, g.nx)
+        y0: bucket(b.y0, g.y0, g.sy, g.ny)
+        y1: bucket(b.y1, g.y0, g.sy, g.ny)
+    }
+}
+
+priv fn insert(mut g: Grid, id: u32, b: markitdown.pdfinterp.Box) {
+    let s = span(g, b)
+    for y in s.y0..=s.y1 {
+        for x in s.x0..=s.x1 { g.buckets[y * g.nx + x].push(id) }
+    }
+}

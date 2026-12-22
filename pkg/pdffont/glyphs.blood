@@ -1,0 +1,153 @@
+namespace markitdown.pdffont
+
+/// Why `name2unicode` raised: `PDFKeyError` or `ValueError`. Every caller treats them differently.
+priv enum NameFault {
+    Key(str)
+    Value(str)
+}
+
+/// The text the Adobe Glyph List gives `name`.
+priv fn glyph_text(name: str) -> Option<str> {
+    let list: [u8] = std.bytes.of_str(GLYPH_LIST)
+    let want: [u8] = std.bytes.of_str(name)
+    // Entries start at `lo` and end before `hi`.
+    let lo: u64 = 0
+    let hi = list.len()
+    while lo < hi {
+        let start = lo + (hi - lo) / 2
+        while start > lo && list[start - 1] > ' ' { start -= 1 }
+        let eq = list.find_byte(start, hi, '=')
+        if eq == hi { return .None }
+        let end = eq
+        while end < hi && list[end] > ' ' { end += 1 }
+        match std.bytes.cmp(want, list[start..eq]) {
+            .Less => { hi = start },
+            .Greater => { lo = if end < hi { end + 1 } else { hi } },
+            .Equal => return .Some(hex_chars(list[eq + 1..end])),
+        }
+    }
+    .None
+}
+
+/// `66+66+69` as text.
+priv fn hex_chars(digits: [u8]) -> str {
+    let out = ""
+    let c: u32 = 0
+    for d in digits {
+        if d == '+' {
+            out.push_scalar(c)
+            c = 0
+        } else {
+            c = c * 16 + (hex_value(d) ?? 0)
+        }
+    }
+    out.push_scalar(c)
+    out
+}
+
+priv fn hex_value(b: u8) -> Option<u32> {
+    if b >= '0' && b <= '9' { return .Some((b - '0').to_u32()) }
+    let low = b | 0x20
+    if low >= 'a' && low <= 'f' { return .Some((low - 'a').to_u32() + 10) }
+    .None
+}
+
+/// `name2unicode`: the text a glyph name stands for.
+priv fn name_to_unicode(name: str) -> str fails { NameFault } {
+    let stem = name.split(".")[0].clone()
+    let parts = stem.split("_")
+    if parts.len() == 1 { return component_text(stem)? }
+    let out = ""
+    for part in parts { out.push(component_text(part)?) }
+    out
+}
+
+priv fn component_text(name: str) -> str fails { NameFault } {
+    if glyph_text(name) is .Some(text) { return text.clone() }
+    if name.starts_with("uni") {
+        let digits = strip_ascii(name, "uni")
+        let chars = scalars(digits)
+        if !chars.is_empty() && is_hex_char(chars[0]) && chars.len() % 4 == 0 {
+            let codes: Vec<i64> = []
+            for i in 0..chars.len() / 4 { codes.push(int_base16(chars.view_of()[i * 4..i * 4 + 4])?) }
+            for code in codes { check_not_surrogate(code)? }
+            let out = ""
+            for code in codes { out.push_scalar(chr(code)?) }
+            return out
+        }
+    } else if name.starts_with("u") {
+        let digits = strip_ascii(name, "u")
+        let chars = scalars(digits)
+        if !chars.is_empty() && is_hex_char(chars[0]) && chars.len() >= 4 && chars.len() <= 6 {
+            let code = int_base16(chars)?
+            check_not_surrogate(code)?
+            return std.text.from_scalar(chr(code)?)
+        }
+    }
+    fail NameFault.Key("Could not convert unicode name \"$name\" to character because it does not match specification")
+}
+
+priv fn scalars(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c: u32 in s.chars() { out.push(c) }
+    out
+}
+
+/// Python's `s.strip(set)` for a set of ASCII characters.
+priv fn strip_ascii(s: str, set: str) -> str {
+    let members = std.bytes.of_str(set)
+    let from: u64 = 0
+    let to = s.len()
+    while from < to && members.contains(s.byte(from)) { from += 1 }
+    while to > from && members.contains(s.byte(to - 1)) { to -= 1 }
+    s[from..to]
+}
+
+priv fn is_hex_char(c: u32) -> bool { c < 128 && hex_value(c.to_u8()) is .Some(_) }
+
+/// Python's `int(text, base=16)` of a few characters, which also takes surrounding whitespace, a
+/// sign and a `0x` prefix. Digits outside ASCII, which Python accepts too, are refused.
+priv fn int_base16(chars: [u32]) -> i64 fails { NameFault } {
+    let from: u64 = 0
+    let to = chars.len()
+    while from < to && markitdown.core.is_py_space(chars[from]) { from += 1 }
+    while to > from && markitdown.core.is_py_space(chars[to - 1]) { to -= 1 }
+    let negative = from < to && chars[from] == '-'
+    if from < to && (chars[from] == '-' || chars[from] == '+') { from += 1 }
+    if to - from > 2 && chars[from] == '0' && (chars[from + 1] == 'x' || chars[from + 1] == 'X') { from += 2 }
+    let n: i64 = 0
+    for c in chars[from..to] {
+        if !is_hex_char(c) { fail bad_int(chars) }
+        n = n * 16 + (hex_value(c.to_u8()) ?? 0).to_i64()
+    }
+    if from == to { fail bad_int(chars) }
+    if negative { -n } else { n }
+}
+
+priv fn bad_int(chars: [u32]) -> NameFault {
+    let text = ""
+    for c in chars { text.push_scalar(c) }
+    NameFault.Value("invalid literal for int() with base 16: '$text'")
+}
+
+priv fn check_not_surrogate(code: i64) fails { NameFault } {
+    if code > 55295 && code < 57344 {
+        fail NameFault.Key("Unicode digit $code is invalid because it is in the range D800 through DFFF")
+    }
+}
+
+/// Python's `chr`, for values that are not surrogates.
+priv fn chr(code: i64) -> u32 fails { NameFault } {
+    if code < 0 || code > 0x10FFFF { fail NameFault.Value("chr() arg not in range(0x110000)") }
+    code.to_u32()
+}
+
+/// `EncodingDB.encodings.get(name, std2unicode)`: the character of each code, 0 for none.
+priv fn base_encoding(name: str) -> [u16; 256] {
+    match name {
+        "MacRomanEncoding" => MAC_ROMAN_ENCODING,
+        "WinAnsiEncoding" => WIN_ANSI_ENCODING,
+        "PDFDocEncoding" => PDF_DOC_ENCODING,
+        _ => STANDARD_ENCODING,
+    }
+}

@@ -1,0 +1,267 @@
+namespace markitdown.pdffont
+
+/// One past the largest character id a string can show: they come from two bytes, or from a CMap
+/// whose ids are smaller.
+const CID_LIMIT: u64 = 65536
+
+/// How many entries one map may be given before it is refused as an attack. A real font needs at
+/// most 65536, but a few bytes of a range can ask for that many again.
+const MAX_WRITES: u64 = 16_777_216
+
+/// A value for each character id, in pages of 256 made on demand.
+@derive(Show)
+priv struct Pages<T> {
+    pages: Vec<Vec<T>>
+    /// What an id without a value gives.
+    fill: T
+}
+
+priv fn new_pages<T: std.Copy>(fill: T) -> Pages<T> { Pages { pages: [], fill } }
+
+priv fn page_get<T: std.Copy>(p: Pages<T>, cid: u64) -> T {
+    let page = cid / 256
+    if page >= p.pages.len() || p.pages[page].is_empty() { return p.fill }
+    p.pages[page][cid % 256]
+}
+
+priv fn page_set<T: std.Copy>(mut p: Pages<T>, cid: u64, value: T) {
+    let page = cid / 256
+    if p.pages.len() <= page {
+        p.pages.reserve(page + 1 - p.pages.len())
+        while p.pages.len() <= page { p.pages.push([]) }
+    }
+    if p.pages[page].is_empty() { p.pages[page] = Vec.filled(256, p.fill.clone()) }
+    p.pages[page][cid % 256] = value
+}
+
+/// `FileUnicodeMap`: the text of each character id. Ids no string can show are left out.
+@derive(Show)
+pub struct UnicodeMap {
+    /// A character, `MANY` plus an index into `texts`, or `ABSENT`.
+    priv codes: Pages<u32>
+    priv texts: Vec<str>
+    priv writes: u64
+}
+
+const ABSENT: u32 = 0xFFFF_FFFF
+const MANY: u32 = 0x8000_0000
+
+priv fn new_unicode_map() -> UnicodeMap { UnicodeMap { codes: new_pages(ABSENT), texts: [], writes: 0 } }
+
+/// `get_unichr`, or `.None` where it raises `KeyError`.
+priv fn unicode_of(m: UnicodeMap, cid: u64) -> Option<str> {
+    let code = page_get(m.codes, cid)
+    if code == ABSENT { return .None }
+    if code >= MANY { return .Some(m.texts[(code - MANY).to_u64()].clone()) }
+    .Some(std.text.from_scalar(code))
+}
+
+/// `add_cid2unichr` for one character. Python can hold half of a surrogate pair and Blood cannot;
+/// it becomes the `?` that the original's command line prints for it.
+priv fn add_char(mut m: UnicodeMap, cid: u64, c: u32) fails { markitdown.core.Error } {
+    count_write(mut m)?
+    if cid >= CID_LIMIT { return }
+    // Some fonts map a space and a no-break space to one id. The space wins.
+    if c == 0xA0 && page_get(m.codes, cid) == ' ' { return }
+    page_set(mut m.codes, cid, if c >= 0xD800 && c < 0xE000 { '?' } else { c })
+}
+
+/// `add_cid2unichr` for bytes: UTF-16BE, without what does not decode.
+priv fn add_utf16(mut m: UnicodeMap, cid: u64, bytes: [u8]) fails { markitdown.core.Error } {
+    if bytes.len() == 2 && bytes[0] & 0xF8 != 0xD8 {
+        return add_char(mut m, cid, bytes[0].to_u32() * 256 + bytes[1].to_u32())?
+    }
+    add_text(mut m, cid, utf16be_text(bytes))?
+}
+
+priv fn add_text(mut m: UnicodeMap, cid: u64, move text: str) fails { markitdown.core.Error } {
+    if !text.is_empty() {
+        let first = std.text.decode_char(text, 0)
+        if first.len == text.len() { return add_char(mut m, cid, first.c)? }
+    }
+    count_write(mut m)?
+    if cid >= CID_LIMIT { return }
+    let old = page_get(m.codes, cid)
+    if old != ABSENT && old >= MANY {
+        m.texts[(old - MANY).to_u64()] = text
+    } else {
+        page_set(mut m.codes, cid, MANY + m.texts.len().to_u32())
+        m.texts.push(text)
+    }
+}
+
+priv fn count_write(mut m: UnicodeMap) fails { markitdown.core.Error } {
+    m.writes += 1
+    if m.writes > MAX_WRITES { fail map_too_large() }
+}
+
+priv fn map_too_large() -> markitdown.core.Error { .Limit("PDF font character map limit exceeded") }
+
+/// Python's `bytes.decode("UTF-16BE", "ignore")`.
+priv fn utf16be_text(b: [u8]) -> str {
+    let out = ""
+    let at: u64 = 0
+    while at + 2 <= b.len() {
+        let unit = b[at].to_u32() * 256 + b[at + 1].to_u32()
+        at += 2
+        if unit < 0xD800 || unit >= 0xE000 {
+            out.push_scalar(unit)
+        } else if unit < 0xDC00 {
+            if at + 2 > b.len() { break }
+            let low = b[at].to_u32() * 256 + b[at + 1].to_u32()
+            // A high surrogate without its low one is skipped alone.
+            if low >= 0xDC00 && low < 0xE000 {
+                out.push_scalar(0x10000 + (unit - 0xD800) * 1024 + (low - 0xDC00))
+                at += 2
+            }
+        }
+    }
+    out
+}
+
+/// `nunpack`: big-endian bytes as a number, `u64::MAX` when it is larger than that.
+priv fn unpack_be(b: [u8]) -> u64 {
+    let n: u64 = 0
+    for x in b {
+        if n >> 56 != 0 { return std.u64.MAX }
+        n = n << 8 | x.to_u64()
+    }
+    n
+}
+
+/// `CMapParser(FileUnicodeMap(), data).run()`: a `ToUnicode` CMap. As in pdfminer, `usecmap` adds
+/// nothing and code space ranges are not looked at.
+priv fn parse_to_unicode(data: [u8]) -> UnicodeMap fails { markitdown.core.Error } {
+    let map = new_unicode_map()
+    let p = PsParser {}
+    let in_cmap = true
+    while next_keyword(mut p, data)? is .Some(keyword) {
+        if keyword == "begincmap" {
+            in_cmap = true
+            p.stack = []
+            continue
+        }
+        if keyword == "endcmap" { in_cmap = false }
+        if !in_cmap { continue }
+        match keyword {
+            "def" => { let _ = pop_objects(mut p, 2)? },
+            "usecmap" => { let _ = pop_objects(mut p, 1)? },
+            "begincodespacerange" | "endcodespacerange" | "begincidrange" | "begincidchar"
+            | "beginbfrange" | "beginbfchar" | "beginnotdefrange" | "endnotdefrange" => { p.stack = [] },
+            "endcidrange" => add_cid_ranges(mut map, std.mem.take(mut p.stack))?,
+            "endcidchar" => {
+                let objs = std.mem.take(mut p.stack)
+                for i in 0..objs.len() / 2 {
+                    if as_int(objs[i * 2]) is .Some(cid) {
+                        if objs[i * 2 + 1] is .Str(code) && cid >= 0 { add_utf16(mut map, cid.to_u64(), code)? }
+                    }
+                }
+            },
+            "endbfrange" => add_bf_ranges(mut map, std.mem.take(mut p.stack))?,
+            "endbfchar" => {
+                let objs = std.mem.take(mut p.stack)
+                for i in 0..objs.len() / 2 {
+                    if objs[i * 2] is .Str(cid) {
+                        if objs[i * 2 + 1] is .Str(code) { add_utf16(mut map, unpack_be(cid), code)? }
+                    }
+                }
+            },
+            _ => p.stack.push(.Other),
+        }
+    }
+    map
+}
+
+/// `isinstance(o, int)`, which holds for a `bool` too.
+priv fn as_int(o: PsObj) -> Option<i64> {
+    match o {
+        .Int(n) => .Some(n),
+        .Bool(b) => .Some(if b { 1 } else { 0 }),
+        _ => .None,
+    }
+}
+
+/// `endcidrange` maps ids to the UTF-16 their codes spell.
+priv fn add_cid_ranges(mut map: UnicodeMap, move objs: Vec<PsObj>) fails { markitdown.core.Error } {
+    for i in 0..objs.len() / 3 {
+        let .Str(from) = objs[i * 3] else { continue }
+        let .Str(to) = objs[i * 3 + 1] else { continue }
+        let .Some(cid) = as_int(objs[i * 3 + 2]) else { continue }
+        if from.len() != to.len() { continue }
+        let cut = if from.len() > 4 { from.len() - 4 } else { 0 }
+        if from.view_of()[..cut] != to.view_of()[..cut] { continue }
+        let start = unpack_be(from.view_of()[cut..])
+        let end = unpack_be(to.view_of()[cut..])
+        if end < start { continue }
+        // Only the part of the range that gives usable ids.
+        let skip = if cid < 0 { (-cid).to_u64() } else { 0 }
+        let first = if cid < 0 { 0 } else { cid.to_u64() }
+        if skip > end - start || first >= CID_LIMIT { continue }
+        let count = std.num.min(end - start - skip + 1, CID_LIMIT - first)
+        for k in 0..count { add_utf16(mut map, first + k, counted(from, start + skip + k))? }
+    }
+}
+
+/// `code[:-4] + pack(">L", n)[-len(code[-4:]):]`: `code` with its last four bytes replaced by `n`.
+priv fn counted(code: [u8], n: u64) -> Vec<u8> {
+    let cut = if code.len() > 4 { code.len() - 4 } else { 0 }
+    // `[-0:]` is the whole number, so an empty code grows to four bytes.
+    let width = if code.len() == 0 { 4 } else { code.len() - cut }
+    let out: Vec<u8> = []
+    for b in code[..cut] { out.push(b) }
+    for i in 0..width { out.push((n >> (8 * (width - 1 - i))).to_u8()) }
+    out
+}
+
+priv fn add_bf_ranges(mut map: UnicodeMap, move objs: Vec<PsObj>) fails { markitdown.core.Error } {
+    for i in 0..objs.len() / 3 {
+        let .Str(from) = objs[i * 3] else { continue }
+        let .Str(to) = objs[i * 3 + 1] else { continue }
+        if from.len() != to.len() { continue }
+        let start = unpack_be(from)
+        let end = unpack_be(to)
+        match objs[i * 3 + 2] {
+            .List(items) => {
+                for k in 0..items.len() {
+                    if end < start || k > end - start { break }
+                    add_object(mut map, if start < CID_LIMIT { start + k } else { CID_LIMIT }, items[k])?
+                }
+            },
+            .Str(code) => {
+                if end < start { continue }
+                let cut = if code.len() > 4 { code.len() - 4 } else { 0 }
+                let base = unpack_be(code.view_of()[cut..])
+                if end - start > 0xFFFF_FFFF - base {
+                    fail markitdown.core.failed("error", "'L' format requires 0 <= number <= 4294967295")
+                }
+                if start >= CID_LIMIT { continue }
+                for k in 0..std.num.min(end - start + 1, CID_LIMIT - start) {
+                    add_utf16(mut map, start + k, counted(code, base + k))?
+                }
+            },
+            _ => fail markitdown.core.failed("AssertionError", ""),
+        }
+    }
+}
+
+/// `add_cid2unichr` for whatever an array holds.
+priv fn add_object(mut map: UnicodeMap, cid: u64, o: PsObj) fails { markitdown.core.Error } {
+    if as_int(o) is .Some(code) {
+        if code < 0 || code > 0x10FFFF { fail bad_chr() }
+        return add_char(mut map, cid, code.to_u32())?
+    }
+    match o {
+        .Str(code) => add_utf16(mut map, cid, code)?,
+        .Name(.Some(name)) => {
+            let text = name_to_unicode(name) catch {
+                NameFault.Key(m) => fail markitdown.core.failed("PDFKeyError", m),
+                NameFault.Value(m) => fail markitdown.core.failed("ValueError", m),
+            }
+            add_text(mut map, cid, move text)?
+        },
+        .Name(.None) => fail markitdown.core.failed("AssertionError", ""),
+        _ => fail markitdown.core.failed("PDFTypeError", "a ToUnicode array holds something that is not a character"),
+    }
+}
+
+priv fn bad_chr() -> markitdown.core.Error { markitdown.core.failed("ValueError", "chr() arg not in range(0x110000)") }
