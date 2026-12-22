@@ -29,7 +29,7 @@ priv struct Fax {
 
 /// `ccittfaxdecode` for Group 4 data (`K` of -1); the filter refuses the rest before it gets here.
 pub fn ccitt_decode(data: [u8], columns: i64, byte_align: bool, black_is_1: bool) -> Vec<u8> fails { markitdown.core.Error } {
-    if columns > MAX_ROW { fail py_error("MemoryError", "") }
+    if columns > MAX_COLUMNS { fail py_error("MemoryError", "") }
     let width: u64 = if columns > 0 { columns.to_u64() } else { 0 }
     let f = Fax { width, byte_align, black_is_1, line: Vec.filled(width, 1), above: Vec.filled(width, 1) }
     for byte in data {

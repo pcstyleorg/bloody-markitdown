@@ -94,8 +94,9 @@ priv fn find_place(x: XRef, num: i64) -> Option<Place> {
     let index: i64 = 0
     for r in x.ranges {
         let (start, count) = r
-        if start <= num && num - start < count {
-            let (a, b, c) = x.fields(index.saturating_add(num - start))
+        let offset = num.saturating_sub(start)
+        if start <= num && offset < count {
+            let (a, b, c) = x.fields(index.saturating_add(offset))
             let at = nunpack(b, 0)
             let more = nunpack(c, 0)
             return match nunpack(a, 1) {
@@ -313,12 +314,18 @@ priv fn scan_file(mut d: Document) -> XRef fails { markitdown.core.Error } {
 /// Adds the objects that an object stream says it holds.
 priv fn Document.list_object_stream(mut d: Document, container: i64, s: Stream, mut entries: Vec<(i64, Place)>) fails { markitdown.core.Error } {
     let objs = parse_object_stream(d.stream_data(s)?)?
-    let n: i64 = match s.dict.get("N") {
-        .Int(n) => n,
-        .Bool(b) => if b { 1 } else { 0 },
+    let n: i64 = match s.dict.get_view("N") {
+        .Some(.Real(x)) if whole(.Real(x)).is_none() => {
+            // Python takes the smaller number first, and only a float cannot count a loop.
+            if x < (objs.len() / 2).to_f64() { fail py_error("TypeError", "'float' object cannot be interpreted as an integer") }
+            std.i64.MAX
+        },
+        .Some(o) => match whole(o) {
+            .Some(n) => n,
+            .None => fail py_error("TypeError", "'<' not supported between instances of 'int' and '${py_type(o)}'"),
+        },
         // Without `/N` it holds nothing.
-        .Null if !s.dict.has("N") => 0,
-        o => fail py_error("TypeError", "'<' not supported between instances of 'int' and '${py_type(o)}'"),
+        .None => 0,
     }
     for i in 0..std.num.min<i64>(n, (objs.len() / 2).to_i64()) {
         let key = objs[i.to_u64() * 2]
@@ -356,10 +363,9 @@ priv fn Document.read_xref_stream(mut d: Document) -> XRef fails { markitdown.co
 priv fn width(o: Obj) -> i64 fails { markitdown.core.Error } { std.num.clamp<i64>(plain_int(o)?, -0x4000_0000, 0x4000_0000) }
 
 priv fn plain_int(o: Obj) -> i64 fails { markitdown.core.Error } {
-    match o {
-        .Int(n) => n,
-        .Bool(b) => if b { 1 } else { 0 },
-        _ => fail py_error("TypeError", "'${py_type(o)}' object cannot be interpreted as an integer"),
+    match whole(o) {
+        .Some(n) => n,
+        .None => fail py_error("TypeError", "'${py_type(o)}' object cannot be interpreted as an integer"),
     }
 }
 
