@@ -1,0 +1,392 @@
+namespace markitdown.text
+
+// Python's `json.loads`, as far as the notebook converter can see it: the C scanner's grammar,
+// its error messages and positions, its recursion limit, and the values it builds.
+
+/// The Python type of one value `json.loads` returns.
+@derive(Copy, Eq, Show)
+priv enum JsonKind { Dict, List, Str, Int, Float, Bool, Null }
+
+/// One value of a parsed document. A container lists its members by index into `JsonDoc.nodes`:
+/// a list its items, a dict its keys and values in turn, duplicate keys included.
+priv struct JsonNode {
+    kind: JsonKind
+    /// A string's text, a number as written, `True` or `False`. A lone surrogate, which a Blood
+    /// `str` cannot hold, is `?`: what the original's command line prints for it.
+    text: str = ""
+    /// A string holding a lone surrogate, in WTF-8, so that such dict keys stay distinct.
+    wtf8: Vec<u8> = []
+    items: Vec<u64> = []
+}
+
+/// A parsed document; `nodes[root]` is the top value.
+priv struct JsonDoc {
+    nodes: Vec<JsonNode>
+    root: u64
+}
+
+/// How deep containers may nest before Python raises `RecursionError`. The C scanner counts
+/// against the interpreter's C recursion limit, so the depth depends on the stack below
+/// `json.loads`; this is the depth the original's command line reaches.
+const JSON_MAX_DEPTH: u64 = 9989
+
+/// The most digits Python turns into an `int` (`sys.get_int_max_str_digits()`).
+const JSON_MAX_INT_DIGITS: u64 = 4300
+
+priv fn json_is_space(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+
+priv fn json_skip_space(s: [u8], at: u64) -> u64 {
+    let i = at
+    while i < s.len() && json_is_space(s[i]) { i += 1 }
+    i
+}
+
+priv fn json_is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// `JSONDecodeError(msg, doc, pos)`: positions count characters, not bytes.
+priv fn json_error(text: str, msg: str, at: u64) -> markitdown.core.Error {
+    let pos: u64 = 0
+    let line: u64 = 1
+    let last_newline: u64 = 0
+    for i in 0..at {
+        let b = text.byte(i)
+        if b & 0xC0 != 0x80 {
+            if b == '\n' {
+                line += 1
+                last_newline = pos
+            }
+            pos += 1
+        }
+    }
+    let col = if line == 1 { pos + 1 } else { pos - last_newline }
+    markitdown.core.failed("JSONDecodeError", "$msg: line $line column $col (char $pos)")
+}
+
+priv fn json_hex(c: u8) -> Option<u32> {
+    if c >= '0' && c <= '9' { return .Some((c - '0').to_u32()) }
+    if c >= 'a' && c <= 'f' { return .Some((c - 'a').to_u32() + 10) }
+    if c >= 'A' && c <= 'F' { return .Some((c - 'A').to_u32() + 10) }
+    .None
+}
+
+/// Four hex digits at `at`, or the error Python raises for them at `err_at`.
+priv fn json_hex4(text: str, s: [u8], at: u64, err_at: u64) -> u32 fails { markitdown.core.Error } {
+    let v: u32 = 0
+    for k in 0..4u64 {
+        let d = json_hex(s[at + k]) ?? (fail json_error(text, "Invalid \\uXXXX escape", err_at))
+        v = v * 16 + d
+    }
+    v
+}
+
+/// Appends `cp` as UTF-8, or a surrogate as WTF-8.
+priv fn json_push_cp(mut w: std.bytes.Bytes, cp: u32) {
+    if cp < 0x80 {
+        w.push_byte(cp.to_u8())
+    } else if cp < 0x800 {
+        w.push_byte((0xC0 | (cp >> 6)).to_u8())
+        w.push_byte((0x80 | (cp & 0x3F)).to_u8())
+    } else if cp < 0x10000 {
+        w.push_byte((0xE0 | (cp >> 12)).to_u8())
+        w.push_byte((0x80 | ((cp >> 6) & 0x3F)).to_u8())
+        w.push_byte((0x80 | (cp & 0x3F)).to_u8())
+    } else {
+        w.push_byte((0xF0 | (cp >> 18)).to_u8())
+        w.push_byte((0x80 | ((cp >> 12) & 0x3F)).to_u8())
+        w.push_byte((0x80 | ((cp >> 6) & 0x3F)).to_u8())
+        w.push_byte((0x80 | (cp & 0x3F)).to_u8())
+    }
+}
+
+/// `scanstring_unicode`: the string whose opening quote is just before `start`. Returns the
+/// position after its closing quote.
+priv fn json_string(text: str, s: [u8], start: u64, mut node: JsonNode) -> u64 fails { markitdown.core.Error } {
+    let n = s.len()
+    let begin = start - 1
+    let w = std.bytes.Bytes.new()
+    let lone = false
+    let end = start
+    loop {
+        let next = end
+        let c: u8 = 0
+        while next < n {
+            c = s[next]
+            if c == '"' || c == '\\' { break }
+            if c <= 0x1F { fail json_error(text, "Invalid control character at", next) }
+            next += 1
+        }
+        if next >= n { fail json_error(text, "Unterminated string starting at", begin) }
+        w.push_bytes(s[end..next])
+        next += 1
+        if c == '"' {
+            end = next
+            break
+        }
+        if next == n { fail json_error(text, "Unterminated string starting at", begin) }
+        let e = s[next]
+        if e != 'u' {
+            end = next + 1
+            let out: u8 = match e {
+                '"' => '"',
+                '\\' => '\\',
+                '/' => '/',
+                'b' => 8,
+                'f' => 12,
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                _ => 0,
+            }
+            if out == 0 { fail json_error(text, "Invalid \\escape", end - 2) }
+            w.push_byte(out)
+            continue
+        }
+        next += 1
+        end = next + 4
+        if end >= n { fail json_error(text, "Invalid \\uXXXX escape", next - 1) }
+        let cp = json_hex4(text, s, next, end - 5)?
+        if cp >= 0xD800 && cp <= 0xDBFF && end + 6 < n && s[end] == '\\' && s[end + 1] == 'u' {
+            let low = json_hex4(text, s, end + 2, end + 1)?
+            if low >= 0xDC00 && low <= 0xDFFF {
+                json_push_cp(mut w, 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00))
+                end += 6
+                continue
+            }
+        }
+        if cp >= 0xD800 && cp <= 0xDFFF { lone = true }
+        json_push_cp(mut w, cp)
+    }
+    if !lone {
+        node.text = std.text.from_utf8_lossy(w.view_of())
+        return end
+    }
+    let shown = std.bytes.Bytes.with_capacity(w.len())
+    let i: u64 = 0
+    while i < w.len() {
+        let b = w.view_of()[i]
+        if b == 0xED && i + 2 < w.len() && w.view_of()[i + 1] >= 0xA0 {
+            shown.push_byte('?')
+            i += 3
+        } else {
+            shown.push_byte(b)
+            i += 1
+        }
+    }
+    node.text = std.text.from_utf8_lossy(shown.view_of())
+    node.wtf8 = std.bytes.Bytes.into_vec(move w)
+    end
+}
+
+/// `match_number_unicode`. Returns the position after the number.
+priv fn json_number(text: str, s: [u8], start: u64, mut node: JsonNode) -> u64 fails { markitdown.core.Error } {
+    let n = s.len()
+    let i = start
+    if s[i] == '-' {
+        i += 1
+        if i >= n { fail json_error(text, "Expecting value", start) }
+    }
+    if s[i] >= '1' && s[i] <= '9' {
+        i += 1
+        while i < n && json_is_digit(s[i]) { i += 1 }
+    } else if s[i] == '0' {
+        i += 1
+    } else {
+        fail json_error(text, "Expecting value", start)
+    }
+    let is_float = false
+    if i + 1 < n && s[i] == '.' && json_is_digit(s[i + 1]) {
+        is_float = true
+        i += 2
+        while i < n && json_is_digit(s[i]) { i += 1 }
+    }
+    if i + 1 < n && (s[i] == 'e' || s[i] == 'E') {
+        let e_start = i
+        i += 1
+        if i + 1 < n && (s[i] == '-' || s[i] == '+') { i += 1 }
+        while i < n && json_is_digit(s[i]) { i += 1 }
+        if json_is_digit(s[i - 1]) { is_float = true } else { i = e_start }
+    }
+    node.text = text[start..i].clone()
+    if is_float {
+        node.kind = .Float
+    } else {
+        node.kind = .Int
+        let digits = if s[start] == '-' { i - start - 1 } else { i - start }
+        if digits > JSON_MAX_INT_DIGITS {
+            fail markitdown.core.failed("ValueError", "Exceeds the limit ($JSON_MAX_INT_DIGITS digits) for integer string conversion: value has $digits digits; use sys.set_int_max_str_digits() to increase the limit")
+        }
+    }
+    i
+}
+
+priv fn json_word(s: [u8], at: u64, word: str) -> bool {
+    at + word.len() <= s.len() && s[at..at + word.len()] == std.bytes.of_str(word).view_of()
+}
+
+/// A value that is not a container, at `at`. Returns the position after it.
+priv fn json_scalar(text: str, s: [u8], at: u64, mut node: JsonNode) -> u64 fails { markitdown.core.Error } {
+    let c = s[at]
+    if c == '"' {
+        node.kind = .Str
+        return json_string(text, s, at + 1, mut node)?
+    }
+    let consts: [(str, JsonKind, str); 6] = [
+        ("null", .Null, ""),
+        ("true", .Bool, "True"),
+        ("false", .Bool, "False"),
+        ("NaN", .Float, "nan"),
+        ("Infinity", .Float, "inf"),
+        ("-Infinity", .Float, "-inf"),
+    ]
+    for k in consts {
+        if json_word(s, at, k.0) {
+            node.kind = k.1
+            node.text = k.2.clone()
+            return at + k.0.len()
+        }
+    }
+    json_number(text, s, at, mut node)?
+}
+
+/// `json.loads(text)` for a `str`: the whole text is one value, with only whitespace around it.
+priv fn json_loads(text: str) -> JsonDoc fails { markitdown.core.Error } {
+    let s: [u8] = text
+    let n = s.len()
+    let nodes: Vec<JsonNode> = []
+    let open: Vec<u64> = []
+    let i = json_skip_space(s, 0)
+    // 0: a value is due, 1: a dict key is due, 2: a value just ended.
+    let state: u8 = 0
+    let last: u64 = 0
+    loop {
+        if state == 0 {
+            if i >= n { fail json_error(text, "Expecting value", i) }
+            let c = s[i]
+            if c == '{' || c == '[' {
+                let is_dict = c == '{'
+                if open.len() >= JSON_MAX_DEPTH {
+                    let what = if is_dict { "object" } else { "array" }
+                    fail markitdown.core.failed("RecursionError", "maximum recursion depth exceeded while decoding a JSON $what from a unicode string")
+                }
+                let id = nodes.len()
+                nodes.push(JsonNode { kind: if is_dict { .Dict } else { .List } })
+                i = json_skip_space(s, i + 1)
+                let close: u8 = if is_dict { '}' } else { ']' }
+                if i < n && s[i] == close {
+                    last = id
+                    i += 1
+                    state = 2
+                } else {
+                    open.push(id)
+                    state = if is_dict { 1 } else { 0 }
+                }
+                continue
+            }
+            let node = JsonNode { kind: .Null }
+            i = json_scalar(text, s, i, mut node)?
+            last = nodes.len()
+            nodes.push(node)
+            state = 2
+        } else if state == 1 {
+            if i >= n || s[i] != '"' { fail json_error(text, "Expecting property name enclosed in double quotes", i) }
+            let key = JsonNode { kind: .Str }
+            i = json_string(text, s, i + 1, mut key)?
+            let top = open[open.len() - 1]
+            nodes[top].items.push(nodes.len())
+            nodes.push(key)
+            i = json_skip_space(s, i)
+            if i >= n || s[i] != ':' { fail json_error(text, "Expecting ':' delimiter", i) }
+            i = json_skip_space(s, i + 1)
+            state = 0
+        } else {
+            if open.is_empty() { break }
+            let top = open[open.len() - 1]
+            nodes[top].items.push(last)
+            i = json_skip_space(s, i)
+            let is_dict = nodes[top].kind is .Dict
+            let close: u8 = if is_dict { '}' } else { ']' }
+            if i < n && s[i] == close {
+                open.truncate(open.len() - 1)
+                last = top
+                i += 1
+                continue
+            }
+            if i >= n || s[i] != ',' { fail json_error(text, "Expecting ',' delimiter", i) }
+            i = json_skip_space(s, i + 1)
+            state = if is_dict { 1 } else { 0 }
+        }
+    }
+    let end = json_skip_space(s, i)
+    if end != n { fail json_error(text, "Extra data", end) }
+    JsonDoc { nodes, root: last }
+}
+
+/// `type(v).__name__`.
+priv fn json_type_name(k: JsonKind) -> str {
+    match k {
+        .Dict => "dict",
+        .List => "list",
+        .Str => "str",
+        .Int => "int",
+        .Float => "float",
+        .Bool => "bool",
+        .Null => "NoneType",
+    }
+}
+
+/// `d.get(key)` on a dict: the value of the last `key`, as Python keeps it.
+priv fn json_get(doc: JsonDoc, dict: u64, key: str) -> Option<u64> {
+    let found: Option<u64> = .None
+    let k: u64 = 0
+    let len = doc.nodes[dict].items.len()
+    while k + 1 < len {
+        let key_node = doc.nodes[dict].items[k]
+        if doc.nodes[key_node].wtf8.is_empty() && doc.nodes[key_node].text == key { found = .Some(doc.nodes[dict].items[k + 1]) }
+        k += 2
+    }
+    found
+}
+
+/// Iterating a dict: each distinct key once, where it first appears. Sorting, not a hash map,
+/// finds the repeats, so crafted keys cannot slow it down.
+priv fn json_keys(doc: JsonDoc, dict: u64) -> Vec<u64> {
+    let pairs: Vec<(Vec<u8>, u64)> = []
+    let k: u64 = 0
+    let len = doc.nodes[dict].items.len()
+    while k < len {
+        let key_node = doc.nodes[dict].items[k]
+        let id: Vec<u8> = if doc.nodes[key_node].wtf8.is_empty() { std.bytes.of_str(doc.nodes[key_node].text) } else { doc.nodes[key_node].wtf8.clone() }
+        pairs.push((id, k))
+        k += 2
+    }
+    pairs.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.view_of().cmp(b.0.view_of()) } }
+    let first: Vec<bool> = []
+    for _ in 0..len { first.push(false) }
+    for i in 0..pairs.len() {
+        if i == 0 || pairs[i].0 != pairs[i - 1].0 { first[pairs[i].1] = true }
+    }
+    let keys: Vec<u64> = []
+    k = 0
+    while k < len {
+        if first[k] { keys.push(doc.nodes[dict].items[k]) }
+        k += 2
+    }
+    keys
+}
+
+/// `str(v)` for a float as written in JSON: Python's `repr`.
+priv fn json_float_str(text: str) -> str {
+    if text == "nan" || text == "inf" || text == "-inf" { return text.clone() }
+    let x = std.num.parse_f64(text) catch { std.Malformed { .. } => return text.clone() }
+    let shortest: str = ""
+    shortest.push_f64_shortest(x)
+    if shortest == "NaN" { return "nan" }
+    let e = std.text.find(shortest, "e") catch { NotFound { .. } => return shortest }
+    let out: str = shortest[..e + 1].clone()
+    let exp: view str = shortest[e + 1..]
+    let digits: view str = if exp.starts_with("-") { exp[1..] } else { exp }
+    out.push(if exp.starts_with("-") { "-" } else { "+" })
+    if digits.len() < 2 { out.push("0") }
+    out.push(digits)
+    out
+}
