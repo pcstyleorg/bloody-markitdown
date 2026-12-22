@@ -16,6 +16,10 @@ pub enum Cell {
     Delta(i64)
     /// An error value such as `#DIV/0!`.
     Error(str)
+    /// An integer outside `i64`, as decimal digits without leading zeros.
+    BigInt(str)
+    /// A date without a time (openpyxl's ISO 8601 cells), in days since 1970-01-01.
+    Date(i64)
 }
 
 /// One worksheet. Rows may have different lengths; cells before the first used column are kept.
@@ -23,11 +27,121 @@ pub enum Cell {
 pub struct Sheet {
     pub name: str
     pub rows: Vec<Vec<Cell>>
+    /// Pandas drops empty rows and columns at the end of what openpyxl reads, and keeps them in
+    /// what xlrd reads, where they become `NaN` rows and `Unnamed: n` columns. Set this for xlrd.
+    pub keep_blank_edges: bool = false
+}
+
+/// A value as pandas holds it once `read_excel` has converted the cell. An empty cell is `""`.
+@derive(Eq, Show)
+priv enum Val {
+    Nan
+    /// Python's `None`, which only `read_numbers` makes.
+    Nothing
+    Str(str)
+    Int(i64)
+    Big(str)
+    Float(f64)
+    Bool(bool)
+    DateTime(i64)
+    Date(i64)
+    Time(i64)
+    Delta(i64)
 }
 
 /// `pd.read_excel(...)[name].to_html(index=False)`: the first row is the header, column types are
-/// inferred, and the frame prints as pandas prints it.
-pub fn Sheet.to_html(s: Sheet) -> str {
-    let _ = s.rows.len()
-    ""
+/// inferred, and the frame prints as pandas prints it. Answers `""` where pandas raises; see
+/// `try_to_html`.
+pub fn Sheet.to_html(s: Sheet) -> str { s.try_to_html() ?? "" }
+
+/// The most cells a frame may have. Far fewer already exhaust the original's memory.
+const MAX_CELLS: u64 = 20_000_000
+
+/// `to_html`, failing as pandas does: a header that starts with a byte order mark and an
+/// unclosed quote, header integers that stop being distinct as floats, an integer too large for a
+/// float in a numeric column, or a frame too large for memory.
+pub fn Sheet.try_to_html(s: Sheet) -> str fails { markitdown.core.Error } {
+    let (height, width) = extent(s)
+    if height == 0 || width == 0 { return html_table([], [], 0) }
+    if width > MAX_CELLS / height { fail markitdown.core.failed("MemoryError", "a sheet of $height rows and $width columns") }
+    let header = [val_at(s, 0, c) for c in 0..width]
+    let labels = header_labels(move header, height - 1, s.name)?
+    let columns: Vec<Vec<str>> = Vec.with_capacity(width)
+    for c in 0..width {
+        columns.push(column_texts([val_at(s, r, c) for r in 1..height], s.name)?)
+    }
+    html_table(labels, columns, height - 1)
+}
+
+/// How many rows and columns pandas sees.
+priv fn extent(s: Sheet) -> (u64, u64) {
+    let height: u64 = 0
+    let width: u64 = 0
+    for r in 0..s.rows.len() {
+        let len = s.rows[r].len()
+        if !s.keep_blank_edges {
+            while len > 0 && is_blank(s.rows[r][len - 1]) { len -= 1 }
+        }
+        if len > 0 || s.keep_blank_edges { height = r + 1 }
+        if len > width { width = len }
+    }
+    (height, width)
+}
+
+priv fn is_blank(c: Cell) -> bool {
+    match c {
+        .Empty => true,
+        .Str(text) => text.is_empty(),
+        _ => false,
+    }
+}
+
+/// The cell as `_convert_cell` leaves it, or `""` past the end of a short row.
+priv fn val_at(s: Sheet, r: u64, c: u64) -> Val {
+    if c >= s.rows[r].len() { return .Str("") }
+    match s.rows[r][c] {
+        .Empty => .Str(""),
+        .Str(text) => .Str(text.clone()),
+        .Int(n) => .Int(n),
+        .BigInt(digits) => .Big(digits.clone()),
+        .Float(x) => whole_or_float(x),
+        .Bool(b) => .Bool(b),
+        .DateTime(t) => .DateTime(t),
+        .Date(d) => .Date(d),
+        .Time(t) => .Time(t),
+        .Delta(t) => .Delta(t),
+        .Error(_) => .Nan,
+    }
+}
+
+/// A float with no fraction becomes an integer, however large.
+priv fn whole_or_float(x: f64) -> Val {
+    if x.is_nan() { return .Nan }
+    if x.is_infinite() || x.trunc() != x { return .Float(x) }
+    if x >= -9223372036854775808.0 && x < 9223372036854775808.0 { return .Int(x.to_i64()) }
+    .Big(std.text.fmt_f64_fixed(x, 0))
+}
+
+/// `HTMLFormatter.render` for a frame without an index.
+priv fn html_table(labels: Vec<str>, columns: Vec<Vec<str>>, height: u64) -> str {
+    let out = std.text.Builder.new()
+    out.push_str("<table border=\"1\" class=\"dataframe\">\n  <thead>\n    <tr style=\"text-align: right;\">\n")
+    for label in labels { push_cell(mut out, "th", label) }
+    out.push_str("    </tr>\n  </thead>\n  <tbody>\n")
+    for r in 0..height {
+        out.push_str("    <tr>\n")
+        for column in columns { push_cell(mut out, "td", column[r]) }
+        out.push_str("    </tr>\n")
+    }
+    out.push_str("  </tbody>\n</table>")
+    out.finish()
+}
+
+/// `HTMLFormatter._write_cell`.
+priv fn push_cell(mut out: std.text.Builder, tag: str, text: str) {
+    let escaped = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    out.push_str("      <$tag>")
+    let trimmed = markitdown.core.strip(escaped).clone()
+    out.push_str(trimmed.replace("  ", "&nbsp;&nbsp;"))
+    out.push_str("</$tag>\n")
 }

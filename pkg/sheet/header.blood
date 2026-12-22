@@ -1,0 +1,152 @@
+namespace markitdown.sheet
+
+/// The column labels as `to_html` prints them, from the first row.
+priv fn header_labels(move row: Vec<Val>, height: u64, sheet: str) -> Vec<str> fails { markitdown.core.Error } {
+    if row[0] is .Str(text) { row[0] = .Str(without_bom(text, sheet)?) }
+    let unnamed: Vec<bool> = [v == Val.Str("") for v in row]
+    for i in 0..row.len() {
+        if unnamed[i] { row[i] = .Str("Unnamed: $i") }
+    }
+    let names = mangle_dupe_names(move row, unnamed)
+    let kind = index_kind(names)
+    let labels = [index_text(v, kind) for v in names]
+    if kind is .Floats { check_merged(names, labels, height, sheet)? }
+    labels
+}
+
+/// Fails as pandas does when integers past 2^53 became equal floats: it then looks columns up by
+/// a label that is no longer unique. (Where as many neighbours merged as the frame has rows,
+/// pandas prints whole columns as lists instead; this fails there too.)
+priv fn check_merged(names: Vec<Val>, labels: Vec<str>, height: u64, sheet: str) fails { markitdown.core.Error } {
+    let runs: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for label in labels { runs.insert(label.clone(), (runs.get_cloned(label) ?? 0) + 1) }
+    if runs.len() == labels.len() { return }
+    let sorted = true
+    let last = std.f64.NEG_INFINITY
+    for v in names {
+        let x = match v {
+            .Int(n) => n.to_f64(),
+            .Big(digits) => std.num.parse_f64(digits) ?? 0.0,
+            .Float(x) => x,
+            _ => std.f64.NAN,
+        }
+        if !(x >= last) { sorted = false }
+        last = x
+    }
+    if !sorted { fail markitdown.core.failed("TypeError", "only integer scalar arrays can be converted to a scalar index (sheet: $sheet)") }
+    for label in labels {
+        let run = runs.get_cloned(label) ?? 1
+        if run > 1 { fail markitdown.core.failed("ValueError", "Length of values ($run) does not match length of index ($height) (sheet: $sheet)") }
+    }
+}
+
+/// `PythonParser._check_for_bom`: a byte order mark is dropped, with the quotes that follow it.
+priv fn without_bom(text: str, sheet: str) -> str fails { markitdown.core.Error } {
+    if !text.starts_with("\u{FEFF}") { return text.clone() }
+    let rest = text[3..].clone()
+    if !rest.starts_with("\"") { return rest }
+    let end = std.text.find_from(rest, "\"", 1) catch {
+        NotFound { .. } => fail markitdown.core.failed("ValueError", "substring not found (sheet: $sheet)"),
+    }
+    "${rest[1..end]}${rest[end + 1..]}"
+}
+
+/// A key that is equal for values Python calls equal: `True` is `1`.
+priv fn hash_key(v: Val) -> str {
+    match v {
+        .Str(text) => "s$text",
+        .Bool(b) => if b { "n1" } else { "n0" },
+        .Int(_) | .Big(_) | .Float(_) => "n${py_str(v)}",
+        .Date(_) => "d${py_str(v)}",
+        .DateTime(_) => "D${py_str(v)}",
+        .Time(_) => "t${py_str(v)}",
+        .Delta(_) => "x${py_str(v)}",
+        .Nan => "nan",
+        .Nothing => "none",
+    }
+}
+
+/// `mangle_dupe_names`: repeats become `name.1`, `name.2`, skipping names already in the row.
+/// Unnamed columns are renamed last.
+priv fn mangle_dupe_names(move names: Vec<Val>, unnamed: Vec<bool>) -> Vec<Val> {
+    let order: Vec<u64> = [i for i in 0..names.len() if !unnamed[i]]
+    for i in 0..names.len() {
+        if unnamed[i] { order.push(i) }
+    }
+    // How often each name stands in the row now, for `col in names`.
+    let present: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for v in names {
+        let key = hash_key(v)
+        let n = present.get_cloned(key) ?? 0
+        present.insert(key, n + 1)
+    }
+    let counts: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for i in order {
+        let old_key = hash_key(names[i])
+        let key = old_key.clone()
+        let count = counts.get_cloned(key) ?? 0
+        if count > 0 {
+            let old = py_str(names[i])
+            let text = ""
+            while count > 0 {
+                counts.insert(old_key.clone(), count + 1)
+                text = "$old.$count"
+                key = "s$text"
+                count = if (present.get_cloned(key) ?? 0) > 0 { count + 1 } else { counts.get_cloned(key) ?? 0 }
+            }
+            present.insert(old_key.clone(), (present.get_cloned(old_key) ?? 1) - 1)
+            present.insert(key.clone(), (present.get_cloned(key) ?? 0) + 1)
+            names[i] = .Str(text)
+        }
+        counts.insert(move key, count + 1)
+    }
+    names
+}
+
+/// The type pandas gives an `Index` of the labels, where it changes how they print.
+@derive(Copy)
+priv enum IndexKind { Plain, Floats, Dates, Deltas }
+
+/// Integers beside floats or `NaN` become floats, and an index of only dates or only durations
+/// gets that type. `NaN` fits all three.
+priv fn index_kind(names: Vec<Val>) -> IndexKind {
+    let nans: u64 = 0
+    let ints: u64 = 0
+    let floats: u64 = 0
+    let dates: u64 = 0
+    let deltas: u64 = 0
+    let negative = false
+    let unsigned = false
+    for v in names {
+        match v {
+            .Nan => nans += 1,
+            .Int(n) => {
+                ints += 1
+                if n < 0 { negative = true }
+            },
+            .Big(digits) => {
+                if fits_u64(digits) { ints += 1 }
+                unsigned = true
+            },
+            .Float(_) => floats += 1,
+            .DateTime(_) => dates += 1,
+            .Delta(_) => deltas += 1,
+            _ => return .Plain,
+        }
+    }
+    let n = names.len()
+    if dates > 0 && nans + dates == n { return .Dates }
+    if deltas > 0 && nans + deltas == n { return .Deltas }
+    // No integer type holds a negative number and one past `i64`.
+    if nans + floats > 0 && nans + ints + floats == n && !(negative && unsigned) { .Floats } else { .Plain }
+}
+
+priv fn index_text(v: Val, kind: IndexKind) -> str {
+    match v {
+        .Nan if kind is .Dates | .Deltas => "NaT",
+        .Int(n) if kind is .Floats => float_repr(n.to_f64()),
+        .Big(digits) if kind is .Floats => float_repr(std.num.parse_f64(digits) ?? 0.0),
+        .Delta(t) if kind is .Deltas => long_timedelta(t),
+        _ => py_str(v),
+    }
+}
