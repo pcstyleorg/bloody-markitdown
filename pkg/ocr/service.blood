@@ -8,7 +8,7 @@ pub const DEFAULT_PROMPT: str = "Extract all text from this image. Return ONLY t
 
 /// `OCRResult`. `error` is set when the model call failed; `text` is then empty.
 @derive(Eq, Show)
-pub struct OcrResult {
+pub struct Reading {
     pub text: str
     pub error: Option<str> = .None
 }
@@ -22,9 +22,9 @@ pub fn prompt_for(options: markitdown.core.Options) -> str {
 /// `LLMVisionOCRService.extract_text`. A resource limit fails; any other failure of the model
 /// call comes back in `error`, as the original catches it. `mimetype` is the picture's declared
 /// type; when it is absent or empty the detected one is sent.
-pub fn extract_text(picture: [u8], mimetype: Option<str>, prompt: str, limits: Limits) -> OcrResult needs { markitdown.core.Llm } fails { markitdown.core.Error } {
+pub fn extract_text(picture: [u8], mimetype: Option<str>, prompt: str, limits: Limits) -> Reading needs { markitdown.core.Llm } fails { markitdown.core.Error } {
     if !markitdown.core.Llm.configured() {
-        return OcrResult { text: "", error: .Some("LLM client not configured") }
+        return Reading { text: "", error: .Some("LLM client not configured") }
     }
     limits.check_bytes(picture.len())?
     let detected = validate_image(picture, limits)?
@@ -33,15 +33,15 @@ pub fn extract_text(picture: [u8], mimetype: Option<str>, prompt: str, limits: L
     let req = markitdown.core.CaptionRequest { image: picture.to_vec(), mimetype: content_type, prompt: prompt.clone() }
     let answer = markitdown.core.Llm.caption(req) catch {
         markitdown.core.Error.Limit(m) => fail markitdown.core.Error.Limit(m),
-        markitdown.core.Error.Failed { message, .. } => return OcrResult { text: "", error: .Some(message.clone()) },
-        markitdown.core.Error.Unsupported(m) => return OcrResult { text: "", error: .Some(m.clone()) },
-        markitdown.core.Error.AllFailed(m) => return OcrResult { text: "", error: .Some(m.clone()) },
+        markitdown.core.Error.Failed { message, .. } => return Reading { text: "", error: .Some(message.clone()) },
+        markitdown.core.Error.Unsupported(m) => return Reading { text: "", error: .Some(m.clone()) },
+        markitdown.core.Error.AllFailed(m) => return Reading { text: "", error: .Some(m.clone()) },
     }
     let text = match answer {
         .Some(t) => markitdown.core.strip(t).clone(),
         .None => "",
     }
-    OcrResult { text }
+    Reading { text }
 }
 
 /// What one conversion remembers about the pictures it has read: the fragment for each distinct

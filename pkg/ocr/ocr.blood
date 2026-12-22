@@ -1,7 +1,7 @@
 namespace markitdown.ocr
 
 /// `OCRLimits`: limits on each picture sent to the model, not on the whole document.
-@derive(Eq, Show)
+@derive(Copy, Eq, Show)
 pub struct Limits {
     pub max_image_pixels: u64 = 40_000_000
     pub max_image_bytes: u64 = 20_971_520
