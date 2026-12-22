@@ -60,7 +60,7 @@ priv fn push_repr(mut out: str, v: std.json.Value) {
 /// no fraction or exponent, else a `float`.
 pub fn py_number(text: str) -> str {
     if text.contains(".") || text.contains("e") || text.contains("E") {
-        let x = std.num.parse_f64(text) catch { _ => return if text.starts_with("-") { "-inf" } else { "inf" } }
+        let x = std.num.parse_f64(text) catch { std.Malformed { .. } => return if text.starts_with("-") { "-inf" } else { "inf" } }
         return py_float_repr(x)
     }
     if text == "-0" { return "0" }

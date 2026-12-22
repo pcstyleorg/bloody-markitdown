@@ -1,0 +1,15 @@
+namespace markitdown.media
+
+test "the fixtures convert to what the original printed without exiftool" {
+    provide { std.sys.Host, markitdown.core.Llm.None } {
+        let off = markitdown.core.Options { exiftool_path: .Some("") }
+        let jpg = std.sys.Fs.read("testdata/files/test.jpg")?
+        assert convert_image(jpg, markitdown.core.StreamInfo { extension: .Some(".jpg") }, off)?.markdown == std.sys.Fs.read_text("testdata/expected/test.jpg.md")?
+        let answer = http.StubReply.Ok { status: 200, body: std.bytes.of_str("{\"result\":[]}\n{\"result\":[{\"alternative\":[{\"transcript\":\"12345\",\"confidence\":0.9}],\"final\":true}],\"result_index\":0}\n") }
+        let wav = std.sys.Fs.read("testdata/files/test.wav")?
+        let got = provide { http.Client.Stub(http.ClientStubConfig.empty().with_default_reply(answer)) } {
+            convert_audio(wav, markitdown.core.StreamInfo { extension: .Some(".wav") }, off)?.markdown
+        }
+        assert got == std.sys.Fs.read_text("testdata/expected/test.wav.md")?
+    }
+}

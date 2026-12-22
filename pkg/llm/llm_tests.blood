@@ -14,7 +14,7 @@ priv fn reply(status: u16, body: str) -> http.StubReply {
 
 priv fn reply_with(status: u16, name: str, value: str) -> http.StubReply {
     let h = http.ClientHeaders.new()
-    h.append(name, value) catch { _ => {} }
+    h.append(name, value) ?? ()
     http.StubReply.Ok { status, headers: h, body: std.bytes.of_str("{\"error\":{\"message\":\"slow down\"}}") }
 }
 
