@@ -1,0 +1,40 @@
+namespace markitdown.pdffont
+
+/// The texts of ids 0 to 9, `-` for none, or the exception.
+priv fn mapped(cmap: str) -> str {
+    let map = parse_to_unicode(std.bytes.of_str(cmap)) catch {
+        markitdown.core.Error.Failed { kind, .. } => return kind.clone(),
+        markitdown.core.Error.Limit(m) => return m.clone(),
+        e => return "$e",
+    }
+    std.text.join([unicode_of(map, cid) ?? "-" for cid in 0..10], "|")
+}
+
+test "ToUnicode maps read as in pdfminer" {
+    assert mapped("") == "-|-|-|-|-|-|-|-|-|-"
+    assert mapped("beginbfchar <1> <41> <02> <0042> <0003> <D83DDE00> <04> <D800> endbfchar") == "-||B|\u{1F600}||-|-|-|-|-"
+    assert mapped("beginbfrange <00> <02> <00410042> <03> <09> [<0058> /fi 89] endbfrange") == "AB|AC|AD|X|\u{fb01}|Y|-|-|-|-"
+    // A space is not replaced by the no-break space a second entry gives.
+    assert mapped("beginbfchar <01> <0020> <01> <00A0> <02> <00A0> endbfchar") == "-| |\u{a0}|-|-|-|-|-|-|-"
+    assert mapped("begincidrange <0041> <0043> 5 endcidrange begincidchar 9 <0021> endcidchar") == "-|-|-|-|-|A|B|C|-|!"
+    // Nothing is read between endcmap and begincmap.
+    assert mapped("endcmap beginbfchar <01> <0041> endbfchar begincmap beginbfchar <02> <0042> endbfchar") == "-|-|B|-|-|-|-|-|-|-"
+    assert mapped("/Adobe-Japan1-UCS2 usecmap beginbfchar <01> <0041> endbfchar") == "-|A|-|-|-|-|-|-|-|-"
+}
+
+test "ToUnicode maps fail as in pdfminer" {
+    assert mapped("def") == "ValueError"
+    assert mapped("<< /a >>") == "PSSyntaxError"
+    assert mapped("(\\400)") == "AssertionError"
+    assert mapped("beginbfrange <00> <01> 5 endbfrange") == "AssertionError"
+    assert mapped("beginbfrange <00> <01> [/nope] endbfrange") == "PDFKeyError"
+    assert mapped("beginbfrange <00> <01> [1.5] endbfrange") == "PDFTypeError"
+    assert mapped("beginbfrange <00> <01> <FFFFFFFF> endbfrange") == "error"
+}
+
+test "a map that asks for too many entries is refused" {
+    let ranges = "beginbfrange "
+    for _ in 0..300 { ranges.push("<0000> <FFFF> <0000> ") }
+    ranges.push("endbfrange")
+    assert mapped(ranges) == "PDF font character map limit exceeded"
+}

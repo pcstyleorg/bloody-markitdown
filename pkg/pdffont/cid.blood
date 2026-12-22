@@ -43,11 +43,12 @@ priv fn CidCodes.glyph(c: CidCodes, cid: u64) -> Glyph {
     Glyph { cid, text, width: (page_get(c.widths, cid) ?? c.default_width) * 0.001, disp }
 }
 
-pub fn CidCodes.decode(c: CidCodes, bytes: [u8]) -> Vec<Glyph> {
+/// The first `limit` glyphs of `bytes`.
+pub fn CidCodes.decode(c: CidCodes, bytes: [u8], limit: u64) -> Vec<Glyph> {
     match c.split {
-        .Words => [c.glyph(word(bytes, i)) for i in 0..bytes.len() / 2],
-        .Bytes => [c.glyph(b.to_u64()) for b in bytes],
-        .Table(table) => [c.glyph(cid.to_u64()) for cid in table.decode(bytes)],
+        .Words => [c.glyph(word(bytes, i)) for i in 0..std.num.min(bytes.len() / 2, limit)],
+        .Bytes => [c.glyph(b.to_u64()) for b in bytes[..std.num.min(bytes.len(), limit)]],
+        .Table(table) => [c.glyph(cid.to_u64()) for cid in table.decode(bytes, limit)],
     }
 }
 

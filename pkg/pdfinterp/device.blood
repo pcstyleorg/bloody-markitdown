@@ -1,6 +1,7 @@
 namespace markitdown.pdfinterp
 
-/// How many bytes of image data one page may hold when it draws the same images again and again.
+/// How many bytes one page may spend on further copies of images it has already drawn. pdfminer's
+/// items share one copy.
 pub const MAX_IMAGE_COPIES: u64 = 67_108_864
 
 /// A color: its components, or the name of a pattern.
@@ -47,7 +48,9 @@ priv struct Device {
     mcid: Option<i64> = .None
     tag: Option<str> = .None
     chars: u64 = 0
-    image_bytes: u64 = 0
+    /// The object numbers of the images drawn so far, and the bytes copied for repeated ones.
+    images: Set<u64>
+    copied: u64 = 0
 }
 
 /// `tag_cur_item` when nothing was drawn: the newest item, drawn earlier, takes the current marks.

@@ -20,7 +20,7 @@ priv fn color_space(mut doc: markitdown.pdfdoc.Document, spec: markitdown.pdfdoc
     if parts.is_empty() { fail markitdown.core.failed("IndexError", "list index out of range") }
     let name = literal_name(parts[0])
     if parts.len() >= 2 && name == "ICCBased" {
-        let profile = doc.resolve(parts[1])
+        let profile = doc.try_resolve(parts[1])?
         if profile is .Stream(s) {
             if s.dict.has("N") { return .Some(ColorSpace { name, n: s.dict.get("N") }) }
         }
@@ -28,7 +28,7 @@ priv fn color_space(mut doc: markitdown.pdfdoc.Document, spec: markitdown.pdfdoc
         fail markitdown.core.failed("PDFKeyError", "\"PDF stream object $id does not have attribute 'N'\"")
     }
     if parts.len() >= 2 && name == "DeviceN" {
-        let n = if doc.resolve(parts[1]) is .Array(names) { names.len() } else { 0 }
+        let n = doc.list_value(parts[1])?.len()
         return .Some(ColorSpace { name, n: .Int(n.to_i64()) })
     }
     predefined(name)
