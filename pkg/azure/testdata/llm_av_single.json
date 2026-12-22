@@ -1,0 +1,47 @@
+{
+ "name": "llm_av_single",
+ "result": {
+  "contents": [
+   {
+    "kind": "audioVisual",
+    "mimeType": "video/mp4",
+    "startTimeMs": 0,
+    "endTimeMs": 5000,
+    "markdown": "only",
+    "fields": {
+     "Speakers": {
+      "type": "array",
+      "valueArray": [
+       {
+        "type": "object",
+        "valueObject": {
+         "Name": {
+          "type": "string",
+          "valueString": "Ann"
+         },
+         "Age": {
+          "type": "integer",
+          "valueInteger": 40
+         }
+        }
+       },
+       {
+        "type": "object",
+        "valueObject": {
+         "Empty": {
+          "type": "string"
+         }
+        }
+       },
+       {
+        "type": "string",
+        "valueString": "plain"
+       }
+      ]
+     }
+    }
+   }
+  ]
+ },
+ "markdown": "---\nmimeType: video/mp4\nfields:\n  Speakers:\n  - Name: Ann\n    Age: 40\n  - plain\n---\nonly"
+}

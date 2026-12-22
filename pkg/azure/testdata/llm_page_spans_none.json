@@ -1,0 +1,27 @@
+{
+ "name": "llm_page_spans_none",
+ "result": {
+  "contents": [
+   {
+    "kind": "document",
+    "mimeType": "application/pdf",
+    "startPageNumber": 3,
+    "endPageNumber": 5,
+    "markdown": "\n\n  first  \n<!-- PageBreak -->\n\n\n<!-- PageBreak -->\nthird\n\n",
+    "pages": [
+     {
+      "pageNumber": 5
+     },
+     {
+      "pageNumber": 3
+     },
+     {
+      "pageNumber": 4,
+      "spans": []
+     }
+    ]
+   }
+  ]
+ },
+ "markdown": "---\nmimeType: application/pdf\npages: 3-5\n---\n<!-- InputPageNumber: 3 -->\n\nfirst\n\n<!-- InputPageNumber: 5 -->\n\nthird"
+}

@@ -4,26 +4,275 @@ namespace markitdown.azure
 @derive(Show)
 pub struct Understanding {
     pub endpoint: str
+    /// `.Default` is the original's `None`: a key from `AZURE_API_KEY` when it is set, else
+    /// `DefaultAzureCredential`.
     pub credential: Credential = .Default
     pub analyzer_id: Option<str> = .None
     /// `ContentUnderstandingFileType` values. `.None` routes every supported type.
     pub file_types: Option<Vec<str>> = .None
+    /// The modality of `analyzer_id`, which the original looks up once in its constructor.
+    /// [[Understanding.init]] fills it; when it is `.None`, each conversion looks it up.
+    pub analyzer_modality: Option<str> = .None
 }
+
+/// The API version `azure-ai-contentunderstanding` 1.2.0b3 sends.
+pub const CU_API_VERSION: str = "2026-06-01-preview"
+
+/// The original's `markitdown-cu/{version}` with the core moniker `UserAgentPolicy` adds; the
+/// `Python/{version} ({platform})` part does not apply here.
+pub const CU_USER_AGENT: str = "markitdown-cu/0.1.10 azsdk-python-core/1.41.0"
+
+/// `_EXTENSION_MAP`.
+const CU_EXTENSIONS: [(str, str); 34] = [
+    (".pdf", "pdf"), (".docx", "docx"), (".pptx", "pptx"), (".xlsx", "xlsx"), (".html", "html"),
+    (".txt", "txt"), (".md", "md"), (".rtf", "rtf"), (".xml", "xml"), (".eml", "eml"), (".msg", "msg"),
+    (".jpg", "jpeg"), (".jpeg", "jpeg"), (".jpe", "jpeg"), (".png", "png"), (".bmp", "bmp"),
+    (".tiff", "tiff"), (".heif", "heif"), (".heic", "heif"),
+    (".mp4", "mp4"), (".m4v", "m4v"), (".mov", "mov"), (".avi", "avi"), (".mkv", "mkv"),
+    (".webm", "webm"), (".flv", "flv"), (".wmv", "wmv"),
+    (".wav", "wav"), (".mp3", "mp3"), (".m4a", "m4a"), (".flac", "flac"), (".ogg", "ogg"),
+    (".aac", "aac"), (".wma", "wma"),
+]
+
+/// `ContentUnderstandingFileType`, in the enum's order, which is also `_MIME_PREFIXES`' order.
+const CU_TYPES: [str; 31] = [
+    "pdf", "docx", "pptx", "xlsx", "html", "txt", "md", "rtf", "xml", "eml", "msg",
+    "jpeg", "png", "bmp", "tiff", "heif",
+    "mp4", "m4v", "mov", "avi", "mkv", "webm", "flv", "wmv",
+    "wav", "mp3", "m4a", "flac", "ogg", "aac", "wma",
+]
 
 /// Whether `name` is a `ContentUnderstandingFileType`.
 pub fn is_understanding_type(name: str) -> bool {
-    let _ = name
+    for t in CU_TYPES {
+        if t == name { return true }
+    }
     false
+}
+
+/// `_MIME_PREFIXES[file_type]`.
+priv fn cu_mime_prefixes(t: str) -> Vec<str> {
+    match t {
+        "pdf" => ["application/pdf", "application/x-pdf"],
+        "docx" => ["application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+        "pptx" => ["application/vnd.openxmlformats-officedocument.presentationml"],
+        "xlsx" => ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
+        "html" => ["text/html", "application/xhtml+xml"],
+        "txt" => ["text/plain"],
+        "md" => ["text/markdown"],
+        "rtf" => ["text/rtf", "application/rtf"],
+        "xml" => ["text/xml", "application/xml"],
+        "eml" => ["message/rfc822"],
+        "msg" => ["application/vnd.ms-outlook"],
+        "jpeg" => ["image/jpeg"],
+        "png" => ["image/png"],
+        "bmp" => ["image/bmp"],
+        "tiff" => ["image/tiff"],
+        "heif" => ["image/heif", "image/heic"],
+        "mp4" => ["video/mp4"],
+        "m4v" => ["video/x-m4v"],
+        "mov" => ["video/quicktime"],
+        "avi" => ["video/x-msvideo"],
+        "mkv" => ["video/x-matroska"],
+        "webm" => ["video/webm"],
+        "flv" => ["video/x-flv"],
+        "wmv" => ["video/x-ms-wmv"],
+        "wav" => ["audio/wav", "audio/x-wav"],
+        "mp3" => ["audio/mpeg", "audio/mp3"],
+        "m4a" => ["audio/mp4", "audio/m4a", "audio/x-m4a"],
+        "flac" => ["audio/flac", "audio/x-flac"],
+        "ogg" => ["audio/ogg"],
+        "aac" => ["audio/aac"],
+        "wma" => ["audio/x-ms-wma"],
+        _ => [],
+    }
+}
+
+/// `_get_modality`.
+pub fn cu_modality(t: str) -> str {
+    match t {
+        "pdf" | "docx" | "pptx" | "xlsx" | "html" | "txt" | "md" | "rtf" | "xml" | "eml" | "msg" => "document",
+        "jpeg" | "png" | "bmp" | "tiff" | "heif" => "image",
+        "mp4" | "m4v" | "mov" | "avi" | "mkv" | "webm" | "flv" | "wmv" => "video",
+        _ => "audio",
+    }
+}
+
+/// `_clean_mime_type`.
+priv fn clean_mime(mimetype: Option<str>) -> str {
+    let m: str = mimetype ?? ""
+    let semi = std.text.find(m, ";") ?? m.len()
+    let head: str = m[..semi].clone()
+    std.text.lower(markitdown.core.strip(head))
+}
+
+/// `_canonical_mime_type`.
+pub fn canonical_mime(mimetype: Option<str>) -> str {
+    let c = clean_mime(mimetype)
+    let aliased: str = match c {
+        "audio/x-wav" => "audio/wav",
+        "audio/x-flac" => "audio/flac",
+        "audio/x-m4a" => "audio/mp4",
+        "video/x-m4v" => "video/mp4",
+        _ => c.clone(),
+    }
+    if aliased.is_empty() { "application/octet-stream" } else { aliased }
+}
+
+/// `_content_type_for`: the caller's MIME type when it agrees with `file_type`, else the type's
+/// own.
+pub fn content_type_for(file_type: str, mimetype: Option<str>) -> str {
+    let prefixes = cu_mime_prefixes(file_type)
+    let canonical = canonical_mime(mimetype)
+    if !prefixes.is_empty() && canonical != "application/octet-stream" {
+        for p in prefixes {
+            if canonical.starts_with(p) { return canonical }
+        }
+    }
+    if !prefixes.is_empty() { return canonical_mime(.Some(prefixes[0].clone())) }
+    canonical
+}
+
+priv fn cu_allowed(c: Understanding, t: str) -> bool {
+    match c.file_types {
+        .Some(types) => types.contains(t),
+        .None => true,
+    }
+}
+
+/// `_detect_file_type`: the extension first, then the MIME type, among the allowed types.
+pub fn Understanding.detect(c: Understanding, info: markitdown.core.StreamInfo) -> Option<str> {
+    let ext = info.ext_lower()
+    for (e, t) in CU_EXTENSIONS {
+        if e == ext && cu_allowed(c, t) { return .Some(t.clone()) }
+    }
+    let mime = clean_mime(info.mimetype)
+    if mime.is_empty() { return .None }
+    for t in CU_TYPES {
+        if !cu_allowed(c, t) { continue }
+        for p in cu_mime_prefixes(t) {
+            if mime.starts_with(p) { return .Some(t.clone()) }
+        }
+    }
+    .None
 }
 
 /// Whether ContentUnderstandingConverter should be tried.
 pub fn Understanding.accepts(c: Understanding, data: [u8], info: markitdown.core.StreamInfo) -> bool {
-    let _ = (c.endpoint.len(), data.len(), info.url.is_some())
-    false
+    let _ = data.len()
+    c.detect(info).is_some()
 }
 
-/// `ContentUnderstandingConverter.convert`.
+/// `_KNOWN_PREBUILT_MODALITY`.
+priv fn known_prebuilt_modality(id: str) -> Option<str> {
+    match id {
+        "prebuilt-documentSearch" | "prebuilt-layout" | "prebuilt-read" | "prebuilt-document"
+            | "prebuilt-invoice" | "prebuilt-receipt" | "prebuilt-receipt.generic" | "prebuilt-receipt.hotel"
+            | "prebuilt-idDocument" | "prebuilt-idDocument.generic" | "prebuilt-idDocument.passport"
+            | "prebuilt-healthInsuranceCard.us" | "prebuilt-contract" | "prebuilt-creditCard"
+            | "prebuilt-creditMemo" | "prebuilt-bankStatement.us" | "prebuilt-check.us"
+            | "prebuilt-purchaseOrder" | "prebuilt-procurement" | "prebuilt-payStub.us"
+            | "prebuilt-utilityBill" | "prebuilt-marriageCertificate.us" | "prebuilt-documentFieldSchema"
+            | "prebuilt-documentFields" | "prebuilt-tax.us" | "prebuilt-tax.us.w2" | "prebuilt-tax.us.w4"
+            | "prebuilt-tax.us.1040" | "prebuilt-mortgage.us" | "prebuilt-mortgage.us.1003"
+            | "prebuilt-mortgage.us.closingDisclosure" => .Some("document"),
+        "prebuilt-image" | "prebuilt-imageSearch" => .Some("image"),
+        "prebuilt-audio" | "prebuilt-audioSearch" | "prebuilt-callCenter" => .Some("audio"),
+        "prebuilt-video" | "prebuilt-videoSearch" | "prebuilt-videoSynopsis" => .Some("video"),
+        _ => .None,
+    }
+}
+
+priv fn cu_base_url(c: Understanding) -> str { "${c.endpoint}/contentunderstanding" }
+
+/// `_resolve_analyzer_modality`: a known prebuilt's modality, or the one its `get_analyzer`
+/// answer's `baseAnalyzerId` names. Any failure becomes the original's `ValueError`.
+pub fn Understanding.resolve_modality(c: Understanding, analyzer_id: str) -> str needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error } {
+    if known_prebuilt_modality(analyzer_id) is .Some(m) { return m }
+    let info = try fetch_analyzer(c, analyzer_id)
+    let body: PyVal = match move info {
+        .Ok(b) => b,
+        .Err(e) => {
+            let text = match e {
+                .Failed { message, .. } => message.clone(),
+                _ => std.text.show(e),
+            }
+            fail markitdown.core.failed("ValueError", "Failed to resolve analyzer '$analyzer_id': $text")
+        },
+    }
+    let base = py_value(body, "baseAnalyzerId")
+    if !py_truthy(base) { return "document" }
+    match py_str(base) {
+        "prebuilt-image" => "image",
+        "prebuilt-audio" => "audio",
+        "prebuilt-video" => "video",
+        _ => "document",
+    }
+}
+
+/// `client.get_analyzer(analyzer_id)`, as the JSON the service answered.
+priv fn fetch_analyzer(c: Understanding, analyzer_id: str) -> PyVal needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error } {
+    let auth = auth_header(resolve_credential(c.credential), COGNITIVE_SCOPE)?
+    let p = Pipe { auth, user_agent: CU_USER_AGENT, request_id: request_id(), base_url: cu_base_url(c) }
+    let url = format_url(p.base_url, "/analyzers/${quote(analyzer_id)}?api-version=$CU_API_VERSION")
+    let r = send(p, http.Method.Get, url, [Header { name: "Accept", value: "application/json" }], [])?
+    if r.status != 200 {
+        fail markitdown.core.failed(error_kind(r.status), http_error_text(r, .None))
+    }
+    let v = body_json(r) ?? fail markitdown.core.failed("JSONDecodeError", "Expecting value: line 1 column 1 (char 0)")
+    v
+}
+
+/// What the original's constructor does beyond keeping its arguments: it looks up the modality of
+/// a custom `analyzer_id`, failing with `ValueError` when that fails.
+pub fn Understanding.init(c: Understanding) -> Understanding needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error } {
+    let out = c.clone()
+    if c.analyzer_id is .Some(id) && c.analyzer_modality.is_none() {
+        out.analyzer_modality = .Some(c.resolve_modality(id)?)
+    }
+    out
+}
+
+/// `ContentUnderstandingConverter.convert`. When [[Understanding.init]] has not run, the
+/// analyzer's modality is looked up here, so its `ValueError` comes from the conversion.
 pub fn Understanding.convert(c: Understanding, data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options) -> markitdown.core.Converted needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error } {
-    let _ = (c.endpoint.len(), data.len(), info.url.is_some(), opts.strict, std.sys.Clock.now())
-    fail markitdown.core.failed("NotImplementedError", "ContentUnderstandingConverter is not ported yet")
+    let _ = opts.strict
+    let ready = c.init()?
+    let file_type = ready.detect(info) ?? fail markitdown.core.failed("ValueError", "Unsupported file type for Content Understanding conversion.")
+    let file_modality = cu_modality(file_type)
+    let analyzer_id: str = match (ready.analyzer_id, ready.analyzer_modality) {
+        (.Some(id), .Some(m)) if (if m == "document" { file_modality == "document" || file_modality == "image" } else { file_modality == m }) => id.clone(),
+        _ => match file_modality {
+            "video" => "prebuilt-videoSearch",
+            "audio" => "prebuilt-audioSearch",
+            _ => "prebuilt-documentSearch",
+        },
+    }
+    let content_type = content_type_for(file_type, info.mimetype)
+    let auth = auth_header(resolve_credential(c.credential), COGNITIVE_SCOPE)?
+    let p = Pipe { auth, user_agent: CU_USER_AGENT, request_id: request_id(), base_url: cu_base_url(c) }
+    let url = format_url(p.base_url, "/analyzers/${quote(analyzer_id)}:analyzeBinary?stringEncoding=codePoint&api-version=$CU_API_VERSION")
+    let headers: Vec<Header> = [
+        Header { name: "Content-Type", value: content_type },
+        Header { name: "Accept", value: "application/json" },
+    ]
+    let first = send(p, http.Method.Post, url, headers, data)?
+    if first.status != 202 {
+        fail markitdown.core.failed(error_kind(first.status), http_error_text(first, .None))
+    }
+    let last = poll(p, first, 3.0)?
+    let result: PyVal = match last {
+        .Some(r) => {
+            let v = body_json(r) ?? fail markitdown.core.failed("JSONDecodeError", "Expecting value: line 1 column 1 (char 0)")
+            if !(v is .Dict { .. }) {
+                fail markitdown.core.failed("AttributeError", "'${py_type_name(v)}' object has no attribute 'get'")
+            }
+            match py_get(v, "result") {
+                .Some(x) => x.to_owned(),
+                .None => .Dict { keys: [], vals: [] },
+            }
+        },
+        .None => .None,
+    }
+    markitdown.core.Converted { markdown: to_llm_input(result)? }
 }

@@ -1,0 +1,24 @@
+{
+ "name": "llm_parent_only",
+ "result": {
+  "contents": [
+   {
+    "kind": "document",
+    "mimeType": "application/pdf",
+    "markdown": "abc",
+    "segments": [
+     {
+      "segmentId": "s1",
+      "startPageNumber": 2,
+      "endPageNumber": 2,
+      "span": {
+       "offset": 1,
+       "length": 1
+      }
+     }
+    ]
+   }
+  ]
+ },
+ "markdown": "---\nmimeType: application/pdf\npages: 2\n---\n<!-- InputPageNumber: 2 -->\n\nb"
+}
