@@ -1,0 +1,39 @@
+{
+ "name": "cu_initial_400",
+ "kind": "cu",
+ "note": "",
+ "ctor": {
+  "endpoint": "https://example.cognitiveservices.azure.com/",
+  "credential": "k"
+ },
+ "info": {
+  "extension": ".pdf",
+  "mimetype": "application/pdf"
+ },
+ "data_b64": "eA==",
+ "responses": [
+  {
+   "status": 400,
+   "headers": {
+    "Content-Type": "application/json"
+   },
+   "body_b64": "eyJlcnJvciI6IHsiY29kZSI6ICJJbnZhbGlkUmVxdWVzdCIsICJtZXNzYWdlIjogIkJhZCBjb250ZW50IHR5cGUuIn19"
+  }
+ ],
+ "accepts": true,
+ "error_type": "HttpResponseError",
+ "error": "(InvalidRequest) Bad content type.\nCode: InvalidRequest\nMessage: Bad content type.",
+ "requests": [
+  {
+   "method": "POST",
+   "url": "https://example.cognitiveservices.azure.com//contentunderstanding/analyzers/prebuilt-documentSearch:analyzeBinary?stringEncoding=codePoint&api-version=2026-06-01-preview",
+   "headers": {
+    "accept": "application/json",
+    "content-type": "application/pdf",
+    "ocp-apim-subscription-key": "k"
+   },
+   "body_b64": "eA=="
+  }
+ ],
+ "sleeps": []
+}

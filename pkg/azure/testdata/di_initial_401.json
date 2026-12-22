@@ -1,0 +1,39 @@
+{
+ "name": "di_initial_401",
+ "kind": "docintel",
+ "note": "",
+ "ctor": {
+  "endpoint": "https://example.cognitiveservices.azure.com/",
+  "credential": "k"
+ },
+ "info": {
+  "extension": ".pdf",
+  "mimetype": "application/pdf"
+ },
+ "data_b64": "eA==",
+ "responses": [
+  {
+   "status": 401,
+   "headers": {
+    "Content-Type": "application/json"
+   },
+   "body_b64": "eyJlcnJvciI6IHsiY29kZSI6ICI0MDEiLCAibWVzc2FnZSI6ICJBY2Nlc3MgZGVuaWVkIGR1ZSB0byBpbnZhbGlkIHN1YnNjcmlwdGlvbiBrZXkuIn19"
+  }
+ ],
+ "accepts": true,
+ "error_type": "ClientAuthenticationError",
+ "error": "(401) Access denied due to invalid subscription key.\nCode: 401\nMessage: Access denied due to invalid subscription key.",
+ "requests": [
+  {
+   "method": "POST",
+   "url": "https://example.cognitiveservices.azure.com//documentintelligence/documentModels/prebuilt-layout:analyze?api-version=2024-11-30&features=&outputContentFormat=markdown",
+   "headers": {
+    "accept": "application/json",
+    "content-type": "application/json",
+    "ocp-apim-subscription-key": "k"
+   },
+   "body_b64": "eyJiYXNlNjRTb3VyY2UiOiAiZUE9PSJ9"
+  }
+ ],
+ "sleeps": []
+}

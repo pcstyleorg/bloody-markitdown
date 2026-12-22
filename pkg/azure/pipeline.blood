@@ -1,0 +1,508 @@
+namespace markitdown.azure
+
+// The parts of the `azure-core` pipeline the two converters reach: request ids, the user agent,
+// authentication, `RetryPolicy`, `LROBasePolling` and the text of `HttpResponseError`.
+
+/// The largest response body read. The SDK reads whatever the service sends.
+const MAX_RESPONSE_BYTES: u64 = 512 * 1024 * 1024
+
+/// What every request of one SDK call carries.
+pub struct Pipe {
+    pub auth: (str, str)
+    pub user_agent: str
+    pub request_id: str
+    /// `PipelineClient._base_url` after formatting, such as `{endpoint}/documentintelligence`.
+    pub base_url: str
+}
+
+/// One header of a request.
+pub struct Header { pub name: str, pub value: str }
+
+/// `uuid.uuid1()`, which `RequestIdPolicy` sends as `x-ms-client-request-id`. The node is not the
+/// machine's MAC address; nothing reads it.
+pub fn request_id() -> str needs { std.sys.Clock } {
+    let wall = std.sys.Clock.wall().ns
+    let t: u64 = (if wall > 0 { wall.to_u64() } else { 0 }) / 100 + 0x01B21DD213814000
+    let seq = (std.sys.Clock.now() & 0x3FFF) | 0x8000
+    let out: str = ""
+    push_hex(mut out, (t & 0xFFFFFFFF).to_u32(), 8)
+    out.push("-")
+    push_hex(mut out, ((t >> 32) & 0xFFFF).to_u32(), 4)
+    out.push("-")
+    push_hex(mut out, (((t >> 48) & 0x0FFF) | 0x1000).to_u32(), 4)
+    out.push("-")
+    push_hex(mut out, seq.to_u32(), 4)
+    out.push("-")
+    let node = (t ^ 0x5DEECE66D) & 0xFFFFFFFFFFFF | 0x010000000000
+    push_hex(mut out, ((node >> 16) & 0xFFFFFFFF).to_u32(), 8)
+    push_hex(mut out, (node & 0xFFFF).to_u32(), 4)
+    out
+}
+
+/// `urllib.parse.quote(s, safe="")`: every byte but letters, digits and `_.-~` percent-encoded.
+pub fn quote(s: str) -> str {
+    let out: str = ""
+    for b in std.bytes.of_str(s) {
+        if std.text.is_ascii_digit(b) || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == '.' || b == '-' || b == '~' {
+            out.push_byte(b)
+        } else {
+            out.push("%")
+            out.push_byte(std.enc.hex_digit_upper((b >> 4).to_u64()))
+            out.push_byte(std.enc.hex_digit_upper((b & 15).to_u64()))
+        }
+    }
+    out
+}
+
+/// `PipelineClient.format_url`: an absolute URL as it is, anything else joined to `base` the way
+/// `azure.core`'s `_urljoin` does. Python's `;params` path part is not split off.
+pub fn format_url(base: str, url: str) -> str {
+    let (scheme, netloc, _p, _q, _f) = urlsplit(url)
+    if !scheme.is_empty() && !netloc.is_empty() { return url.clone() }
+    let (bs, bn, bp, bq, bf) = urlsplit(base)
+    let q_at = std.text.find(url, "?") ?? url.len()
+    let stub_path: view str = url[..q_at]
+    let stub_query: view str = if q_at < url.len() { url[q_at + 1..] } else { "" }
+    let path: str = bp.clone()
+    if !stub_path.is_empty() {
+        path = rstrip_slash(bp)
+        path.push("/")
+        path.push(lstrip_slash(stub_path))
+    }
+    let query: str = bq.clone()
+    if q_at < url.len() && !stub_query.is_empty() {
+        query = if bq.is_empty() { stub_query.to_owned() } else { "$bq&$stub_query" }
+    }
+    let out: str = ""
+    if !bs.is_empty() { out.push("$bs:") }
+    if !bn.is_empty() || bs == "http" || bs == "https" { out.push("//$bn") }
+    out.push(path)
+    if !query.is_empty() { out.push("?$query") }
+    if !bf.is_empty() { out.push("#$bf") }
+    out
+}
+
+priv fn rstrip_slash(s: str) -> str {
+    let end = s.len()
+    while end > 0 && s.byte(end - 1) == '/' { end -= 1 }
+    s[..end].clone()
+}
+
+priv fn lstrip_slash(s: str) -> str {
+    let at: u64 = 0
+    while at < s.len() && s.byte(at) == '/' { at += 1 }
+    s[at..].clone()
+}
+
+/// `urllib.parse.urlsplit` for the URLs an endpoint can be: scheme, netloc, path, query and
+/// fragment.
+priv fn urlsplit(url: str) -> (str, str, str, str, str) {
+    let rest: str = url.clone()
+    let frag: str = ""
+    let hash = std.text.find(rest, "#") ?? rest.len()
+    if hash < rest.len() {
+        frag = rest[hash + 1..].clone()
+        rest = rest[..hash].clone()
+    }
+    let qm = std.text.find(rest, "?") ?? rest.len()
+    let query: str = ""
+    if qm < rest.len() {
+        query = rest[qm + 1..].clone()
+        rest = rest[..qm].clone()
+    }
+    let scheme: str = ""
+    let colon = std.text.find(rest, ":") ?? rest.len()
+    if colon < rest.len() && colon > 0 && is_scheme(rest[..colon]) {
+        let head: str = rest[..colon].clone()
+        scheme = std.text.ascii_lower_str(head).clone()
+        rest = rest[colon + 1..].clone()
+    }
+    let netloc: str = ""
+    if rest.starts_with("//") {
+        let after: str = rest[2..].clone()
+        let slash = std.text.find(after, "/") ?? after.len()
+        netloc = after[..slash].clone()
+        rest = after[slash..].clone()
+    }
+    (scheme, netloc, rest, query, frag)
+}
+
+priv fn is_scheme(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let alpha = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+        if i == 0 && !alpha { return false }
+        if !alpha && !std.text.is_ascii_digit(b) && b != '+' && b != '-' && b != '.' { return false }
+    }
+    true
+}
+
+/// A response header, case-insensitively.
+pub fn header(r: http.ClientResponse, name: str) -> Option<str> {
+    r.headers.get(name)
+}
+
+/// `response.text()`: UTF-8 with a leading byte order mark dropped and bad bytes replaced. A
+/// `charset` other than UTF-8 in `Content-Type` is not honoured.
+pub fn body_text(r: http.ClientResponse) -> str {
+    let b = r.body.view_of()
+    if b.len() >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF {
+        return std.text.from_utf8_lossy(b[3..])
+    }
+    std.text.from_utf8_lossy(b)
+}
+
+/// `response.json()`, or `.None` when the body is not JSON.
+pub fn body_json(r: http.ClientResponse) -> Option<PyVal> {
+    let text = body_text(r)
+    let v = std.json.Value.parse(text) catch { std.json.Bad { .. } => return .None }
+    .Some(py_from_json(v))
+}
+
+/// `azure.core.pipeline.policies._utils.get_retry_after`, in seconds.
+pub fn retry_after(r: http.ClientResponse) -> Option<f64> needs { std.sys.Clock } {
+    if header(r, "retry-after") is .Some(v) && !v.is_empty() {
+        return .Some(parse_retry_after(v))
+    }
+    for name in ["retry-after-ms", "x-ms-retry-after-ms"] {
+        if header(r, name) is .Some(v) && !v.is_empty() {
+            return .Some(parse_retry_after(v) / 1000.0)
+        }
+    }
+    .None
+}
+
+/// `parse_retry_after`: seconds, or an HTTP date counted from now, never below zero.
+priv fn parse_retry_after(v: str) -> f64 needs { std.sys.Clock } {
+    let delay: f64 = match parse_float(v) {
+        .Some(x) => x,
+        .None => match http.parse_date(markitdown.core.strip(v)) {
+            .Some(t) => (t.ns - std.sys.Clock.wall().ns).to_f64() / 1000000000.0,
+            .None => 0.0,
+        },
+    }
+    if delay > 0.0 { delay } else { 0.0 }
+}
+
+/// Sleeps `seconds` as `transport.sleep` does.
+pub fn sleep_seconds(seconds: f64) needs { std.sys.Clock } {
+    if seconds > 0.0 {
+        let ns = seconds * 1000000000.0
+        std.sys.Clock.sleep(std.time.Duration { ns: if ns >= 9.2e18 { std.i64.MAX } else { ns.to_i64() } })
+    }
+}
+
+/// One request through `RetryPolicy` (10 tries in all, 3 for each kind of failure, backoff
+/// 0.8 s doubling to 120 s, `Retry-After` honoured on any status from 400). Transport failures
+/// become `ServiceRequestError` with Blood's description, not urllib3's.
+pub fn send(p: Pipe, method: http.Method, url: str, headers: [Header], body: [u8]) -> http.ClientResponse needs { http.Client, std.sys.Clock } fails { markitdown.core.Error } {
+    let req = http.ClientRequest.new(method, url).with_max_response_bytes(MAX_RESPONSE_BYTES)
+    let names: Vec<str> = []
+    let values: Vec<str> = []
+    for h in headers {
+        names.push(h.name.clone())
+        values.push(h.value.clone())
+    }
+    names.push("x-ms-client-request-id")
+    values.push(p.request_id.clone())
+    names.push("User-Agent")
+    values.push(p.user_agent.clone())
+    names.push(p.auth.0.clone())
+    values.push(p.auth.1.clone())
+    for i in 0..names.len() {
+        req = req.with_header(names[i], values[i]) catch {
+            _ => fail markitdown.core.failed("ValueError", "Invalid header value for '${names[i]}'"),
+        }
+    }
+    if !body.is_empty() {
+        let data: Vec<u8> = []
+        data.push_bytes(body)
+        req = req.with_bytes_body(move data)
+    }
+    let total: i64 = 10
+    let connect: i64 = 3
+    let read: i64 = 3
+    let status: i64 = 3
+    let history: i64 = 0
+    let retry_methods = method is .Get | .Head | .Put | .Delete | .Options | .Trace
+    loop {
+        let attempt = try http.Client.execute(req)
+        match move attempt {
+            .Ok(resp) => {
+                if !is_retry(method, retry_methods, resp, total) { return resp }
+                total -= 1
+                status -= 1
+                history += 1
+                if exhausted(total, connect, read, status) { return resp }
+                match retry_after(resp) {
+                    .Some(s) if s != 0.0 => sleep_seconds(s),
+                    _ => sleep_seconds(backoff(history)),
+                }
+            },
+            .Err(e) => {
+                let detail = client_error_text(e)
+                if !retry_methods { fail markitdown.core.failed("ServiceRequestError", detail) }
+                total -= 1
+                connect -= 1
+                history += 1
+                if exhausted(total, connect, read, status) { fail markitdown.core.failed("ServiceRequestError", detail) }
+                sleep_seconds(backoff(history))
+            },
+        }
+    }
+}
+
+priv fn is_retry(method: http.Method, retry_methods: bool, r: http.ClientResponse, total: i64) -> bool {
+    let code = r.status
+    if code < 400 { return false }
+    if header(r, "Retry-After") is .Some(v) && !v.is_empty() { return true }
+    let post_retry = (method is .Post | .Patch) && (code == 500 || code == 503 || code == 504)
+    if !post_retry && !retry_methods { return false }
+    total != 0 && (code == 408 || code == 429 || code == 500 || code == 502 || code == 503 || code == 504 || (code >= 506 && code < 999))
+}
+
+priv fn exhausted(total: i64, connect: i64, read: i64, status: i64) -> bool {
+    let low: i64 = 0
+    let any = false
+    for c in [total, connect, read, status] {
+        if c != 0 {
+            if !any || c < low { low = c }
+            any = true
+        }
+    }
+    any && low < 0
+}
+
+priv fn backoff(history: i64) -> f64 {
+    if history <= 1 { return 0.0 }
+    let v: f64 = 0.8
+    for _ in 1..history { v = v * 2.0; if v > 120.0 { break } }
+    if v > 120.0 { 120.0 } else { v }
+}
+
+priv fn client_error_text(e: http.ClientError) -> str {
+    match e {
+        .Request { url, kind, .. } => "${std.text.show(kind)} ($url)",
+        .Response { url, kind, .. } => "${std.text.show(kind)} ($url)",
+    }
+}
+
+/// The reason phrase Python's `http.client` gives a status, which is what `requests` reports when
+/// the service sends the standard one.
+pub fn reason(code: u16) -> str {
+    match code {
+        200 => "OK", 201 => "Created", 202 => "Accepted", 204 => "No Content",
+        301 => "Moved Permanently", 302 => "Found", 304 => "Not Modified",
+        400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found",
+        405 => "Method Not Allowed", 408 => "Request Timeout", 409 => "Conflict", 410 => "Gone",
+        413 => "Request Entity Too Large", 415 => "Unsupported Media Type", 422 => "Unprocessable Entity",
+        429 => "Too Many Requests", 500 => "Internal Server Error", 501 => "Not Implemented",
+        502 => "Bad Gateway", 503 => "Service Unavailable", 504 => "Gateway Timeout",
+        _ => "",
+    }
+}
+
+/// The exception `map_error` raises for an unexpected status of a first request.
+pub fn error_kind(code: u16) -> str {
+    match code {
+        401 => "ClientAuthenticationError",
+        404 => "ResourceNotFoundError",
+        409 => "ResourceExistsError",
+        304 => "ResourceNotModifiedError",
+        _ => "HttpResponseError",
+    }
+}
+
+/// `str(HttpResponseError(message, response=r))`: the OData error in the body when there is
+/// one, else `message` or the status, with the body appended and cut to 2048 characters.
+pub fn http_error_text(r: http.ClientResponse, message: Option<str>) -> str {
+    let text = body_text(r)
+    let odata: Option<str> = match body_json(r) {
+        .Some(v) => odata_text(v),
+        .None => .None,
+    }
+    match odata {
+        .Some(t) => t,
+        .None => {
+            let base: str = match message {
+                .Some(m) => m.clone(),
+                .None => "Operation returned an invalid status '${reason(r.status)}'",
+            }
+            if text.is_empty() { return base }
+            first_chars("$base\nContent: $text", 2048)
+        },
+    }
+}
+
+/// `str(ODataV4Format(v))`, or `.None` when `v` has neither a code nor a message.
+priv fn odata_text(v: PyVal) -> Option<str> {
+    let obj: PyVal = v.clone()
+    if py_get(v, "error") is .Some(inner) { obj = inner.to_owned() }
+    if !(obj is .Dict { .. }) { return .None }
+    let code: PyVal = py_value(obj, "code")
+    let msg: PyVal = py_value(obj, "message")
+    if !py_truthy(code) && !py_truthy(msg) { return .None }
+    let out = "(${py_str(code)}) ${py_str(msg)}\nCode: ${py_str(code)}\nMessage: ${py_str(msg)}"
+    if py_get(obj, "target") is .Some(t) && py_truthy(t) {
+        out.push("\nTarget: ${py_str(t)}")
+    }
+    let details: Vec<str> = []
+    if py_get(obj, "details") is .Some(.List(items)) {
+        for d in items {
+            if odata_text(d) is .Some(t) { details.push(t) }
+        }
+    }
+    if !details.is_empty() {
+        out.push("\nException Details:")
+        for d in details {
+            let first = true
+            for line in py_splitlines(d) {
+                if !first { out.push("\n") }
+                first = false
+                out.push("\t")
+                out.push(line)
+            }
+        }
+    }
+    if py_get(obj, "innererror") is .Some(inner) && py_truthy(inner) {
+        out.push("\nInner error: ${json_dumps_indent4(inner)}")
+    }
+    .Some(out)
+}
+
+/// Python's `str.splitlines()`.
+pub fn py_splitlines(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        let c = d.c
+        let brk = c == '\n' || c == '\r' || c == 0x0B || c == 0x0C || (c >= 0x1C && c <= 0x1E) || c == 0x85 || c == 0x2028 || c == 0x2029
+        if brk {
+            out.push(s[start..at].clone())
+            at += d.len
+            if c == '\r' && at < s.len() && s.byte(at) == '\n' { at += 1 }
+            start = at
+        } else {
+            at += d.len
+        }
+    }
+    if start < s.len() { out.push(s[start..].clone()) }
+    out
+}
+
+/// `s[:n]` in characters.
+pub fn first_chars(s: str, n: u64) -> str {
+    let at: u64 = 0
+    let count: u64 = 0
+    while at < s.len() && count < n {
+        at += std.text.decode_char(s, at).len
+        count += 1
+    }
+    s[..at].clone()
+}
+
+/// How an `LROBasePolling` run finds its status.
+@derive(Copy, Eq)
+priv enum Algo { OperationResource, Location, StatusCheck }
+
+/// `LROPoller(...).result()` with `LROBasePolling`: polls from the first response until the
+/// operation finishes and returns the response the result is read from, or `.None` when that
+/// response has no body. `interval` is the delay when a response has no `Retry-After`.
+pub fn poll(p: Pipe, initial: http.ClientResponse, interval: f64) -> Option<http.ClientResponse> needs { http.Client, std.sys.Clock } fails { markitdown.core.Error } {
+    let algo: Algo = if initial.headers.contains("operation-location") { .OperationResource }
+        else if initial.headers.contains("location") { .Location }
+        else { .StatusCheck }
+    let poll_url: str = ""
+    let location_url: str = ""
+    let status: str = "Succeeded"
+    match algo {
+        .OperationResource => {
+            poll_url = header(initial, "operation-location") ?? ""
+            location_url = header(initial, "location") ?? ""
+            status = status_of(initial) ?? "InProgress"
+        },
+        .Location => {
+            poll_url = header(initial, "location") ?? ""
+            status = "InProgress"
+        },
+        .StatusCheck => {},
+    }
+    let current: http.ClientResponse = initial.clone()
+    let first = true
+    while !finished(status) {
+        if !first {
+            let delay: f64 = match retry_after(current) {
+                .Some(s) if s != 0.0 => s,
+                _ => interval,
+            }
+            sleep_seconds(delay)
+        }
+        first = false
+        current = get(p, poll_url)?
+        check_poll_status(current)?
+        match algo {
+            .OperationResource => {
+                if current.body.is_empty() {
+                    fail markitdown.core.failed("HttpResponseError", http_error_text(current, .Some("The response from long running operation does not contain a body.")))
+                }
+                let body = body_json(current) ?? fail markitdown.core.failed("DecodeError", "Error occurred in deserializing the response body.")
+                let s: PyVal = py_value(body, "status")
+                if !py_truthy(s) {
+                    fail markitdown.core.failed("HttpResponseError", http_error_text(current, .Some("No status found in body")))
+                }
+                status = py_str(s)
+            },
+            .Location => {
+                if header(current, "location") is .Some(l) { poll_url = l }
+                status = if current.status == 202 { "InProgress" } else { "Succeeded" }
+            },
+            .StatusCheck => status = "Succeeded",
+        }
+    }
+    let low = std.text.lower(status)
+    if low == "failed" || low == "canceled" {
+        fail markitdown.core.failed("HttpResponseError", http_error_text(current, .None))
+    }
+    if algo is .OperationResource {
+        let final_url: str = ""
+        if !current.body.is_empty() {
+            let body = body_json(current) ?? fail markitdown.core.failed("DecodeError", "Error occurred in deserializing the response body.")
+            if py_get(body, "resourceLocation") is .Some(loc) && py_truthy(loc) { final_url = py_str(loc) }
+        }
+        if final_url.is_empty() && !location_url.is_empty() { final_url = location_url }
+        if !final_url.is_empty() {
+            current = get(p, final_url)?
+            check_poll_status(current)?
+        }
+    }
+    if current.body.is_empty() { return .None }
+    .Some(current)
+}
+
+priv fn finished(status: str) -> bool {
+    let low = std.text.lower(status)
+    low == "succeeded" || low == "canceled" || low == "failed"
+}
+
+/// The status in a first response, when it has one.
+priv fn status_of(r: http.ClientResponse) -> Option<str> {
+    if r.body.is_empty() { return .None }
+    let body = body_json(r) ?? return .None
+    let s: PyVal = py_value(body, "status")
+    if !py_truthy(s) { return .None }
+    .Some(py_str(s))
+}
+
+priv fn get(p: Pipe, link: str) -> http.ClientResponse needs { http.Client, std.sys.Clock } fails { markitdown.core.Error } {
+    let url = format_url(p.base_url, link)
+    send(p, http.Method.Get, url, [], [])?
+}
+
+/// `_raise_if_bad_http_status_and_method`.
+priv fn check_poll_status(r: http.ClientResponse) fails { markitdown.core.Error } {
+    if r.status == 200 || r.status == 201 || r.status == 202 || r.status == 204 { return }
+    fail markitdown.core.failed("HttpResponseError", http_error_text(r, .None))
+}

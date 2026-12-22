@@ -1,0 +1,53 @@
+{
+ "name": "cu_mp4_token",
+ "kind": "cu",
+ "note": "",
+ "ctor": {
+  "endpoint": "https://example.cognitiveservices.azure.com",
+  "credential": "token"
+ },
+ "info": {
+  "extension": ".mp4",
+  "mimetype": "video/mp4"
+ },
+ "data_b64": "AAAAIGZ0eXA=",
+ "responses": [
+  {
+   "status": 202,
+   "headers": {
+    "Operation-Location": "https://example.cognitiveservices.azure.com/contentunderstanding/analyzerResults/op-1?api-version=2026-06-01-preview"
+   },
+   "body_b64": ""
+  },
+  {
+   "status": 200,
+   "headers": {
+    "Content-Type": "application/json"
+   },
+   "body_b64": "eyJpZCI6ICJvcC0xIiwgInN0YXR1cyI6ICJTdWNjZWVkZWQiLCAicmVzdWx0IjogeyJhbmFseXplcklkIjogInByZWJ1aWx0LWRvY3VtZW50U2VhcmNoIiwgImFwaVZlcnNpb24iOiAiMjAyNi0wNi0wMS1wcmV2aWV3IiwgImNyZWF0ZWRBdCI6ICIyMDI2LTAxLTAxVDAwOjAwOjAwWiIsICJjb250ZW50cyI6IFt7ImtpbmQiOiAiYXVkaW9WaXN1YWwiLCAibWltZVR5cGUiOiAidmlkZW8vbXA0IiwgInN0YXJ0VGltZU1zIjogMCwgImVuZFRpbWVNcyI6IDY1MDAwLCAibWFya2Rvd24iOiAiU3BlYWtlciAxOiBIZWxsbyIsICJmaWVsZHMiOiB7IlN1bW1hcnkiOiB7InR5cGUiOiAic3RyaW5nIiwgInZhbHVlU3RyaW5nIjogIkdyZWV0aW5nIn19fSwgeyJraW5kIjogImF1ZGlvVmlzdWFsIiwgIm1pbWVUeXBlIjogInZpZGVvL21wNCIsICJzdGFydFRpbWVNcyI6IDY1MDAwLCAiZW5kVGltZU1zIjogMzcyNTUwMCwgIm1hcmtkb3duIjogIlNwZWFrZXIgMjogQnllIn1dfX0="
+  }
+ ],
+ "accepts": true,
+ "markdown": "---\nmimeType: video/mp4\ntimeRange: 00:00 – 01:05\nfields:\n  Summary: Greeting\n---\nSpeaker 1: Hello\n\n*****\n\n---\nmimeType: video/mp4\ntimeRange: 01:05 – 62:05\n---\nSpeaker 2: Bye",
+ "requests": [
+  {
+   "method": "POST",
+   "url": "https://example.cognitiveservices.azure.com/contentunderstanding/analyzers/prebuilt-videoSearch:analyzeBinary?stringEncoding=codePoint&api-version=2026-06-01-preview",
+   "headers": {
+    "accept": "application/json",
+    "authorization": "Bearer tok-abc",
+    "content-type": "video/mp4"
+   },
+   "body_b64": "AAAAIGZ0eXA="
+  },
+  {
+   "method": "GET",
+   "url": "https://example.cognitiveservices.azure.com/contentunderstanding/analyzerResults/op-1?api-version=2026-06-01-preview",
+   "headers": {
+    "authorization": "Bearer tok-abc"
+   },
+   "body_b64": ""
+  }
+ ],
+ "sleeps": []
+}

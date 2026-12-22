@@ -1,0 +1,418 @@
+namespace markitdown.azure
+
+/// A JSON value as Python's `json.loads` gives it, which is what the Azure SDK models hold and
+/// the original formats. Integers keep their decimal text, as Python's are unbounded.
+@derive(Show)
+pub enum PyVal {
+    None
+    Bool(bool)
+    Int(str)
+    Float(f64)
+    Str(str)
+    List(Vec<PyVal>)
+    Dict { keys: Vec<str>, vals: Vec<PyVal> }
+}
+
+/// `v` as Python's `json.loads` reads it: integer literals become `int`, the rest `float`.
+/// For a repeated key the last value wins, at the first key's position.
+pub fn py_from_json(v: std.json.Value) -> PyVal {
+    match v {
+        .Null => .None,
+        .Bool { value } => .Bool(value),
+        .Number { value } => number_from_text(value.text),
+        .Str { value } => .Str(value.clone()),
+        .List { items } => {
+            let out: Vec<PyVal> = []
+            for i in 0..items.len() { out.push(py_from_json(items.get(i))) }
+            .List(out)
+        },
+        .Object { keys, values } => {
+            let ks: Vec<str> = []
+            let vs: Vec<PyVal> = []
+            for i in 0..keys.len() {
+                let k = keys.get(i)
+                let val = py_from_json(values.get(i))
+                let found = ks.len()
+                for j in 0..ks.len() {
+                    if ks[j] == k { found = j; break }
+                }
+                if found < ks.len() {
+                    let _ = std.mem.replace(mut vs[found], move val)
+                } else {
+                    ks.push(k.clone())
+                    vs.push(move val)
+                }
+            }
+            .Dict { keys: ks, vals: vs }
+        },
+    }
+}
+
+priv fn number_from_text(text: str) -> PyVal {
+    if text.contains(".") || text.contains("e") || text.contains("E") {
+        return .Float(parse_float(text) ?? 0.0)
+    }
+    let digits: view str = if text.starts_with("-") { text[1..] } else { text[..] }
+    let first_nonzero = digits.len()
+    for i in 0..digits.len() {
+        if digits.byte(i) != '0' { first_nonzero = i; break }
+    }
+    if first_nonzero == digits.len() { return .Int("0") }
+    if text.starts_with("-") { .Int("-${digits[first_nonzero..]}") } else { .Int(digits[first_nonzero..].clone()) }
+}
+
+/// Python's `float(text)` for the forms JSON and the SDK produce, with overflow to infinity.
+pub fn parse_float(text: str) -> Option<f64> {
+    let t: str = markitdown.core.strip(text).clone()
+    let low = std.text.ascii_lower_str(t)
+    if low == "inf" || low == "+inf" || low == "infinity" || low == "+infinity" { return .Some(1.0 / 0.0) }
+    if low == "-inf" || low == "-infinity" { return .Some(-1.0 / 0.0) }
+    if low == "nan" || low == "+nan" || low == "-nan" { return .Some(0.0 / 0.0) }
+    let x = std.num.parse_f64(t) catch { std.Malformed { .. } => return overflow_float(t) }
+    .Some(x)
+}
+
+/// A decimal literal too large for `std.num.parse_f64` is infinity in Python, and one too small
+/// is zero.
+priv fn overflow_float(t: str) -> Option<f64> {
+    if t.is_empty() { return .None }
+    let at: u64 = 0
+    let neg = false
+    if t.byte(0) == '-' || t.byte(0) == '+' { neg = t.byte(0) == '-'; at = 1 }
+    let digits: u64 = 0
+    while at < t.len() && (std.text.is_ascii_digit(t.byte(at)) || t.byte(at) == '.') {
+        if t.byte(at) != '.' { digits += 1 }
+        at += 1
+    }
+    if digits == 0 || at >= t.len() || (t.byte(at) != 'e' && t.byte(at) != 'E') { return .None }
+    at += 1
+    let eneg = false
+    if at < t.len() && (t.byte(at) == '-' || t.byte(at) == '+') { eneg = t.byte(at) == '-'; at += 1 }
+    if at >= t.len() { return .None }
+    while at < t.len() {
+        if !std.text.is_ascii_digit(t.byte(at)) { return .None }
+        at += 1
+    }
+    let big: f64 = if eneg { 0.0 } else { 1.0 / 0.0 }
+    .Some(if neg { -big } else { big })
+}
+
+/// Python's `repr(x)` for a float: the shortest text that reads back, in exponent form below
+/// `1e-4` and from `1e16` up.
+pub fn float_repr(x: f64) -> str {
+    if x != x { return "nan" }
+    if x == 1.0 / 0.0 { return "inf" }
+    if x == -1.0 / 0.0 { return "-inf" }
+    let raw: str = ""
+    raw.push_f64_shortest(x)
+    let neg = raw.starts_with("-")
+    let body: view str = if neg { raw[1..] } else { raw[..] }
+    let mant: view str = body
+    let exp: i64 = 0
+    let epos = std.text.find(body, "e") ?? body.len()
+    if epos < body.len() {
+        mant = body[..epos]
+        exp = std.num.parse_i64(body[epos + 1..]) ?? 0
+    }
+    // Digits without the point, and where the point sits among them.
+    let digits: str = ""
+    let point: i64 = -1
+    for i in 0..mant.len() {
+        let c = mant.byte(i)
+        if c == '.' { point = digits.len().to_i64() } else { digits.push_byte(c) }
+    }
+    if point < 0 { point = digits.len().to_i64() }
+    // Strip leading zeros (moving the point) and trailing zeros.
+    let lead: u64 = 0
+    while lead < digits.len() && digits.byte(lead) == '0' { lead += 1 }
+    let sign: str = if neg { "-" } else { "" }
+    if lead == digits.len() { return "${sign}0.0" }
+    let end = digits.len()
+    while end > lead && digits.byte(end - 1) == '0' { end -= 1 }
+    let d: str = digits[lead..end].clone()
+    let decpt: i64 = point - lead.to_i64() + exp
+    let n = d.len().to_i64()
+    let out: str = sign.clone()
+    if decpt <= -4 || decpt > 16 {
+        out.push(d[0..1])
+        if n > 1 {
+            out.push(".")
+            out.push(d[1..])
+        }
+        let e = decpt - 1
+        out.push(if e < 0 { "e-" } else { "e+" })
+        let ae = if e < 0 { -e } else { e }
+        if ae < 10 { out.push("0") }
+        out.push_i64(ae)
+    } else if decpt <= 0 {
+        out.push("0.")
+        for _ in 0..(-decpt).to_u64() { out.push("0") }
+        out.push(d)
+    } else if decpt >= n {
+        out.push(d)
+        for _ in 0..(decpt - n).to_u64() { out.push("0") }
+        out.push(".0")
+    } else {
+        out.push(d[..decpt.to_u64()])
+        out.push(".")
+        out.push(d[decpt.to_u64()..])
+    }
+    out
+}
+
+/// Python's `str(int(x))` for a finite float with no fraction: every digit of its exact value.
+pub fn float_int_text(x: f64) -> str {
+    let neg = x < 0.0
+    let a = if neg { -x } else { x }
+    let sign: str = if neg { "-" } else { "" }
+    if a < 9007199254740992.0 {
+        return "${sign}${a.to_u64()}"
+    }
+    let bits = a.to_bits()
+    let exp = ((bits >> 52) & 0x7FF).to_i64() - 1075
+    let mant = (bits & 0xFFFFFFFFFFFFF) | 0x10000000000000
+    // Base 1e9 limbs, least significant first.
+    let limbs: Vec<u64> = [mant % 1000000000, (mant / 1000000000) % 1000000000, mant / 1000000000000000000]
+    for _ in 0..exp.to_u64() {
+        let carry: u64 = 0
+        for i in 0..limbs.len() {
+            let v = limbs[i] * 2 + carry
+            limbs[i] = v % 1000000000
+            carry = v / 1000000000
+        }
+        if carry > 0 { limbs.push(carry) }
+    }
+    while limbs.len() > 1 && limbs[limbs.len() - 1] == 0 { limbs.truncate(limbs.len() - 1) }
+    let out: str = sign.clone()
+    out.push_u64(limbs[limbs.len() - 1])
+    let i = limbs.len() - 1
+    while i > 0 {
+        i -= 1
+        let part: str = ""
+        part.push_u64(limbs[i])
+        for _ in part.len()..9 { out.push("0") }
+        out.push(part)
+    }
+    out
+}
+
+/// Python's `str(v)`.
+pub fn py_str(v: PyVal) -> str {
+    match v {
+        .Str(s) => s.clone(),
+        _ => py_repr(v),
+    }
+}
+
+/// Python's `repr(v)`.
+pub fn py_repr(v: PyVal) -> str {
+    match v {
+        .None => "None",
+        .Bool(b) => if b { "True" } else { "False" },
+        .Int(t) => t.clone(),
+        .Float(x) => float_repr(x),
+        .Str(s) => str_repr(s),
+        .List(items) => {
+            let out: str = "["
+            for i in 0..items.len() {
+                if i > 0 { out.push(", ") }
+                out.push(py_repr(items[i]))
+            }
+            out.push("]")
+            out
+        },
+        .Dict { keys, vals } => {
+            let out: str = "{"
+            for i in 0..keys.len() {
+                if i > 0 { out.push(", ") }
+                out.push(str_repr(keys[i]))
+                out.push(": ")
+                out.push(py_repr(vals[i]))
+            }
+            out.push("}")
+            out
+        },
+    }
+}
+
+/// Python's `repr(s)` for a string. Python's `str.isprintable` is approximated by the control,
+/// format, separator and private-use ranges that matter in practice.
+pub fn str_repr(s: str) -> str {
+    let quote: u8 = if s.contains("'") && !s.contains("\"") { '"' } else { '\'' }
+    let out: str = ""
+    out.push_byte(quote)
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        let c = d.c
+        if c == quote.to_u32() || c == '\\' {
+            out.push("\\")
+            out.push(s[at..at + d.len])
+        } else if c == '\n' {
+            out.push("\\n")
+        } else if c == '\r' {
+            out.push("\\r")
+        } else if c == '\t' {
+            out.push("\\t")
+        } else if !is_printable(c) {
+            if c < 0x100 {
+                out.push("\\x")
+                push_hex(mut out, c, 2)
+            } else if c < 0x10000 {
+                out.push("\\u")
+                push_hex(mut out, c, 4)
+            } else {
+                out.push("\\U")
+                push_hex(mut out, c, 8)
+            }
+        } else {
+            out.push(s[at..at + d.len])
+        }
+        at += d.len
+    }
+    out.push_byte(quote)
+    out
+}
+
+priv fn is_printable(c: u32) -> bool {
+    if c < 0x20 || (c >= 0x7F && c <= 0xA0) || c == 0xAD { return false }
+    if c == 0x1680 || (c >= 0x2000 && c <= 0x200F) || (c >= 0x2028 && c <= 0x202F) { return false }
+    if (c >= 0x205F && c <= 0x2064) || (c >= 0x2066 && c <= 0x206F) || c == 0x3000 || c == 0xFEFF { return false }
+    if (c >= 0xE000 && c <= 0xF8FF) || (c >= 0xFFF9 && c <= 0xFFFB) || c == 0xFFFE || c == 0xFFFF { return false }
+    if c >= 0xF0000 { return false }
+    true
+}
+
+/// Appends `c` as `width` lowercase hex digits.
+pub fn push_hex(mut out: str, c: u32, width: u64) {
+    let i = width
+    while i > 0 {
+        i -= 1
+        let nib = ((c >> (i * 4).to_u32()) & 0xF).to_u64()
+        out.push_byte(std.enc.hex_digit_lower(nib))
+    }
+}
+
+/// Python's `json.dumps(v, indent=4)`: ASCII only, `", "`-free with newlines and four-space
+/// indents.
+pub fn json_dumps_indent4(v: PyVal) -> str {
+    let out: str = ""
+    dump_into(mut out, v, 0)
+    out
+}
+
+priv fn dump_into(mut out: str, v: PyVal, depth: u64) {
+    match v {
+        .None => out.push("null"),
+        .Bool(b) => out.push(if b { "true" } else { "false" }),
+        .Int(t) => out.push(t),
+        .Float(x) => {
+            if x != x { out.push("NaN") } else if x == 1.0 / 0.0 { out.push("Infinity") } else if x == -1.0 / 0.0 { out.push("-Infinity") } else { out.push(float_repr(x)) }
+        },
+        .Str(s) => push_json_str(mut out, s),
+        .List(items) => {
+            if items.is_empty() { out.push("[]"); return }
+            out.push("[")
+            for i in 0..items.len() {
+                if i > 0 { out.push(",") }
+                push_newline_indent(mut out, depth + 1)
+                dump_into(mut out, items[i], depth + 1)
+            }
+            push_newline_indent(mut out, depth)
+            out.push("]")
+        },
+        .Dict { keys, vals } => {
+            if keys.is_empty() { out.push("{}"); return }
+            out.push("{")
+            for i in 0..keys.len() {
+                if i > 0 { out.push(",") }
+                push_newline_indent(mut out, depth + 1)
+                push_json_str(mut out, keys[i])
+                out.push(": ")
+                dump_into(mut out, vals[i], depth + 1)
+            }
+            push_newline_indent(mut out, depth)
+            out.push("}")
+        },
+    }
+}
+
+priv fn push_newline_indent(mut out: str, depth: u64) {
+    out.push("\n")
+    for _ in 0..depth { out.push("    ") }
+}
+
+/// A JSON string as Python's `json.dumps` writes it with `ensure_ascii`.
+priv fn push_json_str(mut out: str, s: str) {
+    out.push("\"")
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        let c = d.c
+        if c == '"' { out.push("\\\"") }
+        else if c == '\\' { out.push("\\\\") }
+        else if c == '\n' { out.push("\\n") }
+        else if c == '\r' { out.push("\\r") }
+        else if c == '\t' { out.push("\\t") }
+        else if c == 0x08 { out.push("\\b") }
+        else if c == 0x0C { out.push("\\f") }
+        else if c < 0x20 || c > 0x7E {
+            if c >= 0x10000 {
+                let v = c - 0x10000
+                out.push("\\u")
+                push_hex(mut out, 0xD800 + (v >> 10), 4)
+                out.push("\\u")
+                push_hex(mut out, 0xDC00 + (v & 0x3FF), 4)
+            } else {
+                out.push("\\u")
+                push_hex(mut out, c, 4)
+            }
+        } else {
+            out.push_byte(c.to_u8())
+        }
+        at += d.len
+    }
+    out.push("\"")
+}
+
+/// Python truthiness.
+pub fn py_truthy(v: PyVal) -> bool {
+    match v {
+        .None => false,
+        .Bool(b) => b,
+        .Int(t) => t != "0",
+        .Float(x) => x != 0.0,
+        .Str(s) => !s.is_empty(),
+        .List(items) => !items.is_empty(),
+        .Dict { keys, .. } => !keys.is_empty(),
+    }
+}
+
+/// `d.get(key)` on a dict, or `.None` for any other value.
+pub fn py_get(v: PyVal, key: str) -> Option<view PyVal> {
+    match v {
+        .Dict { keys, vals } => {
+            for i in 0..keys.len() {
+                if keys[i] == key { return .Some(vals[i]) }
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+/// `d.get(key)` that treats a JSON `null` like a missing key, as the SDK models do.
+pub fn py_attr(v: PyVal, key: str) -> Option<view PyVal> {
+    match py_get(v, key) {
+        .Some(x) => if x is .None { .None } else { .Some(x) },
+        .None => .None,
+    }
+}
+
+/// `d.get(key)` as an owned value, `None` when missing.
+pub fn py_value(v: PyVal, key: str) -> PyVal {
+    match py_get(v, key) {
+        .Some(x) => x.to_owned(),
+        .None => .None,
+    }
+}

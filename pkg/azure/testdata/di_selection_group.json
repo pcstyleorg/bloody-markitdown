@@ -1,0 +1,54 @@
+{
+ "name": "di_selection_group",
+ "kind": "docintel",
+ "note": "",
+ "ctor": {
+  "endpoint": "https://example.cognitiveservices.azure.com/",
+  "credential": "k",
+  "model_id": "custom-1"
+ },
+ "info": {
+  "extension": ".pdf",
+  "mimetype": "application/pdf"
+ },
+ "data_b64": "eA==",
+ "responses": [
+  {
+   "status": 202,
+   "headers": {
+    "Operation-Location": "https://example.cognitiveservices.azure.com/documentintelligence/documentModels/prebuilt-layout/analyzeResults/r-123?api-version=2024-11-30"
+   },
+   "body_b64": ""
+  },
+  {
+   "status": 200,
+   "headers": {
+    "Content-Type": "application/json"
+   },
+   "body_b64": "eyJzdGF0dXMiOiAic3VjY2VlZGVkIiwgImNyZWF0ZWREYXRlVGltZSI6ICIyMDI2LTAxLTAxVDAwOjAwOjAwWiIsICJhbmFseXplUmVzdWx0IjogeyJhcGlWZXJzaW9uIjogIjIwMjQtMTEtMzAiLCAibW9kZWxJZCI6ICJwcmVidWlsdC1sYXlvdXQiLCAiY29udGVudCI6ICJzZyIsICJkb2N1bWVudHMiOiBbeyJkb2NUeXBlIjogIngiLCAiZmllbGRzIjogeyJQcmVmIjogeyJ0eXBlIjogInNlbGVjdGlvbkdyb3VwIiwgInZhbHVlU2VsZWN0aW9uR3JvdXAiOiBbIkVtYWlsIiwgIlNNUyJdLCAiY29udGVudCI6ICI6c2VsZWN0ZWQ6In0sICJOb25lIjogeyJ0eXBlIjogInNlbGVjdGlvbkdyb3VwIiwgInZhbHVlU2VsZWN0aW9uR3JvdXAiOiBbXSwgImNvbnRlbnQiOiAiOnVuc2VsZWN0ZWQ6In0sICJTaWciOiB7InR5cGUiOiAic2lnbmF0dXJlIiwgInZhbHVlU2lnbmF0dXJlIjogInNpZ25lZCJ9LCAiQ3R5IjogeyJ0eXBlIjogImNvdW50cnlSZWdpb24iLCAidmFsdWVDb3VudHJ5UmVnaW9uIjogIlVTQSJ9LCAiSW50IjogeyJ0eXBlIjogImludGVnZXIiLCAidmFsdWVJbnRlZ2VyIjogLTN9LCAiQmlnIjogeyJ0eXBlIjogIm51bWJlciIsICJ2YWx1ZU51bWJlciI6IDFlKzIwfSwgIk51bSI6IHsidHlwZSI6ICJudW1iZXIiLCAidmFsdWVOdW1iZXIiOiAzfSwgIkN1ck5vQ29kZSI6IHsidHlwZSI6ICJjdXJyZW5jeSIsICJ2YWx1ZUN1cnJlbmN5IjogeyJhbW91bnQiOiA1fX0sICJDdXJTeW0iOiB7InR5cGUiOiAiY3VycmVuY3kiLCAidmFsdWVDdXJyZW5jeSI6IHsiYW1vdW50IjogNS4yNSwgImN1cnJlbmN5U3ltYm9sIjogIiQifX0sICJPYmoiOiB7InR5cGUiOiAib2JqZWN0IiwgInZhbHVlT2JqZWN0IjogeyJrIjogeyJ0eXBlIjogInN0cmluZyIsICJ2YWx1ZVN0cmluZyI6ICJudWxsIn0sICJuIjogeyJ0eXBlIjogImFycmF5IiwgInZhbHVlQXJyYXkiOiBbXX19fSwgIkVzYyI6IHsidHlwZSI6ICJzdHJpbmciLCAidmFsdWVTdHJpbmciOiAidGFiXHRoZXJlIFwicVwiIFxcIGNhZlx1MDBlOSBcdTAwMDEgXHUyMDI4In0sICJMZWFkIjogeyJ0eXBlIjogInN0cmluZyIsICJ2YWx1ZVN0cmluZyI6ICIgbGVhZCJ9LCAib2tfdmFsIjogeyJ0eXBlIjogInN0cmluZyIsICJ2YWx1ZVN0cmluZyI6ICJhIGIvYy5kLWVfZiJ9LCAiRHQiOiB7InR5cGUiOiAiZGF0ZSIsICJ2YWx1ZURhdGUiOiAiMjAyNi0wMy0xNSIsICJjb250ZW50IjogIk1hcmNoIn19fV19fQ=="
+  }
+ ],
+ "accepts": true,
+ "markdown": "---\nmodelId: custom-1\nfields:\n  Pref:\n    - Email\n    - SMS\n  Sig: DocumentSignatureType.SIGNED\n  Cty: USA\n  Int: -3\n  Big: 1.0e+20\n  Num: 3.0\n  CurNoCode: 5.0\n  CurSym: \"5.25 $\"\n  Obj:\n    k: \"null\"\n    \"n\": []\n  Esc: \"tab\\there \\\"q\\\" \\\\ café \\u0001 \\u2028\"\n  Lead: \" lead\"\n  ok_val: a b/c.d-e_f\n  Dt: \"2026-03-15\"\n---\n\nsg",
+ "requests": [
+  {
+   "method": "POST",
+   "url": "https://example.cognitiveservices.azure.com//documentintelligence/documentModels/custom-1:analyze?api-version=2024-11-30&features=&outputContentFormat=markdown",
+   "headers": {
+    "accept": "application/json",
+    "content-type": "application/json",
+    "ocp-apim-subscription-key": "k"
+   },
+   "body_b64": "eyJiYXNlNjRTb3VyY2UiOiAiZUE9PSJ9"
+  },
+  {
+   "method": "GET",
+   "url": "https://example.cognitiveservices.azure.com/documentintelligence/documentModels/prebuilt-layout/analyzeResults/r-123?api-version=2024-11-30",
+   "headers": {
+    "ocp-apim-subscription-key": "k"
+   },
+   "body_b64": ""
+  }
+ ],
+ "sleeps": []
+}

@@ -1,0 +1,63 @@
+{
+ "name": "di_pdf_features_query",
+ "kind": "docintel",
+ "note": "",
+ "ctor": {
+  "endpoint": "https://example.cognitiveservices.azure.com/",
+  "credential": "k",
+  "features": [
+   "ocrHighResolution",
+   "styleFont"
+  ],
+  "query_fields": [
+   "VendorName",
+   "Total"
+  ],
+  "api_version": "2024-07-31-preview",
+  "model_id": "prebuilt-invoice"
+ },
+ "info": {
+  "extension": ".pdf",
+  "mimetype": "application/pdf"
+ },
+ "data_b64": "JVBERg==",
+ "responses": [
+  {
+   "status": 202,
+   "headers": {
+    "Operation-Location": "https://example.cognitiveservices.azure.com/documentintelligence/documentModels/prebuilt-layout/analyzeResults/r-123?api-version=2024-11-30"
+   },
+   "body_b64": ""
+  },
+  {
+   "status": 200,
+   "headers": {
+    "Content-Type": "application/json"
+   },
+   "body_b64": "eyJzdGF0dXMiOiAic3VjY2VlZGVkIiwgImNyZWF0ZWREYXRlVGltZSI6ICIyMDI2LTAxLTAxVDAwOjAwOjAwWiIsICJhbmFseXplUmVzdWx0IjogeyJhcGlWZXJzaW9uIjogIjIwMjQtMTEtMzAiLCAibW9kZWxJZCI6ICJwcmVidWlsdC1sYXlvdXQiLCAiY29udGVudCI6ICJpbnYiLCAiZG9jdW1lbnRzIjogW3siZG9jVHlwZSI6ICJpbnZvaWNlIiwgImNvbmZpZGVuY2UiOiAxLjAsICJzcGFucyI6IFtdLCAiZmllbGRzIjogeyJWZW5kb3JOYW1lIjogeyJ0eXBlIjogInN0cmluZyIsICJ2YWx1ZVN0cmluZyI6ICJDb250b3NvIEx0ZC4iLCAiY29udGVudCI6ICJDb250b3NvIn0sICJUb3RhbCI6IHsidHlwZSI6ICJjdXJyZW5jeSIsICJ2YWx1ZUN1cnJlbmN5IjogeyJhbW91bnQiOiAxMjUwLjUsICJjdXJyZW5jeUNvZGUiOiAiVVNEIiwgImN1cnJlbmN5U3ltYm9sIjogIiQifX0sICJEdWUiOiB7InR5cGUiOiAiZGF0ZSIsICJ2YWx1ZURhdGUiOiAiMjAyNi0wMy0xNSJ9LCAiSXRlbXMiOiB7InR5cGUiOiAiYXJyYXkiLCAidmFsdWVBcnJheSI6IFt7InR5cGUiOiAib2JqZWN0IiwgInZhbHVlT2JqZWN0IjogeyJEZXNjIjogeyJ0eXBlIjogInN0cmluZyIsICJ2YWx1ZVN0cmluZyI6ICJQZW46IGJsdWUifSwgIlF0eSI6IHsidHlwZSI6ICJpbnRlZ2VyIiwgInZhbHVlSW50ZWdlciI6IDJ9fX0sIHsidHlwZSI6ICJvYmplY3QiLCAidmFsdWVPYmplY3QiOiB7fX1dfSwgIlBhaWQiOiB7InR5cGUiOiAiYm9vbGVhbiIsICJ2YWx1ZUJvb2xlYW4iOiBmYWxzZX0sICJSYXRpbyI6IHsidHlwZSI6ICJudW1iZXIiLCAidmFsdWVOdW1iZXIiOiAxZS0wN30sICJFbXB0eSI6IHsidHlwZSI6ICJzdHJpbmciLCAidmFsdWVTdHJpbmciOiAiIn0sICJBZGRyIjogeyJ0eXBlIjogImFkZHJlc3MiLCAidmFsdWVBZGRyZXNzIjogeyJjaXR5IjogIlJlZG1vbmQifSwgImNvbnRlbnQiOiAiMSBNYWluIFN0XG5SZWRtb25kIn0sICJTZWwiOiB7InR5cGUiOiAic2VsZWN0aW9uTWFyayIsICJ2YWx1ZVNlbGVjdGlvbk1hcmsiOiAic2VsZWN0ZWQifSwgIlBob25lIjogeyJ0eXBlIjogInBob25lTnVtYmVyIiwgInZhbHVlUGhvbmVOdW1iZXIiOiAiKzEyMDY1NTUwMTAwIiwgImNvbnRlbnQiOiAiMjA2In0sICJUaW1lIjogeyJ0eXBlIjogInRpbWUiLCAidmFsdWVUaW1lIjogIjEzOjQ1OjAwIn0sICJPbmx5IjogeyJ0eXBlIjogInN0cmluZyIsICJjb250ZW50IjogInllcyJ9fX1dfX0="
+  }
+ ],
+ "accepts": true,
+ "markdown": "---\nmodelId: prebuilt-invoice\nfields:\n  VendorName: Contoso Ltd.\n  Total: \"1250.5 USD\"\n  Due: \"2026-03-15\"\n  Items:\n    -\n      Desc: \"Pen: blue\"\n      Qty: 2\n    - {}\n  Paid: false\n  Ratio: 1.0e-07\n  Addr: \"1 Main St\\nRedmond\"\n  Sel: DocumentSelectionMarkState.SELECTED\n  Phone: \"+12065550100\"\n  Time: \"13:45:00\"\n  Only: \"yes\"\n---\n\ninv",
+ "requests": [
+  {
+   "method": "POST",
+   "url": "https://example.cognitiveservices.azure.com//documentintelligence/documentModels/prebuilt-invoice:analyze?api-version=2024-07-31-preview&features=ocrHighResolution,styleFont,queryFields&queryFields=VendorName,Total&outputContentFormat=markdown",
+   "headers": {
+    "accept": "application/json",
+    "content-type": "application/json",
+    "ocp-apim-subscription-key": "k"
+   },
+   "body_b64": "eyJiYXNlNjRTb3VyY2UiOiAiSlZCRVJnPT0ifQ=="
+  },
+  {
+   "method": "GET",
+   "url": "https://example.cognitiveservices.azure.com/documentintelligence/documentModels/prebuilt-layout/analyzeResults/r-123?api-version=2024-11-30",
+   "headers": {
+    "ocp-apim-subscription-key": "k"
+   },
+   "body_b64": ""
+  }
+ ],
+ "sleeps": []
+}
