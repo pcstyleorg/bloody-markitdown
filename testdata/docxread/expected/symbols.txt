@@ -1,0 +1,14 @@
+Document
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Text "•"
+      Text "α"
+      Text "✓"
+      Text "✓"
+      Text "🗸"
+      Text "⮑"
+      Text "Α"
+      Text ""
+Notes
+Comments
+StyleMap None

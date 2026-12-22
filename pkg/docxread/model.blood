@@ -74,16 +74,26 @@ pub struct Table {
 pub struct TableRow { pub children: Vec<Element>, pub is_header: bool = false }
 
 @derive(Show)
-pub struct TableCell { pub children: Vec<Element>, pub colspan: u64 = 1, pub rowspan: u64 = 1 }
+pub struct TableCell {
+    pub children: Vec<Element>
+    pub colspan: u64 = 1
+    pub rowspan: u64 = 1
+    /// mammoth's `TableCellUnmerged.vmerge`, used while the reader merges cells. It can stay
+    /// `true` only on a cell outside a table, which renders like any other cell.
+    pub vmerge: bool = false
+}
 
-/// An embedded picture. `data` is empty and `missing` says why when its part cannot be read;
-/// mammoth raises that when it renders the image.
+/// An embedded picture. `data` is empty and `missing` holds the message of the exception
+/// `image.open()` raises when its part cannot be read, and `missing_error` that exception's name.
+/// mammoth raises it when it renders the image, except `ExternalFileAccessIsDisabledError` (a
+/// linked image), which is an `InvalidFileReferenceError` that mammoth's `visit_image` drops.
 @derive(Show)
 pub struct Image {
     pub alt_text: Option<str> = .None
     pub content_type: Option<str> = .None
     pub data: Vec<u8> = []
     pub missing: Option<str> = .None
+    pub missing_error: str = "KeyError"
 }
 
 @derive(Copy, Eq, Show)

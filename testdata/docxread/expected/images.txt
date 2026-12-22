@@ -1,0 +1,53 @@
+Document
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Image alt="alt text" content_type="image/png" len=70 fnv=cfe0340b
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Image alt="the title" content_type="image/png" len=70 fnv=cfe0340b
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Image alt="gif title" content_type="image/x-gif-override" len=43 fnv=ee0931a5
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Image alt=None content_type="image/jpeg" len=70 fnv=cfe0340b
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Image alt="bmp" content_type="image/bmp" len=70 fnv=cfe0340b
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Image alt="unknown ext" content_type=None len=70 fnv=cfe0340b
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Image alt="missing part" content_type="image/png" missing=KeyError "\"There is no item named 'word/media/nothere.png' in the archive\""
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Image alt="linked" content_type="image/png" missing=ExternalFileAccessIsDisabledError "could not open external image 'file:///tmp/linked.png', external file access is disabled"
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Hyperlink href="http://example.com/click" anchor=None target_frame=None
+        Image alt="clickable" content_type="image/png" len=70 fnv=cfe0340b
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Image alt="empty click" content_type="image/png" len=70 fnv=cfe0340b
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Image alt="absolute target" content_type="image/png" len=70 fnv=cfe0340b
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Image alt="two blips" content_type="image/png" len=70 fnv=cfe0340b
+      Image alt="two blips" content_type="image/x-gif-override" len=43 fnv=ee0931a5
+      Image alt="two blips" content_type="image/png" len=70 fnv=cfe0340b
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+  Image alt=None content_type="image/png" len=70 fnv=cfe0340b
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Image alt=None content_type="image/x-gif-override" len=43 fnv=ee0931a5
+Notes
+Comments
+StyleMap None
