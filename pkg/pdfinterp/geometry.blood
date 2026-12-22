@@ -1,0 +1,60 @@
+namespace markitdown.pdfinterp
+
+// Each expression keeps the order of pdfminer's `utils.py`: another order can round differently.
+
+const IDENTITY: Matrix = Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 }
+
+/// `mult_matrix(m1, m0)`.
+priv fn mult_matrix(m1: Matrix, m0: Matrix) -> Matrix {
+    Matrix {
+        a: m0.a * m1.a + m0.c * m1.b
+        b: m0.b * m1.a + m0.d * m1.b
+        c: m0.a * m1.c + m0.c * m1.d
+        d: m0.b * m1.c + m0.d * m1.d
+        e: m0.a * m1.e + m0.c * m1.f + m0.e
+        f: m0.b * m1.e + m0.d * m1.f + m0.f
+    }
+}
+
+/// `translate_matrix(m, (x, y))`.
+priv fn translate_matrix(m: Matrix, x: f64, y: f64) -> Matrix {
+    Matrix { e: x * m.a + y * m.c + m.e, f: x * m.b + y * m.d + m.f, ..m }
+}
+
+/// `apply_matrix_pt(m, (x, y))`.
+priv fn apply_point(m: Matrix, x: f64, y: f64) -> (f64, f64) {
+    (m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f)
+}
+
+/// `apply_matrix_rect(m, r)`.
+priv fn apply_rect(m: Matrix, r: Box) -> Box {
+    let (left1, bottom1) = apply_point(m, r.x0, r.y0)
+    let (right1, bottom2) = apply_point(m, r.x1, r.y0)
+    let (right2, top1) = apply_point(m, r.x1, r.y1)
+    let (left2, top2) = apply_point(m, r.x0, r.y1)
+    Box {
+        x0: py_min(py_min(py_min(left1, left2), right1), right2)
+        y0: py_min(py_min(py_min(bottom1, bottom2), top1), top2)
+        x1: py_max(py_max(py_max(left1, left2), right1), right2)
+        y1: py_max(py_max(py_max(bottom1, bottom2), top1), top2)
+    }
+}
+
+/// Python's `min(a, b)`: the first unless the second is smaller, which also settles NaN.
+priv fn py_min(a: f64, b: f64) -> f64 { if b < a { b } else { a } }
+
+/// Python's `max(a, b)`.
+priv fn py_max(a: f64, b: f64) -> f64 { if b > a { b } else { a } }
+
+/// `get_bound(pts)`.
+priv fn bound(pts: Vec<(f64, f64)>) -> Box {
+    let inf: f64 = 2147483647.0
+    let b = Box { x0: inf, y0: inf, x1: -inf, y1: -inf }
+    for p in pts {
+        b.x0 = py_min(b.x0, p.0)
+        b.y0 = py_min(b.y0, p.1)
+        b.x1 = py_max(b.x1, p.0)
+        b.y1 = py_max(b.y1, p.1)
+    }
+    b
+}

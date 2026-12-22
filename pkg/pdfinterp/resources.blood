@@ -1,0 +1,117 @@
+namespace markitdown.pdfinterp
+
+/// What `init_resources` prepares: the fonts, XObjects and color spaces that names stand for.
+priv struct Resources {
+    /// Indexes into `Cache.fonts`.
+    fonts: Map<str, u64>
+    xobjects: Map<str, markitdown.pdfdoc.Obj>
+    /// Those the file adds to the predefined ones, or puts in their place.
+    spaces: Map<str, ColorSpace>
+}
+
+/// A form XObject whose content is decoded.
+priv struct Form {
+    /// The number of the object that holds it.
+    id: u64
+    bbox: Vec<markitdown.pdfdoc.Obj>
+    matrix: Option<Vec<markitdown.pdfdoc.Obj>>
+    /// Its `Resources`, unless it uses those of the content that draws it.
+    own: Option<markitdown.pdfdoc.Dict>
+    data: Vec<u8>
+}
+
+/// Fonts and forms that stay loaded from one page to the next, as pdfminer keeps them in its
+/// resource manager and its parsed objects.
+pub struct Cache {
+    priv fonts: Vec<markitdown.pdffont.Font> = []
+    /// Indexes into `fonts` by object number.
+    priv font_ids: Map<u64, u64>
+    /// Fonts written out in place instead of referenced.
+    priv direct: Vec<(markitdown.pdfdoc.Dict, u64)> = []
+    priv forms: Map<u64, Form>
+    /// The resources of the page, then those of forms.
+    priv resources: Vec<Resources> = []
+    /// Indexes into `resources` by the form's object number.
+    priv form_resources: Map<u64, u64>
+}
+
+/// A cache for one document. It must not be used with another.
+pub fn Cache.new() -> Cache { Cache { font_ids: Map.new(), forms: Map.new(), form_resources: Map.new() } }
+
+/// `dict_value`.
+priv fn dict_value(mut doc: markitdown.pdfdoc.Document, o: markitdown.pdfdoc.Obj) -> markitdown.pdfdoc.Dict {
+    match move doc.resolve(o) {
+        .Dict(d) => move d,
+        _ => markitdown.pdfdoc.Dict { entries: [] },
+    }
+}
+
+/// `list_value`.
+priv fn list_value(mut doc: markitdown.pdfdoc.Document, o: markitdown.pdfdoc.Obj) -> Vec<markitdown.pdfdoc.Obj> {
+    match move doc.resolve(o) {
+        .Array(v) => move v,
+        _ => [],
+    }
+}
+
+/// `PDFResourceManager.get_font`: the index of a font that is loaded once.
+priv fn cached_font(mut cache: Cache, mut doc: markitdown.pdfdoc.Document, spec: markitdown.pdfdoc.Obj) -> u64 fails { markitdown.core.Error } {
+    if spec is .Ref { num, .. } {
+        if cache.font_ids.lookup(num) is .Some(i) { return i }
+        let at = add_font(mut cache, mut doc, spec)?
+        cache.font_ids.insert(num, at)
+        return at
+    }
+    let dict = dict_value(mut doc, spec)
+    for d in cache.direct {
+        if d.0 == dict { return d.1 }
+    }
+    let at = add_font(mut cache, mut doc, spec)?
+    cache.direct.push((move dict, at))
+    at
+}
+
+priv fn add_font(mut cache: Cache, mut doc: markitdown.pdfdoc.Document, spec: markitdown.pdfdoc.Obj) -> u64 fails { markitdown.core.Error } {
+    let dict = dict_value(mut doc, spec)
+    cache.fonts.push(markitdown.pdffont.load(mut doc, dict)?)
+    cache.fonts.len() - 1
+}
+
+/// `init_resources`. Every font is loaded, whether or not the content uses it, so that a font
+/// pdfminer cannot read fails the page here too.
+priv fn load_resources(mut cache: Cache, mut doc: markitdown.pdfdoc.Document, dict: markitdown.pdfdoc.Dict) -> Resources fails { markitdown.core.Error } {
+    let r = Resources { fonts: Map.new(), xobjects: Map.new(), spaces: Map.new() }
+    for e in dict.entries {
+        if e.0 == "Font" {
+            for f in dict_value(mut doc, e.1).entries { r.fonts.insert(f.0.clone(), cached_font(mut cache, mut doc, f.1)?) }
+        } else if e.0 == "ColorSpace" {
+            for c in dict_value(mut doc, e.1).entries {
+                let spec = doc.resolve(c.1)
+                match move color_space(mut doc, spec)? {
+                    .Some(cs) => r.spaces.insert(c.0.clone(), move cs),
+                    .None => {},
+                }
+            }
+        } else if e.0 == "XObject" {
+            for x in dict_value(mut doc, e.1).entries { r.xobjects.insert(x.0.clone(), x.1.clone()) }
+        }
+    }
+    r
+}
+
+/// `csmap[name]`.
+priv fn named_space(r: Resources, name: str) -> Option<ColorSpace> {
+    let own = r.spaces.lookup(name)
+    if own.is_some() { own } else { predefined(name) }
+}
+
+/// The index of the resources a form runs with.
+priv fn form_resources(mut cache: Cache, mut doc: markitdown.pdfdoc.Document, form: Form, inherited: u64) -> u64 fails { markitdown.core.Error } {
+    let .Some(own) = form.own else { return inherited }
+    if cache.form_resources.lookup(form.id) is .Some(i) { return i }
+    let r = load_resources(mut cache, mut doc, own)?
+    cache.resources.push(move r)
+    let at = cache.resources.len() - 1
+    cache.form_resources.insert(form.id, at)
+    at
+}

@@ -1,0 +1,390 @@
+namespace markitdown.pdf
+
+// The parts of `_pdf_converter.py` that work on words and text.
+
+/// The first code point of each run of ten in Unicode 15.0's `Nd`, which Python's `\d` matches.
+priv const DIGIT_ZEROS: [u32; 68] = [
+    0x30, 0x660, 0x6F0, 0x7C0, 0x966, 0x9E6, 0xA66, 0xAE6, 0xB66, 0xBE6, 0xC66, 0xCE6, 0xD66,
+    0xDE6, 0xE50, 0xED0, 0xF20, 0x1040, 0x1090, 0x17E0, 0x1810, 0x1946, 0x19D0, 0x1A80, 0x1A90,
+    0x1B50, 0x1BB0, 0x1C40, 0x1C50, 0xA620, 0xA8D0, 0xA900, 0xA9D0, 0xA9F0, 0xAA50, 0xABF0,
+    0xFF10, 0x104A0, 0x10D30, 0x11066, 0x110F0, 0x11136, 0x111D0, 0x112F0, 0x11450, 0x114D0,
+    0x11650, 0x116C0, 0x11730, 0x118E0, 0x11950, 0x11C50, 0x11D50, 0x11DA0, 0x11F50, 0x16A60,
+    0x16AC0, 0x16B50, 0x1D7CE, 0x1D7D8, 0x1D7E2, 0x1D7EC, 0x1D7F6, 0x1E140, 0x1E2F0, 0x1E4F0,
+    0x1E950, 0x1FBF0,
+]
+
+/// Python's `\d` on `str`.
+priv fn is_py_digit(c: u32) -> bool {
+    for z in DIGIT_ZEROS {
+        if c >= z && c < z + 10 { return true }
+    }
+    false
+}
+
+/// `PARTIAL_NUMBERING_PATTERN.match(s)`, `^\.\d+$`, for a string without a trailing newline,
+/// which every caller has stripped.
+pub fn is_partial_numbering(s: str) -> bool {
+    if s.len() < 2 || s.byte(0) != '.' { return false }
+    let at: u64 = 1
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        if !is_py_digit(d.c) { return false }
+        at += d.len
+    }
+    true
+}
+
+/// `_merge_partial_numbering_lines`: a line holding only `.1`, `.2` and so on is joined to the
+/// next line that is not blank.
+pub fn merge_partial_numbering_lines(text: str) -> str {
+    let lines = text.split("\n")
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        let stripped = markitdown.core.strip(lines[i])
+        if is_partial_numbering(stripped) {
+            let j = i + 1
+            while j < lines.len() && markitdown.core.strip(lines[j]).is_empty() { j += 1 }
+            if j < lines.len() {
+                out.push("$stripped ${markitdown.core.strip(lines[j])}")
+                i = j + 1
+                continue
+            }
+        }
+        out.push(lines[i].clone())
+        i += 1
+    }
+    std.text.join(out, "\n")
+}
+
+/// Python's `str.ljust(width)`: `width` counts characters.
+priv fn ljust(s: str, width: u64) -> str {
+    let n = markitdown.core.char_len(s)
+    if n >= width { return s.clone() }
+    let out = s.clone()
+    for _ in n..width { out.push(" ") }
+    out
+}
+
+priv fn dashes(n: u64) -> str {
+    let out: str = ""
+    for _ in 0..n { out.push("-") }
+    out
+}
+
+/// One line of words, as `_extract_form_content_from_words` analyses it.
+priv struct Row {
+    /// Indexes into the page's words, sorted by `x0`.
+    words: Vec<u64>
+    text: str
+    is_paragraph: bool
+    num_columns: u64
+    has_partial_numbering: bool
+    is_table_row: bool = false
+}
+
+/// `round(top / 5) * 5`: the line a word belongs to. Python's `round` fails on NaN and
+/// infinity; so does this.
+priv fn line_key(top: f64) -> f64 fails { markitdown.core.Error } {
+    let q = top / 5.0
+    if q.is_nan() { fail markitdown.core.failed("ValueError", "cannot convert float NaN to integer") }
+    if q - q != 0.0 { fail markitdown.core.failed("OverflowError", "cannot convert float infinity to integer") }
+    q.round_ties_even() * 5.0
+}
+
+/// The words grouped into lines by `line_key`, lines in order of their key and the words of
+/// each in order of `x0`, both keeping the original order of ties as Python's sort does.
+priv fn group_lines(words: [markitdown.pdfplumb.Word]) -> Vec<Vec<u64>> fails { markitdown.core.Error } {
+    let keyed: Vec<(f64, u64)> = []
+    for i in 0..words.len() { keyed.push((line_key(words[i].top)?, i)) }
+    keyed.sort_by { a, b => cmp_f64(a.0, b.0) }
+    let lines: Vec<Vec<u64>> = []
+    let i: u64 = 0
+    while i < keyed.len() {
+        let line: Vec<u64> = []
+        let key = keyed[i].0
+        while i < keyed.len() && keyed[i].0 == key {
+            line.push(keyed[i].1)
+            i += 1
+        }
+        line.sort_by { a, b => cmp_f64(words[a].x0, words[b].x0) }
+        lines.push(line)
+    }
+    lines
+}
+
+/// The order Python's sort gives two floats: it only asks `<`.
+priv fn cmp_f64(a: f64, b: f64) -> Ordering {
+    if a < b { .Less } else if b < a { .Greater } else { .Equal }
+}
+
+priv fn sort_f64(mut xs: Vec<f64>) { xs.sort_by { a, b => cmp_f64(a, b) } }
+
+/// Starts of runs of sorted `xs` whose neighbours are at most `tolerance` apart.
+priv fn cluster(xs: [f64], tolerance: f64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for x in xs {
+        if out.is_empty() || x - out[out.len() - 1] > tolerance { out.push(x) }
+    }
+    out
+}
+
+/// `_extract_form_content_from_words`: Markdown for a page whose words line up in columns, as
+/// in a borderless form or table, or `.None` when the page reads as prose. `words` is
+/// `page.extract_words(keep_blank_chars=True, x_tolerance=3, y_tolerance=3)`.
+pub fn form_content(words: [markitdown.pdfplumb.Word], page_width: f64, mut budget: markitdown.core.Budget) -> Option<str> fails { markitdown.core.Error } {
+    if words.is_empty() { return .None }
+    let lines = group_lines(words)?
+
+    // First pass: analyse each row.
+    let rows: Vec<Row> = []
+    let table_xs: Vec<f64> = []
+    for line in lines {
+        let first_x0 = words[line[0]].x0
+        let last_x1 = words[line[line.len() - 1]].x1
+        let texts: Vec<str> = []
+        let xs: Vec<f64> = []
+        for i in line {
+            texts.push(words[i].text.clone())
+            xs.push(words[i].x0)
+        }
+        let text = std.text.join(texts, " ")
+        sort_f64(mut xs)
+        let x_groups = cluster(xs, 50.0)
+        let is_paragraph = last_x1 - first_x0 > page_width * 0.55 && markitdown.core.char_len(text) > 60
+        let has_partial_numbering = is_partial_numbering(markitdown.core.strip(words[line[0]].text))
+        // Every x position of rows with three or more columns: the page's column structure.
+        if x_groups.len() >= 3 && !is_paragraph {
+            for x in x_groups { table_xs.push(x) }
+        }
+        rows.push(Row { words: line.clone(), text, is_paragraph, num_columns: x_groups.len(), has_partial_numbering })
+    }
+    if table_xs.is_empty() { return .None }
+    sort_f64(mut table_xs)
+
+    // The 70th percentile of the significant gaps, clamped to [25, 50], separates columns.
+    let gaps: Vec<f64> = []
+    for i in 1..table_xs.len() {
+        let gap = table_xs[i] - table_xs[i - 1]
+        if gap > 5.0 { gaps.push(gap) }
+    }
+    let tolerance: f64 = 35.0
+    if gaps.len() >= 3 {
+        sort_f64(mut gaps)
+        let at = (gaps.len().to_f64() * 0.70).to_u64()
+        tolerance = std.num.max(25.0, std.num.min(50.0, gaps[at]))
+    }
+    let columns = cluster(table_xs, tolerance)
+    if columns.len() <= 1 { return .None }
+    let content_width = columns[columns.len() - 1] - columns[0]
+    let count = columns.len().to_f64()
+    // Narrow columns, or more than ten to the inch, are dense text.
+    if content_width / count < 30.0 { return .None }
+    if count / (content_width / 72.0) > 10.0 { return .None }
+    let scaled = 20.0 * (page_width / 612.0)
+    if scaled.is_nan() { fail markitdown.core.failed("ValueError", "cannot convert float NaN to integer") }
+    if scaled - scaled != 0.0 { fail markitdown.core.failed("OverflowError", "cannot convert float infinity to integer") }
+    let max_columns = std.num.max(15, scaled.to_i64())
+    if columns.len().to_i64() > max_columns { return .None }
+
+    // A row is a table row if its words line up with two or more of the columns.
+    for row in mut rows {
+        if row.is_paragraph || row.has_partial_numbering { continue }
+        let aligned: Vec<bool> = [false for _ in 0..columns.len()]
+        let n: u64 = 0
+        for i in row.words {
+            for c in 0..columns.len() {
+                if (words[i].x0 - columns[c]).abs() < 40.0 {
+                    if !aligned[c] {
+                        aligned[c] = true
+                        n += 1
+                    }
+                    break
+                }
+            }
+        }
+        row.is_table_row = n >= 2
+    }
+
+    // Runs of consecutive table rows; at least a fifth of the rows must be in one.
+    let regions: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        if rows[i].is_table_row {
+            let start = i
+            while i < rows.len() && rows[i].is_table_row { i += 1 }
+            regions.push((start, i))
+        } else {
+            i += 1
+        }
+    }
+    let table_rows: u64 = 0
+    for r in regions { table_rows += r.1 - r.0 }
+    if table_rows.to_f64() / rows.len().to_f64() < 0.2 { return .None }
+
+    let out = TextParts { separator: "\n" }
+    let num_cols = columns.len()
+    let idx: u64 = 0
+    let next_region: u64 = 0
+    while idx < rows.len() {
+        if next_region < regions.len() && regions[next_region].0 == idx {
+            let (start, end) = regions[next_region]
+            next_region += 1
+            // Each column needs three characters plus spacing and pipes; count the separator
+            // row and newlines too, before any cell is made.
+            let row_count = end - start
+            let minimum = num_cols.saturating_mul(6).saturating_add(1).saturating_mul(row_count + 1).saturating_add(row_count)
+            out.check_addition(minimum, mut budget)?
+            let table: Vec<Vec<str>> = []
+            for r in start..end { table.push(cells(rows[r], words, columns)) }
+            let widths: Vec<u64> = []
+            for c in 0..num_cols {
+                let w: u64 = 3
+                for row in table { w = std.num.max(w, markitdown.core.char_len(row[c])) }
+                widths.push(w)
+            }
+            // Check the padded table before padding it.
+            let row_size: u64 = 1
+            for w in widths { row_size = row_size.saturating_add(w).saturating_add(3) }
+            out.check_addition(row_size.saturating_mul(table.len() + 1).saturating_add(table.len()), mut budget)?
+            out.append(table_line(table[0], widths), mut budget)?
+            let rule: Vec<str> = []
+            for w in widths { rule.push(dashes(w)) }
+            out.append("| ${std.text.join(rule, " | ")} |", mut budget)?
+            for r in 1..table.len() { out.append(table_line(table[r], widths), mut budget)? }
+            idx = end
+        } else {
+            out.append(rows[idx].text, mut budget)?
+            idx += 1
+        }
+    }
+    .Some(out.join(budget)?)
+}
+
+/// `"| " + " | ".join(cell.ljust(width)) + " |"`.
+priv fn table_line(cells: [str], widths: [u64]) -> str {
+    let padded: Vec<str> = []
+    for c in 0..cells.len() { padded.push(ljust(cells[c], widths[c])) }
+    "| ${std.text.join(padded, " | ")} |"
+}
+
+/// `extract_cells`: each word goes to the first column that ends more than 20 points after it
+/// starts, or to the last column.
+priv fn cells(row: Row, words: [markitdown.pdfplumb.Word], columns: [f64]) -> Vec<str> {
+    let num_cols = columns.len()
+    let out: Vec<str> = ["" for _ in 0..num_cols]
+    for i in row.words {
+        let x = words[i].x0
+        let col = num_cols - 1
+        for c in 0..num_cols - 1 {
+            if x < columns[c + 1] - 20.0 {
+                col = c
+                break
+            }
+        }
+        if out[col].is_empty() { out[col] = words[i].text.clone() } else {
+            out[col].push(" ")
+            out[col].push(words[i].text)
+        }
+    }
+    out
+}
+
+/// `_extract_tables_from_words`: a borderless table of short cells in three to ten columns, as
+/// one table of rows, or no table. The original defines it but does not call it.
+pub fn tables_from_words(words: [markitdown.pdfplumb.Word]) -> Vec<Vec<Vec<str>>> fails { markitdown.core.Error } {
+    if words.is_empty() { return [] }
+    let lines = group_lines(words)?
+    let xs: Vec<f64> = []
+    for w in words { xs.push(w.x0) }
+    sort_f64(mut xs)
+    let starts = cluster(xs, 20.0)
+    if starts.len() < 3 || starts.len() > 10 { return [] }
+    let rows: Vec<Vec<str>> = []
+    for line in lines {
+        let cells: Vec<str> = ["" for _ in 0..starts.len()]
+        for i in line {
+            // The closest column; the first of equals.
+            let best: u64 = 0
+            let best_dist: f64 = 1.0 / 0.0
+            for c in 0..starts.len() {
+                let dist = (words[i].x0 - starts[c]).abs()
+                if dist < best_dist {
+                    best_dist = dist
+                    best = c
+                }
+            }
+            if cells[best].is_empty() { cells[best] = words[i].text.clone() } else {
+                cells[best].push(" ")
+                cells[best].push(words[i].text)
+            }
+        }
+        let filled: u64 = 0
+        for c in cells {
+            if !markitdown.core.strip(c).is_empty() { filled += 1 }
+        }
+        if filled >= 2 { rows.push(cells) }
+    }
+    if rows.len() < 3 { return [] }
+    // More than 30% of cells over 30 characters is prose.
+    let long: u64 = 0
+    let total: u64 = 0
+    for row in rows {
+        for c in row {
+            let s = markitdown.core.strip(c)
+            if !s.is_empty() {
+                total += 1
+                if markitdown.core.char_len(s) > 30 { long += 1 }
+            }
+        }
+    }
+    if total > 0 && long.to_f64() / total.to_f64() > 0.3 { return [] }
+    [rows]
+}
+
+/// `_to_markdown_table`: rows as a Markdown table, every column padded to its widest cell.
+/// `.None` cells are empty, and rows of blank cells are dropped. The original defines it but
+/// does not call it. Rows shorter than the first are cut as Python's `zip` cuts them.
+pub fn to_markdown_table(table: [Vec<Option<str>>], include_separator: bool) -> str {
+    let rows: Vec<Vec<str>> = []
+    for row in table {
+        let cells: Vec<str> = []
+        let blank = true
+        for c in row {
+            let s = match c {
+                .Some(v) => v.clone(),
+                .None => "",
+            }
+            if !markitdown.core.strip(s).is_empty() { blank = false }
+            cells.push(s)
+        }
+        if !blank { rows.push(cells) }
+    }
+    if rows.is_empty() { return "" }
+    // `zip(*table)`: as many columns as the shortest row.
+    let ncols = rows[0].len()
+    for row in rows { ncols = std.num.min(ncols, row.len()) }
+    let widths: Vec<u64> = []
+    for c in 0..ncols {
+        let w: u64 = 0
+        for row in rows { w = std.num.max(w, markitdown.core.char_len(row[c])) }
+        widths.push(w)
+    }
+    let out: Vec<str> = []
+    for r in 0..rows.len() {
+        out.push(plain_line(rows[r], widths))
+        if r == 0 && include_separator {
+            let rule: Vec<str> = []
+            for w in widths { rule.push(dashes(w)) }
+            out.push("|${std.text.join(rule, "|")}|")
+        }
+    }
+    std.text.join(out, "\n")
+}
+
+/// `"|" + "|".join(cell.ljust(width)) + "|"`, as many cells as `widths`.
+priv fn plain_line(cells: [str], widths: [u64]) -> str {
+    let padded: Vec<str> = []
+    for c in 0..widths.len() { padded.push(ljust(cells[c], widths[c])) }
+    "|${std.text.join(padded, "|")}|"
+}

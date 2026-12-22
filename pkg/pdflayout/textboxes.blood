@@ -1,0 +1,283 @@
+namespace markitdown.pdflayout
+
+/// A text box, or a group made of two earlier objects: what `group_textboxes` merges.
+@derive(Copy)
+priv struct Obj {
+    bbox: markitdown.pdfinterp.Box
+    area: f64
+    id: u32
+    /// Whether it is still on the plane, not yet merged into a group.
+    alive: bool
+}
+
+priv fn Obj.new(id: u64, bbox: markitdown.pdfinterp.Box) -> Obj {
+    Obj { bbox, area: (bbox.x1 - bbox.x0) * (bbox.y1 - bbox.y0), id: id.to_u32(), alive: true }
+}
+
+/// `dist`: the area of the box around both, less the area of each. The order of the operations
+/// decides which of two nearly equal distances is smaller.
+@inline
+priv fn dist(a: Obj, b: Obj) -> f64 {
+    let u = union(a.bbox, b.bbox)
+    let d = (u.x1 - u.x0) * (u.y1 - u.y0) - a.area - b.area
+    // Only infinite coordinates make a NaN, which would leave the heap without an order.
+    if d == d { d } else { std.f64.INFINITY }
+}
+
+/// One entry of the original's heap: `(skip_isany, dist, id(obj1), id(obj2))`.
+@derive(Copy)
+priv struct Pair { skip: bool, d: f64, a: u32, b: u32 }
+
+/// Whether `(d, id)` sorts before `(e, other)`.
+@inline
+priv fn nearer(d: f64, id: u32, e: f64, other: u32) -> bool { d < e || (d == e && id < other) }
+
+/// Reversed, because `std.BinaryHeap` pops the greatest.
+impl std.Ord for Pair {
+    fn cmp(x: Self, y: Self) -> Ordering {
+        if x.skip != y.skip { return if x.skip { .Less } else { .Greater } }
+        if x.d != y.d { return if x.d > y.d { .Less } else { .Greater } }
+        if x.a != y.a { return if x.a > y.a { .Less } else { .Greater } }
+        y.b.cmp(x.b)
+    }
+
+    fn unordered(_x: Self) -> bool { false }
+}
+
+impl std.Eq for Pair {
+    fn eq(x: Self, y: Self) -> bool { std.Ord.cmp(x, y) is .Equal }
+}
+
+/// A partner of some object and its distance.
+@derive(Copy)
+priv struct Near { d: f64, id: u32 }
+
+/// The pairs one object is `obj1` of, nearest first. A box is paired with the boxes after it, a
+/// group with everything on the plane when it was made. Partners are looked up a few at a time,
+/// so that a page with thousands of boxes needs no list of all pairs.
+priv struct Row {
+    batch: Vec<Near> = []
+    /// The next entry of `batch` to hand out.
+    at: u64 = 0
+    /// How many partners to look up next time.
+    size: u64 = 8
+    /// The last partner looked up, once there is one.
+    last: Option<Near> = .None
+    /// Whether no partner lies beyond `batch`.
+    ended: bool = false
+    /// The object last found between this one and a partner, or this one itself.
+    between: u32
+}
+
+/// How many entries the batches of a page may hold together. With 16 bytes each this is 256 MB,
+/// which only pages with tens of thousands of boxes on top of each other can reach.
+const MAX_BATCHES: u64 = 16_777_216
+
+/// Looks up the partners that follow `row.last`, at most `most` of them.
+priv fn Row.fill(mut row: Row, me: Obj, partners: [Obj], most: u64) {
+    let size = std.num.min(row.size, most)
+    row.size = size * 4
+    row.at = 0
+    row.batch.clear()
+    let after = row.last ?? Near { d: std.f64.NEG_INFINITY, id: 0 }
+    let first = row.last is .None
+    // Nothing at or beyond `limit` can be among the nearest `size`.
+    let limit = Near { d: std.f64.INFINITY, id: std.u32.MAX }
+    let more = false
+    for o in partners {
+        if !o.alive { continue }
+        let d = dist(me, o)
+        if !nearer(d, o.id, limit.d, limit.id) { continue }
+        if !first && !nearer(after.d, after.id, d, o.id) { continue }
+        row.batch.push(Near { d, id: o.id })
+        if row.batch.len() == size * 4 {
+            row.batch.sort_by_key { n => n.d }
+            row.batch.truncate(size)
+            limit = row.batch[size - 1]
+            more = true
+        }
+    }
+    row.batch.sort_by_key { n => n.d }
+    if row.batch.len() > size {
+        row.batch.truncate(size)
+        more = true
+    }
+    row.ended = !more
+    if row.batch.len() > 0 { row.last = .Some(row.batch[row.batch.len() - 1]) }
+}
+
+/// The boxes and groups on the plane, and how the groups are built.
+priv struct Merger {
+    page: markitdown.pdfinterp.Box
+    boxes: u64
+    objs: Vec<Obj>
+    rows: Vec<Row>
+    /// The two members of each group. Group `g` is object `boxes + g`.
+    members: Vec<(u32, u32)>
+    /// Objects still on the plane, oldest first, and some that no longer are.
+    live: Vec<Obj>
+    dead: u64
+    grid: Grid
+}
+
+priv fn Merger.add(mut m: Merger, bbox: markitdown.pdfinterp.Box) {
+    let o = Obj.new(m.objs.len(), bbox)
+    if on_page(m.page, bbox) { insert(mut m.grid, o.id, bbox) }
+    m.objs.push(o)
+    m.rows.push(Row { between: o.id })
+    m.live.push(o)
+}
+
+/// Where the object is in `live`, or where it would be.
+priv fn Merger.position(m: Merger, id: u32) -> u64 { m.live.view_of().partition_point { o => o.id < id } }
+
+priv fn Merger.remove(mut m: Merger, id: u32) {
+    let at = m.position(id)
+    m.live[at].alive = false
+    m.objs[id].alive = false
+    m.rows[id] = Row { between: id }
+    m.dead += 1
+    if m.dead * 2 > m.live.len() {
+        m.live.retain { o => o.alive }
+        m.dead = 0
+    }
+}
+
+/// The nearest partner of `id` not handed out yet that is still on the plane.
+priv fn Merger.next(mut m: Merger, id: u32) -> Option<Near> {
+    loop {
+        while m.rows[id].at < m.rows[id].batch.len() {
+            let near = m.rows[id].batch[m.rows[id].at]
+            m.rows[id].at += 1
+            if m.objs[near.id].alive { return .Some(near) }
+        }
+        if m.rows[id].ended { return .None }
+        let at = m.position(id)
+        let boxes = m.boxes
+        let (from, to): (u64, u64) = if id < boxes { (at + 1, m.live.view_of().partition_point { o => o.id < boxes }) } else { (0, at) }
+        m.rows[id].fill(m.objs[id], m.live.view_of()[from..to], MAX_BATCHES / boxes + 1)
+    }
+}
+
+/// `isany`: whether `Plane.find` finds a third object in the box around `a` and `b`.
+priv fn Merger.is_any(mut m: Merger, a: u32, b: u32) -> bool {
+    let q = union(m.objs[a].bbox, m.objs[b].bbox)
+    if !on_page(m.page, q) { return false }
+    // Mostly it is the one found for the pair before.
+    let last = m.rows[a].between
+    if last != a && last != b && m.objs[last].alive && overlaps(q, m.objs[last].bbox) { return true }
+    let s = span(m.grid, q)
+    for y in s.y0..=s.y1 {
+        for x in s.x0..=s.x1 {
+            let n = y * m.grid.nx + x
+            let i: u64 = 0
+            while i < m.grid.buckets[n].len() {
+                let id = m.grid.buckets[n][i]
+                if !m.objs[id].alive {
+                    let _ = m.grid.buckets[n].swap_remove(i) ?? id
+                    continue
+                }
+                if id != a && id != b && overlaps(q, m.objs[id].bbox) {
+                    m.rows[a].between = id
+                    return true
+                }
+                i += 1
+            }
+        }
+    }
+    false
+}
+
+/// `group_textboxes`: merges the nearest two boxes or groups until one is left, and answers the
+/// order in which `IndexAssigner` numbers the boxes.
+///
+/// The original puts every pair on a heap. Of equally distant pairs it takes the one whose
+/// objects have the lowest addresses, and these depend on where the operating system put the
+/// process: for a page where such a tie matters, the original's output changes from run to run.
+/// Here the object made first counts as lower, which is one of the orders the original can have.
+///
+/// A pair with a third object between is put back behind all other pairs, once. So a row's pairs
+/// are read twice: first nearest to farthest, testing each, and, when no untested pair is left
+/// on the page, again without the test.
+priv fn box_order(page: markitdown.pdfinterp.Box, boxes: [markitdown.pdfinterp.Box]) -> Vec<u32> {
+    let m = Merger {
+        page
+        boxes: boxes.len()
+        objs: []
+        rows: []
+        members: []
+        live: []
+        dead: 0
+        grid: new_grid(page, boxes)
+    }
+    for b in boxes { m.add(b) }
+    let heap: std.BinaryHeap<Pair> = std.BinaryHeap.new()
+    for i in 0..boxes.len() {
+        if m.next_pair(i.to_u32(), false) is .Some(p) { heap.push(p) }
+    }
+    let top = heap.pop()
+    while top is .Some(p) {
+        let next: Option<Pair> = .None
+        if !m.objs[p.a].alive {
+            // Merged since. So are all pairs of this row.
+        } else if p.b == p.a {
+            // The second reading starts.
+            m.rows[p.a] = Row { between: p.a }
+            next = m.next_pair(p.a, true)
+        } else if !m.objs[p.b].alive || (!p.skip && m.is_any(p.a, p.b)) {
+            next = m.next_pair(p.a, p.skip)
+        } else {
+            let id = m.objs.len().to_u32()
+            let bbox = union(m.objs[p.a].bbox, m.objs[p.b].bbox)
+            m.members.push((p.a, p.b))
+            m.remove(p.a)
+            m.remove(p.b)
+            m.add(bbox)
+            next = m.next_pair(id, false)
+        }
+        top = match next {
+            .Some(n) => push_pop(mut heap, n),
+            .None => heap.pop(),
+        }
+    }
+    m.read_order()
+}
+
+/// The first of the heap's pairs and `p`. The heap keeps the others.
+priv fn push_pop(mut heap: std.BinaryHeap<Pair>, p: Pair) -> Option<Pair> {
+    if heap.peek_view() is .Some(top) && std.Ord.cmp(top, p) is .Greater { heap.replace_top(p) } else { .Some(p) }
+}
+
+/// The row's next pair. A first reading that is over is followed by a pair of the object with
+/// itself, ahead of all other pairs of second readings.
+priv fn Merger.next_pair(mut m: Merger, id: u32, skip: bool) -> Option<Pair> {
+    match m.next(id) {
+        .Some(near) => .Some(Pair { skip, d: near.d, a: id, b: near.id }),
+        .None => if skip { .None } else { .Some(Pair { skip: true, d: std.f64.NEG_INFINITY, a: id, b: id }) },
+    }
+}
+
+/// The key `LTTextGroupLRTB.analyze` sorts by, with a `boxes_flow` of 0.5.
+priv fn flow(b: markitdown.pdfinterp.Box) -> f64 { 0.5 * b.x0 - 1.5 * (b.y0 + b.y1) }
+
+/// The boxes from top left to bottom right within each group.
+priv fn Merger.read_order(m: Merger) -> Vec<u32> {
+    let order: Vec<u32> = []
+    if m.objs.len() == 0 { return order }
+    let stack: Vec<u32> = [m.objs.len().to_u32() - 1]
+    while stack.try_pop() is .Some(id) {
+        if id < m.boxes {
+            order.push(id)
+            continue
+        }
+        let (a, b) = m.members[id - m.boxes.to_u32()]
+        if flow(m.objs[b].bbox) < flow(m.objs[a].bbox) {
+            stack.push(a)
+            stack.push(b)
+        } else {
+            stack.push(b)
+            stack.push(a)
+        }
+    }
+    order
+}

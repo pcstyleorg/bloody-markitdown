@@ -1,0 +1,42 @@
+namespace markitdown.pdf
+
+// Runs the whole chain (pdfdoc, pdffont, pdfinterp, pdflayout, pdfplumb and this package) on
+// real PDFs and compares the Markdown with the original's.
+
+/// Each directory with PDFs, and where the original's output for `<name>` is: `testdata/expected`
+/// holds `markitdown` output (normalized); the `.words` fixtures hold `PdfConverter` output.
+/// Answers how many PDFs matched; prints each one that did not.
+priv fn check_chain_dir(dir: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let checked: u64 = 0
+    for e in std.sys.Fs.list(dir)? {
+        if !e.name.ends_with(".pdf") { continue }
+        let data = std.sys.Fs.read(std.path.join(dir, e.name))?
+        let info = markitdown.core.StreamInfo { extension: .Some(".pdf") }
+        let budget = markitdown.core.Budget.new()
+        let got = match (try convert(data, info, markitdown.core.Options.default(), mut budget)) {
+            .Ok(c) => c.markdown,
+            .Err(err) => "ERROR ${std.text.show(err)}",
+        }
+        let words = std.sys.Fs.read_text(std.path.join(WORDS_DIR, "${e.name}.words"))?
+        let want = parse_fixture(words).output
+        if got != want {
+            let head: str = got[0..got.floor_char_boundary(std.num.min(got.len(), 300))].clone()
+            let _ = dbg("chain mismatch: ${e.name}: $head")
+            continue
+        }
+        let expected = std.path.join("testdata/expected", "${e.name}.md")
+        if std.sys.Fs.exists(expected)? && markitdown.core.normalize_output(got) != std.sys.Fs.read_text(expected)? {
+            let _ = dbg("normalized mismatch: ${e.name}")
+            continue
+        }
+        checked += 1
+    }
+    checked
+}
+
+test "the whole chain gives the original's Markdown for every fixture" {
+    provide { std.sys.SystemFs } {
+        assert check_chain_dir("testdata/files")? == 10
+        assert check_chain_dir("pkg/pdf/testdata/ocr")? == 6
+    }
+}
