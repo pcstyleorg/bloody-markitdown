@@ -84,7 +84,9 @@ priv fn mismatches(mut stubbed: u64) -> Vec<str> needs { std.sys.Fs } fails { st
             continue
         }
         let want = std.sys.Fs.read_text("$dir/$name.md")?
-        let got = if name.ends_with(".pdf") {
+        let got = if name.starts_with("nollm_") {
+            provide { markitdown.core.Llm.None } { converted(name, data) }
+        } else if name.ends_with(".pdf") {
             provide { markitdown.core.Llm.OcrPdf } { converted(name, data) }
         } else {
             provide { markitdown.core.Llm.OcrBytes } { converted(name, data) }
@@ -102,4 +104,16 @@ test "every OCR fixture converts as the original converts it" {
     let bad = provide { std.sys.Host } { mismatches(mut stubbed)? }
     dbg("OCR fixtures left out because their base converter is a stub: $stubbed")
     assert bad == []
+}
+
+test "the PDF converter takes a PDF extension or MIME type unless the bytes are a ZIP archive" {
+    let pdf: Vec<u8> = b"%PDF-1.4"
+    let zip: Vec<u8> = b"PK\x03\x04"
+    let upper = markitdown.core.StreamInfo { extension: .Some(".PDF") }
+    let mime = markitdown.core.StreamInfo { mimetype: .Some("application/x-pdf; v=1") }
+    let none = markitdown.core.StreamInfo { extension: .Some(".txt") }
+    assert accepts(.Pdf, pdf, upper)
+    assert accepts(.Pdf, pdf, mime)
+    assert !accepts(.Pdf, zip, upper)
+    assert !accepts(.Pdf, pdf, none)
 }

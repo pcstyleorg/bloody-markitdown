@@ -32,6 +32,17 @@ def made_fixtures():
         picture(mode, (160, 90)).save(os.path.join(here, f"gen_{name}.pdf"))
     a, b = picture("RGB", (100, 60)), picture("L", (80, 50))
     a.save(os.path.join(here, "gen_two_pages.pdf"), save_all=True, append_images=[b])
+    # Damaged and odd input.
+    for name, data in (("edge_empty.pdf", b""), ("edge_garbage.pdf", b"%PDF-1.4\nnot really a pdf\n")):
+        with open(os.path.join(here, name), "wb") as f:
+            f.write(data)
+    zero = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[]/Count 0>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n"
+    with open(os.path.join(here, "edge_no_pages.pdf"), "wb") as f:
+        f.write(zero)
+    # Without a model: the converters run with no OCR service.
+    import shutil
+    for name in ("docx_image_start.docx", "pptx_image_start.pptx", "xlsx_image_start.xlsx", "pdf_image_start.pdf"):
+        shutil.copy(os.path.join(here, name), os.path.join(here, "nollm_" + name))
 
 
 mode = "bytes"
@@ -73,7 +84,7 @@ for name in sorted(os.listdir(here)):
     path = os.path.join(here, name)
     mode = "pdf" if name.endswith(".pdf") else "bytes"
     with open(path + ".md", "w") as f:
-        f.write(convert(path, True))
+        f.write(convert(path, not name.startswith("nollm_")))
     print(name)
 
 
@@ -83,7 +94,7 @@ import pdfplumber  # noqa: E402
 
 rows = []
 for name in sorted(os.listdir(here)):
-    if not name.endswith(".pdf"):
+    if not name.endswith(".pdf") or name.startswith(("edge_", "nollm_")):
         continue
     with pdfplumber.open(os.path.join(here, name)) as pdf:
         s = pdf.pages[0].images[0]["stream"]
