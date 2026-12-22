@@ -1,0 +1,378 @@
+namespace markitdown.pptx
+
+// Shapes as python-pptx 1.0.2 sees them (`pptx.shapes`, `pptx.oxml.shapes`): which proxy class
+// an element gets, its position with placeholder inheritance, its shape type, and its text.
+
+/// The python-pptx proxy class of a shape element. `SlidePh` is any `_BaseSlidePlaceholder`;
+/// `Frame` covers `GraphicFrame` and `PlaceholderGraphicFrame`, which behave the same here.
+@derive(Copy, Eq, Show)
+priv enum Cls { Shape, SlidePh, PhPicture, Picture, Movie, Group, Frame, Connector, Base }
+
+/// `MSO_SHAPE_TYPE`, as far as the converter tells types apart.
+@derive(Copy, Eq, Show)
+priv enum ShapeType { Placeholder, Picture, Table, Chart, Group, Other }
+
+@derive(Copy, Eq)
+priv enum Axis { X, Y }
+
+priv const GD_CHART: str = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+priv const GD_TABLE: str = "http://schemas.openxmlformats.org/drawingml/2006/table"
+
+priv fn clark(d: markitdown.xmldom.Doc, e: u64) -> str {
+    let n = d.nodes.get_view(e)
+    if n is .Some(x) { "{${x.uri}}${x.local}" } else { "" }
+}
+
+priv fn missing_child(tag: str) -> markitdown.core.Error {
+    py("InvalidXmlError", "required ``<$tag>`` child element not present")
+}
+
+priv fn missing_attr(d: markitdown.xmldom.Doc, e: u64, name: str) -> markitdown.core.Error {
+    py("InvalidXmlError", "required '$name' attribute not present on element ${clark(d, e)}")
+}
+
+/// A `OneAndOnlyOne` child: the first child element with this name.
+priv fn req_child(d: markitdown.xmldom.Doc, e: u64, uri: str, tag: str) -> u64 fails { markitdown.core.Error } {
+    let local: str = if tag.contains(":") { tag[(tag.find(":") ?? 0) + 1..].clone() } else { tag.clone() }
+    let .Some(c) = d.child(e, uri, local) else { fail missing_child(tag) }
+    c
+}
+
+/// lxml's `element.text`: the text before the first child node, `.None` when there is none.
+priv fn lead_text(d: markitdown.xmldom.Doc, e: u64) -> Option<str> {
+    let .Some(c) = d.nodes[e].first_child else { return .None }
+    if d.nodes[c].kind is .Text { .Some(d.nodes[c].text.clone()) } else { .None }
+}
+
+priv fn local_of(d: markitdown.xmldom.Doc, e: u64) -> str {
+    let n = d.nodes.get_view(e)
+    if n is .Some(x) { if x.kind is .Element { x.local.clone() } else { "" } } else { "" }
+}
+
+/// Whether `e` is one of the children `CT_GroupShape.iter_shape_elms` yields.
+priv fn is_shape_elm(d: markitdown.xmldom.Doc, e: u64) -> bool {
+    if !d.is_named(e, NS_P, local_of(d, e)) { return false }
+    match local_of(d, e) {
+        "sp" | "grpSp" | "graphicFrame" | "cxnSp" | "pic" | "contentPart" => true,
+        _ => false,
+    }
+}
+
+priv fn shape_elms(d: markitdown.xmldom.Doc, tree: u64) -> Vec<u64> {
+    d.children(tree).filter { c => is_shape_elm(d, c) }
+}
+
+/// `BaseShapeElement.ph`: `./*[1]/p:nvPr/p:ph`. A `p:contentPart` has no such property.
+priv fn ph_elm(d: markitdown.xmldom.Doc, e: u64) -> Option<u64> fails { markitdown.core.Error } {
+    if local_of(d, e) == "contentPart" { fail no_attribute("lxml.etree._Element", "has_ph_elm") }
+    let kids = d.elements(e)
+    if kids.is_empty() { return .None }
+    for nv in d.children_named(kids[0], NS_P, "nvPr") {
+        if d.child(nv, NS_P, "ph") is .Some(ph) { return .Some(ph) }
+    }
+    .None
+}
+
+/// `CT_Placeholder.idx`.
+priv fn ph_idx_of(d: markitdown.xmldom.Doc, ph: u64) -> i64 fails { markitdown.core.Error } {
+    let .Some(v) = d.attr_ns(ph, "", "idx") else { return 0 }
+    py_int(v)?
+}
+
+/// `CT_Placeholder.type`, as its XML value.
+priv fn ph_type_of(d: markitdown.xmldom.Doc, ph: u64) -> str fails { markitdown.core.Error } {
+    let .Some(v) = d.attr_ns(ph, "", "type") else { return "obj" }
+    match v {
+        "body" | "chart" | "clipArt" | "ctrTitle" | "dgm" | "dt" | "ftr" | "hdr" | "media" | "obj" | "pic" | "sldImg" | "sldNum" | "subTitle" | "tbl" | "title" => v,
+        _ => fail py("ValueError", "PP_PLACEHOLDER_TYPE has no XML mapping for ${py_repr(v)}"),
+    }
+}
+
+/// `BaseShapeFactory`.
+priv fn base_class(d: markitdown.xmldom.Doc, e: u64) -> Cls {
+    match local_of(d, e) {
+        "pic" => {
+            for nv in d.children_named(e, NS_P, "nvPicPr") {
+                for pr in d.children_named(nv, NS_P, "nvPr") {
+                    if d.child(pr, NS_A, "videoFile") is .Some(_) { return .Movie }
+                }
+            }
+            .Picture
+        },
+        "cxnSp" => .Connector,
+        "grpSp" => .Group,
+        "sp" => .Shape,
+        "graphicFrame" => .Frame,
+        _ => .Base,
+    }
+}
+
+/// `SlideShapeFactory`.
+priv fn slide_class(d: markitdown.xmldom.Doc, e: u64) -> Cls fails { markitdown.core.Error } {
+    let .Some(ph) = ph_elm(d, e)? else { return base_class(d, e) }
+    match local_of(d, e) {
+        "sp" => {
+            let _ = ph_type_of(d, ph)?
+            .SlidePh
+        },
+        "graphicFrame" => .Frame,
+        "pic" => .PhPicture,
+        _ => base_class(d, e),
+    }
+}
+
+/// The Python class name `BaseShapeFactory` gives, for `AttributeError` messages.
+priv fn base_class_name(c: Cls) -> str {
+    match c {
+        .Shape => "Shape",
+        .Picture => "Picture",
+        .Movie => "Movie",
+        .Group => "GroupShape",
+        .Frame => "GraphicFrame",
+        .Connector => "Connector",
+        _ => "BaseShape",
+    }
+}
+
+/// The `a:xfrm` (or `p:xfrm`) a shape's own position comes from.
+priv fn own_xfrm(d: markitdown.xmldom.Doc, e: u64, cls: Cls) -> Option<u64> fails { markitdown.core.Error } {
+    match cls {
+        .Group => {
+            let pr = req_child(d, e, NS_P, "p:grpSpPr")?
+            d.child(pr, NS_A, "xfrm")
+        },
+        .Frame => .Some(req_child(d, e, NS_P, "p:xfrm")?),
+        .Base => {
+            fail no_attribute("lxml.etree._Element", "y")
+        },
+        _ => {
+            let pr = req_child(d, e, NS_P, "p:spPr")?
+            d.child(pr, NS_A, "xfrm")
+        },
+    }
+}
+
+/// `BaseShape.left` / `BaseShape.top`: the shape's own offset.
+priv fn own_coord(d: markitdown.xmldom.Doc, e: u64, cls: Cls, axis: Axis) -> Option<i64> fails { markitdown.core.Error } {
+    if cls is .Base {
+        let name = if axis is .Y { "y" } else { "x" }
+        fail no_attribute("lxml.etree._Element", name)
+    }
+    let .Some(xfrm) = own_xfrm(d, e, cls)? else { return .None }
+    let .Some(off) = d.child(xfrm, NS_A, "off") else { return .None }
+    let name = if axis is .Y { "y" } else { "x" }
+    let .Some(v) = d.attr_ns(off, "", name) else { fail missing_attr(d, off, name) }
+    .Some(st_coordinate(v)?)
+}
+
+/// `cSld/spTree` of a slide-like part.
+priv fn sp_tree(d: markitdown.xmldom.Doc) -> u64 fails { markitdown.core.Error } {
+    let c = req_child(d, d.root, NS_P, "p:cSld")?
+    req_child(d, c, NS_P, "p:spTree")?
+}
+
+/// A shape's position, inherited through the layout and master for slide placeholders
+/// (`_InheritsDimensions._effective_value`).
+priv fn coord(pkg: Package, part: u64, e: u64, cls: Cls, axis: Axis) -> Option<i64> fails { markitdown.core.Error } {
+    let d = pkg.docs[doc_of(pkg, part)]
+    let own = own_coord(d, e, cls, axis)?
+    if own is .Some(_) { return own }
+    if !(cls is .SlidePh | .PhPicture) { return own }
+    let layout = related_as(pkg, part, "slideLayout", "SlideLayoutPart", "slide_layout")?
+    let .Some(ph) = ph_elm(d, e)? else { return .None }
+    let idx = ph_idx_of(d, ph)?
+    let ld = pkg.docs[doc_of(pkg, layout)]
+    for s in shape_elms(ld, sp_tree(ld)?) {
+        let .Some(lph) = ph_elm(ld, s)? else { continue }
+        if ph_idx_of(ld, lph)? != idx { continue }
+        if !(local_of(ld, s) == "sp") { return own_coord(ld, s, base_class(ld, s), axis)? }
+        let v = own_coord(ld, s, .Shape, axis)?
+        if v is .Some(_) { return v }
+        return master_coord(pkg, layout, ph_type_of(ld, lph)?, axis)?
+    }
+    .None
+}
+
+/// `LayoutPlaceholder._base_placeholder` and the master placeholder's own position.
+priv fn master_coord(pkg: Package, layout: u64, layout_type: str, axis: Axis) -> Option<i64> fails { markitdown.core.Error } {
+    let base_type = match layout_type {
+        "body" | "chart" | "clipArt" | "dgm" | "media" | "obj" | "pic" | "subTitle" | "tbl" => "body",
+        "ctrTitle" | "title" => "title",
+        "dt" => "dt",
+        "ftr" => "ftr",
+        "sldNum" => "sldNum",
+        "hdr" => fail py("KeyError", "<PP_PLACEHOLDER_TYPE.HEADER: 14>"),
+        _ => fail py("KeyError", "<PP_PLACEHOLDER_TYPE.SLIDE_IMAGE: 101>"),
+    }
+    let master = related_as(pkg, layout, "slideMaster", "SlideMasterPart", "slide_master")?
+    let md = pkg.docs[doc_of(pkg, master)]
+    for s in shape_elms(md, sp_tree(md)?) {
+        let .Some(mph) = ph_elm(md, s)? else { continue }
+        if local_of(md, s) != "sp" { fail no_attribute(base_class_name(base_class(md, s)), "ph_type") }
+        if ph_type_of(md, mph)? == base_type { return own_coord(md, s, .Shape, axis)? }
+    }
+    .None
+}
+
+/// `SlideShapes.title`: the first placeholder with `idx` 0.
+priv fn title_elm(d: markitdown.xmldom.Doc, tree: u64) -> Option<u64> fails { markitdown.core.Error } {
+    for e in shape_elms(d, tree) {
+        let .Some(ph) = ph_elm(d, e)? else { continue }
+        if ph_idx_of(d, ph)? == 0 {
+            let _ = slide_class(d, e)?
+            return .Some(e)
+        }
+    }
+    .None
+}
+
+/// One sort key half: `float("-inf") if x is None else x`.
+@derive(Copy, Eq)
+priv struct Key { known: bool, v: i64 }
+
+priv fn key_of(v: Option<i64>) -> Key {
+    match v {
+        .Some(x) => Key { known: true, v: x },
+        .None => Key { known: false, v: 0 },
+    }
+}
+
+priv fn key_cmp(a: Key, b: Key) -> Ordering {
+    if !a.known && !b.known { return .Equal }
+    if !a.known { return .Less }
+    if !b.known { return .Greater }
+    a.v.cmp(b.v)
+}
+
+@derive(Copy)
+priv struct Placed { e: u64, cls: Cls, top: Key, left: Key }
+
+/// `sorted(shapes, key=(top, left))`, stable, for the children of `tree`. `top_level` picks
+/// `SlideShapeFactory` over `BaseShapeFactory`.
+priv fn sorted_shapes(pkg: Package, part: u64, tree: u64, top_level: bool) -> Vec<Placed> fails { markitdown.core.Error } {
+    let d = pkg.docs[doc_of(pkg, part)]
+    let placed: Vec<Placed> = []
+    for e in shape_elms(d, tree) {
+        let cls = if top_level { slide_class(d, e)? } else { base_class(d, e) }
+        placed.push(Placed { e, cls, top: key_of(.None), left: key_of(.None) })
+    }
+    for p in mut placed {
+        p.top = key_of(coord(pkg, part, p.e, p.cls, .Y)?)
+        p.left = key_of(coord(pkg, part, p.e, p.cls, .X)?)
+    }
+    placed.sort_by { a, b =>
+        let t = key_cmp(a.top, b.top)
+        if t is .Equal { key_cmp(a.left, b.left) } else { t }
+    }
+    placed
+}
+
+/// `<p:sp>` shape type (`Shape.shape_type`).
+priv fn sp_type(d: markitdown.xmldom.Doc, e: u64) -> ShapeType fails { markitdown.core.Error } {
+    if ph_elm(d, e)? is .Some(_) { return .Placeholder }
+    let pr = req_child(d, e, NS_P, "p:spPr")?
+    if d.child(pr, NS_A, "custGeom") is .Some(_) { return .Other }
+    let prst = d.child(pr, NS_A, "prstGeom")
+    if prst is .Some(_) {
+        if !text_box(d, e)? { return .Other }
+    }
+    if text_box(d, e)? { return .Other }
+    fail py("NotImplementedError", "Shape instance of unrecognized shape type")
+}
+
+/// `nvSpPr.cNvSpPr.txBox is True`.
+priv fn text_box(d: markitdown.xmldom.Doc, e: u64) -> bool fails { markitdown.core.Error } {
+    let nv = req_child(d, e, NS_P, "p:nvSpPr")?
+    let c = req_child(d, nv, NS_P, "p:cNvSpPr")?
+    let .Some(v) = d.attr_ns(c, "", "txBox") else { return false }
+    match v {
+        "1" | "true" => true,
+        "0" | "false" => false,
+        _ => fail py("InvalidXmlError", "value must be one of '1', '0', 'true' or 'false', got '$v'"),
+    }
+}
+
+/// `a:graphic/a:graphicData` of a graphic frame.
+priv fn graphic_data(d: markitdown.xmldom.Doc, e: u64) -> u64 fails { markitdown.core.Error } {
+    let g = req_child(d, e, NS_A, "a:graphic")?
+    req_child(d, g, NS_A, "a:graphicData")?
+}
+
+priv fn graphic_uri(d: markitdown.xmldom.Doc, e: u64) -> str fails { markitdown.core.Error } {
+    let gd = graphic_data(d, e)?
+    let .Some(uri) = d.attr_ns(gd, "", "uri") else { fail missing_attr(d, gd, "uri") }
+    uri
+}
+
+/// `shape.shape_type`.
+priv fn shape_type(d: markitdown.xmldom.Doc, e: u64, cls: Cls) -> ShapeType fails { markitdown.core.Error } {
+    match cls {
+        .Shape => sp_type(d, e)?,
+        .SlidePh | .PhPicture => .Placeholder,
+        .Picture => .Picture,
+        .Group => .Group,
+        .Frame => {
+            let uri = graphic_uri(d, e)?
+            if uri == GD_CHART { .Chart } else if uri == GD_TABLE { .Table } else { .Other }
+        },
+        .Base => fail py("NotImplementedError", "BaseShape does not implement `.shape_type`"),
+        _ => .Other,
+    }
+}
+
+/// `_Paragraph.text`: runs, fields, and `\v` for each line break.
+priv fn paragraph_text(d: markitdown.xmldom.Doc, p: u64) -> str fails { markitdown.core.Error } {
+    let out = ""
+    for c in d.elements(p) {
+        if d.is_named(c, NS_A, "r") {
+            let t = req_child(d, c, NS_A, "a:t")?
+            out.push(lead_text(d, t) ?? "")
+        } else if d.is_named(c, NS_A, "br") {
+            out.push("\u{B}")
+        } else if d.is_named(c, NS_A, "fld") {
+            if d.child(c, NS_A, "t") is .Some(t) { out.push(lead_text(d, t) ?? "") }
+        }
+    }
+    out
+}
+
+/// `TextFrame.text` over a `txBody` or `c:rich` element.
+priv fn frame_text(d: markitdown.xmldom.Doc, body: u64) -> str fails { markitdown.core.Error } {
+    let parts: Vec<str> = []
+    for p in d.children_named(body, NS_A, "p") {
+        parts.push(paragraph_text(d, p)?)
+    }
+    std.text.join(parts, "\n")
+}
+
+/// `Shape.text`. A shape without `p:txBody` gets an empty one.
+priv fn shape_text(d: markitdown.xmldom.Doc, e: u64) -> str fails { markitdown.core.Error } {
+    let .Some(body) = d.child(e, NS_P, "txBody") else { return "" }
+    frame_text(d, body)?
+}
+
+/// `_Cell.text`.
+priv fn cell_text(d: markitdown.xmldom.Doc, tc: u64) -> str fails { markitdown.core.Error } {
+    let .Some(body) = d.child(tc, NS_A, "txBody") else { return "" }
+    frame_text(d, body)?
+}
+
+/// `shape._element._nvXxPr.cNvPr`.
+priv fn c_nv_pr(d: markitdown.xmldom.Doc, e: u64) -> u64 fails { markitdown.core.Error } {
+    let kids = d.elements(e)
+    if kids.is_empty() { fail py("IndexError", "list index out of range") }
+    req_child(d, kids[0], NS_P, "p:cNvPr")?
+}
+
+/// `shape.name`.
+priv fn shape_name(d: markitdown.xmldom.Doc, e: u64) -> str fails { markitdown.core.Error } {
+    let c = c_nv_pr(d, e)?
+    let .Some(name) = d.attr_ns(c, "", "name") else { fail missing_attr(d, c, "name") }
+    name
+}
+
+/// The `descr` alt text, or `""` where reading it raises.
+priv fn shape_descr(d: markitdown.xmldom.Doc, e: u64) -> str {
+    let c = (try c_nv_pr(d, e)).ok()
+    if c is .Some(x) { d.attr_ns(x, "", "descr") ?? "" } else { "" }
+}
