@@ -1,0 +1,18 @@
+namespace markitdown.pdfinterp
+
+priv enum Step {
+    Operand(markitdown.pdfdoc.Obj)
+    Operator(str)
+    End
+}
+
+priv struct Content { streams: Vec<markitdown.pdfdoc.Stream> }
+
+priv fn open_content(move streams: Vec<markitdown.pdfdoc.Stream>) -> Content { Content { streams } }
+
+priv fn decoded_content(move data: Vec<u8>) -> Content { Content { streams: [markitdown.pdfdoc.Stream { dict: markitdown.pdfdoc.Dict { entries: [] }, raw: data }] } }
+
+priv fn next_step(mut c: Content, mut doc: markitdown.pdfdoc.Document) -> Step fails { markitdown.core.Error } {
+    let _ = (c.streams.len(), doc.trailer.entries.len())
+    fail markitdown.core.failed("NotImplementedError", "the content parser is not ported yet")
+}
