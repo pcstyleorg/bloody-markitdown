@@ -1,0 +1,1 @@
+ERR XLRDError: Workbook is encrypted

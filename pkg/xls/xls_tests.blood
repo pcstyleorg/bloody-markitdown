@@ -1,0 +1,78 @@
+namespace markitdown.xls
+
+/// The Markdown `convert` gives, or `ERR <kind>: <message>` as `testdata/xls/generate.py` writes
+/// a failure.
+priv fn converted_or_error(data: [u8]) -> str {
+    let r = try convert(data, markitdown.core.StreamInfo { extension: .Some(".xls") }, markitdown.core.Options {})
+    match r {
+        .Ok(c) => c.markdown.clone(),
+        .Err(e) => match e {
+            .Failed { kind, message } => "ERR $kind: $message",
+            _ => "ERR $e",
+        },
+    }
+}
+
+/// The files under `testdata/xls` whose output differs from the original's.
+priv fn mismatched_cases() -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let dir = "testdata/xls"
+    let bad: Vec<str> = []
+    for e in std.sys.Fs.list(dir)? {
+        if !e.name.ends_with(".xls") { continue }
+        let data = std.sys.Fs.read("$dir/${e.name}")?
+        let want = std.sys.Fs.read_text("$dir/${e.name}.md")?
+        if converted_or_error(data) != want { bad.push(e.name.clone()) }
+    }
+    bad
+}
+
+test "the test.xls fixture converts as the original does" {
+    provide { std.sys.SystemFs } {
+        let data = std.sys.Fs.read("testdata/files/test.xls")?
+        let want = std.sys.Fs.read_text("testdata/expected/test.xls.md")?
+        assert converted_or_error(data) == want
+    }
+}
+
+test "hand-built workbooks in testdata/xls convert as the original does" {
+    provide { std.sys.SystemFs } {
+        assert std.text.join(mismatched_cases()?, ", ") == ""
+    }
+}
+
+test "inputs that are not workbooks fail as xlrd fails" {
+    assert converted_or_error(b"") == "ERR TypeError: expected str, bytes or os.PathLike object, not NoneType"
+    assert converted_or_error(b"hello world") == "ERR XLRDError: Unsupported format, or corrupt file: Expected BOF record; found b'hello wo'"
+    assert converted_or_error(b"\x09\x08\x04\x00") == "ERR XLRDError: Unsupported format, or corrupt file: Incomplete BOF record[2]; met end of file"
+    assert converted_or_error(b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1\x00") == "ERR CompDocError: Expected \"little-endian\" marker, found b''"
+}
+
+test "xlrd's date numbers become pandas datetimes and times" {
+    // 1900 system: day 1 is 1900-01-01, day 61 is 1900-03-01, and a fraction alone is a time.
+    assert xldate_cell(1.0, 0)? == .DateTime(-2208988800000000)
+    assert xldate_cell(61.0, 0)? == .DateTime(-2203891200000000)
+    assert xldate_cell(0.5, 0)? == .Time(43200000000)
+    // 1904 system: day 0 is a time on 1904-01-01.
+    assert xldate_cell(0.25, 1)? == .Time(21600000000)
+    // Past 9999-12-31 the number stays a number.
+    assert xldate_cell(2958466.0, 0)? == .Float(2958466.0)
+    // Milliseconds round half to even.
+    assert round_half_even(2.5) == 2.0 && round_half_even(3.5) == 4.0 && round_half_even(-0.5) == 0.0
+}
+
+test "RK values unpack as xlrd unpacks them" {
+    assert unpack_rk(b"\x02\x00\x00\x00")? == 0.0
+    assert unpack_rk(b"\xAA\x00\x00\x00")? == 42.0
+    assert unpack_rk(b"\x00\x00\xF8\x3F")? == 1.5
+    assert unpack_rk(b"\x01\x00\xF8\x3F")? == 0.015
+    assert (try unpack_rk(b"\x02\x00")) is .Err(_)
+}
+
+test "date format strings are recognized as xlrd recognizes them" {
+    assert is_date_format_string("yyyy-mm-dd")
+    assert is_date_format_string("[$-409]h:mm AM/PM")
+    assert !is_date_format_string("0.00")
+    assert !is_date_format_string("General")
+    assert !is_date_format_string("\"Date\"0")
+    assert !is_date_format_string("[Red]0.00")
+}
