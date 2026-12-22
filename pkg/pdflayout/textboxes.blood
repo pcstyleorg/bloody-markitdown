@@ -69,16 +69,17 @@ priv struct Row {
     between: u32
 }
 
-/// How many entries the batches of a page may hold together. With 16 bytes each this is 256 MB,
-/// which only pages with tens of thousands of boxes on top of each other can reach.
+/// How many entries the batches of a page may hold together, about. With 16 bytes each this is
+/// 256 MB, which only pages with tens of thousands of boxes can come near.
 const MAX_BATCHES: u64 = 16_777_216
 
-/// Looks up the partners that follow `row.last`, at most `most` of them.
-priv fn Row.fill(mut row: Row, me: Obj, partners: [Obj], most: u64) {
+/// Looks up the partners that follow `row.last`, at most `most` of them. `found` is only here to
+/// be used again.
+priv fn Row.fill(mut row: Row, me: Obj, partners: [Obj], most: u64, mut found: Vec<Near>) {
     let size = std.num.min(row.size, most)
     row.size = size * 4
     row.at = 0
-    row.batch.clear()
+    found.clear()
     let after = row.last ?? Near { d: std.f64.NEG_INFINITY, id: 0 }
     let first = row.last is .None
     // Nothing at or beyond `limit` can be among the nearest `size`.
@@ -89,21 +90,23 @@ priv fn Row.fill(mut row: Row, me: Obj, partners: [Obj], most: u64) {
         let d = dist(me, o)
         if !nearer(d, o.id, limit.d, limit.id) { continue }
         if !first && !nearer(after.d, after.id, d, o.id) { continue }
-        row.batch.push(Near { d, id: o.id })
-        if row.batch.len() == size * 4 {
-            row.batch.sort_by_key { n => n.d }
-            row.batch.truncate(size)
-            limit = row.batch[size - 1]
+        found.push(Near { d, id: o.id })
+        if found.len() == size * 4 {
+            // Stable, and `partners` is in the order of the ids.
+            found.sort_by_key { n => n.d }
+            found.truncate(size)
+            limit = found[size - 1]
             more = true
         }
     }
-    row.batch.sort_by_key { n => n.d }
-    if row.batch.len() > size {
-        row.batch.truncate(size)
+    found.sort_by_key { n => n.d }
+    if found.len() > size {
+        found.truncate(size)
         more = true
     }
+    row.batch = found.clone()
     row.ended = !more
-    if row.batch.len() > 0 { row.last = .Some(row.batch[row.batch.len() - 1]) }
+    if found.len() > 0 { row.last = .Some(found[found.len() - 1]) }
 }
 
 /// The boxes and groups on the plane, and how the groups are built.
@@ -118,6 +121,7 @@ priv struct Merger {
     live: Vec<Obj>
     dead: u64
     grid: Grid
+    found: Vec<Near> = []
 }
 
 priv fn Merger.add(mut m: Merger, bbox: markitdown.pdfinterp.Box) {
@@ -155,7 +159,7 @@ priv fn Merger.next(mut m: Merger, id: u32) -> Option<Near> {
         let at = m.position(id)
         let boxes = m.boxes
         let (from, to): (u64, u64) = if id < boxes { (at + 1, m.live.view_of().partition_point { o => o.id < boxes }) } else { (0, at) }
-        m.rows[id].fill(m.objs[id], m.live.view_of()[from..to], MAX_BATCHES / boxes + 1)
+        m.rows[id].fill(m.objs[id], m.live.view_of()[from..to], MAX_BATCHES / boxes + 1, mut m.found)
     }
 }
 
