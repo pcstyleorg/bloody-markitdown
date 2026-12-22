@@ -1,0 +1,344 @@
+namespace markitdown.archive
+
+// A resumable raw DEFLATE decoder that stops where zlib's `inflate` stops, so that
+// `zlib.decompressobj(-15).decompress(data, max_length)` can be followed call by call: how much
+// output each call gives, how much input it leaves in `unconsumed_tail`, when the stream ends,
+// and which of zlib's messages a damaged stream raises, and when.
+
+priv const INVALID: u32 = 0xFFFF
+priv const LEN_BASE: [u64; 29] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+priv const LEN_EXTRA: [u64; 29] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+priv const DIST_BASE: [u64; 30] = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+priv const DIST_EXTRA: [u64; 30] = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+priv const CODE_ORDER: [u64; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+/// Where a block is: reading a block header, copying a stored block, decoding codes, or past
+/// the final block.
+@derive(Copy, Eq, Show)
+priv enum ZMode { Header, Stored, Codes, Done }
+
+/// Why a `run` returned.
+@derive(Copy, Eq, Show)
+priv enum ZStop { OutputFull, NeedInput, End }
+
+/// zlib's message for a damaged stream.
+@derive(Eq, Show)
+priv struct ZError { message: str }
+
+priv struct Inflater {
+    /// The next input byte to take into `hold`; the bit reader takes whole bytes as needed.
+    pos: u64
+    hold: u64
+    bits: u64
+    mode: ZMode
+    last: bool
+    stored_left: u64
+    lit: Vec<u32>
+    lit_bits: u64
+    dist: Vec<u32>
+    dist_bits: u64
+    /// A decoded literal or match still to be written: `pend_dist == 0` is a literal.
+    pend_len: u64
+    pend_dist: u64
+    pend_lit: u8
+    /// Whether the last `run` stopped for lack of input, in which case zlib has taken every
+    /// byte it was given.
+    starved: bool
+    /// Output dropped from the front of the window, which only keeps what matches can reach.
+    base: u64
+}
+
+priv fn inflater_new() -> Inflater {
+    Inflater { pos: 0, hold: 0, bits: 0, mode: .Header, last: false, stored_left: 0, lit: [], lit_bits: 0, dist: [], dist_bits: 0, pend_len: 0, pend_dist: 0, pend_lit: 0, starved: false, base: 0 }
+}
+
+/// The input zlib has not taken after a `run` with `limit` input bytes: `unconsumed_tail`.
+/// zlib keeps the bits of a partly read byte, so the byte counts as taken.
+priv fn z_tail(z: Inflater, limit: u64) -> u64 {
+    if z.starved || z.mode is .Done { return 0 }
+    let taken = z.pos - z.bits / 8
+    if taken >= limit { 0 } else { limit - taken }
+}
+
+/// Takes bytes into `hold` until it has `n` bits or the input ends; answers whether it has them.
+priv fn Inflater.need(mut z: Inflater, inp: [u8], limit: u64, n: u64) -> bool {
+    while z.bits < n {
+        if z.pos >= limit { return false }
+        z.hold = z.hold | (inp[z.pos].to_u64() << z.bits)
+        z.pos += 1
+        z.bits += 8
+    }
+    true
+}
+
+priv fn Inflater.take(mut z: Inflater, n: u64) -> u64 {
+    let v = z.hold & ((1 << n) - 1)
+    z.hold = z.hold >> n
+    z.bits -= n
+    v
+}
+
+/// Decodes one symbol with `table`, or answers `.None` when the input ends first.
+priv fn Inflater.symbol(mut z: Inflater, inp: [u8], limit: u64, table: [u32], table_bits: u64) -> Option<u32> {
+    loop {
+        let e = table[(z.hold & ((1 << table_bits) - 1))]
+        let len = (e & 15).to_u64()
+        if len <= z.bits {
+            let _ = z.take(len)
+            return .Some(e >> 4)
+        }
+        if z.pos >= limit { return .None }
+        z.hold = z.hold | (inp[z.pos].to_u64() << z.bits)
+        z.pos += 1
+        z.bits += 8
+    }
+}
+
+priv fn reverse_bits(code: u64, len: u64) -> u64 {
+    let r: u64 = 0
+    let c = code
+    for _ in 0..len {
+        r = (r << 1) | (c & 1)
+        c = c >> 1
+    }
+    r
+}
+
+/// zlib's `inflate_table`: a lookup table indexed by the next `bits` input bits, or `.None`
+/// for a set of lengths it refuses. `codes` is the code length code, which must be complete;
+/// the others may be incomplete only with a single one-bit code.
+priv fn build_table(lens: [u8], codes: bool, mut table: Vec<u32>) -> Option<u64> {
+    let count: [u64; 16] = [0; 16]
+    for l in lens { count[l.to_u64()] += 1 }
+    let max: u64 = 15
+    while max >= 1 && count[max] == 0 { max -= 1 }
+    table.clear()
+    if max == 0 {
+        table.push((INVALID << 4) | 1)
+        table.push((INVALID << 4) | 1)
+        return .Some(1)
+    }
+    let left: i64 = 1
+    for len in 1..16 {
+        left = left * 2 - count[len].to_i64()
+        if left < 0 { return .None }
+    }
+    if left > 0 && (codes || max != 1) { return .None }
+    let next: [u64; 16] = [0; 16]
+    let code: u64 = 0
+    for len in 1..16 {
+        code = (code + count[len - 1]) << 1
+        next[len] = code
+    }
+    next[0] = 0
+    let size: u64 = 1 << max
+    for _ in 0..size { table.push((INVALID << 4) | 1) }
+    for sym in 0..lens.len() {
+        let l = lens[sym].to_u64()
+        if l > 0 {
+            let r = reverse_bits(next[l], l)
+            next[l] += 1
+            let k = r
+            while k < size {
+                table[k] = (sym.to_u32() << 4) | l.to_u32()
+                k += 1 << l
+            }
+        }
+    }
+    .Some(max)
+}
+
+priv fn zerr(message: str) -> ZError { ZError { message: message.clone() } }
+
+/// Reads a stored block header, or the fixed or dynamic codes of a Huffman block, after the
+/// three header bits. Answers `false`, with the reader rewound to the block start, when the
+/// input ends first.
+priv fn Inflater.block_header(mut z: Inflater, inp: [u8], limit: u64) -> bool fails { ZError } {
+    let save_pos = z.pos
+    let save_hold = z.hold
+    let save_bits = z.bits
+    if !z.need(inp, limit, 3) { return false }
+    let last = z.take(1) == 1
+    let kind = z.take(2)
+    if kind == 3 { fail zerr("invalid block type") }
+    if kind == 0 {
+        let _ = z.take(z.bits % 8)
+        if !z.need(inp, limit, 32) {
+            z.pos = save_pos
+            z.hold = save_hold
+            z.bits = save_bits
+            return false
+        }
+        let len = z.take(16)
+        let nlen = z.take(16)
+        if len != (nlen ^ 0xFFFF) { fail zerr("invalid stored block lengths") }
+        z.last = last
+        z.stored_left = len
+        z.mode = .Stored
+        return true
+    }
+    if kind == 1 {
+        let lens: Vec<u8> = []
+        for i in 0..288 { lens.push(if i < 144 { 8 } else if i < 256 { 9 } else if i < 280 { 7 } else { 8 }) }
+        z.lit_bits = build_table(lens, false, mut z.lit) ?? 9
+        let dl: Vec<u8> = []
+        for _ in 0..32 { dl.push(5) }
+        z.dist_bits = build_table(dl, false, mut z.dist) ?? 5
+        z.last = last
+        z.mode = .Codes
+        return true
+    }
+    let ok = z.dynamic_header(inp, limit)?
+    if !ok {
+        z.pos = save_pos
+        z.hold = save_hold
+        z.bits = save_bits
+        return false
+    }
+    z.last = last
+    z.mode = .Codes
+    true
+}
+
+priv fn Inflater.dynamic_header(mut z: Inflater, inp: [u8], limit: u64) -> bool fails { ZError } {
+    if !z.need(inp, limit, 14) { return false }
+    let nlen = z.take(5) + 257
+    let ndist = z.take(5) + 1
+    let ncode = z.take(4) + 4
+    if nlen > 286 || ndist > 30 { fail zerr("too many length or distance symbols") }
+    let code_lens: [u8; 19] = [0; 19]
+    for i in 0..ncode {
+        if !z.need(inp, limit, 3) { return false }
+        code_lens[CODE_ORDER[i]] = z.take(3).to_u8()
+    }
+    let codes: Vec<u32> = []
+    let .Some(code_bits) = build_table(code_lens, true, mut codes) else { fail zerr("invalid code lengths set") }
+    let lens: Vec<u8> = []
+    let total = nlen + ndist
+    while lens.len() < total {
+        let .Some(sym) = z.symbol(inp, limit, codes, code_bits) else { return false }
+        if sym < 16 {
+            lens.push(sym.to_u8())
+            continue
+        }
+        let extra: u64 = if sym == 16 { 2 } else if sym == 17 { 3 } else { 7 }
+        if !z.need(inp, limit, extra) { return false }
+        let value: u8 = if sym == 16 {
+            if lens.is_empty() { fail zerr("invalid bit length repeat") }
+            lens[lens.len() - 1]
+        } else { 0 }
+        let copy = z.take(extra) + (if sym == 18 { 11 } else { 3 })
+        if lens.len() + copy > total { fail zerr("invalid bit length repeat") }
+        for _ in 0..copy { lens.push(value) }
+    }
+    if lens[256] == 0 { fail zerr("invalid code -- missing end-of-block") }
+    let .Some(lb) = build_table(lens.view_of()[..nlen], false, mut z.lit) else { fail zerr("invalid literal/lengths set") }
+    let .Some(db) = build_table(lens.view_of()[nlen..], false, mut z.dist) else { fail zerr("invalid distances set") }
+    z.lit_bits = lb
+    z.dist_bits = db
+    true
+}
+
+/// Writes as much of a pending literal or match as `room` allows.
+priv fn Inflater.flush_pending(mut z: Inflater, mut out: Vec<u8>, room: u64) -> u64 fails { ZError } {
+    if z.pend_len == 0 || room == 0 { return 0 }
+    if z.pend_dist == 0 {
+        out.push(z.pend_lit)
+        z.pend_len = 0
+        return 1
+    }
+    if z.pend_dist > z.base + out.len() { fail zerr("invalid distance too far back") }
+    let n = std.num.min<u64>(z.pend_len, room)
+    let from = out.len() - z.pend_dist
+    for i in 0..n {
+        let b = out[from + i]
+        out.push(b)
+    }
+    z.pend_len -= n
+    n
+}
+
+/// zlib's `inflate` with `limit` input bytes available and room for `max_out` more output.
+/// Like zlib, it decodes the next code even when the output is full, and stops before writing.
+priv fn z_run(mut z: Inflater, inp: [u8], limit: u64, max_out: u64, mut out: Vec<u8>) -> ZStop fails { ZError } {
+    let produced: u64 = 0
+    z.starved = false
+    loop {
+        if z.pend_len > 0 {
+            if produced >= max_out { return .OutputFull }
+            produced += z.flush_pending(mut out, max_out - produced)?
+            continue
+        }
+        match z.mode {
+            .Done => return .End,
+            .Header => {
+                if z.last {
+                    z.mode = .Done
+                    return .End
+                }
+                if !z.block_header(inp, limit)? {
+                    z.starved = true
+                    return .NeedInput
+                }
+            },
+            .Stored => {
+                if z.stored_left == 0 {
+                    z.mode = .Header
+                    continue
+                }
+                if produced >= max_out { return .OutputFull }
+                if z.pos >= limit {
+                    z.starved = true
+                    return .NeedInput
+                }
+                let n = std.num.min<u64>(std.num.min<u64>(z.stored_left, limit - z.pos), max_out - produced)
+                push_slice(mut out, inp[z.pos..z.pos + n])
+                z.pos += n
+                z.stored_left -= n
+                produced += n
+            },
+            .Codes => {
+                let save_pos = z.pos
+                let save_hold = z.hold
+                let save_bits = z.bits
+                let .Some(sym) = z.symbol(inp, limit, z.lit, z.lit_bits) else {
+                    z.starved = true
+                    return .NeedInput
+                }
+                if sym >= 286 { fail zerr("invalid literal/length code") }
+                if sym < 256 {
+                    z.pend_lit = sym.to_u8()
+                    z.pend_dist = 0
+                    z.pend_len = 1
+                    continue
+                }
+                if sym == 256 {
+                    z.mode = .Header
+                    continue
+                }
+                let li = (sym - 257).to_u64()
+                let ok = z.need(inp, limit, LEN_EXTRA[li])
+                let len = if ok { LEN_BASE[li] + z.take(LEN_EXTRA[li]) } else { 0 }
+                let dsym: Option<u32> = if ok { z.symbol(inp, limit, z.dist, z.dist_bits) } else { .None }
+                let .Some(ds) = dsym else {
+                    z.pos = save_pos
+                    z.hold = save_hold
+                    z.bits = save_bits
+                    z.starved = true
+                    return .NeedInput
+                }
+                if ds >= 30 { fail zerr("invalid distance code") }
+                let di = ds.to_u64()
+                if !z.need(inp, limit, DIST_EXTRA[di]) {
+                    z.pos = save_pos
+                    z.hold = save_hold
+                    z.bits = save_bits
+                    z.starved = true
+                    return .NeedInput
+                }
+                z.pend_dist = DIST_BASE[di] + z.take(DIST_EXTRA[di])
+                z.pend_len = len
+            },
+        }
+    }
+}
