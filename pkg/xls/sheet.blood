@@ -1,0 +1,429 @@
+namespace markitdown.xls
+
+// A port of `xlrd.sheet.Sheet.read` and what it calls, with `formatting_info=False` and
+// `ragged_rows=False`.
+
+/// `Sheet.put_cell_unragged`. `ctype` 255 means "look the type up from the XF".
+priv fn put_cell(mut b: Book, mut sh: XSheet, rowx: u64, colx: u64, ctype: u8, move value: Raw, xf_index: u64) fails { markitdown.core.Error } {
+    let ty = ctype
+    if ty == 255 {
+        ty = b.xf_types.lookup(xf_index) ?? { fail markitdown.core.failed("KeyError", "$xf_index") }
+    }
+    if rowx < sh.types.len() && colx < sh.types[rowx].len() {
+        sh.types[rowx][colx] = ty
+        sh.values[rowx][colx] = value
+        return
+    }
+    let nr = rowx + 1
+    let nc = colx + 1
+    if !(1 <= nc && nc <= 256) { fail assertion() }
+    if !(1 <= nr && nr <= sh.utter_max_rows) { fail assertion() }
+    if nc > sh.ncols {
+        sh.ncols = nc
+        if nr < sh.nrows {
+            sh.first_full_rowx = -2
+        } else if rowx.to_i64() > sh.first_full_rowx && sh.first_full_rowx > -2 {
+            sh.first_full_rowx = rowx.to_i64()
+        }
+    }
+    if nr <= sh.nrows {
+        // The row exists in xlrd's lists: nrows never exceeds their length.
+        if rowx >= sh.types.len() { fail list_index() }
+        while sh.types[rowx].len() < sh.ncols {
+            sh.types[rowx].push(XL_CELL_EMPTY)
+            sh.values[rowx].push(.Text(""))
+        }
+    } else {
+        for _ in sh.nrows..nr {
+            let trow: Vec<u8> = []
+            let vrow: Vec<Raw> = []
+            for _ in 0..sh.ncols {
+                trow.push(XL_CELL_EMPTY)
+                vrow.push(.Text(""))
+            }
+            sh.types.push(trow)
+            sh.values.push(vrow)
+        }
+        sh.nrows = nr
+    }
+    if rowx >= sh.types.len() || colx >= sh.types[rowx].len() { fail list_index() }
+    sh.types[rowx][colx] = ty
+    sh.values[rowx][colx] = value
+}
+
+/// `Sheet.tidy_dimensions`, without merged cells (read only with formatting_info).
+priv fn tidy_dimensions(mut sh: XSheet) {
+    let ubound = if sh.first_full_rowx == -2 { sh.nrows.to_i64() } else { sh.first_full_rowx }
+    let rowx: i64 = 0
+    while rowx < ubound {
+        let r = rowx.to_u64()
+        if r < sh.types.len() {
+            while sh.types[r].len() < sh.ncols {
+                sh.types[r].push(XL_CELL_EMPTY)
+                sh.values[r].push(.Text(""))
+            }
+        }
+        rowx += 1
+    }
+}
+
+/// `unpack_RK`.
+priv fn unpack_rk(rk: [u8]) -> f64 fails { markitdown.core.Error } {
+    let flags = pyindex(rk, 0)?
+    if flags & 2 != 0 {
+        need_exact(rk, 4)?
+        let i = i32_at(rk, 0) >> 2
+        if flags & 1 != 0 { return i.to_f64() / 100.0 }
+        return i.to_f64()
+    }
+    let buf: Vec<u8> = [0, 0, 0, 0, flags & 252]
+    buf.append_copy(pyslice(rk, 1, 4))
+    need_exact(buf, 8)?
+    let d = f64_at(buf, 0)
+    if flags & 1 != 0 { d / 100.0 } else { d }
+}
+
+/// `Sheet.fixed_BIFF2_xfindex`. `cell_attr` holds three bytes.
+priv fn fixed_biff2_xfindex(mut b: Book, mut sh: XSheet, cell_attr: [u8], true_xfx: Option<u64>) -> u64 fails { markitdown.core.Error } {
+    if b.biff_version == 21 {
+        if !b.xf_format_keys.is_empty() {
+            let xfx = true_xfx ?? (cell_attr[0] & 0x3F).to_u64()
+            if xfx == 0x3F {
+                return sh.ixfe ?? { fail xlrd_error("BIFF2 cell record has XF index 63 but no preceding IXFE record.") }
+            }
+            return xfx
+        }
+        // Excel 2.0, or a broken 2.1 file without XF records: the same thing.
+        b.biff_version = 20
+    }
+    if cell_attr[0] & 0x3F != 0 { fail assertion() }
+    let key = cell_attr[0].to_u32() | (cell_attr[1].to_u32() << 8) | (cell_attr[2].to_u32() << 16)
+    if sh.cell_attr_to_xfx.lookup(key) is .Some(x) { return x }
+    if b.xf_format_keys.is_empty() {
+        for _ in 0..16 { let _ = insert_new_biff20_xf(mut b, mut sh, b"\x40\x00\x00") }
+    }
+    insert_new_biff20_xf(mut b, mut sh, cell_attr)
+}
+
+/// `Sheet.insert_new_BIFF20_xf`.
+priv fn insert_new_biff20_xf(mut b: Book, mut sh: XSheet, cell_attr: [u8]) -> u64 {
+    let xfx = b.xf_format_keys.len()
+    let format_key = (cell_attr[1] & 0x3F).to_u64()
+    b.xf_format_keys.push(format_key)
+    if !b.format_map.contains(format_key) { b.format_map.insert(format_key, FUN) }
+    let ty = b.format_map.lookup(format_key) ?? FUN
+    b.xf_types.insert(xfx, cellty_from_fmtty(ty))
+    let key = cell_attr[0].to_u32() | (cell_attr[1].to_u32() << 8) | (cell_attr[2].to_u32() << 16)
+    sh.cell_attr_to_xfx.insert(key, xfx)
+    xfx
+}
+
+/// `Sheet.string_record_contents`.
+priv fn string_record_contents(mut b: Book, first: Vec<u8>) -> str fails { markitdown.core.Error } {
+    let bv = b.biff_version
+    let lenlen: u64 = if bv >= 30 { 2 } else { 1 }
+    need(first, 0, lenlen)?
+    let nchars_expected = if lenlen == 1 { first[0].to_u64() } else { u16_at(first, 0).to_u64() }
+    let offset = lenlen.to_i64()
+    let enc = ""
+    if bv < 80 { enc = encoding(mut b)? }
+    let found: u64 = 0
+    let result = std.bytes.Bytes.new()
+    let data = first.clone()
+    loop {
+        if bv >= 80 {
+            let flag = pyindex(data, offset)? & 1
+            enc = if flag != 0 { "utf_16_le" } else { "latin_1" }
+            offset += 1
+        }
+        let chunk = decode(pyslice(data, offset, data.len().to_i64()), enc)?
+        found += char_count(chunk)
+        result.push_str(chunk)
+        if found == nchars_expected { return result.to_str() ?? "" }
+        if found > nchars_expected {
+            fail xlrd_error("STRING/CONTINUE: expected $nchars_expected chars, found $found")
+        }
+        let r = get_record(mut b)?
+        if r.code != XL_CONTINUE {
+            fail xlrd_error("Expected CONTINUE record; found record-type ${hex_upper4(r.code.to_u64())}")
+        }
+        data = r.data
+        offset = 0
+    }
+}
+
+/// `unpack_cell_range_address_list_update_pos` with 8-byte addresses: the position after it.
+priv fn skip_cell_ranges(data: [u8], pos: i64) -> i64 fails { markitdown.core.Error } {
+    need(data, pos, 2)?
+    let n = u16_at(data, pos.to_u64()).to_i64()
+    let at = pos + 2
+    for _ in 0..n.to_u64() {
+        need(data, at, 8)?
+        at += 8
+    }
+    at
+}
+
+/// `Sheet.read`.
+priv fn read_sheet(mut b: Book, mut sh: XSheet) fails { markitdown.core.Error } {
+    let bv = b.biff_version
+    let eof_found = false
+    loop {
+        let r = get_record(mut b)?
+        let rc = r.code
+        let data_len = r.length
+        let data = r.data
+        if rc == XL_NUMBER {
+            need(data, 0, 14)?
+            put_cell(mut b, mut sh, u16_at(data, 0).to_u64(), u16_at(data, 2).to_u64(), 255, .Num(f64_at(data, 6)), u16_at(data, 4).to_u64())?
+        } else if rc == XL_LABELSST {
+            need_exact(data, 10)?
+            let idx = i32_at(data, 6).to_i64()
+            let n = b.sst.len().to_i64()
+            let j = if idx < 0 { idx + n } else { idx }
+            if j < 0 || j >= n { fail list_index() }
+            let s = b.sst[j.to_u64()].clone()
+            put_cell(mut b, mut sh, u16_at(data, 0).to_u64(), u16_at(data, 2).to_u64(), XL_CELL_TEXT, .Text(s), u16_at(data, 4).to_u64())?
+        } else if rc == XL_LABEL {
+            need(data, 0, 6)?
+            let strg = if bv < 80 {
+                let enc = encoding(mut b)?
+                unpack_string(data, 6, enc, 2)?
+            } else {
+                unpack_unicode(data, 6, 2)?
+            }
+            put_cell(mut b, mut sh, u16_at(data, 0).to_u64(), u16_at(data, 2).to_u64(), XL_CELL_TEXT, .Text(strg), u16_at(data, 4).to_u64())?
+        } else if rc == XL_RSTRING {
+            need(data, 0, 6)?
+            let pos: i64 = 0
+            let strg = ""
+            if bv < 80 {
+                let enc = encoding(mut b)?
+                strg = unpack_string_pos(data, 6, enc, 2, mut pos)?
+                let nrt = pyindex(data, pos)?.to_u64()
+                pos += 1
+                for _ in 0..nrt {
+                    need(data, pos, 2)?
+                    pos += 2
+                }
+            } else {
+                strg = unpack_unicode_pos(data, 6, 2, 0, mut pos)?
+                need(data, pos, 2)?
+                let nrt = u16_at(data, pos.to_u64()).to_u64()
+                pos += 2
+                for _ in 0..nrt {
+                    need(data, pos, 4)?
+                    pos += 4
+                }
+            }
+            if pos != data.len().to_i64() { fail assertion() }
+            put_cell(mut b, mut sh, u16_at(data, 0).to_u64(), u16_at(data, 2).to_u64(), XL_CELL_TEXT, .Text(strg), u16_at(data, 4).to_u64())?
+        } else if rc == XL_RK {
+            need(data, 0, 6)?
+            let d = unpack_rk(pyslice(data, 6, 10))?
+            put_cell(mut b, mut sh, u16_at(data, 0).to_u64(), u16_at(data, 2).to_u64(), 255, .Num(d), u16_at(data, 4).to_u64())?
+        } else if rc == XL_MULRK {
+            need(data, 0, 4)?
+            let row = u16_at(data, 0).to_u64()
+            let first = u16_at(data, 2).to_u64()
+            let tail = pyslice(data, -2, data.len().to_i64())
+            need_exact(tail, 2)?
+            let last = u16_at(tail, 0).to_u64()
+            let pos: i64 = 4
+            let colx = first
+            while colx <= last {
+                need(data, pos, 2)?
+                let xf_index = u16_at(data, pos.to_u64()).to_u64()
+                let d = unpack_rk(pyslice(data, pos + 2, pos + 6))?
+                pos += 6
+                put_cell(mut b, mut sh, row, colx, 255, .Num(d), xf_index)?
+                colx += 1
+            }
+        } else if rc == XL_ROW {
+            // Read only with formatting_info.
+        } else if is_formula(rc) {
+            formula(mut b, mut sh, data)?
+        } else if rc == XL_BOOLERR {
+            need(data, 0, 8)?
+            let cellty = if data[7] != 0 { XL_CELL_ERROR } else { XL_CELL_BOOLEAN }
+            put_cell(mut b, mut sh, u16_at(data, 0).to_u64(), u16_at(data, 2).to_u64(), cellty, .Code(data[6]), u16_at(data, 4).to_u64())?
+        } else if rc == XL_COLINFO {
+        } else if rc == XL_DEFCOLWIDTH {
+            need(data, 0, 2)?
+        } else if rc == XL_STANDARDWIDTH {
+            need(data, 0, 2)?
+        } else if rc == XL_GCW || rc == XL_BLANK || rc == XL_MULBLANK {
+        } else if rc == XL_DIMENSION || rc == XL_DIMENSION2 {
+            if data_len == 0 { continue }
+            if bv < 80 { need(data, 2, 6)? } else { need(data, 4, 8)? }
+            sh.nrows = 0
+            sh.ncols = 0
+            if (bv == 21 || bv == 30 || bv == 40) && !b.xf_format_keys.is_empty() && !b.xf_epilogue_done {
+                xf_epilogue(mut b)
+            }
+        } else if rc == XL_HLINK {
+            handle_hlink(mut sh, data)?
+        } else if rc == XL_QUICKTIP {
+            handle_quicktip(sh, data)?
+        } else if rc == XL_EOF {
+            eof_found = true
+            break
+        } else if rc == XL_OBJ {
+            handle_obj(b, mut sh, data)?
+        } else if rc == XL_MSO_DRAWING || rc == XL_FEAT11 {
+            // Parsed only when xlrd's OBJ_MSO_DEBUG is set.
+        } else if rc == XL_TXO {
+            handle_txo(mut b, mut sh, data)?
+        } else if rc == XL_NOTE {
+            handle_note(mut b, data)?
+        } else if is_bof(rc) {
+            // An embedded chart: skip to its EOF.
+            need(data, 0, 4)?
+            loop {
+                let inner = get_record(mut b)?
+                if inner.code == XL_EOF { break }
+            }
+        } else if rc == XL_COUNTRY {
+            handle_country(mut b, data)?
+        } else if rc == XL_LABELRANGES {
+            let pos = skip_cell_ranges(data, 0)?
+            let pos2 = skip_cell_ranges(data, pos)?
+            if pos2 != data_len.to_i64() { fail assertion() }
+        } else if rc == XL_ARRAY {
+            need(data, 0, 14)?
+        } else if rc == XL_SHRFMLA {
+            need(data, 0, 10)?
+        } else if rc == XL_CONDFMT || rc == XL_CF {
+        } else if rc == XL_DEFAULTROWHEIGHT {
+            if data_len == 4 {
+                need(data, 0, 4)?
+            } else if data_len == 2 {
+                need_exact(data, 2)?
+            }
+        } else if rc == XL_MERGEDCELLS {
+        } else if rc == XL_WINDOW2 {
+            if bv >= 80 && data_len >= 14 {
+                need(data, 0, 14)?
+            } else {
+                if bv < 30 { fail assertion() }
+                need(data, 0, 6)?
+                need(data, 6, 3)?
+            }
+        } else if rc == XL_SCL {
+            need_exact(data, 4)?
+        } else if rc == XL_PANE {
+            need(data, 0, 9)?
+        } else if rc == XL_HORIZONTALPAGEBREAKS || rc == XL_VERTICALPAGEBREAKS {
+        } else if bv <= 45 {
+            old_record(mut b, mut sh, rc, data)?
+        }
+    }
+    if !eof_found { fail xlrd_error("Sheet ${sh.number} ('${sh.name}') missing EOF record") }
+    tidy_dimensions(mut sh)
+}
+
+/// The records `Sheet.read` handles only in BIFF 4W and earlier.
+priv fn old_record(mut b: Book, mut sh: XSheet, rc: u16, data: Vec<u8>) fails { markitdown.core.Error } {
+    if rc == XL_FORMAT || rc == XL_FORMAT2 {
+        handle_format(mut b, data, rc)?
+    } else if rc == XL_FONT || rc == XL_FONT_B3B4 {
+    } else if rc == XL_STYLE {
+        if !b.xf_epilogue_done { xf_epilogue(mut b) }
+    } else if rc == XL_PALETTE {
+    } else if rc == XL_BUILTINFMTCOUNT {
+        need(data, 0, 2)?
+    } else if rc == XL_XF4 || rc == XL_XF3 || rc == XL_XF2 {
+        handle_xf(mut b, data)?
+    } else if rc == XL_DATEMODE {
+        handle_datemode(mut b, data)?
+    } else if rc == XL_CODEPAGE {
+        need(data, 0, 2)?
+        b.codepage = .Some(u16_at(data, 0).to_u32())
+        let _ = derive_encoding(mut b)?
+    } else if rc == XL_FILEPASS {
+        fail xlrd_error("Workbook is encrypted")
+    } else if rc == XL_WRITEACCESS {
+        handle_writeaccess(mut b, data)?
+    } else if rc == XL_IXFE {
+        need_exact(data, 2)?
+        sh.ixfe = .Some(u16_at(data, 0).to_u64())
+    } else if rc == XL_NUMBER_B2 {
+        need_exact(data, 15)?
+        let xfx = fixed_biff2_xfindex(mut b, mut sh, data[4..7], .None)?
+        put_cell(mut b, mut sh, u16_at(data, 0).to_u64(), u16_at(data, 2).to_u64(), 255, .Num(f64_at(data, 7)), xfx)?
+    } else if rc == XL_INTEGER {
+        need_exact(data, 9)?
+        let xfx = fixed_biff2_xfindex(mut b, mut sh, data[4..7], .None)?
+        put_cell(mut b, mut sh, u16_at(data, 0).to_u64(), u16_at(data, 2).to_u64(), 255, .Num(u16_at(data, 7).to_f64()), xfx)?
+    } else if rc == XL_LABEL_B2 {
+        need(data, 0, 7)?
+        let enc = encoding(mut b)?
+        let strg = unpack_string(data, 7, enc, 1)?
+        let xfx = fixed_biff2_xfindex(mut b, mut sh, data[4..7], .None)?
+        put_cell(mut b, mut sh, u16_at(data, 0).to_u64(), u16_at(data, 2).to_u64(), XL_CELL_TEXT, .Text(strg), xfx)?
+    } else if rc == XL_BOOLERR_B2 {
+        need_exact(data, 9)?
+        let cellty = if data[8] != 0 { XL_CELL_ERROR } else { XL_CELL_BOOLEAN }
+        let xfx = fixed_biff2_xfindex(mut b, mut sh, data[4..7], .None)?
+        put_cell(mut b, mut sh, u16_at(data, 0).to_u64(), u16_at(data, 2).to_u64(), cellty, .Code(data[7]), xfx)?
+    } else if rc == XL_BLANK_B2 || rc == XL_EFONT || rc == XL_ROW_B2 || rc == XL_COLWIDTH || rc == XL_COLUMNDEFAULT {
+        // Read only with formatting_info.
+    } else if rc == XL_WINDOW2_B2 {
+        need(data, 5, 5)?
+        need(data, 10, 3)?
+    }
+}
+
+/// The FORMULA record of `Sheet.read`: its cached result.
+priv fn formula(mut b: Book, mut sh: XSheet, data: Vec<u8>) fails { markitdown.core.Error } {
+    need(data, 0, 16)?
+    let rowx = u16_at(data, 0).to_u64()
+    let colx = u16_at(data, 2).to_u64()
+    let xf_index: u64 = 0
+    let result_at: u64 = 6
+    if sh_biff(b) >= 30 {
+        xf_index = u16_at(data, 4).to_u64()
+    } else {
+        xf_index = fixed_biff2_xfindex(mut b, mut sh, data[4..7], .None)?
+        result_at = 7
+    }
+    let result = data[result_at..result_at + 8].to_vec()
+    if result[6] == 0xFF && result[7] == 0xFF {
+        let first_byte = result[0]
+        if first_byte == 0 {
+            let r2 = get_record(mut b)?
+            let gotstring = r2.code == XL_STRING || r2.code == XL_STRING_B2
+            let data2 = r2.data
+            if !gotstring {
+                if r2.code == XL_ARRAY {
+                    need(data2, 0, 14)?
+                } else if r2.code == XL_SHRFMLA {
+                    need(data2, 0, 10)?
+                } else if !(r2.code == XL_TABLEOP || r2.code == XL_TABLEOP2 || r2.code == XL_ARRAY2 || r2.code == XL_TABLEOP_B2) {
+                    fail xlrd_error("Expected SHRFMLA, ARRAY, TABLEOP* or STRING record; found ${hex(r2.code.to_u64(), 4)}")
+                }
+                let r3 = get_record(mut b)?
+                if !(r3.code == XL_STRING || r3.code == XL_STRING_B2) {
+                    fail xlrd_error("Expected STRING record; found ${hex(r3.code.to_u64(), 4)}")
+                }
+                data2 = r3.data
+            }
+            let strg = string_record_contents(mut b, data2)?
+            put_cell(mut b, mut sh, rowx, colx, XL_CELL_TEXT, .Text(strg), xf_index)?
+        } else if first_byte == 1 {
+            put_cell(mut b, mut sh, rowx, colx, XL_CELL_BOOLEAN, .Code(result[2]), xf_index)?
+        } else if first_byte == 2 {
+            put_cell(mut b, mut sh, rowx, colx, XL_CELL_ERROR, .Code(result[2]), xf_index)?
+        } else if first_byte == 3 {
+            put_cell(mut b, mut sh, rowx, colx, XL_CELL_TEXT, .Text(""), xf_index)?
+        } else {
+            fail xlrd_error("unexpected special case (${hex(first_byte.to_u64(), 2)}) in FORMULA")
+        }
+    } else {
+        put_cell(mut b, mut sh, rowx, colx, 255, .Num(f64_at(result, 0)), xf_index)?
+    }
+}
+
+/// The BIFF version `Sheet.read` captured when it started: the book's version, which only a
+/// BIFF 2.1 file without XF records changes, and only after its first cell.
+priv fn sh_biff(b: Book) -> u32 { b.biff_version }
