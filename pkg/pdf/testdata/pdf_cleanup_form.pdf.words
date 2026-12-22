@@ -1,0 +1,233 @@
+P 4083200000000000
+W 40680570a3d70a3d 40765d65a9a80497 4067ad1eb851eb84 ZAVA AUTO REPAIR
+W 406a3dc28f5c28f6 40753da9fbe76c8b 406ac33333333334 Certified Collision Repair
+W 4065ad70a3d70a3d 40778738c5436b8f 406ce47ae147ae14 123 Main Street, Redmond, WA 98052
+W 406ad3851eb851ec 4074f5869835158b 406f06b851eb851c Phone: (425) 000-0000
+W 406678f5c28f5c29 4077218fc504816f 4071691eb851eb86 Preliminary Estimate (ID: EST-1008)
+W 405e10a3d70a3d71 406aa410b630a916 40726c51eb851eb8 Customer Information
+W 4075e3ae147ae148 407b15c193b3a68c 40726c51eb851eb8 Vehicle Information
+W 40534bc6a7ef9db2 4060d238da3c2119 40734ee147ae147b Insured name
+W 4063be147ae147ae 4069e1450efdc9c4 40734ee147ae147b Gabriel Diaz
+W 40736bae147ae148 407498a0e410b631 40734ee147ae147b Year
+W 40772c0000000000 407875727136a401 40734ee147ae147b 2022
+W 40534bc6a7ef9db2 405af785729b280f 4074240000000000 Claim #
+W 4063be147ae147ae 4067de76c8b43958 4074240000000000 SF-1008
+W 40736bae147ae148 4074e46e19b90eaa 4074240000000000 Make
+W 40772c0000000000 407855ee631f8a09 4074240000000000 Jeep
+W 40534bc6a7ef9db2 405b5320d9945b6c 4074f91eb851eb85 Policy #
+W 4063be147ae147ae 406b0869835158b8 4074f91eb851eb85 POL-2022-555
+W 40736bae147ae148 40751ce0c9d9d345 4074f91eb851eb85 Model
+W 40772c0000000000 407b556a6a01259a 4074f91eb851eb85 Grand Cherokee
+W 40534bc6a7ef9db2 4059f6c3760bf5d7 4075ce3d70a3d70a Phone
+W 4063be147ae147ae 406b99e30014f8b5 4075ce3d70a3d70a (425) 111-1111
+W 40736bae147ae148 4074a103d9a95422 4075ce3d70a3d70a Trim
+W 40772c0000000000 407913df3b645a1c 4075ce3d70a3d70a Limited
+W 40534bc6a7ef9db2 40590b4b72c5197a 4076a35c28f5c28f Email
+W 4063be147ae147ae 406efa58f7121ab5 4076a35c28f5c28f gabriel@contoso.com
+W 40736bae147ae148 40746004ea4a8c16 4076a35c28f5c28f VIN
+W 40772c0000000000 407cba7d566cf41f 4076a35c28f5c28f 1C4RJFBG2NC123456
+W 40736bae147ae148 4074cea843808851 4077787ae147ae14 Color
+W 40772c0000000000 4078bb01b866e43a 4077787ae147ae14 White
+W 40736bae147ae148 40761abb98c7e282 40784d999999999a Odometer
+W 40772c0000000000 40789d54c985f070 40784d999999999a 9,800
+W 40534bc6a7ef9db2 40614b2e9ccb7d41 4079f828f5c28f5c Repair Order #
+W 4063be147ae147ae 406ace59f2ba9d1f 4079f828f5c28f5c RO-20221108
+W 40736bae147ae148 4075f42fd75e2047 4079f828f5c28f5c Estimator
+W 40772c0000000000 407a03db4cc25072 4079f828f5c28f5c Ellis Turner
+W 406e59eb851eb852 407330a2db61bb06 407b9ca3d70a3d71 Estimate Totals
+W 40702e3d70a3d70a 4071ba57fb69984a 407c7f3333333333 Hours
+W 40736bae147ae148 40749dca18bd6628 407c7f3333333333 Rate
+W 40772c0000000000 40784feab367a0fa 407c7f3333333333 Cost
+W 40534bc6a7ef9db2 4058a602c9081c2e 407d5451eb851eb8 Parts
+W 40772c0000000000 40789d54c985f070 407d5451eb851eb8 2,100
+W 40534bc6a7ef9db2 405f13b645a1cac1 407e2970a3d70a3d Body Labor
+W 40702e3d70a3d70a 407080024b33daf9 407e2970a3d70a3d 2
+W 40736bae147ae148 407462915379fa99 407e2970a3d70a3d 150
+W 40772c0000000000 407822e33eff1951 407e2970a3d70a3d 300
+W 40534bc6a7ef9db2 405f31633482be8b 407efe8f5c28f5c3 Paint Labor
+W 40702e3d70a3d70a 4070fb10cb295e9e 407efe8f5c28f5c3 1.5
+W 40736bae147ae148 407462915379fa99 407efe8f5c28f5c3 150
+W 40772c0000000000 407822e33eff1951 407efe8f5c28f5c3 225
+W 40534bc6a7ef9db2 4062ddbca9691a76 407fd3ae147ae148 Mechanical Labor
+W 40702e3d70a3d70a 40705f97785729b2 407fd3ae147ae148 -
+W 40736bae147ae148 40739d081c2e33f0 407fd3ae147ae148 -
+W 40772c0000000000 40775d5a07b352a8 407fd3ae147ae148 -
+W 40534bc6a7ef9db2 405c102602c9081c 4080546666666666 Supplies
+W 4063be147ae147ae 406b1fa2f05a708f 4080bef5c28f5c29 Paint Supplies
+W 40772c0000000000 4077d0540cc78ea0 4080bef5c28f5c29 60
+W 4063be147ae147ae 406b10cc78e9f6a9 408129851eb851ec Body Supplies
+W 40772c0000000000 4077d0540cc78ea0 408129851eb851ec 30
+W 40534bc6a7ef9db2 40611c169c23b795 408194147ae147ae Other Charges
+W 40772c0000000000 4077d0540cc78ea0 408194147ae147ae 15
+W 40534bc6a7ef9db2 405c22363b256ffc 4081fee147ae147b Subtotal
+W 40772c0000000000 40789d54c985f070 4081fee147ae147b 2,730
+W 40534bc6a7ef9db2 405cd77d955714ba 40826970a3d70a3e Sales Tax
+W 40736bae147ae148 40755121ff2e48e9 40826970a3d70a3e 10.20%
+W 40772c0000000000 4078ef6c3760bf5e 40826970a3d70a3e 278.46
+W 40534bc6a7ef9db2 40613df505d0fa59 4082d40000000000 GRAND TOTAL
+W 40772c0000000000 40789f1af3a14ced 4082d40000000000 5,738
+W 40534bc6a7ef9db2 40586f2cf95d4e8f 4083a91eb851eb85 Note
+W 4063be147ae147ae 4070750fa58f7122 4083a91eb851eb85 Minor rear bumper repair
+W 40533c6a7ef9db23 407d5c1672324c8d 40847c8f5c28f5c2 This is a preliminary estimate for the visible damage of the vehicle. Additional damage / repairs / parts may be found 
+W 40533c6a7ef9db23 407be54d4024b341 4084d3eb851eb852 after the vehicle has been disassembled and damaged parts have been removed. Suspension damages may be 
+W 40533c6a7ef9db23 407c9142c3c9eed2 40852b47ae147ae1 present, but can not be determined until an alignment on the vehicle has been done. Parts Prices may vary due to 
+W 40533c6a7ef9db23 407d0b6848beb5b7 4085829ba5e353f8 models and vehicle maker price updates. Please be advised if vehicle owner elects to have vehicle sent to service for 
+W 40533c6a7ef9db23 407cdd2bfdb4cc29 4085d9f7ced91687 any mechanical concerns, ALL service departments charge a vehicle diagnostic charge. If the mechanical concern is 
+W 40533c6a7ef9db23 4076ff60e94ee396 40863153f7ced917 deemed not related to an insurance claim, vehicle owner will be reponsible for charges.
+T ZAVA AUTO REPAIR\nCertified Collision Repair\n123 Main Street, Redmond, WA 98052\nPhone: (425) 000-0000\nPreliminary Estimate (ID: EST-1008)\nCustomer Information Vehicle Information\nInsured name Gabriel Diaz Year 2022\nClaim # SF-1008 Make Jeep\nPolicy # POL-2022-555 Model Grand Cherokee\nPhone (425) 111-1111 Trim Limited\nEmail gabriel@contoso.com VIN 1C4RJFBG2NC123456\nColor White\nOdometer 9,800\nRepair Order # RO-20221108 Estimator Ellis Turner\nEstimate Totals\nHours Rate Cost\nParts 2,100\nBody Labor 2 150 300\nPaint Labor 1.5 150 225\nMechanical Labor - - -\nSupplies\nPaint Supplies 60\nBody Supplies 30\nOther Charges 15\nSubtotal 2,730\nSales Tax 10.20% 278.46\nGRAND TOTAL 5,738\nNote Minor rear bumper repair\nThis is a preliminary estimate for the visible damage of the vehicle. Additional damage / repairs / parts may be found\nafter the vehicle has been disassembled and damaged parts have been removed. Suspension damages may be\npresent, but can not be determined until an alignment on the vehicle has been done. Parts Prices may vary due to\nmodels and vehicle maker price updates. Please be advised if vehicle owner elects to have vehicle sent to service for\nany mechanical concerns, ALL service departments charge a vehicle diagnostic charge. If the mechanical concern is\ndeemed not related to an insurance claim, vehicle owner will be reponsible for charges.
+P 4083200000000000
+W 40680570a3d70a3d 40765d65a9a80497 4067ad1eb851eb84 ZAVA AUTO REPAIR
+W 406a3dc28f5c28f6 40753da9fbe76c8b 406ac33333333334 Certified Collision Repair
+W 4065ad70a3d70a3d 40778738c5436b8f 406ce47ae147ae14 123 Main Street, Redmond, WA 98052
+W 406ad3851eb851ec 4074f5869835158b 406f06b851eb851c Phone: (425) 000-0000
+W 406678f5c28f5c29 4077218fc504816f 4071691eb851eb86 Preliminary Estimate (ID: EST-1008)
+W 405e10a3d70a3d71 406aa410b630a916 40726c51eb851eb8 Customer Information
+W 4075e3ae147ae148 407b15c193b3a68c 40726c51eb851eb8 Vehicle Information
+W 40534bc6a7ef9db2 4060d238da3c2119 40734ee147ae147b Insured name
+W 4063be147ae147ae 4069e1450efdc9c4 40734ee147ae147b Gabriel Diaz
+W 40736bae147ae148 407498a0e410b631 40734ee147ae147b Year
+W 40772c0000000000 407875727136a401 40734ee147ae147b 2022
+W 40534bc6a7ef9db2 405af785729b280f 4074240000000000 Claim #
+W 4063be147ae147ae 4067de76c8b43958 4074240000000000 SF-1008
+W 40736bae147ae148 4074e46e19b90eaa 4074240000000000 Make
+W 40772c0000000000 407855ee631f8a09 4074240000000000 Jeep
+W 40534bc6a7ef9db2 405b5320d9945b6c 4074f91eb851eb85 Policy #
+W 4063be147ae147ae 406b0869835158b8 4074f91eb851eb85 POL-2022-555
+W 40736bae147ae148 40751ce0c9d9d345 4074f91eb851eb85 Model
+W 40772c0000000000 407b556a6a01259a 4074f91eb851eb85 Grand Cherokee
+W 40534bc6a7ef9db2 4059f6c3760bf5d7 4075ce3d70a3d70a Phone
+W 4063be147ae147ae 406b99e30014f8b5 4075ce3d70a3d70a (425) 111-1111
+W 40736bae147ae148 4074a103d9a95422 4075ce3d70a3d70a Trim
+W 40772c0000000000 407913df3b645a1c 4075ce3d70a3d70a Limited
+W 40534bc6a7ef9db2 40590b4b72c5197a 4076a35c28f5c28f Email
+W 4063be147ae147ae 406efa58f7121ab5 4076a35c28f5c28f gabriel@contoso.com
+W 40736bae147ae148 40746004ea4a8c16 4076a35c28f5c28f VIN
+W 40772c0000000000 407cba7d566cf41f 4076a35c28f5c28f 1C4RJFBG2NC123456
+W 40736bae147ae148 4074cea843808851 4077787ae147ae14 Color
+W 40772c0000000000 4078bb01b866e43a 4077787ae147ae14 White
+W 40736bae147ae148 40761abb98c7e282 40784d999999999a Odometer
+W 40772c0000000000 40789d54c985f070 40784d999999999a 9,800
+W 40534bc6a7ef9db2 40614b2e9ccb7d41 4079f828f5c28f5c Repair Order #
+W 4063be147ae147ae 406ace59f2ba9d1f 4079f828f5c28f5c RO-20221108
+W 40736bae147ae148 4075f42fd75e2047 4079f828f5c28f5c Estimator
+W 40772c0000000000 407a03db4cc25072 4079f828f5c28f5c Ellis Turner
+W 406e59eb851eb852 407330a2db61bb06 407b9ca3d70a3d71 Estimate Totals
+W 40702e3d70a3d70a 4071ba57fb69984a 407c7f3333333333 Hours
+W 40736bae147ae148 40749dca18bd6628 407c7f3333333333 Rate
+W 40772c0000000000 40784feab367a0fa 407c7f3333333333 Cost
+W 40534bc6a7ef9db2 4058a602c9081c2e 407d5451eb851eb8 Parts
+W 40772c0000000000 40789d54c985f070 407d5451eb851eb8 2,100
+W 40534bc6a7ef9db2 405f13b645a1cac1 407e2970a3d70a3d Body Labor
+W 40702e3d70a3d70a 407080024b33daf9 407e2970a3d70a3d 2
+W 40736bae147ae148 407462915379fa99 407e2970a3d70a3d 150
+W 40772c0000000000 407822e33eff1951 407e2970a3d70a3d 300
+W 40534bc6a7ef9db2 405f31633482be8b 407efe8f5c28f5c3 Paint Labor
+W 40702e3d70a3d70a 4070fb10cb295e9e 407efe8f5c28f5c3 1.5
+W 40736bae147ae148 407462915379fa99 407efe8f5c28f5c3 150
+W 40772c0000000000 407822e33eff1951 407efe8f5c28f5c3 225
+W 40534bc6a7ef9db2 4062ddbca9691a76 407fd3ae147ae148 Mechanical Labor
+W 40702e3d70a3d70a 40705f97785729b2 407fd3ae147ae148 -
+W 40736bae147ae148 40739d081c2e33f0 407fd3ae147ae148 -
+W 40772c0000000000 40775d5a07b352a8 407fd3ae147ae148 -
+W 40534bc6a7ef9db2 405c102602c9081c 4080546666666666 Supplies
+W 4063be147ae147ae 406b1fa2f05a708f 4080bef5c28f5c29 Paint Supplies
+W 40772c0000000000 4077d0540cc78ea0 4080bef5c28f5c29 60
+W 4063be147ae147ae 406b10cc78e9f6a9 408129851eb851ec Body Supplies
+W 40772c0000000000 4077d0540cc78ea0 408129851eb851ec 30
+W 40534bc6a7ef9db2 40611c169c23b795 408194147ae147ae Other Charges
+W 40772c0000000000 4077d0540cc78ea0 408194147ae147ae 15
+W 40534bc6a7ef9db2 405c22363b256ffc 4081fee147ae147b Subtotal
+W 40772c0000000000 40789d54c985f070 4081fee147ae147b 2,730
+W 40534bc6a7ef9db2 405cd77d955714ba 40826970a3d70a3e Sales Tax
+W 40736bae147ae148 40755121ff2e48e9 40826970a3d70a3e 10.20%
+W 40772c0000000000 4078ef6c3760bf5e 40826970a3d70a3e 278.46
+W 40534bc6a7ef9db2 40613df505d0fa59 4082d40000000000 GRAND TOTAL
+W 40772c0000000000 40789f1af3a14ced 4082d40000000000 5,738
+W 40534bc6a7ef9db2 40586f2cf95d4e8f 4083a91eb851eb85 Note
+W 4063be147ae147ae 4070750fa58f7122 4083a91eb851eb85 Minor rear bumper repair
+W 40533c6a7ef9db23 407d5c1672324c8d 40847c8f5c28f5c2 This is a preliminary estimate for the visible damage of the vehicle. Additional damage / repairs / parts may be found 
+W 40533c6a7ef9db23 407be54d4024b341 4084d3eb851eb852 after the vehicle has been disassembled and damaged parts have been removed. Suspension damages may be 
+W 40533c6a7ef9db23 407c9142c3c9eed2 40852b47ae147ae1 present, but can not be determined until an alignment on the vehicle has been done. Parts Prices may vary due to 
+W 40533c6a7ef9db23 407d0b6848beb5b7 4085829ba5e353f8 models and vehicle maker price updates. Please be advised if vehicle owner elects to have vehicle sent to service for 
+W 40533c6a7ef9db23 407cdd2bfdb4cc29 4085d9f7ced91687 any mechanical concerns, ALL service departments charge a vehicle diagnostic charge. If the mechanical concern is 
+W 40533c6a7ef9db23 4076ff60e94ee396 40863153f7ced917 deemed not related to an insurance claim, vehicle owner will be reponsible for charges.
+T ZAVA AUTO REPAIR\nCertified Collision Repair\n123 Main Street, Redmond, WA 98052\nPhone: (425) 000-0000\nPreliminary Estimate (ID: EST-1008)\nCustomer Information Vehicle Information\nInsured name Gabriel Diaz Year 2022\nClaim # SF-1008 Make Jeep\nPolicy # POL-2022-555 Model Grand Cherokee\nPhone (425) 111-1111 Trim Limited\nEmail gabriel@contoso.com VIN 1C4RJFBG2NC123456\nColor White\nOdometer 9,800\nRepair Order # RO-20221108 Estimator Ellis Turner\nEstimate Totals\nHours Rate Cost\nParts 2,100\nBody Labor 2 150 300\nPaint Labor 1.5 150 225\nMechanical Labor - - -\nSupplies\nPaint Supplies 60\nBody Supplies 30\nOther Charges 15\nSubtotal 2,730\nSales Tax 10.20% 278.46\nGRAND TOTAL 5,738\nNote Minor rear bumper repair\nThis is a preliminary estimate for the visible damage of the vehicle. Additional damage / repairs / parts may be found\nafter the vehicle has been disassembled and damaged parts have been removed. Suspension damages may be\npresent, but can not be determined until an alignment on the vehicle has been done. Parts Prices may vary due to\nmodels and vehicle maker price updates. Please be advised if vehicle owner elects to have vehicle sent to service for\nany mechanical concerns, ALL service departments charge a vehicle diagnostic charge. If the mechanical concern is\ndeemed not related to an insurance claim, vehicle owner will be reponsible for charges.
+P 4083200000000000
+W 40680570a3d70a3d 40765d65a9a80497 4067ad1eb851eb84 ZAVA AUTO REPAIR
+W 406a3dc28f5c28f6 40753da9fbe76c8b 406ac33333333334 Certified Collision Repair
+W 4065ad70a3d70a3d 40778738c5436b8f 406ce47ae147ae14 123 Main Street, Redmond, WA 98052
+W 406ad3851eb851ec 4074f5869835158b 406f06b851eb851c Phone: (425) 000-0000
+W 406678f5c28f5c29 4077218fc504816f 4071691eb851eb86 Preliminary Estimate (ID: EST-1008)
+W 405e10a3d70a3d71 406aa410b630a916 40726c51eb851eb8 Customer Information
+W 4075e3ae147ae148 407b15c193b3a68c 40726c51eb851eb8 Vehicle Information
+W 40534bc6a7ef9db2 4060d238da3c2119 40734ee147ae147b Insured name
+W 4063be147ae147ae 4069e1450efdc9c4 40734ee147ae147b Gabriel Diaz
+W 40736bae147ae148 407498a0e410b631 40734ee147ae147b Year
+W 40772c0000000000 407875727136a401 40734ee147ae147b 2022
+W 40534bc6a7ef9db2 405af785729b280f 4074240000000000 Claim #
+W 4063be147ae147ae 4067de76c8b43958 4074240000000000 SF-1008
+W 40736bae147ae148 4074e46e19b90eaa 4074240000000000 Make
+W 40772c0000000000 407855ee631f8a09 4074240000000000 Jeep
+W 40534bc6a7ef9db2 405b5320d9945b6c 4074f91eb851eb85 Policy #
+W 4063be147ae147ae 406b0869835158b8 4074f91eb851eb85 POL-2022-555
+W 40736bae147ae148 40751ce0c9d9d345 4074f91eb851eb85 Model
+W 40772c0000000000 407b556a6a01259a 4074f91eb851eb85 Grand Cherokee
+W 40534bc6a7ef9db2 4059f6c3760bf5d7 4075ce3d70a3d70a Phone
+W 4063be147ae147ae 406b99e30014f8b5 4075ce3d70a3d70a (425) 111-1111
+W 40736bae147ae148 4074a103d9a95422 4075ce3d70a3d70a Trim
+W 40772c0000000000 407913df3b645a1c 4075ce3d70a3d70a Limited
+W 40534bc6a7ef9db2 40590b4b72c5197a 4076a35c28f5c28f Email
+W 4063be147ae147ae 406efa58f7121ab5 4076a35c28f5c28f gabriel@contoso.com
+W 40736bae147ae148 40746004ea4a8c16 4076a35c28f5c28f VIN
+W 40772c0000000000 407cba7d566cf41f 4076a35c28f5c28f 1C4RJFBG2NC123456
+W 40736bae147ae148 4074cea843808851 4077787ae147ae14 Color
+W 40772c0000000000 4078bb01b866e43a 4077787ae147ae14 White
+W 40736bae147ae148 40761abb98c7e282 40784d999999999a Odometer
+W 40772c0000000000 40789d54c985f070 40784d999999999a 9,800
+W 40534bc6a7ef9db2 40614b2e9ccb7d41 4079f828f5c28f5c Repair Order #
+W 4063be147ae147ae 406ace59f2ba9d1f 4079f828f5c28f5c RO-20221108
+W 40736bae147ae148 4075f42fd75e2047 4079f828f5c28f5c Estimator
+W 40772c0000000000 407a03db4cc25072 4079f828f5c28f5c Ellis Turner
+W 406e59eb851eb852 407330a2db61bb06 407b9ca3d70a3d71 Estimate Totals
+W 40702e3d70a3d70a 4071ba57fb69984a 407c7f3333333333 Hours
+W 40736bae147ae148 40749dca18bd6628 407c7f3333333333 Rate
+W 40772c0000000000 40784feab367a0fa 407c7f3333333333 Cost
+W 40534bc6a7ef9db2 4058a602c9081c2e 407d5451eb851eb8 Parts
+W 40772c0000000000 40789d54c985f070 407d5451eb851eb8 2,100
+W 40534bc6a7ef9db2 405f13b645a1cac1 407e2970a3d70a3d Body Labor
+W 40702e3d70a3d70a 407080024b33daf9 407e2970a3d70a3d 2
+W 40736bae147ae148 407462915379fa99 407e2970a3d70a3d 150
+W 40772c0000000000 407822e33eff1951 407e2970a3d70a3d 300
+W 40534bc6a7ef9db2 405f31633482be8b 407efe8f5c28f5c3 Paint Labor
+W 40702e3d70a3d70a 4070fb10cb295e9e 407efe8f5c28f5c3 1.5
+W 40736bae147ae148 407462915379fa99 407efe8f5c28f5c3 150
+W 40772c0000000000 407822e33eff1951 407efe8f5c28f5c3 225
+W 40534bc6a7ef9db2 4062ddbca9691a76 407fd3ae147ae148 Mechanical Labor
+W 40702e3d70a3d70a 40705f97785729b2 407fd3ae147ae148 -
+W 40736bae147ae148 40739d081c2e33f0 407fd3ae147ae148 -
+W 40772c0000000000 40775d5a07b352a8 407fd3ae147ae148 -
+W 40534bc6a7ef9db2 405c102602c9081c 4080546666666666 Supplies
+W 4063be147ae147ae 406b1fa2f05a708f 4080bef5c28f5c29 Paint Supplies
+W 40772c0000000000 4077d0540cc78ea0 4080bef5c28f5c29 60
+W 4063be147ae147ae 406b10cc78e9f6a9 408129851eb851ec Body Supplies
+W 40772c0000000000 4077d0540cc78ea0 408129851eb851ec 30
+W 40534bc6a7ef9db2 40611c169c23b795 408194147ae147ae Other Charges
+W 40772c0000000000 4077d0540cc78ea0 408194147ae147ae 15
+W 40534bc6a7ef9db2 405c22363b256ffc 4081fee147ae147b Subtotal
+W 40772c0000000000 40789d54c985f070 4081fee147ae147b 2,730
+W 40534bc6a7ef9db2 405cd77d955714ba 40826970a3d70a3e Sales Tax
+W 40736bae147ae148 40755121ff2e48e9 40826970a3d70a3e 10.20%
+W 40772c0000000000 4078ef6c3760bf5e 40826970a3d70a3e 278.46
+W 40534bc6a7ef9db2 40613df505d0fa59 4082d40000000000 GRAND TOTAL
+W 40772c0000000000 40789f1af3a14ced 4082d40000000000 5,738
+W 40534bc6a7ef9db2 40586f2cf95d4e8f 4083a91eb851eb85 Note
+W 4063be147ae147ae 4070750fa58f7122 4083a91eb851eb85 Minor rear bumper repair
+W 40533c6a7ef9db23 407d5c1672324c8d 40847c8f5c28f5c2 This is a preliminary estimate for the visible damage of the vehicle. Additional damage / repairs / parts may be found 
+W 40533c6a7ef9db23 407be54d4024b341 4084d3eb851eb852 after the vehicle has been disassembled and damaged parts have been removed. Suspension damages may be 
+W 40533c6a7ef9db23 407c9142c3c9eed2 40852b47ae147ae1 present, but can not be determined until an alignment on the vehicle has been done. Parts Prices may vary due to 
+W 40533c6a7ef9db23 407d0b6848beb5b7 4085829ba5e353f8 models and vehicle maker price updates. Please be advised if vehicle owner elects to have vehicle sent to service for 
+W 40533c6a7ef9db23 407cdd2bfdb4cc29 4085d9f7ced91687 any mechanical concerns, ALL service departments charge a vehicle diagnostic charge. If the mechanical concern is 
+W 40533c6a7ef9db23 4076ff60e94ee396 40863153f7ced917 deemed not related to an insurance claim, vehicle owner will be reponsible for charges.
+T ZAVA AUTO REPAIR\nCertified Collision Repair\n123 Main Street, Redmond, WA 98052\nPhone: (425) 000-0000\nPreliminary Estimate (ID: EST-1008)\nCustomer Information Vehicle Information\nInsured name Gabriel Diaz Year 2022\nClaim # SF-1008 Make Jeep\nPolicy # POL-2022-555 Model Grand Cherokee\nPhone (425) 111-1111 Trim Limited\nEmail gabriel@contoso.com VIN 1C4RJFBG2NC123456\nColor White\nOdometer 9,800\nRepair Order # RO-20221108 Estimator Ellis Turner\nEstimate Totals\nHours Rate Cost\nParts 2,100\nBody Labor 2 150 300\nPaint Labor 1.5 150 225\nMechanical Labor - - -\nSupplies\nPaint Supplies 60\nBody Supplies 30\nOther Charges 15\nSubtotal 2,730\nSales Tax 10.20% 278.46\nGRAND TOTAL 5,738\nNote Minor rear bumper repair\nThis is a preliminary estimate for the visible damage of the vehicle. Additional damage / repairs / parts may be found\nafter the vehicle has been disassembled and damaged parts have been removed. Suspension damages may be\npresent, but can not be determined until an alignment on the vehicle has been done. Parts Prices may vary due to\nmodels and vehicle maker price updates. Please be advised if vehicle owner elects to have vehicle sent to service for\nany mechanical concerns, ALL service departments charge a vehicle diagnostic charge. If the mechanical concern is\ndeemed not related to an insurance claim, vehicle owner will be reponsible for charges.
+M ZAVA AUTO REPAIR\nCertified Collision Repair\n123 Main Street, Redmond, WA 98052\nPhone: (425) 000-0000\n\nPreliminary Estimate (ID: EST-1008)\n\nCustomer Information\n\nVehicle Information\n\nInsured name\nClaim #\nPolicy #\nPhone\nEmail\n\nGabriel Diaz\nSF-1008\nPOL-2022-555\n(425) 111-1111\ngabriel@contoso.com\n\nYear\nMake\nModel\nTrim\nVIN\nColor\nOdometer\n\n2022\nJeep\nGrand Cherokee\nLimited\n1C4RJFBG2NC123456\nWhite\n9,800\n\nRepair Order #\n\nRO-20221108\n\nEstimator\n\nEllis Turner\n\nParts\nBody Labor\nPaint Labor\nMechanical Labor\nSupplies\n\nOther Charges\nSubtotal\nSales Tax\nGRAND TOTAL\n\nPaint Supplies\nBody Supplies\n\nEstimate Totals\nHours\n\nRate\n\n2\n1.5\n-\n\n150\n150\n-\n\n10.20%\n\nCost\n2,100\n300\n225\n-\n\n60\n30\n15\n2,730\n278.46\n5,738\n\nNote\n\nMinor rear bumper repair\n\nThis is a preliminary estimate for the visible damage of the vehicle. Additional damage / repairs / parts may be found \nafter the vehicle has been disassembled and damaged parts have been removed. Suspension damages may be \npresent, but can not be determined until an alignment on the vehicle has been done. Parts Prices may vary due to \nmodels and vehicle maker price updates. Please be advised if vehicle owner elects to have vehicle sent to service for \nany mechanical concerns, ALL service departments charge a vehicle diagnostic charge. If the mechanical concern is \ndeemed not related to an insurance claim, vehicle owner will be reponsible for charges.\n\nZAVA AUTO REPAIR\nCertified Collision Repair\n123 Main Street, Redmond, WA 98052\nPhone: (425) 000-0000\n\nPreliminary Estimate (ID: EST-1008)\n\nCustomer Information\n\nVehicle Information\n\nInsured name\nClaim #\nPolicy #\nPhone\nEmail\n\nGabriel Diaz\nSF-1008\nPOL-2022-555\n(425) 111-1111\ngabriel@contoso.com\n\nYear\nMake\nModel\nTrim\nVIN\nColor\nOdometer\n\n2022\nJeep\nGrand Cherokee\nLimited\n1C4RJFBG2NC123456\nWhite\n9,800\n\nRepair Order #\n\nRO-20221108\n\nEstimator\n\nEllis Turner\n\nParts\nBody Labor\nPaint Labor\nMechanical Labor\nSupplies\n\nOther Charges\nSubtotal\nSales Tax\nGRAND TOTAL\n\nPaint Supplies\nBody Supplies\n\nEstimate Totals\nHours\n\nRate\n\n2\n1.5\n-\n\n150\n150\n-\n\n10.20%\n\nCost\n2,100\n300\n225\n-\n\n60\n30\n15\n2,730\n278.46\n5,738\n\nNote\n\nMinor rear bumper repair\n\nThis is a preliminary estimate for the visible damage of the vehicle. Additional damage / repairs / parts may be found \nafter the vehicle has been disassembled and damaged parts have been removed. Suspension damages may be \npresent, but can not be determined until an alignment on the vehicle has been done. Parts Prices may vary due to \nmodels and vehicle maker price updates. Please be advised if vehicle owner elects to have vehicle sent to service for \nany mechanical concerns, ALL service departments charge a vehicle diagnostic charge. If the mechanical concern is \ndeemed not related to an insurance claim, vehicle owner will be reponsible for charges.\n\nZAVA AUTO REPAIR\nCertified Collision Repair\n123 Main Street, Redmond, WA 98052\nPhone: (425) 000-0000\n\nPreliminary Estimate (ID: EST-1008)\n\nCustomer Information\n\nVehicle Information\n\nInsured name\nClaim #\nPolicy #\nPhone\nEmail\n\nGabriel Diaz\nSF-1008\nPOL-2022-555\n(425) 111-1111\ngabriel@contoso.com\n\nYear\nMake\nModel\nTrim\nVIN\nColor\nOdometer\n\n2022\nJeep\nGrand Cherokee\nLimited\n1C4RJFBG2NC123456\nWhite\n9,800\n\nRepair Order #\n\nRO-20221108\n\nEstimator\n\nEllis Turner\n\nParts\nBody Labor\nPaint Labor\nMechanical Labor\nSupplies\n\nOther Charges\nSubtotal\nSales Tax\nGRAND TOTAL\n\nPaint Supplies\nBody Supplies\n\nEstimate Totals\nHours\n\nRate\n\n2\n1.5\n-\n\n150\n150\n-\n\n10.20%\n\nCost\n2,100\n300\n225\n-\n\n60\n30\n15\n2,730\n278.46\n5,738\n\nNote\n\nMinor rear bumper repair\n\nThis is a preliminary estimate for the visible damage of the vehicle. Additional damage / repairs / parts may be found \nafter the vehicle has been disassembled and damaged parts have been removed. Suspension damages may be \npresent, but can not be determined until an alignment on the vehicle has been done. Parts Prices may vary due to \nmodels and vehicle maker price updates. Please be advised if vehicle owner elects to have vehicle sent to service for \nany mechanical concerns, ALL service departments charge a vehicle diagnostic charge. If the mechanical concern is \ndeemed not related to an insurance claim, vehicle owner will be reponsible for charges.\n\n
+O ZAVA AUTO REPAIR\nCertified Collision Repair\n123 Main Street, Redmond, WA 98052\nPhone: (425) 000-0000\nPreliminary Estimate (ID: EST-1008)\n| Customer Information |                     |     | Vehicle Information |                   |\n| -------------------- | ------------------- | --- | ------------------- | ----------------- |\n| Insured name         | Gabriel Diaz        |     | Year                | 2022              |\n| Claim #              | SF-1008             |     | Make                | Jeep              |\n| Policy #             | POL-2022-555        |     | Model               | Grand Cherokee    |\n| Phone                | (425) 111-1111      |     | Trim                | Limited           |\n| Email                | gabriel@contoso.com |     | VIN                 | 1C4RJFBG2NC123456 |\n|                      |                     |     | Color               | White             |\n|                      |                     |     | Odometer            | 9,800             |\n| Repair Order #       | RO-20221108         |     | Estimator           | Ellis Turner      |\nEstimate Totals\n|                  |     | Hours | Rate | Cost  |\n| ---------------- | --- | ----- | ---- | ----- |\n| Parts            |     |       |      | 2,100 |\n| Body Labor       |     | 2     | 150  | 300   |\n| Paint Labor      |     | 1.5   | 150  | 225   |\n| Mechanical Labor |     | -     | -    | -     |\nSupplies\n|               | Paint Supplies           |     |        | 60     |\n| ------------- | ------------------------ | --- | ------ | ------ |\n|               | Body Supplies            |     |        | 30     |\n| Other Charges |                          |     |        | 15     |\n| Subtotal      |                          |     |        | 2,730  |\n| Sales Tax     |                          |     | 10.20% | 278.46 |\n| GRAND TOTAL   |                          |     |        | 5,738  |\n| Note          | Minor rear bumper repair |     |        |        |\nThis is a preliminary estimate for the visible damage of the vehicle. Additional damage / repairs / parts may be found \nafter the vehicle has been disassembled and damaged parts have been removed. Suspension damages may be \npresent, but can not be determined until an alignment on the vehicle has been done. Parts Prices may vary due to \nmodels and vehicle maker price updates. Please be advised if vehicle owner elects to have vehicle sent to service for \nany mechanical concerns, ALL service departments charge a vehicle diagnostic charge. If the mechanical concern is \ndeemed not related to an insurance claim, vehicle owner will be reponsible for charges.\n\nZAVA AUTO REPAIR\nCertified Collision Repair\n123 Main Street, Redmond, WA 98052\nPhone: (425) 000-0000\nPreliminary Estimate (ID: EST-1008)\n| Customer Information |                     |     | Vehicle Information |                   |\n| -------------------- | ------------------- | --- | ------------------- | ----------------- |\n| Insured name         | Gabriel Diaz        |     | Year                | 2022              |\n| Claim #              | SF-1008             |     | Make                | Jeep              |\n| Policy #             | POL-2022-555        |     | Model               | Grand Cherokee    |\n| Phone                | (425) 111-1111      |     | Trim                | Limited           |\n| Email                | gabriel@contoso.com |     | VIN                 | 1C4RJFBG2NC123456 |\n|                      |                     |     | Color               | White             |\n|                      |                     |     | Odometer            | 9,800             |\n| Repair Order #       | RO-20221108         |     | Estimator           | Ellis Turner      |\nEstimate Totals\n|                  |     | Hours | Rate | Cost  |\n| ---------------- | --- | ----- | ---- | ----- |\n| Parts            |     |       |      | 2,100 |\n| Body Labor       |     | 2     | 150  | 300   |\n| Paint Labor      |     | 1.5   | 150  | 225   |\n| Mechanical Labor |     | -     | -    | -     |\nSupplies\n|               | Paint Supplies           |     |        | 60     |\n| ------------- | ------------------------ | --- | ------ | ------ |\n|               | Body Supplies            |     |        | 30     |\n| Other Charges |                          |     |        | 15     |\n| Subtotal      |                          |     |        | 2,730  |\n| Sales Tax     |                          |     | 10.20% | 278.46 |\n| GRAND TOTAL   |                          |     |        | 5,738  |\n| Note          | Minor rear bumper repair |     |        |        |\nThis is a preliminary estimate for the visible damage of the vehicle. Additional damage / repairs / parts may be found \nafter the vehicle has been disassembled and damaged parts have been removed. Suspension damages may be \npresent, but can not be determined until an alignment on the vehicle has been done. Parts Prices may vary due to \nmodels and vehicle maker price updates. Please be advised if vehicle owner elects to have vehicle sent to service for \nany mechanical concerns, ALL service departments charge a vehicle diagnostic charge. If the mechanical concern is \ndeemed not related to an insurance claim, vehicle owner will be reponsible for charges.\n\nZAVA AUTO REPAIR\nCertified Collision Repair\n123 Main Street, Redmond, WA 98052\nPhone: (425) 000-0000\nPreliminary Estimate (ID: EST-1008)\n| Customer Information |                     |     | Vehicle Information |                   |\n| -------------------- | ------------------- | --- | ------------------- | ----------------- |\n| Insured name         | Gabriel Diaz        |     | Year                | 2022              |\n| Claim #              | SF-1008             |     | Make                | Jeep              |\n| Policy #             | POL-2022-555        |     | Model               | Grand Cherokee    |\n| Phone                | (425) 111-1111      |     | Trim                | Limited           |\n| Email                | gabriel@contoso.com |     | VIN                 | 1C4RJFBG2NC123456 |\n|                      |                     |     | Color               | White             |\n|                      |                     |     | Odometer            | 9,800             |\n| Repair Order #       | RO-20221108         |     | Estimator           | Ellis Turner      |\nEstimate Totals\n|                  |     | Hours | Rate | Cost  |\n| ---------------- | --- | ----- | ---- | ----- |\n| Parts            |     |       |      | 2,100 |\n| Body Labor       |     | 2     | 150  | 300   |\n| Paint Labor      |     | 1.5   | 150  | 225   |\n| Mechanical Labor |     | -     | -    | -     |\nSupplies\n|               | Paint Supplies           |     |        | 60     |\n| ------------- | ------------------------ | --- | ------ | ------ |\n|               | Body Supplies            |     |        | 30     |\n| Other Charges |                          |     |        | 15     |\n| Subtotal      |                          |     |        | 2,730  |\n| Sales Tax     |                          |     | 10.20% | 278.46 |\n| GRAND TOTAL   |                          |     |        | 5,738  |\n| Note          | Minor rear bumper repair |     |        |        |\nThis is a preliminary estimate for the visible damage of the vehicle. Additional damage / repairs / parts may be found \nafter the vehicle has been disassembled and damaged parts have been removed. Suspension damages may be \npresent, but can not be determined until an alignment on the vehicle has been done. Parts Prices may vary due to \nmodels and vehicle maker price updates. Please be advised if vehicle owner elects to have vehicle sent to service for \nany mechanical concerns, ALL service departments charge a vehicle diagnostic charge. If the mechanical concern is \ndeemed not related to an insurance claim, vehicle owner will be reponsible for charges.

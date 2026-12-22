@@ -1,0 +1,10 @@
+P 4083200000000000
+W 4052000000000000 406b170a3d70a3d7 404f3df3b645a1d0 Complex Layout Document
+W 4052000000000000 405a5645a1cac083 40589ef9db22d0e8 Table:
+W 4052000000000000 4057d5c28f5c28f5 4060cf7ced916874 Item
+W 406b000000000000 40704b020c49ba5e 4060cf7ced916874 Quantity
+W 4052000000000000 405e2bc6a7ef9db3 406382b020c49ba8 Widget A
+W 406b000000000000 406bd5810624dd2f 406382b020c49ba8 5
+T Complex Layout Document\nTable:\nItem Quantity\nWidget A 5
+M Complex Layout Document\n\nTable:\n\nItem\n\nWidget A\n\nQuantity\n\n5\n\n
+O Complex Layout Document\n\nTable:\n\nItem\n\nWidget A\n\nQuantity\n\n5\n\n

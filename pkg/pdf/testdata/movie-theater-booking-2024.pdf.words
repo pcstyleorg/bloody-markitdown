@@ -1,0 +1,188 @@
+P 4083200000000000
+W 4049000000000000 406795810624dd2f 4042a7ef9db22d10 BOOKING ORDER
+W 407c2d0e56041893 4081900000000000 4045d3f7ced91680 Print Date 12/15/2024 14:30:22
+W 408048a3d70a3d71 4081900000000000 404d53f7ced91680 Page 1 of 1
+W 407c7e3d70a3d70a 40818fffffffffff 4057047ae147ae18 STARLIGHT CINEMAS
+W 4049000000000000 4054b28f5c28f5c3 405c047ae147ae18 Orders
+W 4049000000000000 4057645a1cac0831 406014fdf3b645a0 Order / Rev:
+W 4062c00000000000 4068f9db22d0e561 406014fdf3b645a0 2024-12-5678
+W 4075e00000000000 4077bc8b43958106 406014fdf3b645a0 Cinema:
+W 407c200000000000 4080490624dd2f1b 406014fdf3b645a0 Downtown Multiplex
+W 4049000000000000 4056b9db22d0e561 406194fdf3b645a0 Alt Order #:
+W 4062c00000000000 406af916872b020d 406194fdf3b645a0 SC-WINTER-2024
+W 4075e00000000000 40799916872b020c 406194fdf3b645a0 Primary Contact:
+W 407c200000000000 407f7ced916872b0 406194fdf3b645a0 Sarah Johnson
+W 4049000000000000 40590f5c28f5c28f 406314fdf3b645a0 Product Desc:
+W 4062c00000000000 4070d9999999999a 406314fdf3b645a0 Holiday Movie Marathon Package
+W 4075e00000000000 4077e76c8b439581 406314fdf3b645a0 Location:
+W 407c200000000000 407de72b020c49ba 406314fdf3b645a0 NYC-01
+W 4049000000000000 4054d604189374bd 406494fdf3b645a0 Estimate:
+W 4062c00000000000 4066b22d0e560419 406494fdf3b645a0 EST-456
+W 4075e00000000000 40779916872b020c 406494fdf3b645a0 Region:
+W 407c200000000000 407f35604189374b 406494fdf3b645a0 NORTHEAST
+W 4049000000000000 405a0fdf3b645a1d 406614fdf3b645a0 Booking Dates:
+W 4062c00000000000 406da5a1cac08314 406614fdf3b645a0 12/20/2024 - 12/31/2024
+W 4049000000000000 405df33333333333 406794fdf3b645a0 Original Date / Rev:
+W 4062c00000000000 406b5e353f7ced92 406794fdf3b645a0 12/01/24 / 12/10/24
+W 4049000000000000 40572b851eb851ec 406914fdf3b645a0 Order Type:
+W 4062c00000000000 406aeb4395810625 406914fdf3b645a0 Premium Package
+W 4049000000000000 40601ccccccccccd 406e223d70a3d70c Booking Agency
+W 4049000000000000 405263d70a3d70a4 40701a7ef9db22d0 Name:
+W 4062c00000000000 406fcf5c28f5c291 40701a7ef9db22d0 Premier Entertainment Group
+W 4075e00000000000 40789916872b020c 40707a7ef9db22d0 Billing Type:
+W 407c200000000000 407d9916872b020c 40707a7ef9db22d0 Net 30
+W 4049000000000000 4053f2b020c49ba6 4070da7ef9db22d0 Contact:
+W 4062c00000000000 4068dced916872b1 4070da7ef9db22d0 Michael Chen
+W 4075e00000000000 40798ae147ae147b 40713a7ef9db22d0 Payment Terms:
+W 407c200000000000 407e5916872b020c 40713a7ef9db22d0 Corporate
+W 4049000000000000 4059d6872b020c4a 40719a7ef9db22d1 Billing Contact:
+W 4062c00000000000 406f8c083126e979 40719a7ef9db22d1 accounting@premierent.com
+W 4075e00000000000 4078c395810624dd 4071fa7ef9db22d1 Commission:
+W 407c200000000000 407d2020c49ba5e4 4071fa7ef9db22d1 10%
+W 4062c00000000000 406e3374bc6a7efb 40725a7ef9db22d1 555 Broadway Suite 1200
+W 4062c00000000000 406c1645a1cac084 40731a7ef9db22d1 New York, NY 10012
+W 4049000000000000 40582ae147ae147b 4075a11eb851eb85 Customer
+W 4049000000000000 405263d70a3d70a4 4076aa7ef9db22d1 Name:
+W 4062c00000000000 406fcf1a9fbe76ca 4076aa7ef9db22d1 Universal Studios Distribution
+W 4049000000000000 40552b851eb851ec 40776a7ef9db22d1 Category:
+W 4062c00000000000 406978d4fdf3b645 40776a7ef9db22d1 Film Distributor
+W 4049000000000000 4059810624dd2f1b 40782a7ef9db22d1 Contact Email:
+W 4062c00000000000 40708d2f1a9fbe77 40782a7ef9db22d1 bookings@universalstudios.com
+W 4049000000000000 405847ae147ae148 4078ea7ef9db22d1 Customer ID:
+W 4062c00000000000 406895c28f5c28f6 4078ea7ef9db22d1 CUST-98765
+W 4049000000000000 405a65604189374d 4079aa7ef9db22d1 Revenue Code:
+W 4062c00000000000 406a153f7ced9168 4079aa7ef9db22d1 FILM-PREMIUM
+W 4049000000000000 40614b3333333334 407c311eb851eb85 Booking Summary
+W 4049000000000000 4055810624dd2f1a 407d3a7ef9db22d1 Start Date
+W 405e000000000000 40632b4395810625 407d3a7ef9db22d1 End Date
+W 4067c00000000000 406b95c28f5c28f6 407d3a7ef9db22d1 # Shows
+W 4070e00000000000 4074120c49ba5e35 407d3a7ef9db22d1 Gross Amount
+W 4075e00000000000 407883d70a3d70a4 407d3a7ef9db22d1 Net Amount
+W 4049000000000000 405448b439581062 407dfa7ef9db22d1 12/20/24
+W 405e000000000000 4062e45a1cac0831 407dfa7ef9db22d1 12/31/24
+W 4067c00000000000 4068dcac083126ea 407dfa7ef9db22d1 48
+W 4070e00000000000 40736083126e978d 407dfa7ef9db22d1 $12,500.00
+W 4075e00000000000 40786083126e978d 407dfa7ef9db22d1 $11,250.00
+W 4049000000000000 4053dccccccccccd 407f211eb851eb85 Totals
+W 4049000000000000 40520ed916872b02 4080153f7ced9168 Month
+W 4062c00000000000 406695c28f5c28f6 4080153f7ced9168 # Shows
+W 406cc00000000000 4071920c49ba5e35 4080153f7ced9168 Gross Amount
+W 4074a00000000000 407743d70a3d70a4 4080153f7ced9168 Net Amount
+W 407ae00000000000 407d604189374bc7 4080153f7ced9168 Occupancy
+W 4049000000000000 405aba5e353f7cee 4080753f7ced9168 December 2024
+W 4062c00000000000 4063dcac083126ea 4080753f7ced9168 48
+W 406cc00000000000 4070e083126e978d 4080753f7ced9168 $12,500.00
+W 4074a00000000000 40772083126e978d 4080753f7ced9168 $11,250.00
+W 407ae00000000000 407be020c49ba5e4 4080753f7ced9168 85%
+W 4049000000000000 405263d70a3d70a4 4080d53f7ced9168 Totals
+W 4062c00000000000 4063dcac083126ea 4080d53f7ced9168 48
+W 406cc00000000000 4070e083126e978d 4080d53f7ced9168 $12,500.00
+W 4074a00000000000 40772083126e978d 4080d53f7ced9168 $11,250.00
+W 407ae00000000000 407be020c49ba5e4 4080d53f7ced9168 85%
+W 4049000000000000 406540f5c28f5c2a 4081908f5c28f5c2 Account Representatives
+W 4049000000000000 4059f33333333334 4082153f7ced9168 Representative
+W 4061800000000000 406538d4fdf3b646 4082153f7ced9168 Territory
+W 406b800000000000 406eab020c49ba5f 4082153f7ced9168 Region
+W 4071800000000000 407640a3d70a3d71 4082153f7ced9168 Start Date / End Date
+W 4079000000000000 407c55604189374c 4082153f7ced9168 Commission %
+W 4049000000000000 4059f3b645a1cac2 4082753f7ced9168 Sarah Johnson
+W 4061800000000000 406671eb851eb852 4082753f7ced9168 NYC Metro
+W 406b800000000000 4070d5604189374b 4082753f7ced9168 NORTHEAST
+W 4071800000000000 4075d624dd2f1aa0 4082753f7ced9168 12/20/24 - 12/31/24
+W 4079000000000000 407a474bc6a7ef9e 4082753f7ced9168 100%
+W 4049000000000000 4063ef5c28f5c290 4083308f5c28f5c2 Show Schedule Details
+W 4049000000000000 404ce45a1cac0832 4083bb978d4fdf3c Ln
+W 4051800000000000 40570b4395810624 4083bb978d4fdf3c Screen
+W 4059000000000000 405cb22d0e560418 4083bb978d4fdf3c Start
+W 4061800000000000 40630e7ef9db22d1 4083bb978d4fdf3c End
+W 4066800000000000 406abad0e5604189 4083bb978d4fdf3c Movie Title
+W 4070400000000000 4071a2b439581063 4083bb978d4fdf3c Format
+W 4072c00000000000 4074abae147ae148 4083bb978d4fdf3c Showtime
+W 4075e00000000000 4076df22d0e56042 4083bb978d4fdf3c Days
+W 4078600000000000 4079b01cac083127 4083bb978d4fdf3c Shows
+W 407a400000000000 407b2c8b43958106 4083bb978d4fdf3c Rate
+W 407cc00000000000 407db8f9db22d0e5 4083bb978d4fdf3c Type
+W 407f400000000000 40801c7ced916872 4083bb978d4fdf3c Total
+W 4049000000000000 404af22d0e560419 40840b978d4fdf3c 1
+W 4051800000000000 4056c00000000000 40840b978d4fdf3c SCR-1
+W 4059000000000000 405fcf9db22d0e56 40840b978d4fdf3c 12/20/24
+W 4061800000000000 4064e7ced916872b 40840b978d4fdf3c 12/25/24
+W 4066800000000000 406e47ced916872b 40840b978d4fdf3c Holiday Spectacular
+W 4070400000000000 4072001cac083126 40840b978d4fdf3c IMAX 3D
+W 4072c00000000000 40746116872b020d 40840b978d4fdf3c 7:00 PM
+W 4075e00000000000 4076d8dd2f1a9fbe 40840b978d4fdf3c Daily
+W 4078600000000000 4078dc8b43958106 40840b978d4fdf3c 12
+W 407a400000000000 407b3916872b020c 40840b978d4fdf3c $250
+W 407cc00000000000 407d680000000000 40840b978d4fdf3c PM
+W 407f400000000000 40804b3f7ced9169 40840b978d4fdf3c $3,000
+W 4066800000000000 4072e08b43958105 408461ef9db22d0e (Runtime: 142 min); Holiday Season Premium
+W 4049000000000000 404af22d0e560419 4084bb978d4fdf3c 2
+W 4051800000000000 4056c00000000000 4084bb978d4fdf3c SCR-2
+W 4059000000000000 405fcf9db22d0e56 4084bb978d4fdf3c 12/20/24
+W 4061800000000000 4064e7ced916872b 4084bb978d4fdf3c 12/31/24
+W 4066800000000000 406dfcfdf3b645a2 4084bb978d4fdf3c Winter Wonderland
+W 4070400000000000 4072067ef9db22d1 4084bb978d4fdf3c Standard
+W 4072c00000000000 40746116872b020d 4084bb978d4fdf3c 4:30 PM
+W 4075e00000000000 4076d8dd2f1a9fbe 4084bb978d4fdf3c Daily
+W 4078600000000000 4078dc8b43958106 4084bb978d4fdf3c 24
+W 407a400000000000 407b3916872b020c 4084bb978d4fdf3c $150
+W 407cc00000000000 407d61ba5e353f7d 4084bb978d4fdf3c MT
+W 407f400000000000 40804b3f7ced9169 4084bb978d4fdf3c $3,600
+W 4066800000000000 40711b22d0e56041 408511ef9db22d0e (Runtime: 98 min); Matinee Special
+W 4049000000000000 404af22d0e560419 40856b978d4fdf3b 3
+W 4051800000000000 4056c00000000000 40856b978d4fdf3b SCR-1
+W 4059000000000000 405fcf9db22d0e56 40856b978d4fdf3b 12/26/24
+W 4061800000000000 4064e7ced916872b 40856b978d4fdf3b 12/31/24
+W 4066800000000000 406da5a1cac08313 40856b978d4fdf3b New Year Mystery
+W 4070400000000000 407119d70a3d70a4 40856b978d4fdf3b 4DX
+W 4072c00000000000 40746116872b020d 40856b978d4fdf3b 9:30 PM
+W 4075e00000000000 4076d8dd2f1a9fbe 40856b978d4fdf3b Daily
+W 4078600000000000 4078dc8b43958106 40856b978d4fdf3b 12
+W 407a400000000000 407b3916872b020c 40856b978d4fdf3b $300
+W 407cc00000000000 407d680000000000 40856b978d4fdf3b PM
+W 407f400000000000 40804b3f7ced9169 40856b978d4fdf3b $3,600
+W 4066800000000000 40722072b020c49c 4085c1ef9db22d0e (Runtime: 116 min); Premium Experience
+W 4049000000000000 405a810624dd2f1b 408626e76c8b4396 Show Details
+W 4049000000000000 4050e072b020c49c 408693978d4fdf3b Show
+W 4054000000000000 40598b4395810624 408693978d4fdf3b Screen
+W 4060400000000000 4064eb4395810625 408693978d4fdf3b Date Range
+W 4067c00000000000 40696722d0e56041 408693978d4fdf3b Title
+W 4070e00000000000 4072cbae147ae148 408693978d4fdf3b Showtime
+W 4074a00000000000 40759f22d0e56042 408693978d4fdf3b Days
+W 4077200000000000 407818f9db22d0e5 408693978d4fdf3b Type
+W 4079a00000000000 407a8c8b43958106 408693978d4fdf3b Rate
+W 407cc00000000000 407e80395810624e 408693978d4fdf3b Revenue
+W 4049000000000000 404af22d0e560419 4086e3978d4fdf3b 1
+W 4054000000000000 4059400000000000 4086e3978d4fdf3b SCR-1
+W 4060400000000000 4064eb7ced916872 4086e3978d4fdf3b 12/20-12/25
+W 4067c00000000000 406f87ced916872b 4086e3978d4fdf3b Holiday Spectacular
+W 4070e00000000000 40728116872b020d 4086e3978d4fdf3b 7:00 PM
+W 4074a00000000000 407598dd2f1a9fbe 4086e3978d4fdf3b Daily
+W 4077200000000000 4077c80000000000 4086e3978d4fdf3b PM
+W 4079a00000000000 407a9916872b020c 4086e3978d4fdf3b $250
+W 407cc00000000000 407e167ef9db22d1 4086e3978d4fdf3b $3,000
+W 4049000000000000 406dccfdf3b645a5 408709ef9db22d0e This booking order is subject to cinema availability and standard terms.
+W 4049000000000000 404af22d0e560419 408733978d4fdf3b 2
+W 4054000000000000 4059400000000000 408733978d4fdf3b SCR-2
+W 4060400000000000 4064eb7ced916872 408733978d4fdf3b 12/20-12/31
+W 4067c00000000000 406f3cfdf3b645a2 408733978d4fdf3b Winter Wonderland
+W 4070e00000000000 40728116872b020d 408733978d4fdf3b 4:30 PM
+W 4074a00000000000 407598dd2f1a9fbe 408733978d4fdf3b Daily
+W 4077200000000000 4077c1ba5e353f7d 408733978d4fdf3b MT
+W 4079a00000000000 407a9916872b020c 408733978d4fdf3b $150
+W 407cc00000000000 407e167ef9db22d1 408733978d4fdf3b $3,600
+W 4049000000000000 4068375c28f5c292 408759ef9db22d0e All showtimes are approximate and subject to change.
+W 4049000000000000 404af22d0e560419 408783978d4fdf3b 3
+W 4054000000000000 4059400000000000 408783978d4fdf3b SCR-1
+W 4060400000000000 4064eb7ced916872 408783978d4fdf3b 12/26-12/31
+W 4067c00000000000 406ee5a1cac08313 408783978d4fdf3b New Year Mystery
+W 4070e00000000000 40728116872b020d 408783978d4fdf3b 9:30 PM
+W 4074a00000000000 407598dd2f1a9fbe 408783978d4fdf3b Daily
+W 4077200000000000 4077c80000000000 408783978d4fdf3b PM
+W 4079a00000000000 407a9916872b020c 408783978d4fdf3b $300
+W 407cc00000000000 407e167ef9db22d1 408783978d4fdf3b $3,600
+W 4049000000000000 405ca0c49ba5e353 4087eee76c8b4396 Total Revenue:
+W 407cc00000000000 407f909374bc6a7f 4087eee76c8b4396 $12,500.00
+T BOOKING ORDER\nPrint Date 12/15/2024 14:30:22\nPage 1 of 1\nSTARLIGHT CINEMAS\nOrders\nOrder / Rev: 2024-12-5678 Cinema: Downtown Multiplex\nAlt Order #: SC-WINTER-2024 Primary Contact: Sarah Johnson\nProduct Desc: Holiday Movie Marathon Package Location: NYC-01\nEstimate: EST-456 Region: NORTHEAST\nBooking Dates: 12/20/2024 - 12/31/2024\nOriginal Date / Rev: 12/01/24 / 12/10/24\nOrder Type: Premium Package\nBooking Agency\nName: Premier Entertainment Group\nBilling Type: Net 30\nContact: Michael Chen\nPayment Terms: Corporate\nBilling Contact: accounting@premierent.com\nCommission: 10%\n555 Broadway Suite 1200\nNew York, NY 10012\nCustomer\nName: Universal Studios Distribution\nCategory: Film Distributor\nContact Email: bookings@universalstudios.com\nCustomer ID: CUST-98765\nRevenue Code: FILM-PREMIUM\nBooking Summary\nStart Date End Date # Shows Gross Amount Net Amount\n12/20/24 12/31/24 48 $12,500.00 $11,250.00\nTotals\nMonth # Shows Gross Amount Net Amount Occupancy\nDecember 2024 48 $12,500.00 $11,250.00 85%\nTotals 48 $12,500.00 $11,250.00 85%\nAccount Representatives\nRepresentative Territory Region Start Date / End Date Commission %\nSarah Johnson NYC Metro NORTHEAST 12/20/24 - 12/31/24 100%\nShow Schedule Details\nLn Screen Start End Movie Title Format Showtime Days Shows Rate Type Total\n1 SCR-1 12/20/24 12/25/24 Holiday Spectacular IMAX 3D 7:00 PM Daily 12 $250 PM $3,000\n(Runtime: 142 min); Holiday Season Premium\n2 SCR-2 12/20/24 12/31/24 Winter Wonderland Standard 4:30 PM Daily 24 $150 MT $3,600\n(Runtime: 98 min); Matinee Special\n3 SCR-1 12/26/24 12/31/24 New Year Mystery 4DX 9:30 PM Daily 12 $300 PM $3,600\n(Runtime: 116 min); Premium Experience\nShow Details\nShow Screen Date Range Title Showtime Days Type Rate Revenue\n1 SCR-1 12/20-12/25 Holiday Spectacular 7:00 PM Daily PM $250 $3,000\nThis booking order is subject to cinema availability and standard terms.\n2 SCR-2 12/20-12/31 Winter Wonderland 4:30 PM Daily MT $150 $3,600\nAll showtimes are approximate and subject to change.\n3 SCR-1 12/26-12/31 New Year Mystery 9:30 PM Daily PM $300 $3,600\nTotal Revenue: $12,500.00
+M BOOKING ORDER\n\nPrint Date 12/15/2024 14:30:22\n\nPage 1 of 1\n\nSTARLIGHT CINEMAS\n\nOrders\n\nOrder / Rev:\n\nAlt Order #:\n\nProduct Desc:\n\nEstimate:\n\n2024-12-5678\n\nSC-WINTER-2024\n\nHoliday Movie Marathon Package\n\nEST-456\n\nCinema:\n\nDowntown Multiplex\n\nPrimary Contact:\n\nSarah Johnson\n\nLocation:\n\nRegion:\n\nNYC-01\n\nNORTHEAST\n\nBooking Dates:\n\n12/20/2024 - 12/31/2024\n\nOriginal Date / Rev:\n\n12/01/24 / 12/10/24\n\nOrder Type:\n\nPremium Package\n\nBooking Agency\n\nName:\n\nContact:\n\nPremier Entertainment Group\n\nMichael Chen\n\nBilling Contact:\n\naccounting@premierent.com\n\n555 Broadway Suite 1200\n\nNew York, NY 10012\n\nCustomer\n\nName:\n\nCategory:\n\nContact Email:\n\nCustomer ID:\n\nRevenue Code:\n\nUniversal Studios Distribution\n\nFilm Distributor\n\nbookings@universalstudios.com\n\nCUST-98765\n\nFILM-PREMIUM\n\nBooking Summary\n\nBilling Type:\n\nPayment Terms:\nCommission:\n\nNet 30\n\nCorporate\n10%\n\nEnd Date\n\n12/31/24\n\n# Shows\n\n48\n\nGross Amount\n\n$12,500.00\n\nNet Amount\n\n$11,250.00\n\nStart Date\n\n12/20/24\n\nTotals\n\nMonth\n\n# Shows\n\nGross Amount\n\nDecember 2024\n\nTotals\n\n48\n\n48\n\n$12,500.00\n\n$12,500.00\n\nNet Amount\n\n$11,250.00\n\n$11,250.00\n\nOccupancy\n\n85%\n\n85%\n\nAccount Representatives\n\nRepresentative\n\nSarah Johnson\n\nTerritory\n\nNYC Metro\n\nShow Schedule Details\n\nRegion\n\nStart Date / End Date\n\nCommission %\n\nNORTHEAST\n\n12/20/24 - 12/31/24\n\n100%\n\nLn\n1\n\nScreen Start\nSCR-1\n\n12/20/24\n\nEnd\n12/25/24\n\nMovie Title\nHoliday Spectacular\n\nFormat\nIMAX 3D\n\nShowtime\n7:00 PM\n\nDays\nDaily\n\nShows Rate\n$250\n12\n\n(Runtime: 142 min); Holiday Season Premium\n\n2\n\n3\n\nSCR-2\n\n12/20/24\n\n12/31/24 Winter Wonderland\n\nStandard\n\n4:30 PM\n\nDaily\n\n(Runtime: 98 min); Matinee Special\n\nSCR-1\n\n12/26/24\n\n12/31/24\n\nNew Year Mystery\n\n4DX\n\n9:30 PM\n\nDaily\n\n(Runtime: 116 min); Premium Experience\n\n24\n\n12\n\n$150\n\n$300\n\nShow Details\n\nShow\n1\nThis booking order is subject to cinema availability and standard terms.\n2\nAll showtimes are approximate and subject to change.\n3\n\nTitle\nHoliday Spectacular\nWinter Wonderland\nNew Year Mystery\n\nDate Range\n12/20-12/25\n12/20-12/31\n12/26-12/31\n\nScreen\nSCR-1\nSCR-2\nSCR-1\n\nShowtime\n7:00 PM\n4:30 PM\n9:30 PM\n\nDays\nDaily\nDaily\nDaily\n\nType\nPM\nMT\nPM\n\nRate\n$250\n$150\n$300\n\nTotal Revenue:\n\nType\nPM\n\nMT\n\nPM\n\nTotal\n$3,000\n\n$3,600\n\n$3,600\n\nRevenue\n$3,000\n$3,600\n$3,600\n\n$12,500.00\n\n
+O BOOKING ORDER\nPrint Date 12/15/2024 14:30:22\nPage 1 of 1\nSTARLIGHT CINEMAS\nOrders\n| Order / Rev: | 2024-12-5678   |     |     | Cinema:          |     | Downtown Multiplex |\n| ------------ | -------------- | --- | --- | ---------------- | --- | ------------------ |\n| Alt Order #: | SC-WINTER-2024 |     |     | Primary Contact: |     | Sarah Johnson      |\nProduct Desc: Holiday Movie Marathon Package Location: NYC-01\n| Estimate:            | EST-456                 |     |     | Region: |     | NORTHEAST |\n| -------------------- | ----------------------- | --- | --- | ------- | --- | --------- |\n| Booking Dates:       | 12/20/2024 - 12/31/2024 |     |     |         |     |           |\n| Original Date / Rev: | 12/01/24 / 12/10/24     |     |     |         |     |           |\n| Order Type:          | Premium Package         |     |     |         |     |           |\nBooking Agency\n| Name:            | Premier Entertainment Group |     |     |                |     |           |\n| ---------------- | --------------------------- | --- | --- | -------------- | --- | --------- |\n|                  |                             |     |     | Billing Type:  |     | Net 30    |\n| Contact:         | Michael Chen                |     |     |                |     |           |\n|                  |                             |     |     | Payment Terms: |     | Corporate |\n| Billing Contact: | accounting@premierent.com   |     |     |                |     |           |\n|                  |                             |     |     | Commission:    |     | 10%       |\n555 Broadway Suite 1200\nNew York, NY 10012\nCustomer\n| Name:          | Universal Studios Distribution |     |     |     |     |     |\n| -------------- | ------------------------------ | --- | --- | --- | --- | --- |\n| Category:      | Film Distributor               |     |     |     |     |     |\n| Contact Email: | bookings@universalstudios.com  |     |     |     |     |     |\n| Customer ID:   | CUST-98765                     |     |     |     |     |     |\n| Revenue Code:  | FILM-PREMIUM                   |     |     |     |     |     |\nBooking Summary\n| Start Date | End Date | # Shows | Gross Amount | Net Amount |     |     |\n| ---------- | -------- | ------- | ------------ | ---------- | --- | --- |\n| 12/20/24   | 12/31/24 | 48      | $12,500.00   | $11,250.00 |     |     |\nTotals\n| Month         | # Shows | Gross Amount |     | Net Amount |     | Occupancy |\n| ------------- | ------- | ------------ | --- | ---------- | --- | --------- |\n| December 2024 | 48      | $12,500.00   |     | $11,250.00 |     | 85%       |\n| Totals        | 48      | $12,500.00   |     | $11,250.00 |     | 85%       |\nAccount Representatives\nRepresentative Territory Region Start Date / End Date Commission %\n| Sarah Johnson | NYC Metro | NORTHEAST | 12/20/24 - 12/31/24 |     | 100% |     |\n| ------------- | --------- | --------- | ------------------- | --- | ---- | --- |\nShow Schedule Details\nLn Screen Start End Movie Title Format Showtime Days Shows Rate Type Total\n1 SCR-1 12/20/24 12/25/24 Holiday Spectacular IMAX 3D 7:00 PM Daily 12 $250 PM $3,000\n(Runtime: 142 min); Holiday Season Premium\n2 SCR-2 12/20/24 12/31/24 Winter Wonderland Standard 4:30 PM Daily 24 $150 MT $3,600\n(Runtime: 98 min); Matinee Special\n3 SCR-1 12/26/24 12/31/24 New Year Mystery 4DX 9:30 PM Daily 12 $300 PM $3,600\n(Runtime: 116 min); Premium Experience\nShow Details\n| Show Screen | Date Range | Title | Showtime | Days Type | Rate | Revenue |\n| ----------- | ---------- | ----- | -------- | --------- | ---- | ------- |\n1 SCR-1 12/20-12/25 Holiday Spectacular 7:00 PM Daily PM $250 $3,000\nThis booking order is subject to cinema availability and standard terms.\n2 SCR-2 12/20-12/31 Winter Wonderland 4:30 PM Daily MT $150 $3,600\nAll showtimes are approximate and subject to change.\n3 SCR-1 12/26-12/31 New Year Mystery 9:30 PM Daily PM $300 $3,600\n| Total Revenue: |     |     |     |     |     | $12,500.00 |\n| -------------- | --- | --- | --- | --- | --- | ---------- |

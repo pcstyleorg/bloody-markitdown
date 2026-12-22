@@ -1,21 +1,110 @@
 namespace markitdown.pdf
 
-/// Whether PdfConverter should be tried.
+/// Whether PdfConverter should be tried: a PDF extension or MIME type, and bytes that do not
+/// start with a ZIP signature.
 pub fn accepts(data: [u8], info: markitdown.core.StreamInfo) -> bool {
-    let _ = data
-    info.matches([".pdf"], ["application/pdf", "application/x-pdf"])
+    info.matches([".pdf"], ["application/pdf", "application/x-pdf"]) && !has_zip_header(data)
 }
 
-/// `PdfConverter.convert`.
+/// `PdfConverter.convert`. Each page whose words line up in columns becomes Markdown tables
+/// and lines; when no page does, the whole file is pdfminer's text instead.
 pub fn convert(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options, mut budget: markitdown.core.Budget) -> markitdown.core.Converted fails { markitdown.core.Error } {
+    let _ = (info.url.is_some(), opts.strict)
     budget.check()?
-    let _ = (data.len(), info.url.is_some(), opts.strict)
-    fail markitdown.core.failed("NotImplementedError", "PdfConverter is not ported yet")
+    match (try convert_pdf(data, mut budget)) {
+        .Ok(markdown) => markitdown.core.Converted { markdown },
+        .Err(e) => fail terminal(e, budget),
+    }
 }
 
-/// `PdfInputGuard`: whether bytes being buffered from a pipe or download are already known to be
-/// a PDF, so that `max_input_bytes` applies before all of them are read.
-pub fn is_pdf(info: markitdown.core.StreamInfo, prefix: [u8]) -> bool {
-    let _ = (info.url.is_some(), prefix.len())
-    false
+priv fn convert_pdf(data: [u8], mut budget: markitdown.core.Budget) -> str fails { markitdown.core.Error } {
+    read_pdf(data, mut budget)?
+    let markdown = match (try plumber_markdown(data, mut budget)) {
+        .Ok(.Some(m)) => m,
+        // No form page: keep pdfminer's prose spacing.
+        .Ok(.None) => extract_text(data, mut budget)?,
+        .Err(e) => {
+            if e is .Limit(_) { fail e }
+            // Also catches a limit hit under a parser's own exception.
+            budget.check()?
+            extract_text(data, mut budget)?
+        },
+    }
+    if markdown.is_empty() { markdown = extract_text(data, mut budget)? }
+    markdown = merge_partial_numbering_lines(markdown)
+    output_size(mut budget, markitdown.core.char_len(markdown))?
+    markdown
+}
+
+/// The pass over pdfplumber's pages: `.None` when no page is a form page.
+priv fn plumber_markdown(data: [u8], mut budget: markitdown.core.Budget) -> Option<str> fails { markitdown.core.Error } {
+    let pages = open_pdf(data)?
+    let chunks = TextParts {}
+    let forms: u64 = 0
+    for i in 0..pages.refs.len() {
+        let page = pages.page(i, mut budget)?
+        let words = page.extract_words(markitdown.pdfplumb.WordOptions { keep_blank_chars: true })
+        match form_content(words, page.width, mut budget)? {
+            .Some(content) => {
+                forms += 1
+                if !markitdown.core.strip(content).is_empty() { chunks.append(content, mut budget)? }
+            },
+            .None => {
+                let raw = page.extract_text()
+                let text = markitdown.core.strip(raw).clone()
+                if !text.is_empty() { chunks.append(text, mut budget)? }
+            },
+        }
+    }
+    if forms == 0 { return .None }
+    let joined = chunks.join(budget)?
+    .Some(markitdown.core.strip(joined).clone())
+}
+
+/// An open document and its pages, as `converter_utils._pdf.open_pdf` gives them to pdfplumber.
+pub struct Pages {
+    pub doc: markitdown.pdfdoc.Document
+    pub refs: Vec<markitdown.pdfdoc.PageRef>
+    /// The heights of the pages taken so far: the next page's `doctop`.
+    pub doctop: f64 = 0.0
+}
+
+/// `open_pdf`: opens the document and lists its pages. Nothing is interpreted yet.
+pub fn open_pdf(data: [u8]) -> Pages fails { markitdown.core.Error } {
+    let doc = markitdown.pdfdoc.open(data)?
+    let refs = doc.pages()?
+    Pages { doc, refs }
+}
+
+/// Page `i` (from 0) as pdfplumber sees it, interpreted with the character budget. Its
+/// `doctop` is right when the pages are taken in order, as every caller takes them.
+pub fn Pages.page(mut pages: Pages, i: u64, mut budget: markitdown.core.Budget) -> markitdown.pdfplumb.Page fails { markitdown.core.Error } {
+    let p = markitdown.pdfinterp.run_page(mut pages.doc, pages.refs[i], i + 1, mut budget)?
+    let page = markitdown.pdfplumb.page(p, pages.doctop)
+    pages.doctop += page.height
+    page
+}
+
+/// `converter_utils._pdf.extract_text`: pdfminer's text for the whole file with the default
+/// `LAParams`, a form feed after each page, under the character and output budgets.
+pub fn extract_text(data: [u8], mut budget: markitdown.core.Budget) -> str fails { markitdown.core.Error } {
+    budget.check()?
+    match (try extract_all(data, mut budget)) {
+        .Ok(text) => {
+            budget.check()?
+            text
+        },
+        .Err(e) => fail terminal(e, budget),
+    }
+}
+
+priv fn extract_all(data: [u8], mut budget: markitdown.core.Budget) -> str fails { markitdown.core.Error } {
+    let doc = markitdown.pdfdoc.open(data)?
+    let refs = doc.pages()?
+    let out = TextBuffer {}
+    for i in 0..refs.len() {
+        let page = markitdown.pdfinterp.run_page(mut doc, refs[i], i + 1, mut budget)?
+        out.write(markitdown.pdflayout.page_text(page), mut budget)?
+    }
+    out.text
 }

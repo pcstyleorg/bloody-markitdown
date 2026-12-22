@@ -1,0 +1,20 @@
+P 4083200000000000
+W 4059000000000000 4070816872b020c5 40569ef9db22d0e8 Page 1 - Content before image
+W 4059000000000000 40788c9ba5e353f9 405b9ef9db22d0e8 This is important text that appears BEFORE the image.
+W 4059000000000000 4075ec9ba5e353f8 407367be76c8b439 This text appears AFTER the image on page 1.
+W 4059000000000000 406e172b020c49ba 4074a7be76c8b439 More content follows here.
+T Page 1 - Content before image\nThis is important text that appears BEFORE the image.\nThis text appears AFTER the image on page 1.\nMore content follows here.
+P 4083200000000000
+W 4059000000000000 407201999999999a 40569ef9db22d0e8 Page 2 - Content with image at end
+W 4059000000000000 4071d6f9db22d0e6 405b9ef9db22d0e8 Main content of page 2 starts here.
+W 4059000000000000 4069c16872b020c4 40604f7ced916874 This is paragraph 1.
+W 4059000000000000 4069c16872b020c4 4062cf7ced916874 This is paragraph 2.
+W 4059000000000000 40704bd70a3d70a4 40654f7ced916874 Final paragraph before image.
+T Page 2 - Content with image at end\nMain content of page 2 starts here.\nThis is paragraph 1.\nThis is paragraph 2.\nFinal paragraph before image.
+P 4083200000000000
+W 4059000000000000 406aeced916872af 40569ef9db22d0e8 Page 3 - Image at top
+W 4059000000000000 40708bf7ced91687 406a4f7ced916874 Content that follows the image.
+W 4059000000000000 40703624dd2f1aa0 406ccf7ced916874 This text is AFTER the image.
+T Page 3 - Image at top\nContent that follows the image.\nThis text is AFTER the image.
+M Page 1 - Content before image\n\nThis is important text that appears BEFORE the image.\n\nThis text appears AFTER the image on page 1.\n\nMore content follows here.\n\nPage 2 - Content with image at end\n\nMain content of page 2 starts here.\n\nThis is paragraph 1.\n\nThis is paragraph 2.\n\nFinal paragraph before image.\n\nPage 3 - Image at top\n\nContent that follows the image.\n\nThis text is AFTER the image.\n\n
+O Page 1 - Content before image\n\nThis is important text that appears BEFORE the image.\n\nThis text appears AFTER the image on page 1.\n\nMore content follows here.\n\nPage 2 - Content with image at end\n\nMain content of page 2 starts here.\n\nThis is paragraph 1.\n\nThis is paragraph 2.\n\nFinal paragraph before image.\n\nPage 3 - Image at top\n\nContent that follows the image.\n\nThis text is AFTER the image.\n\n

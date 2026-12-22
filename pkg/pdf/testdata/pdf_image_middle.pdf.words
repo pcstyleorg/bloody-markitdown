@@ -1,0 +1,9 @@
+P 4083200000000000
+W 4052000000000000 4067eccccccccccb 404f3df3b645a1d0 Section 1: Introduction
+W 4052000000000000 407461cac083126e 40589ef9db22d0e8 This document contains an image in the middle.
+W 4052000000000000 406d570a3d70a3d8 4060cf7ced916874 Here is some introductory text.
+W 4052000000000000 4064abe76c8b4395 4073a7be76c8b439 Section 2: Details
+W 4052000000000000 4070a1374bc6a7f0 4075e7be76c8b439 This text appears AFTER the image.
+T Section 1: Introduction\nThis document contains an image in the middle.\nHere is some introductory text.\nSection 2: Details\nThis text appears AFTER the image.
+M Section 1: Introduction\n\nThis document contains an image in the middle.\n\nHere is some introductory text.\n\nSection 2: Details\n\nThis text appears AFTER the image.\n\n
+O Section 1: Introduction\n\nThis document contains an image in the middle.\n\nHere is some introductory text.\n\nSection 2: Details\n\nThis text appears AFTER the image.\n\n
