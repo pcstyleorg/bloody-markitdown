@@ -1,0 +1,269 @@
+namespace markitdown.pdfdoc
+
+/// A value on the parser's stack: an object, or a keyword nobody has consumed.
+@derive(Eq, Show)
+pub enum Val {
+    Obj(Obj)
+    Keyword(str)
+}
+
+/// A stack slot: the value and where its token started.
+@derive(Eq, Show)
+pub struct Item { pub pos: u64, pub val: Val }
+
+@derive(Copy, Eq, Show)
+priv enum Kind { Array, Dict, Proc, Inline }
+
+/// An array, dictionary, procedure or inline image that is still open. Its values are
+/// `items[base..]`.
+@derive(Copy, Show)
+priv struct Frame { kind: Kind, pos: u64, base: u64, depth: u64 = 0 }
+
+/// Containers nested deeper than this become `Null`, so that recursion over an object is bounded.
+priv const MAX_NESTING: u64 = 500
+
+/// `PSStackParser`: builds arrays and dictionaries from tokens and hands every other keyword to
+/// the caller, which does what a pdfminer subclass does in `do_keyword`.
+///
+/// ```
+/// while p.next_keyword(src)? is .Some(kw) {
+///     if kw == "def" { let args = p.pop(2) .. } else { p.push(.Keyword(kw)) }
+/// }
+/// ```
+@derive(Show)
+pub struct StackParser {
+    pub lex: Lexer
+    priv items: Vec<Item> = []
+    priv frames: Vec<Frame> = []
+}
+
+pub fn StackParser.new() -> StackParser { StackParser { lex: Lexer.new() } }
+
+/// `seek`: continues at `pos` with an empty stack.
+pub fn StackParser.seek(mut p: StackParser, pos: u64) {
+    p.lex.seek(pos)
+    p.reset()
+}
+
+/// Empties the stack and forgets open containers.
+pub fn StackParser.reset(mut p: StackParser) {
+    p.items.clear()
+    p.frames.clear()
+}
+
+/// Whether the parser is inside an array, dictionary, procedure or inline image.
+pub fn StackParser.nested(p: StackParser) -> bool { !p.frames.is_empty() }
+
+priv fn StackParser.base(p: StackParser) -> u64 {
+    if p.frames.is_empty() { 0 } else { p.frames[p.frames.len() - 1].base }
+}
+
+/// How many values the innermost container has so far.
+pub fn StackParser.depth(p: StackParser) -> u64 { p.items.len() - p.base() }
+
+/// Pushes a value at the position of the last token.
+pub fn StackParser.push(mut p: StackParser, move v: Val) {
+    p.items.push(Item { pos: p.lex.token_pos, val: move v })
+}
+
+/// The last `n` values of the innermost container, or fewer when it has fewer.
+pub fn StackParser.pop(mut p: StackParser, n: u64) -> Vec<Item> {
+    p.take_from(p.items.len() - std.num.min<u64>(n, p.depth()))
+}
+
+/// Every value of the innermost container.
+pub fn StackParser.popall(mut p: StackParser) -> Vec<Item> { p.take_from(p.base()) }
+
+priv fn StackParser.take_from(mut p: StackParser, base: u64) -> Vec<Item> {
+    if base == 0 { return std.mem.take(mut p.items) }
+    let out: Vec<Item> = Vec.with_capacity(p.items.len() - base)
+    while p.items.len() > base {
+        if p.items.try_pop() is .Some(item) { out.push(move item) }
+    }
+    out.reverse()
+    out
+}
+
+/// `nextobject` up to the next call of `do_keyword`: the keyword, whose position is
+/// `lex.token_pos`, or `.None` at the end of `src`.
+pub fn StackParser.next_keyword(mut p: StackParser, src: [u8]) -> Option<str> fails { markitdown.core.Error } {
+    loop {
+        let token = p.lex.next(src)?
+        match move token {
+            .Some(t) => {
+                let kw = accept_token(mut p, move t)?
+                if kw.is_some() { return move kw }
+            },
+            .None => return .None,
+        }
+    }
+}
+
+/// Handles one token. Answers the keyword if the token is one that `nextobject` does not know.
+priv fn accept_token(mut p: StackParser, move t: Token) -> Option<str> fails { markitdown.core.Error } {
+    let o: Obj = match move t {
+        .Int(n) => .Int(n),
+        .Real(x) => .Real(x),
+        .Bool(b) => .Bool(b),
+        .Str(s) => .Str(move s),
+        .Name(s) => .Name(move s),
+        .Keyword(kw) => {
+            match kw {
+                "[" => open_group(mut p, .Array),
+                "<<" => open_group(mut p, .Dict),
+                "{" => open_group(mut p, .Proc),
+                "]" => p.close_list(.Array),
+                "}" => p.close_list(.Proc),
+                ">>" => p.close_dict()?,
+                _ => return .Some(move kw),
+            }
+            return .None
+        },
+    }
+    p.push(.Obj(move o))
+    .None
+}
+
+/// `start_type`.
+priv fn open_group(mut p: StackParser, kind: Kind) {
+    p.frames.push(Frame { kind, pos: p.lex.token_pos, base: p.items.len() })
+}
+
+/// `end_type`: the values of the innermost container if it is a `kind`, else `.None`; pdfminer
+/// ignores a bracket that closes something else.
+priv fn end_group(mut p: StackParser, kind: Kind) -> Option<(Frame, Vec<Item>)> {
+    if p.frames.is_empty() { return .None }
+    let f = p.frames[p.frames.len() - 1]
+    if f.kind != kind { return .None }
+    let items = p.popall()
+    p.frames.truncate(p.frames.len() - 1)
+    .Some((f, move items))
+}
+
+/// Pushes a finished container onto the one around it.
+priv fn StackParser.push_nested(mut p: StackParser, f: Frame, move o: Obj) {
+    if f.depth >= MAX_NESTING {
+        p.items.push(Item { pos: f.pos, val: .Obj(.Null) })
+        return
+    }
+    if !p.frames.is_empty() {
+        let i = p.frames.len() - 1
+        p.frames[i].depth = std.num.max<u64>(p.frames[i].depth, f.depth + 1)
+    }
+    p.items.push(Item { pos: f.pos, val: .Obj(move o) })
+}
+
+priv fn StackParser.close_list(mut p: StackParser, kind: Kind) {
+    match end_group(mut p, kind) {
+        .Some(done) => {
+            let (f, items) = move done
+            p.push_nested(f, .Array(into_objs(move items)))
+        },
+        .None => {},
+    }
+}
+
+priv fn StackParser.close_dict(mut p: StackParser) fails { markitdown.core.Error } {
+    match end_group(mut p, .Dict) {
+        .Some(done) => {
+            let (f, items) = move done
+            if items.len() % 2 != 0 {
+                fail markitdown.core.failed("PSSyntaxError", "Invalid dictionary construct: ${items_repr(items)}")
+            }
+            p.push_nested(f, .Dict(into_dict(move items)))
+        },
+        .None => {},
+    }
+}
+
+/// The object in a slot. An array or dictionary cannot hold a keyword, so there it is `Null`.
+priv fn into_obj(move v: Val) -> Obj {
+    match move v {
+        .Obj(o) => o,
+        .Keyword(_) => .Null,
+    }
+}
+
+priv fn into_objs(move items: Vec<Item>) -> Vec<Obj> {
+    let out: Vec<Obj> = Vec.with_capacity(items.len())
+    for item in move items { out.push(into_obj(move item.val)) }
+    out
+}
+
+/// Pairs up keys and values. A `null` value leaves its key out; a value that is some other keyword
+/// stays, as `Null`. A repeated key keeps its first place and its last value.
+priv fn into_dict(move items: Vec<Item>) -> Dict {
+    let entries: Vec<(str, Obj)> = Vec.with_capacity(items.len() / 2)
+    let key: Option<str> = .None
+    for item in move items {
+        if key.is_none() {
+            key = .Some(literal_name(item.val))
+            continue
+        }
+        let k = std.mem.replace(mut key, .None).unwrap_or("")
+        if item.val is .Obj(.Null) { continue }
+        entries.push((move k, into_obj(move item.val)))
+    }
+    dedup_entries(mut entries)
+    Dict { entries }
+}
+
+priv fn dedup_entries(mut entries: Vec<(str, Obj)>) {
+    let n = entries.len()
+    if n < 2 { return }
+    // Indexes sorted by key and then by place, so that equal keys are next to each other.
+    let order: Vec<u64> = Vec.with_capacity(n)
+    for i in 0..n { order.push(i) }
+    order.sort_by { a, b =>
+        let c = entries[a].0.cmp(entries[b].0)
+        if c is .Equal { a.cmp(b) } else { c }
+    }
+    let drop: Vec<bool> = []
+    let first = order[0]
+    for i in 1..n {
+        let at = order[i]
+        if entries[at].0 != entries[first].0 {
+            first = at
+            continue
+        }
+        if drop.is_empty() { drop = Vec.filled(n, false) }
+        drop[at] = true
+        let last = std.mem.replace(mut entries[at].1, .Null)
+        entries[first].1 = move last
+    }
+    if drop.is_empty() { return }
+    let i: u64 = 0
+    entries.retain { _ =>
+        i += 1
+        !drop[i - 1]
+    }
+}
+
+/// `literal_name`: a name's text, or Python's `str()` of anything else.
+priv fn literal_name(v: Val) -> str {
+    match v {
+        .Obj(o) => literal_name_of(o),
+        .Keyword(s) => "/${py_bytes(s)}",
+    }
+}
+
+priv fn literal_name_of(o: Obj) -> str {
+    match o {
+        .Name(s) => s.clone(),
+        _ => o.py_repr(),
+    }
+}
+
+/// `repr()` of the values, for pdfminer's error messages.
+priv fn items_repr(items: Vec<Item>) -> str {
+    let out = "["
+    for i in 0..items.len() {
+        if i > 0 { out.push(", ") }
+        match items[i].val {
+            .Obj(o) => out.push(o.py_repr()),
+            .Keyword(s) => out.push("/${py_bytes(s)}"),
+        }
+    }
+    out.push("]")
+    out
+}
