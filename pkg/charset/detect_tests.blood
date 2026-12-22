@@ -17,7 +17,7 @@ test "detect answers what charset_normalizer answers" {
                 data.push_bytes(unit)
                 text.push(fields[4])
             }
-            let want: Option<Detected> = if fields[3] == "None" { .None } else { .Some(Detected { charset: fields[3], text }) }
+            let want: Option<Detected> = if fields[3] == "None" { .None } else { .Some(Detected { charset: fields[3].clone(), text }) }
             let got = detect(data)
             if got != want {
                 let charset = if got is .Some(g) { g.charset } else { "None" }
@@ -25,7 +25,7 @@ test "detect answers what charset_normalizer answers" {
             }
             cases += 1
         }
-        assert wrong.join("\n") == ""
+        assert std.text.join(wrong, "\n") == ""
         assert cases == 78
     }
 }
