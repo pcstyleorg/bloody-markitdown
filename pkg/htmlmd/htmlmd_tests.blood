@@ -1,0 +1,202 @@
+namespace markitdown.htmlmd
+
+priv fn page(html: str) -> markitdown.core.Converted fails { markitdown.core.Error } {
+    convert(std.bytes.of_str(html), markitdown.core.StreamInfo {}, markitdown.core.Options {})?
+}
+
+priv fn md(html: str) -> str fails { markitdown.core.Error } { page(html)?.markdown }
+
+priv fn failure(html: str) -> str {
+    let _ = page(html) catch {
+        markitdown.core.Error.Failed { kind, message } => return "$kind: $message",
+        _ => return "",
+    }
+    ""
+}
+
+test "fixtures convert as the original converts them" {
+    provide { std.sys.Host } {
+        for name in ["test_blog.html", "test_serp.html", "test_wikipedia.html"] {
+            for keep_data_uris in [false, true] {
+                let data = std.sys.Fs.read("testdata/files/$name")?
+                let info = markitdown.core.StreamInfo { charset: .Some("utf-8") }
+                let got = convert(data, info, markitdown.core.Options { keep_data_uris })?.markdown
+                let suffix = if keep_data_uris { ".keep-data-uris.md" } else { ".md" }
+                assert markitdown.core.normalize_output(got) == std.sys.Fs.read_text("testdata/expected/$name$suffix")?
+            }
+        }
+    }
+}
+
+test "only the body is converted, without scripts and styles" {
+    let c = page("<title>T</title><style>s</style>a<body><script>x</script> b <p>c</p>&nbsp;</body>")?
+    assert c == markitdown.core.Converted { markdown: "b\n\nc", title: .Some("T") }
+    assert page("a<title></title>")? == markitdown.core.Converted { markdown: "a" }
+}
+
+priv fn nested(depth: u64) -> str { "${std.text.repeat("<div>", depth)}a<b>b</b>" }
+
+test "nesting past Python's recursion limit falls back to plain text" {
+    assert md(nested(490))? == "a**b**"
+    assert md(nested(491))? == "a\nb"
+    assert convert_string(nested(489), markitdown.core.Options {})?.markdown == "a**b**"
+    assert convert_string(nested(490), markitdown.core.Options {})?.markdown == "a\nb"
+    assert md(nested(100_000))? == "a\nb"
+
+    let strict = try convert_string(nested(490), markitdown.core.Options { strict: true })
+    assert strict == .Err(markitdown.core.failed("RecursionError", "maximum recursion depth exceeded"))
+}
+
+test "whitespace collapses around blocks and is kept once between inline tags" {
+    assert md("a  b\t c")? == "a b c"
+    assert md("a \n\n b")? == "a\nb"
+    assert md("<p>a</p>\n\n<p>b</p>")? == "a\n\nb"
+    assert md("<div> <p>a</p>\u{3000}<p>b</p> </div>")? == "a\n\nb"
+    assert md("<span>a</span> <span>b</span>")? == "a b"
+    assert md("<p>a</p>b<p>c</p>")? == "a\n\nb\n\nc"
+    assert md("x<p>a<br> b</p>")? == "x\n\na  \n b"
+    assert md("<b>x</b><p><!----> <b>a</b></p>")? == "**x**\n\n**a**"
+    assert md("<p>a</p><!----> <b>b</b>")? == "a\n\n **b**"
+    assert md("<p>a<!--c--> </p>b")? == "a\n\nb"
+}
+
+test "markup hugs its text, and spaces move outside it" {
+    assert md("a<b> b </b>c")? == "a **b** c"
+    assert md("a<b> </b>c")? == "ac"
+    assert md("<b>&nbsp;a</b>")? == "**a**"
+    assert md("<i>a</i><strong>b</strong><del>c</del><s>d</s><strike>e</strike>")? == "*a***b**~~c~~~~d~~~~e~~"
+    assert md("<sub>a</sub> <sup> b </sup>")? == "a  b"
+    assert md("<q>a</q>")? == "\"a\""
+    assert md("a<u> b </u>c")? == "a <u>b</u> c"
+    assert md("a<u>&nbsp;</u>c")? == "a\u{A0}c"
+    assert md("<b><p>a</p></b>")? == "**a**"
+}
+
+test "only asterisks and underscores are escaped" {
+    assert md("*a* _b_ \\ ` # - 1. [x] &lt;y&gt; | ~")? == "\\*a\\* \\_b\\_ \\ ` # - 1. [x] <y> | ~"
+    assert md("<code>*a*_b_</code>")? == "`*a*_b_`"
+    assert md("<pre>*a*</pre>")? == "```\n*a*\n```"
+}
+
+test "code spans use more backticks than they contain" {
+    assert md("<code>a</code>")? == "`a`"
+    assert md("<code> a`b </code>")? == "`` a`b ``"
+    assert md("<kbd>``</kbd><samp>a``b`</samp>")? == "``` `` `````` a``b` ```"
+    assert md("<pre><code>a</code></pre>")? == "```\na\n```"
+}
+
+test "pre keeps its layout and loses blank lines at its ends" {
+    assert md("a<pre>\n \n  a\n\n\n b \n </pre>c")? == "a\n\n```\n  a\n\n\n b\n```\n\nc"
+    assert md("<pre></pre>")? == ""
+    assert md("<pre> </pre>")? == "```\n\n```"
+    assert md("<pre><p>a</p><p>b</p></pre>")? == "```\na\n\n\n\nb\n```"
+    assert md("<pre><a href=\"x\"> a </a></pre>")? == "```\na\n```"
+    assert md("<ol><li><pre>a\n\nb</pre></li></ol>")? == "1. ```\n   a\n\n   b\n   ```"
+}
+
+test "headings" {
+    assert md("<h1> a\n b </h1>")? == "# a b"
+    assert md("<h6>a</h6><h7>b</h7><h0>c</h0>")? == "###### a\n\n###### b\n\n# c"
+    assert md("<h2><p>a</p><div>b</div><br>c</h2>")? == "## a b c"
+    assert md("<h2></h2>")? == "##"
+    assert md("<h1>a<hr>b</h1>")? == "# a --- b"
+}
+
+test "lists" {
+    assert md("<ul><li>a</li><li>b<ul><li>c<ul><li>d<ul><li>e</ul></ul></ul></ul>")? == "* a\n* b\n  + c\n    - d\n      * e"
+    assert md("<ol start=\"9\"><li>a</li><li>b\n<p>c</p></li></ol>x")? == "9. a\n10. b\n\n    c\n\nx"
+    assert md("<ol start=\"x\"><li>a</li></ol><ol start=\"0\"><li>b</li></ol>")? == "1. a\n\n0. b"
+    assert md("<ul><li></li><li> </li></ul>")? == ""
+    assert md("<li>a</li>")? == "- a"
+    assert md("<ul><li>a</li></ul> <!--c--> <ol><li>b</li></ol>")? == "* a\n\n1. b"
+    assert md("<ol><li>a<ol><li>b</li></ol>c</li></ol>")? == "1. a\n   1. bc"
+    assert md("<ul><li><input type=\"checkbox\" checked>a</li><li><input type=\"checkbox\">b</li><li><input type=\"text\">c</li></ul>")? == "* [x] a\n* [ ] b\n* c"
+}
+
+test "quotes and definitions" {
+    assert md("<blockquote>a<p>b</p><blockquote>c</blockquote></blockquote>")? == "> a\n>\n> b\n>\n> > c"
+    assert md("<blockquote> </blockquote>a")? == "a"
+    assert md("<dl><dt>a\nb</dt><dd>c<p>d</p></dd></dl>")? == "a b\n:   c\n\n    d"
+}
+
+test "tables find their header row" {
+    assert md("<table><tr><th>a</th><th>b</th></tr><tr><td>c</td></tr></table>")? == "| a | b |\n| --- | --- |\n| c |"
+    assert md("<table><tr><td>a</td></tr><tr><td>b</td></tr></table>")? == "|  |\n| --- |\n| a |\n| b |"
+    assert md("<table><thead><tr><td>a</td></tr></thead><tbody><tr><td>b</td></tr></tbody></table>")? == "| a |\n| --- |\n| b |"
+    assert md("<table><thead><tr><td>a</td></tr><tr><td>b</td></tr></thead></table>")? == "|  |\n| --- |\n| a |\n| b |"
+    assert md("<table><tbody><tr><td>a</td></tr></tbody><tbody><tr><td>b</td></tr></tbody></table>")? == "|  |\n| --- |\n| a |\n|  |\n| --- |\n| b |"
+    assert md("<table><caption>c</caption><tbody><tr><td>a</td></tr></tbody></table>")? == "c\n\n|  |\n| --- |\n| a |"
+    assert md("<table><tr><td colspan=\"2\" rowspan=\"2\">a\n<p>b</p></td><td>c|d</td></tr></table>")? == "|  |  |  |\n| --- | --- | --- |\n| a b | | c|d |"
+    assert md("<table><tr><td><table><tr><th>a</th></tr></table></td></tr></table>")? == "|  |  |\n| --- | --- |\n| | a | | --- | |"
+    assert md("<table><tr></tr></table>")? == "|\n|  |"
+}
+
+test "images" {
+    assert md("<img src=\"a.png\" alt=\"x\ny\" title='\"t\"'>")? == "![x y](a.png \"\\\"t\\\"\")"
+    assert md("<h1><img src=\"a.png\" alt=\"x\"></h1>")? == "# ![x](a.png)"
+    assert md("<img>")? == "![]()"
+    assert md("<img src=\"DATA:image/png;base64,AAAA\">")? == "![](DATA:image/png;base64...)"
+    assert md("<img src=\"data:x,y\" data-src=\"b.png\">")? == "![](b.png)"
+    assert md("<img src=\"a.png\" data-src=\"b.png\">")? == "![](a.png)"
+}
+
+test "video links to its source and poster" {
+    assert md("<video src=\"a\" poster=\"b\">t</video>")? == "[![t](b)](a)"
+    assert md("<video><source><source src=\"a\">t</video>")? == "[t](a)"
+    assert md("<video poster=\"b\">t</video>")? == "![t](b)"
+    assert md("<h1><video src=\"a\">t</video></h1>")? == "# t"
+}
+
+test "links" {
+    assert md("a<a href=\"x\"> b </a>c")? == "a [b](x) c"
+    assert md("<a href=\"http://a.b/c_d\">http://a.b/c_d</a>")? == "<http://a.b/c_d>"
+    assert md("<a href=\"x\" title='\"t\"'>x</a>")? == "[x](x \"\\\"t\\\"\")"
+    assert md("a<a href=\"#\"> b </a>c")? == "abc"
+    assert md("a<a href=\"mailto:x\"> b </a>c")? == "a b c"
+    assert md("a<a> b </a>c")? == "abc"
+    assert md("<a href=\"x\"></a>")? == ""
+    assert md("<code><a href=\"x\">b</a></code>")? == "`[b](x)`"
+}
+
+test "tag names reach the methods the original looks up by name" {
+    assert md("<list>a</list>")? == "a"
+    assert md("<fn-cache>a</fn-cache>")? == "a"
+    assert md("<x-y>a</x-y>")? == "a"
+    assert md("<h2x>a</h2x>")? == "## a"
+}
+
+test "href values are parsed and written back" {
+    assert md("<a href='http://a.b/c d;e f?g h#i j'>t</a>")? == "[t](http://a.b/c%20d;e f?g h#i j)"
+    assert md("<a href='http://a.b/%a5%2F%zz%4'>t</a>")? == "[t](http://a.b/%a5%2F%25zz%254)"
+    assert md("<a href='http://a.b/é~'>t</a>")? == "[t](http://a.b/%C3%A9~)"
+    assert md("<a href='HTTP://A.b'>t</a>")? == "[t](http://A.b)"
+    assert md("<a href='file:/a'>t</a>")? == "[t](file:///a)"
+    assert md("<a href='http:a'>t</a>")? == "[t](http:a)"
+    assert md("<a href='//a//b'>t</a>")? == "[t](//a//b)"
+    assert md("<a href='////a'>t</a>")? == "[t](////a)"
+    assert md("<a href='a;'>t</a>")? == "[t](a)"
+    assert md("<a href='a?'>t</a>")? == "[t](a)"
+    assert md("<a href='\t java\nscript:x'>t</a>")? == "t"
+    assert md("<a href='1a:b'>t</a>")? == "[t](1a%3Ab)"
+    assert md("<a href='http://é.b/'>t</a>")? == "[t](http://é.b/)"
+    assert md("<a href='http://a℀b/'>t</a>")? == "t"
+    assert md("<a href='http://[::1]:80/'>t</a>")? == "[t](http://[::1]:80/)"
+    assert md("<a href='http://[1:2:3:4:5:6:7::]/'>t</a>")? == "[t](http://[1:2:3:4:5:6:7::]/)"
+    assert md("<a href='http://[::1.2.3.4%25e]/'>t</a>")? == "[t](http://[::1.2.3.4%25e]/)"
+    assert md("<a href='http://[::1/'>t</a>")? == "t"
+    assert md("<a href='http://[1.2.3.4]/'>t</a>")? == "t"
+    assert md("<a href='http://[1:::2]/'>t</a>")? == "t"
+    assert md("<a href='http://x[::1]/'>t</a>")? == "t"
+    assert md("<a href='http://[v1.x]/'>t</a>")? == "[t](http://[v1.x]/)"
+    assert md("<a href='http://[u]@b/'>t</a>")? == "t"
+}
+
+test "numbers in attributes are read as Python reads them" {
+    assert md("<ol start=\"٣\"><li>a</li></ol>")? == "3. a"
+    assert md("<ol start=\"99999999999999999999\"><li>a</li><li>b</li></ol>")? == "99999999999999999999. a\n100000000000000000000. b"
+    assert md("<td colspan=\"٢\">a</td>")? == "a | |"
+    assert md("<td colspan=\"0\">a</td>")? == "a |"
+    assert md("<td colspan=\"+2\">a</td>")? == "a |"
+    assert failure("<ol start=\"½\"><li>a</li></ol>") == "ValueError: invalid literal for int() with base 10: '½'"
+    assert failure("<td colspan=\"1²\">a</td>") == "ValueError: invalid literal for int() with base 10: '1²'"
+}

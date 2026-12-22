@@ -1,0 +1,171 @@
+namespace markitdown.htmlmd
+
+/// What `convert_a` makes of an `href`: `urlunparse(urlparse(href))` with the path quoted. `.None`
+/// means the text is kept without its link, because the scheme is not one MarkItDown links to or
+/// because `urlparse` raises `ValueError`.
+priv fn clean_href(href: str) -> Option<str> {
+    let url = href[href.skip_bytes(0, { b => b <= ' ' })..].clone()
+    url = url.replace("\t", "").replace("\r", "").replace("\n", "")
+
+    let scheme = ""
+    let rest: view str = url[..]
+    let colon = url.find(":") ?? 0
+    if colon > 0 && std.text.is_ascii_alpha(url.byte(0)) && url.skip_bytes(0, { b => is_scheme_byte(b) }) == colon {
+        scheme = std.text.ascii_lower_str(url[..colon].clone())
+        rest = url[colon + 1..]
+    }
+    match scheme {
+        "" | "http" | "https" | "file" => {},
+        _ => return .None,
+    }
+
+    let netloc = ""
+    if rest.starts_with("//") {
+        let end = rest.skip_bytes(2, { b => b != '/' && b != '?' && b != '#' })
+        netloc = rest[2..end].clone()
+        rest = rest[end..]
+    }
+    if !is_valid_netloc(netloc) { return .None }
+
+    let fragment = ""
+    let hash = rest.find("#") ?? rest.len()
+    if hash < rest.len() {
+        fragment = rest[hash + 1..].clone()
+        rest = rest[..hash]
+    }
+    let query = ""
+    let mark = rest.find("?") ?? rest.len()
+    if mark < rest.len() {
+        query = rest[mark + 1..].clone()
+        rest = rest[..mark]
+    }
+    // Every scheme left has parameters after the last segment's `;`, except `file`.
+    let params = ""
+    let semi = if scheme == "file" { rest.len() } else { rest.find_from(";", rest.rfind("/") ?? 0) ?? rest.len() }
+    if semi < rest.len() {
+        params = rest[semi + 1..].clone()
+        rest = rest[..semi]
+    }
+
+    let path = quote_path(rest)
+    if params != "" { path.push(";$params") }
+    let out = if scheme == "" { "" } else { "$scheme:" }
+    if netloc != "" {
+        out.push("//$netloc")
+        if path != "" && !path.starts_with("/") { out.push("/") }
+    } else if path.starts_with("//") || (scheme != "" && (path == "" || path.starts_with("/"))) {
+        out.push("//")
+    }
+    out.push(path)
+    if query != "" { out.push("?$query") }
+    if fragment != "" { out.push("#$fragment") }
+    .Some(out)
+}
+
+priv fn is_scheme_byte(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '+' || b == '-' || b == '.' }
+
+/// `_quote_path_preserving_percent_encoded_octets`.
+priv fn quote_path(path: str) -> str {
+    let out = std.text.Builder.with_capacity(path.len())
+    let bytes = std.bytes.of_str(path)
+    let n = bytes.len()
+    for i in 0..n {
+        let b = bytes[i]
+        let escaped = b == '%' && i + 2 < n && std.text.is_ascii_hexdigit(bytes[i + 1]) && std.text.is_ascii_hexdigit(bytes[i + 2])
+        if b < 128 && (escaped || std.text.is_ascii_alnum(b) || b == '/' || b == '_' || b == '.' || b == '-' || b == '~') {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_hex(b.to_u64(), 2, .Upper)
+        }
+    }
+    out.finish()
+}
+
+/// The checks of the network location that make `urlsplit` raise `ValueError`.
+priv fn is_valid_netloc(netloc: str) -> bool {
+    for c in netloc.chars() {
+        if hides_delimiter(c) { return false }
+    }
+    let open = netloc.contains("[")
+    if open != netloc.contains("]") { return false }
+    if !open { return true }
+
+    let host_start = (netloc.rfind("@") catch { NotFound { .. } => return is_bracketed_host(netloc) }) + 1
+    is_bracketed_host(netloc[host_start..])
+}
+
+/// `_checknetloc`: whether the character's NFKC form contains one of `/?#@:`.
+priv fn hides_delimiter(c: u32) -> bool {
+    match c {
+        0x2047 | 0x2048 | 0x2049 | 0x2100 | 0x2101 | 0x2105 | 0x2106 | 0x2A74 => true,
+        0xFE13 | 0xFE16 | 0xFE55 | 0xFE56 | 0xFE5F | 0xFE6B => true,
+        0xFF03 | 0xFF0F | 0xFF1A | 0xFF1F | 0xFF20 => true,
+        _ => false,
+    }
+}
+
+/// `_check_bracketed_netloc`, for the part after any `user@`.
+priv fn is_bracketed_host(host_port: str) -> bool {
+    let open = host_port.find("[") ?? host_port.len()
+    if open == host_port.len() { return is_future_address(host_port[..host_port.find(":") ?? open]) }
+    let rest = host_port[1..]
+    let close = rest.find("]") ?? rest.len()
+    if open > 0 || (close + 1 < rest.len() && rest.byte(close + 1) != ':') { return false }
+    let host = rest[..close]
+    is_future_address(host) || is_ipv6(host)
+}
+
+/// The regular expression `\Av[a-fA-F0-9]+\..+\Z`.
+priv fn is_future_address(host: str) -> bool {
+    if !host.starts_with("v") { return false }
+    let dot = host.skip_bytes(1, { b => std.text.is_ascii_hexdigit(b) })
+    dot > 1 && dot + 1 < host.len() && host.byte(dot) == '.'
+}
+
+/// Whether `ipaddress.IPv6Address(host)` accepts it.
+priv fn is_ipv6(host: str) -> bool {
+    let percent = host.find("%") ?? host.len()
+    if percent < host.len() && (percent + 1 == host.len() || host[percent + 1..].contains("%")) { return false }
+    let addr = host[..percent].clone()
+    if addr.len() > 45 { return false }
+    let parts = addr.split(":")
+    if parts.len() < 3 { return false }
+    if parts[parts.len() - 1].contains(".") {
+        if !is_ipv4(parts.pop() ?? "") { return false }
+        parts.push("0")
+        parts.push("0")
+    }
+    let n = parts.len()
+    if n > 9 { return false }
+    // An empty part stands for the zeros `::` leaves out. The first or last part may be empty too,
+    // but only next to it.
+    let gap: Option<u64> = .None
+    for i in 1..n - 1 {
+        if parts[i] == "" {
+            if gap is .Some(_) { return false }
+            gap = .Some(i)
+        }
+    }
+    let given: u64 = 0
+    for i in 0..n {
+        if parts[i] == "" {
+            let .Some(g) = gap else { return false }
+            if (i == 0 && g != 1) || (i == n - 1 && g + 2 != n) { return false }
+        } else {
+            if parts[i].len() > 4 || parts[i].skip_bytes(0, { b => std.text.is_ascii_hexdigit(b) }) < parts[i].len() { return false }
+            given += 1
+        }
+    }
+    if gap is .Some(_) { given < 8 } else { given == 8 }
+}
+
+priv fn is_ipv4(addr: str) -> bool {
+    let octets = addr.split(".")
+    for o in octets {
+        if o == "" || o.len() > 3 || (o.len() > 1 && o.starts_with("0")) { return false }
+        if o.skip_bytes(0, { b => std.text.is_ascii_digit(b) }) < o.len() { return false }
+        if (std.text.parse_u64(o) ?? 256) > 255 { return false }
+    }
+    octets.len() == 4
+}
