@@ -97,3 +97,36 @@ test "parse_transcript keeps elements with text and fails as Python does" {
     assert (try parse_transcript("<t><text start=\"1__0\">a</text></t>")) == .Err(markitdown.core.failed("ValueError", "could not convert string to float: '1__0'"))
     assert (try parse_transcript("<t><text>a</text></t>")) == .Err(markitdown.core.failed("KeyError", "'start'"))
 }
+
+priv fn json_error(text: str) -> str {
+    let r = try py_json_loads(text)
+    match r {
+        .Ok(_) => "OK",
+        .Err(e) => match e {
+            .Failed { message, .. } => message.clone(),
+            _ => "?",
+        },
+    }
+}
+
+test "py_json_loads fails with json.loads's messages" {
+    assert json_error("{\"a\": }") == "Expecting value: line 1 column 7 (char 6)"
+    assert json_error("{\"a\" 1}") == "Expecting ':' delimiter: line 1 column 6 (char 5)"
+    assert json_error("{\"a\": 1,}") == "Expecting property name enclosed in double quotes: line 1 column 9 (char 8)"
+    assert json_error("{a: 1}") == "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+    assert json_error("[1 2]") == "Expecting ',' delimiter: line 1 column 4 (char 3)"
+    assert json_error("{\"a\": [1 }") == "Expecting ',' delimiter: line 1 column 10 (char 9)"
+    assert json_error("{\"a\": 1 \"b\"}") == "Expecting ',' delimiter: line 1 column 9 (char 8)"
+    assert json_error("\"abc") == "Unterminated string starting at: line 1 column 1 (char 0)"
+    assert json_error("[\"abc\\") == "Unterminated string starting at: line 1 column 2 (char 1)"
+    assert json_error("{\"a\": 1} x") == "Extra data: line 1 column 10 (char 9)"
+    assert json_error("[1,]") == "Expecting value: line 1 column 4 (char 3)"
+    assert json_error("{\"a\": \"x\\q\"}") == "Invalid \\escape: line 1 column 9 (char 8)"
+    assert json_error("{\"a\\x\": 1}") == "Invalid \\escape: line 1 column 4 (char 3)"
+    assert json_error("{\"a\": \"\u{1}\"}") == "Invalid control character at: line 1 column 8 (char 7)"
+    assert json_error("[\"\\u12zz\"]") == "Invalid \\uXXXX escape: line 1 column 4 (char 3)"
+    assert json_error("[\"\\ud800\\u12\"]") == "Invalid \\uXXXX escape: line 1 column 10 (char 9)"
+    assert json_error("  ") == "Expecting value: line 1 column 3 (char 2)"
+    assert json_error("{\"a\":\n tru}") == "Expecting value: line 2 column 2 (char 7)"
+    assert json_error("{\"\u{e9}\": x}") == "Expecting value: line 1 column 7 (char 6)"
+}

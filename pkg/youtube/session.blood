@@ -424,20 +424,31 @@ pub fn Response.json(r: Response) -> std.json.Value fails { markitdown.core.Erro
     py_json_loads(text)?
 }
 
-/// `json.loads(text)`, failing as `JSONDecodeError` with Python's message shape.
+/// `json.loads(text)`, failing as `JSONDecodeError` with Python's message and position. Python
+/// also reads `NaN`, `Infinity` and `-Infinity`, which fail here.
 pub fn py_json_loads(text: str) -> std.json.Value fails { markitdown.core.Error } {
     std.json.decode_value_bytes(text, 256) catch {
         e => {
             let at = std.num.min<u64>(e.at, text.len())
-            let pos = markitdown.core.char_len(text[..std.text.floor_char_boundary(text, at)].clone())
-            let msg = if std.json.skip_ws(text, 0) >= text.len() || at >= text.len() {
-                "Expecting value"
-            } else if e.expected == "end of input" {
+            let msg = if e.expected == "end of input" {
                 "Extra data"
+            } else if e.expected == "`:`" {
+                "Expecting ':' delimiter"
+            } else if e.expected.starts_with("`,`") {
+                "Expecting ',' delimiter"
+            } else if e.expected == "str" && !(at < text.len() && text.byte(at) == '"') {
+                "Expecting property name enclosed in double quotes"
             } else {
                 "Expecting value"
             }
+            if at < text.len() && text.byte(at) == '"' {
+                if string_error(text, at) is .Some((m, pos)) {
+                    msg = m
+                    at = pos
+                }
+            }
             let before = text[..std.text.floor_char_boundary(text, at)].clone()
+            let pos = markitdown.core.char_len(before)
             let line = std.text.count(before, "\n") + 1
             let col = match (try std.text.rfind(before, "\n")).ok() {
                 .Some(nl) => markitdown.core.char_len(before[nl + 1..].clone()) + 1,
@@ -446,4 +457,44 @@ pub fn py_json_loads(text: str) -> std.json.Value fails { markitdown.core.Error 
             fail markitdown.core.failed("JSONDecodeError", "$msg: line $line column $col (char $pos)")
         },
     }
+}
+
+/// What Python's string scanner says about the string starting at `quote`, and where, or
+/// `.None` when the string itself is well formed.
+priv fn string_error(text: str, quote: u64) -> Option<(str, u64)> {
+    let n = text.len()
+    let i = quote + 1
+    loop {
+        if i >= n { return .Some(("Unterminated string starting at", quote)) }
+        let c = text.byte(i)
+        if c == '"' { return .None }
+        if c < 0x20 { return .Some(("Invalid control character at", i)) }
+        if c != '\\' {
+            i += 1
+            continue
+        }
+        if i + 1 >= n { return .Some(("Unterminated string starting at", quote)) }
+        let e = text.byte(i + 1)
+        if e == 'u' {
+            if !hex4_at(text, i + 2) { return .Some(("Invalid \\uXXXX escape", i + 1)) }
+            let high = hex_val(text.byte(i + 2)) == 0xD && hex_val(text.byte(i + 3)) >= 8 && hex_val(text.byte(i + 3)) <= 0xB
+            i += 6
+            if high && i + 1 < n && text.byte(i) == '\\' && text.byte(i + 1) == 'u' {
+                if !hex4_at(text, i + 2) { return .Some(("Invalid \\uXXXX escape", i + 1)) }
+                i += 6
+            }
+        } else if e == '"' || e == '\\' || e == '/' || e == 'b' || e == 'f' || e == 'n' || e == 'r' || e == 't' {
+            i += 2
+        } else {
+            return .Some(("Invalid \\escape", i))
+        }
+    }
+}
+
+priv fn hex4_at(text: str, at: u64) -> bool {
+    if at + 4 > text.len() { return false }
+    for k in at..at + 4 {
+        if !std.text.is_ascii_hexdigit(text.byte(k)) { return false }
+    }
+    true
 }
