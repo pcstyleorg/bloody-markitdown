@@ -38,17 +38,18 @@ priv enum Probe {
 /// `validate_image`: checks the byte limit and the raster's dimensions, or recognizes SVG, and
 /// answers the detected MIME type.
 ///
-/// The port reads dimensions from headers the way Pillow's plugins do for BMP, GIF, JPEG, PNG,
-/// ICO, TIFF, WebP and WMF/EMF, the formats Office documents and PDFs carry. Pillow knows about
-/// forty more, and some of its checks run deeper (TIFF pixel modes, BMP bit fields, multi-picture
-/// JPEG reported as MPO); an image in another format fails here as unrecognized where Pillow
-/// might have read it.
+/// The port reads dimensions the way Pillow's plugins do for BMP, GIF, JPEG, PNG, PPM and WMF/EMF,
+/// damaged files included. For ICO, TIFF and WebP it reads only the header: Pillow also decodes
+/// an icon's largest frame, checks TIFF pixel modes and lets libwebp check the whole file, so a
+/// damaged picture in those formats can pass here and fail there. A multi-picture JPEG is
+/// `image/jpeg` here and `image/mpo` there. Pillow knows about forty more formats; a picture in
+/// one of them fails here as unrecognized where Pillow might have read it.
 pub fn validate_image(data: [u8], limits: Limits) -> str fails { markitdown.core.Error } {
     limits.check_bytes(data.len())?
     let found = identify(data)
     match found {
         .Found { format, w, h } => {
-            let pixels = std.num.max<i64>(1, w).to_u64() * std.num.max<i64>(1, h).to_u64()
+            let pixels = std.num.max<i64>(1, w).to_u64().saturating_mul(std.num.max<i64>(1, h).to_u64())
             if pixels > PILLOW_MAX_PIXELS { fail markitdown.core.Error.Limit("Pillow image decompression limit exceeded") }
             limits.check_pixels(w.to_f64(), h.to_f64(), 1.0) catch {
                 markitdown.core.Error.Limit(m) => fail markitdown.core.Error.Limit(m),
@@ -80,8 +81,9 @@ priv fn identify(data: [u8]) -> Probe {
             7 => open_webp(data),
             _ => open_wmf(data),
         }
-        // `ImageFile.__init__` rejects an image without a positive size as not identified.
-        if p is .Found { w, h, .. } && (w <= 0 || h <= 0) { continue }
+        // `ImageFile.__init__` rejects an image without a positive size as not identified, except a
+        // metafile stub, whose size may be zero.
+        if p is .Found { format, w, h, .. } && (w < 0 || h < 0 || ((w == 0 || h == 0) && format != "WMF")) { continue }
         if !(p is .Skip) { return p }
     }
     .Skip
@@ -104,18 +106,21 @@ priv fn u32be(data: [u8], at: u64) -> i64 { std.bytes.load_u32_be(data, at).to_i
 priv fn s16le(data: [u8], at: u64) -> i64 { std.bytes.load_u16_le(data, at).to_i16().to_i64() }
 priv fn s32le(data: [u8], at: u64) -> i64 { std.bytes.load_u32_le(data, at).to_i32().to_i64() }
 
-/// `BmpImagePlugin.BmpImageFile._open`.
+/// `BmpImagePlugin.BmpImageFile._open` and `_bitmap`: the header, the bit field masks and the
+/// palette size, which Pillow checks before it reads any pixel.
 priv fn open_bmp(data: [u8]) -> Probe {
     if !starts(data, 0, b"BM") { return .Skip }
     if !has(data, 14, 4) { return .Skip }
     let header_size = u32le(data, 14)
     // `_safe_read` raises `OSError` on a short read, and no header shorter than 4 bytes is known.
     if header_size < 4 || !has(data, 18, (header_size - 4).to_u64()) { return .Bad }
-    let h = data[18..]
+    let h = data[18..18 + (header_size - 4).to_u64()]
     let w: i64 = 0
     let ht: i64 = 0
     let bits: i64 = 0
     let compression: i64 = 0
+    let colors: i64 = 0
+    let masks: Vec<i64> = []
     if header_size == 12 {
         w = u16le(h, 0)
         ht = u16le(h, 2)
@@ -126,16 +131,49 @@ priv fn open_bmp(data: [u8]) -> Probe {
         ht = if flip { 4_294_967_296 - u32le(h, 4) } else { u32le(h, 4) }
         bits = u16le(h, 10)
         compression = u32le(h, 12)
+        colors = u32le(h, 28)
+        if compression == 3 {
+            if h.len() >= 48 {
+                for i in 0..3 { masks.push(u32le(h, 36 + i * 4)) }
+                masks.push(if h.len() >= 52 { u32le(h, 48) } else { 0 })
+            } else {
+                // The three masks follow the header; a short read is a `struct.error`.
+                let at = 14 + header_size.to_u64()
+                if !has(data, at, 12) { return .Skip }
+                for i in 0..3 { masks.push(u32le(data, at + i * 4)) }
+                masks.push(0)
+            }
+        }
     } else {
         return .Bad
     }
+    if colors == 0 { colors = if bits < 63 { 1i64 << bits } else { 0 } }
     if !(bits == 1 || bits == 2 || bits == 4 || bits == 8 || bits == 16 || bits == 24 || bits == 32) { return .Bad }
-    // RAW, RLE8, RLE4 and BITFIELDS are read; RLE needs the matching depth.
-    if compression > 3 { return .Bad }
-    if compression == 1 && bits != 8 { return .Bad }
-    if compression == 2 && bits != 4 { return .Bad }
-    if w * ht > 2_147_483_648 { return .Bad }
+    if compression == 3 {
+        if !bmp_masks_supported(bits, masks) { return .Bad }
+    } else if compression > 3 {
+        return .Bad
+    }
+    if bits <= 8 && !(colors > 0 && colors <= 65536) { return .Bad }
     .Found { format: "BMP", w, h: ht }
+}
+
+/// The bit field layouts `_bitmap` reads.
+priv fn bmp_masks_supported(bits: i64, m: Vec<i64>) -> bool {
+    if bits == 32 {
+        let known: [[i64; 4]; 8] = [
+            [0xFF0000, 0xFF00, 0xFF, 0], [0xFF000000, 0xFF0000, 0xFF00, 0], [0xFF000000, 0xFF00, 0xFF, 0],
+            [0xFF000000, 0xFF0000, 0xFF00, 0xFF], [0xFF, 0xFF00, 0xFF0000, 0xFF000000], [0xFF0000, 0xFF00, 0xFF, 0xFF000000],
+            [0xFF000000, 0xFF00, 0xFF, 0xFF0000], [0, 0, 0, 0],
+        ]
+        for k in known {
+            if k[0] == m[0] && k[1] == m[1] && k[2] == m[2] && k[3] == m[3] { return true }
+        }
+        return false
+    }
+    if bits == 24 { return m[0] == 0xFF0000 && m[1] == 0xFF00 && m[2] == 0xFF }
+    if bits == 16 { return (m[0] == 0xF800 && m[1] == 0x7E0 && m[2] == 0x1F) || (m[0] == 0x7C00 && m[1] == 0x3E0 && m[2] == 0x1F) }
+    false
 }
 
 /// `GifImagePlugin.GifImageFile._open` and `_seek(0)`: the screen size, grown to the first
@@ -150,11 +188,12 @@ priv fn open_gif(data: [u8]) -> Probe {
     if flags & 128 != 0 {
         at += 3u64 << ((flags & 7) + 1).to_u64()
     }
+    // `ImageFile.__init__` turns the `EOFError` for a GIF without an image into a `SyntaxError`.
     loop {
-        if at >= data.len() { return .Bad }
+        if at >= data.len() { return .Skip }
         let c = data[at]
         at += 1
-        if c == ';' { return .Bad }
+        if c == ';' { return .Skip }
         if c == '!' {
             if at >= data.len() { return .Skip }
             at += 1
@@ -172,16 +211,12 @@ priv fn open_gif(data: [u8]) -> Probe {
             if !has(data, at, 9) { return .Skip }
             let x1 = u16le(data, at) + u16le(data, at + 4)
             let y1 = u16le(data, at + 2) + u16le(data, at + 6)
-            let fw = std.num.max<i64>(x1, w)
-            let fh = std.num.max<i64>(y1, h)
-            if x1 > w || y1 > h {
-                return .Found { format: "GIF", w: fw, h: fh }
-            }
             let lflags = data[at + 8]
             at += 9
             if lflags & 128 != 0 { at += 3u64 << ((lflags & 7) + 1).to_u64() }
+            // The code size byte after the frame's palette.
             if at >= data.len() { return .Skip }
-            return .Found { format: "GIF", w, h }
+            return .Found { format: "GIF", w: std.num.max<i64>(x1, w), h: std.num.max<i64>(y1, h) }
         }
     }
 }
@@ -212,7 +247,8 @@ priv fn open_jpeg(data: [u8]) -> Probe {
                 if !has(data, at, 2) { return .Skip }
                 let n = u16be(data, at) - 2
                 at += 2
-                let len: u64 = if n < 0 { data.len() - at } else { n.to_u64() }
+                // `_safe_read` of a negative size reads nothing.
+                let len: u64 = if n < 0 { 0 } else { n.to_u64() }
                 if !has(data, at, len) { return .Bad }
                 let seg = data[at..at + len]
                 at += len
@@ -296,36 +332,84 @@ priv fn png_mode_known(bits: u8, color: u8) -> bool {
     }
 }
 
-/// `PpmImagePlugin`: `P1` to `P6`, with the width and height after the magic number.
+/// `PpmImagePlugin.PpmImageFile._open`: the magic number, the width and height, and the maximum
+/// value or scale that follows them.
 priv fn open_ppm(data: [u8]) -> Probe {
     if !has(data, 0, 2) || data[0] != 'P' { return .Skip }
-    let kind = data[1]
-    if !(kind >= '1' && kind <= '6') {
-        // Pillow also accepts `P0`, `Pf`, `Py` and others; they are not read here.
-        return .Skip
+    let k = data[1]
+    if !((k >= '0' && k <= '6') || k == 'f' || k == 'y') { return .Skip }
+    // `_read_magic`: up to six bytes before whitespace.
+    let at: u64 = 0
+    while at < data.len() && at < 6 && !is_ppm_space(data[at]) { at += 1 }
+    let magic = data[..at]
+    if at < data.len() && at < 6 { at += 1 }
+    let modes = ["P1", "P2", "P3", "P4", "P5", "P6", "P0CMYK", "Pf", "PyP", "PyRGBA", "PyCMYK"]
+    let known = false
+    for m in modes {
+        if magic.eq(std.bytes.of_str(m)) { known = true }
     }
-    let at: u64 = 2
-    let nums: Vec<i64> = []
-    while nums.len() < 2 {
-        // Whitespace and comments, then one decimal token.
-        while at < data.len() && (data[at] == ' ' || (data[at] >= 9 && data[at] <= 13) || data[at] == '#') {
-            if data[at] == '#' {
-                while at < data.len() && data[at] != '\n' && data[at] != '\r' { at += 1 }
-            } else {
-                at += 1
-            }
+    if !known { return .Skip }
+    let bilevel = magic.eq(b"P1") || magic.eq(b"P4")
+    let float = magic.eq(b"Pf")
+    let w = ppm_int(data, mut at) ?? (return .Bad)
+    let h = ppm_int(data, mut at) ?? (return .Bad)
+    if !bilevel {
+        let token = ppm_token(data, mut at) ?? (return .Bad)
+        if float {
+            let scale = std.num.parse_f64(std.text.from_utf8_lossy(token)) ?? (return .Bad)
+            if scale == 0.0 || !scale.is_finite() { return .Bad }
+        } else {
+            let maxval = py_int(token) ?? (return .Bad)
+            if !(maxval > 0 && maxval < 65536) { return .Bad }
         }
-        let v: i64 = 0
-        let digits: u64 = 0
-        while at < data.len() && data[at] >= '0' && data[at] <= '9' && digits < 10 {
-            v = v * 10 + (data[at] - '0').to_i64()
-            at += 1
-            digits += 1
-        }
-        if digits == 0 { return .Bad }
-        nums.push(v)
     }
-    .Found { format: "PPM", w: nums[0], h: nums[1] }
+    .Found { format: "PPM", w, h }
+}
+
+priv fn is_ppm_space(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13) }
+
+/// `_read_token`: the next run of up to 10 bytes between whitespace, skipping `#` comments.
+/// `.None` stands for the `ValueError` it raises at the end of the data or on a longer token.
+priv fn ppm_token(data: [u8], mut at: u64) -> Option<Vec<u8>> {
+    let token: Vec<u8> = []
+    while token.len() <= 10 {
+        if at >= data.len() { break }
+        let c = data[at]
+        at += 1
+        if is_ppm_space(c) {
+            if token.is_empty() { continue }
+            break
+        }
+        if c == '#' {
+            while at < data.len() && data[at] != '\r' && data[at] != '\n' { at += 1 }
+            if at < data.len() { at += 1 }
+            continue
+        }
+        token.push(c)
+    }
+    if token.is_empty() || token.len() > 10 { return .None }
+    .Some(token)
+}
+
+priv fn ppm_int(data: [u8], mut at: u64) -> Option<i64> {
+    let token = ppm_token(data, mut at)?
+    py_int(token)
+}
+
+/// Python's `int(token)` for a token of at most 11 bytes: an optional sign and decimal digits.
+priv fn py_int(token: [u8]) -> Option<i64> {
+    let i: u64 = 0
+    let negative = token.len() > 0 && token[0] == '-'
+    if token.len() > 0 && (token[0] == '-' || token[0] == '+') { i = 1 }
+    if i >= token.len() { return .None }
+    let v: i64 = 0
+    while i < token.len() {
+        let c = token[i]
+        if c < '0' || c > '9' { return .None }
+        v = v * 10 + (c - '0').to_i64()
+        i += 1
+    }
+    .Some(if negative { 0 - v } else { v })
 }
 
 /// `IcoImagePlugin`: the largest entry the directory lists.
@@ -428,7 +512,7 @@ priv fn open_wmf(data: [u8]) -> Probe {
     let placeable = starts(data, 0, [0xD7, 0xCD, 0xC6, 0x9A, 0, 0])
     if !(placeable || starts(data, 0, [1, 0, 0, 0])) { return .Skip }
     if placeable {
-        if !has(data, 0, 26) { return .Skip }
+        if !has(data, 0, 16) { return .Skip }
         let inch = u16le(data, 14)
         if inch == 0 { return .Bad }
         let w = floor_div((s16le(data, 10) - s16le(data, 6)) * 72, inch)
