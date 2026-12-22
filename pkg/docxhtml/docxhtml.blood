@@ -1,16 +1,451 @@
 namespace markitdown.docxhtml
 
 /// `mammoth.convert_to_html(..., style_map=style_map, include_embedded_style_map=False).value`
-/// for a document that is already read. The default style map applies after `style_map`'s rules.
+/// for a document that is already read (`mammoth/conversion.py`). The default style map applies
+/// after `style_map`'s rules; lines mammoth does not understand are skipped.
 ///
 /// `image` renders a picture: `.None` keeps mammoth's `<img src="data:...">`, and `.Some(attrs)`
-/// gives the attributes of the `<img>` element to write instead.
+/// gives the attributes of the `<img>` element to write instead. A picture whose part is missing
+/// fails with `KeyError` and its `missing` text before `image` is called, as mammoth's `open` does
+/// on a zip member that is not there, unless the text is one of mammoth's messages for an
+/// external image, which mammoth drops. Only pictures that are rendered are opened: one in a
+/// paragraph or run mapped to `!` is not.
+///
+/// Differs from mammoth where mammoth's result depends on Python's stack: HTML nested deeper than
+/// 160 elements fails with `RecursionError` after every element is visited, as mammoth's
+/// `strip_empty` does at about that depth when markitdown calls it, and a document nested deeper
+/// than 200 elements fails with `RecursionError` at once. Comments that keep referencing
+/// comments stop with a limit error after 100000, where mammoth loops forever.
 pub fn convert<E>(
     doc: markitdown.docxread.Document,
     style_map: str,
     image: markitdown.docxread.Image -> Option<Vec<(str, str)>> fails E,
 ) -> str fails { markitdown.core.Error, E } {
-    let _ = (doc.children.len(), style_map.len())
-    let _ = image(markitdown.docxread.Image {})?
-    fail markitdown.core.failed("NotImplementedError", "docxhtml is not ported yet")
+    let c = Conv { styles: style_rules(style_map) }
+    let nodes = visit_document<E>(mut c, doc, image)?
+    if c.depth_error { fail markitdown.core.failed("RecursionError", "maximum recursion depth exceeded") }
+    if c.write_error is .Some(e) { fail e.clone() }
+    let out = std.text.Builder.new()
+    write_html(collapse(strip_empty(nodes)), mut out)
+    out.finish()
+}
+
+const MAX_DEPTH: u64 = 200
+const MAX_HTML_DEPTH: u64 = 160
+const MAX_COMMENTS: u64 = 100_000
+const UP_ARROW: str = "↑"
+
+priv struct Conv {
+    styles: Vec<Style>
+    note_refs: Vec<markitdown.docxread.NoteKey> = []
+    /// The label of each comment referenced so far, with its index in `doc.comments`.
+    comment_refs: Vec<(str, u64)> = []
+    /// A failure mammoth would raise only when it writes the HTML, after every image is read.
+    write_error: Option<markitdown.core.Error> = .None
+    /// The HTML got deeper than mammoth's `strip_empty` can recurse. The subtree was dropped.
+    depth_error: bool = false
+    depth: u64 = 0
+}
+
+priv fn visit_document<E>(
+    mut c: Conv,
+    doc: markitdown.docxread.Document,
+    image: markitdown.docxread.Image -> Option<Vec<(str, str)>> fails E,
+) -> Vec<Node> fails { markitdown.core.Error, E } {
+    let nodes = visit_all<E>(mut c, doc, doc.children, false, image)?
+    let notes: Vec<u64> = []
+    for key in c.note_refs {
+        notes.push(find_note(doc, key)?)
+    }
+    let note_items: Vec<Node> = []
+    for i in notes {
+        note_items.append_move(visit_note<E>(mut c, doc, doc.notes[i], image)?)
+    }
+    nodes.push(element("ol", [], note_items))
+    let comment_items: Vec<Node> = []
+    let at: u64 = 0
+    while at < c.comment_refs.len() {
+        let label = c.comment_refs[at].0.clone()
+        let index = c.comment_refs[at].1
+        comment_items.append_move(visit_comment<E>(mut c, doc, label, doc.comments[index], image)?)
+        at += 1
+    }
+    nodes.push(element("dl", [], comment_items))
+    nodes
+}
+
+/// `document.notes.resolve(reference)`: the last note with that key, as a dict keeps it.
+priv fn find_note(doc: markitdown.docxread.Document, key: markitdown.docxread.NoteKey) -> u64 fails { markitdown.core.Error } {
+    let i = doc.notes.len()
+    while i > 0 {
+        i -= 1
+        if doc.notes[i].key == key { return i }
+    }
+    fail markitdown.core.failed("KeyError", "(${py_repr(note_type(key.kind))}, ${py_repr(key.id)})")
+}
+
+priv fn note_type(kind: markitdown.docxread.NoteKind) -> str {
+    match kind {
+        .Footnote => "footnote",
+        .Endnote => "endnote",
+    }
+}
+
+priv fn visit_all<E>(
+    mut c: Conv,
+    doc: markitdown.docxread.Document,
+    elements: [markitdown.docxread.Element],
+    header: bool,
+    image: markitdown.docxread.Image -> Option<Vec<(str, str)>> fails E,
+) -> Vec<Node> fails { markitdown.core.Error, E } {
+    let out: Vec<Node> = []
+    if elements.is_empty() { return out }
+    if c.depth >= MAX_DEPTH { fail markitdown.core.failed("RecursionError", "maximum recursion depth exceeded") }
+    c.depth += 1
+    for el in elements {
+        let nodes = visit<E>(mut c, doc, el, header, image)?
+        if nodes_depth(nodes) > MAX_HTML_DEPTH {
+            c.depth_error = true
+        } else {
+            out.append_move(nodes)
+        }
+    }
+    c.depth -= 1
+    out
+}
+
+priv fn visit<E>(
+    mut c: Conv,
+    doc: markitdown.docxread.Document,
+    el: markitdown.docxread.Element,
+    header: bool,
+    image: markitdown.docxread.Image -> Option<Vec<(str, str)>> fails E,
+) -> Vec<Node> fails { markitdown.core.Error, E } {
+    match el {
+        .Paragraph(p) => {
+            let path = match find_paragraph(c.styles, p) {
+                .Some(i) => c.styles[i].path.clone(),
+                .None => HtmlPath.Elements([fresh_tag("p")]),
+            }
+            let .Elements(tags) = path else { return [] }
+            let children = visit_all<E>(mut c, doc, p.children, header, image)?
+            wrap(mut c, tags, children)
+        },
+        .Run(r) => visit_run<E>(mut c, doc, r, header, image)?,
+        .Text(t) => [Node.Text(t.clone())],
+        .Tab => [Node.Text("\t")],
+        .Hyperlink(h) => {
+            let attrs: Vec<(str, str)> = []
+            match h.anchor {
+                .Some(anchor) => set_attr(mut attrs, "href", "#$anchor"),
+                .None => {
+                    if h.href is .Some(href) { set_attr(mut attrs, "href", href) }
+                },
+            }
+            if h.target_frame is .Some(frame) { set_attr(mut attrs, "target", frame) }
+            let children = visit_all<E>(mut c, doc, h.children, header, image)?
+            if h.anchor is .None && h.href is .None {
+                // mammoth writes `href=None`, and its writer raises on it, if the link survives.
+                let kept = strip_empty(children.clone())
+                if !kept.is_empty() && c.write_error is .None {
+                    c.write_error = .Some(markitdown.core.failed("AttributeError", "'NoneType' object has no attribute 'replace'"))
+                }
+                set_attr(mut attrs, "href", "")
+            }
+            [collapsible_element("a", attrs, children)]
+        },
+        .Checkbox(checked) => {
+            let attrs: Vec<(str, str)> = [("type", "checkbox")]
+            if checked { set_attr(mut attrs, "checked", "checked") }
+            [element("input", attrs, [])]
+        },
+        .Table(t) => {
+            let path = match find_table(c.styles, t) {
+                .Some(i) => c.styles[i].path.clone(),
+                .None => HtmlPath.Elements([fresh_tag("table")]),
+            }
+            let .Elements(tags) = path else { return [] }
+            let children = table_children<E>(mut c, doc, t, image)?
+            wrap(mut c, tags, children)
+        },
+        .Row(row) => {
+            let children: Vec<Node> = [Node.ForceWrite]
+            children.append_move(visit_all<E>(mut c, doc, row.children, header, image)?)
+            [element("tr", [], children)]
+        },
+        .Cell(cell) => {
+            let attrs: Vec<(str, str)> = []
+            if cell.colspan != 1 { set_attr(mut attrs, "colspan", "${cell.colspan}") }
+            if cell.rowspan != 1 { set_attr(mut attrs, "rowspan", "${cell.rowspan}") }
+            let children: Vec<Node> = [Node.ForceWrite]
+            children.append_move(visit_all<E>(mut c, doc, cell.children, header, image)?)
+            [element(if header { "th" } else { "td" }, attrs, children)]
+        },
+        .Break(kind) => {
+            let path = match find_break(c.styles, kind) {
+                .Some(i) => c.styles[i].path.clone(),
+                .None => if kind == .Line { HtmlPath.Elements([fresh_tag("br")]) } else { HtmlPath.Elements([]) },
+            }
+            let .Elements(tags) = path else { return [] }
+            wrap(mut c, tags, [])
+        },
+        .Image(img) => visit_image<E>(img, image)?,
+        .Bookmark(name) => [collapsible_element("a", [("id", name.clone())], [Node.ForceWrite])],
+        .NoteReference(key) => {
+            c.note_refs.push(key.clone())
+            let number = c.note_refs.len()
+            let kind = note_type(key.kind)
+            let attrs: Vec<(str, str)> = [("href", "#$kind-${key.id}"), ("id", "$kind-ref-${key.id}")]
+            [element("sup", [], [element("a", attrs, [Node.Text("[$number]")])])]
+        },
+        .CommentReference(id) => {
+            let path = match find_simple(c.styles, .CommentReference) {
+                .Some(i) => c.styles[i].path.clone(),
+                .None => HtmlPath.Ignore,
+            }
+            let .Elements(tags) = path else { return [] }
+            let index = find_comment(doc, id)?
+            if c.comment_refs.len() >= MAX_COMMENTS { fail markitdown.core.Error.Limit("docx comment reference limit exceeded") }
+            let initials = doc.comments[index].author_initials ?? ""
+            let label = "[$initials${c.comment_refs.len() + 1}]"
+            c.comment_refs.push((label.clone(), index))
+            let attrs: Vec<(str, str)> = [("href", "#comment-$id"), ("id", "comment-ref-$id")]
+            wrap(mut c, tags, [element("a", attrs, [Node.Text(label)])])
+        },
+    }
+}
+
+/// `self._comments[comment_id]`: the last comment with that id, as a dict keeps it.
+priv fn find_comment(doc: markitdown.docxread.Document, id: str) -> u64 fails { markitdown.core.Error } {
+    let i = doc.comments.len()
+    while i > 0 {
+        i -= 1
+        if doc.comments[i].id == id { return i }
+    }
+    fail markitdown.core.failed("KeyError", py_repr(id))
+}
+
+priv fn visit_run<E>(
+    mut c: Conv,
+    doc: markitdown.docxread.Document,
+    r: markitdown.docxread.Run,
+    header: bool,
+    image: markitdown.docxread.Image -> Option<Vec<(str, str)>> fails E,
+) -> Vec<Node> fails { markitdown.core.Error, E } {
+    // Innermost first. Mammoth wraps lazily, so one `!` anywhere means nothing is visited.
+    let paths: Vec<HtmlPath> = []
+    if r.highlight is .Some(color) {
+        if find_highlight(c.styles, color) is .Some(i) { paths.push(c.styles[i].path.clone()) }
+    }
+    if r.is_small_caps { paths.push(property_path(c.styles, .SmallCaps, "")) }
+    if r.is_all_caps { paths.push(property_path(c.styles, .AllCaps, "")) }
+    if r.is_strikethrough { paths.push(property_path(c.styles, .Strikethrough, "s")) }
+    if r.is_underline { paths.push(property_path(c.styles, .Underline, "")) }
+    if r.vertical_alignment == .Subscript { paths.push(HtmlPath.Elements([loose_tag("sub")])) }
+    if r.vertical_alignment == .Superscript { paths.push(HtmlPath.Elements([loose_tag("sup")])) }
+    if r.is_italic { paths.push(property_path(c.styles, .Italic, "em")) }
+    if r.is_bold { paths.push(property_path(c.styles, .Bold, "strong")) }
+    match find_run(c.styles, r) {
+        .Some(i) => paths.push(c.styles[i].path.clone()),
+        .None => paths.push(HtmlPath.Elements([])),
+    }
+    for p in paths {
+        if p is .Ignore { return [] }
+    }
+    let nodes = visit_all<E>(mut c, doc, r.children, header, image)?
+    for p in paths {
+        if p is .Elements(tags) { nodes = wrap(mut c, tags, nodes) }
+    }
+    nodes
+}
+
+/// `_find_style_for_run_property`: the mapped path, else `default` as a collapsible element, else
+/// no wrapping.
+priv fn property_path(styles: [Style], matcher: Matcher, default: str) -> HtmlPath {
+    if find_simple(styles, matcher) is .Some(i) { return styles[i].path.clone() }
+    if default.is_empty() { HtmlPath.Elements([]) } else { HtmlPath.Elements([loose_tag(default)]) }
+}
+
+priv fn table_children<E>(
+    mut c: Conv,
+    doc: markitdown.docxread.Document,
+    t: markitdown.docxread.Table,
+    image: markitdown.docxread.Image -> Option<Vec<(str, str)>> fails E,
+) -> Vec<Node> fails { markitdown.core.Error, E } {
+    let body: u64 = 0
+    while body < t.children.len() {
+        let is_head = match t.children[body] {
+            .Row(row) => row.is_header,
+            _ => false,
+        }
+        if !is_head { break }
+        body += 1
+    }
+    let out: Vec<Node> = [Node.ForceWrite]
+    if body == 0 {
+        out.append_move(visit_all<E>(mut c, doc, t.children, false, image)?)
+    } else {
+        let head = visit_all<E>(mut c, doc, t.children.view_of()[..body], true, image)?
+        let rows = visit_all<E>(mut c, doc, t.children.view_of()[body..], false, image)?
+        out.push(element("thead", [], head))
+        out.push(element("tbody", [], rows))
+    }
+    out
+}
+
+priv fn visit_image<E>(
+    img: markitdown.docxread.Image,
+    image: markitdown.docxread.Image -> Option<Vec<(str, str)>> fails E,
+) -> Vec<Node> fails { markitdown.core.Error, E } {
+    if img.missing is .Some(why) {
+        // `ExternalFileAccessIsDisabledError` and `InvalidFileReferenceError` become warnings.
+        if why.starts_with("could not open external image") || why.starts_with("could not find external image") { return [] }
+        fail markitdown.core.failed("KeyError", py_repr(why))
+    }
+    let attrs: Vec<(str, str)> = []
+    match image(img)? {
+        .Some(given) => {
+            for a in given { set_attr(mut attrs, a.0, a.1) }
+        },
+        .None => {
+            if img.alt_text is .Some(alt) {
+                if !alt.is_empty() { set_attr(mut attrs, "alt", alt) }
+            }
+            let content_type = img.content_type ?? "None"
+            set_attr(mut attrs, "src", "data:$content_type;base64,${base64(img.data)}")
+        },
+    }
+    [element("img", attrs, [])]
+}
+
+priv fn base64(data: [u8]) -> str {
+    let n = std.enc.base64_encoded_len(data.len(), .Standard)
+    if n == 0 { return "" }
+    let out = std.bytes.Bytes.new()
+    out.resize(n, 0)
+    let dst: [u8] = out.slice_mut(0, n)
+    let written = std.enc.base64_encode_into(data, .Standard, mut dst)
+    out.truncate(written)
+    out.to_str() ?? ""
+}
+
+priv fn visit_note<E>(
+    mut c: Conv,
+    doc: markitdown.docxread.Document,
+    note: markitdown.docxread.Note,
+    image: markitdown.docxread.Image -> Option<Vec<(str, str)>> fails E,
+) -> Vec<Node> fails { markitdown.core.Error, E } {
+    let kind = note_type(note.key.kind)
+    let body = visit_all<E>(mut c, doc, note.body, false, image)?
+    body.push(back_link("#$kind-ref-${note.key.id}"))
+    [element("li", [("id", "$kind-${note.key.id}")], body)]
+}
+
+priv fn visit_comment<E>(
+    mut c: Conv,
+    doc: markitdown.docxread.Document,
+    label: str,
+    comment: markitdown.docxread.Comment,
+    image: markitdown.docxread.Image -> Option<Vec<(str, str)>> fails E,
+) -> Vec<Node> fails { markitdown.core.Error, E } {
+    let body = visit_all<E>(mut c, doc, comment.body, false, image)?
+    body.push(back_link("#comment-ref-${comment.id}"))
+    [
+        element("dt", [("id", "comment-${comment.id}")], [Node.Text("Comment $label")]),
+        element("dd", [], body),
+    ]
+}
+
+/// The paragraph that ends a note or comment and links back to its reference.
+priv fn back_link(href: str) -> Node {
+    collapsible_element("p", [], [Node.Text(" "), element("a", [("href", href.clone())], [Node.Text(UP_ARROW)])])
+}
+
+priv fn fresh_tag(name: str) -> Tag { Tag { names: [name.clone()] } }
+
+priv fn loose_tag(name: str) -> Tag { Tag { names: [name.clone()], collapsible: true } }
+
+/// `HtmlPath.wrap`: the last tag is the innermost. Nothing is built past `MAX_HTML_DEPTH`.
+priv fn wrap(mut c: Conv, tags: [Tag], move nodes: Vec<Node>) -> Vec<Node> {
+    if tags.len() + nodes_depth(nodes) > MAX_HTML_DEPTH {
+        c.depth_error = true
+        return []
+    }
+    let out = nodes
+    let i = tags.len()
+    while i > 0 {
+        i -= 1
+        out = [new_element(tags[i].clone(), out)]
+    }
+    out
+}
+
+// `_find_style` with `_document_matcher_matches`: the first rule that matches wins.
+
+priv fn find_paragraph(styles: [Style], p: markitdown.docxread.Paragraph) -> Option<u64> {
+    for i in 0..styles.len() {
+        if styles[i].matcher is .Paragraph { style_id, style_name, numbering } {
+            if styled(style_id, style_name, p.style_id, p.style_name) && (numbering is .None || numbering == p.numbering) { return .Some(i) }
+        }
+    }
+    .None
+}
+
+priv fn find_run(styles: [Style], r: markitdown.docxread.Run) -> Option<u64> {
+    for i in 0..styles.len() {
+        if styles[i].matcher is .Run { style_id, style_name } {
+            if styled(style_id, style_name, r.style_id, r.style_name) { return .Some(i) }
+        }
+    }
+    .None
+}
+
+priv fn find_table(styles: [Style], t: markitdown.docxread.Table) -> Option<u64> {
+    for i in 0..styles.len() {
+        if styles[i].matcher is .Table { style_id, style_name } {
+            if styled(style_id, style_name, t.style_id, t.style_name) { return .Some(i) }
+        }
+    }
+    .None
+}
+
+priv fn find_simple(styles: [Style], matcher: Matcher) -> Option<u64> {
+    for i in 0..styles.len() {
+        if styles[i].matcher == matcher { return .Some(i) }
+    }
+    .None
+}
+
+priv fn find_highlight(styles: [Style], color: str) -> Option<u64> {
+    for i in 0..styles.len() {
+        if styles[i].matcher is .Highlight(want) {
+            match want {
+                .None => return .Some(i),
+                .Some(w) => if w == color { return .Some(i) },
+            }
+        }
+    }
+    .None
+}
+
+priv fn find_break(styles: [Style], kind: markitdown.docxread.BreakKind) -> Option<u64> {
+    for i in 0..styles.len() {
+        if styles[i].matcher is .Break(want) {
+            if want == kind { return .Some(i) }
+        }
+    }
+    .None
+}
+
+priv fn styled(want_id: Option<str>, want_name: Option<NameMatcher>, id: Option<str>, name: Option<str>) -> bool {
+    if want_id is .Some(w) {
+        if id != .Some(w.clone()) { return false }
+    }
+    if want_name is .Some(m) {
+        let .Some(n) = name else { return false }
+        let have = py_upper(n)
+        let want = py_upper(m.value)
+        return if m.prefix { have.starts_with(want) } else { have == want }
+    }
+    true
 }
