@@ -52,7 +52,8 @@ pub struct Path {
 pub struct Image {
     pub bbox: Box
     pub name: str
-    /// `raw` is empty when images drawn earlier on the page already hold `MAX_IMAGE_COPIES` bytes.
+    /// `raw` is empty for an image the page has drawn before, once its copies of such images would
+    /// hold more than `MAX_IMAGE_COPIES` bytes.
     pub stream: markitdown.pdfdoc.Stream
     /// The resolved `Width` and `Height`.
     pub srcsize: (Option<f64>, Option<f64>)
@@ -71,10 +72,11 @@ pub enum Item {
     Figure(Figure)
 }
 
-/// pdfminer's `LTFigure`: a form XObject or inline image.
+/// pdfminer's `LTFigure`: a form XObject, or the figure around every image.
 @derive(Eq, Show)
 pub struct Figure {
     pub bbox: Box
+    /// The name its content uses for it, or `inline`.
     pub name: str
     pub matrix: Matrix
     pub items: Vec<Item>

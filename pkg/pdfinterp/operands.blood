@@ -2,7 +2,7 @@ namespace markitdown.pdfinterp
 
 /// `literal_name`: a name's text, or Python's `str()` of anything else.
 priv fn literal_name(o: markitdown.pdfdoc.Obj) -> str {
-    if o is .Name(s) { s.clone() } else { std.text.show(o) }
+    if o is .Name(s) { s.clone() } else { o.py_repr() }
 }
 
 /// Removes the operands from `from` on and answers them.
