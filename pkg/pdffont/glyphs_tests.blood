@@ -1,0 +1,32 @@
+namespace markitdown.pdffont
+
+priv fn named(name: str) -> str {
+    name_to_unicode(name) catch {
+        NameFault.Key(_) => "KeyError",
+        NameFault.Value(_) => "ValueError",
+    }
+}
+
+test "name2unicode follows the glyph list, then the uni and u forms" {
+    assert named("A") == "A"
+    assert named("zukatakana") == "\u{30ba}"
+    assert named("AE.alt") == "\u{c6}"
+    assert named("dalethatafpatah") == "\u{5d3}\u{5b2}"
+    assert named("f_f_i") == "ffi"
+    assert named("uni0041") == "A"
+    assert named("uni00410042.sc") == "AB"
+    assert named("u1F600") == "\u{1F600}"
+    // `strip` takes the letters off both ends.
+    assert named("uniuni0041i") == "A"
+}
+
+test "name2unicode refuses what pdfminer refuses" {
+    assert named("") == "KeyError"
+    assert named(".notdef") == "KeyError"
+    assert named("g123") == "KeyError"
+    assert named("uni12345") == "KeyError"
+    assert named("uniD800") == "KeyError"
+    assert named("A_nope") == "KeyError"
+    assert named("uni00G0") == "ValueError"
+    assert named("uFFFFFF") == "ValueError"
+}
