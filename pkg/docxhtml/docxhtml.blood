@@ -300,7 +300,7 @@ priv fn visit_image<E>(
     if img.missing is .Some(why) {
         // `ExternalFileAccessIsDisabledError` and `InvalidFileReferenceError` become warnings.
         if why.starts_with("could not open external image") || why.starts_with("could not find external image") { return [] }
-        fail markitdown.core.failed("KeyError", py_repr(why))
+        fail markitdown.core.failed("KeyError", why)
     }
     let attrs: Vec<(str, str)> = []
     match image(img)? {
