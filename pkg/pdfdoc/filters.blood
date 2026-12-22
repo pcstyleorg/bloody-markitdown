@@ -175,18 +175,14 @@ pub fn runlength_decode(data: [u8]) -> Vec<u8> fails { markitdown.core.Error } {
     out
 }
 
-/// Python cannot build the lists a larger row would need.
-priv const MAX_ROW: i64 = 536_870_912
-
-priv fn check_row(colors: i64, columns: i64) fails { markitdown.core.Error } {
-    if colors > MAX_ROW || colors < -MAX_ROW || columns > MAX_ROW || columns < -MAX_ROW { fail py_error("MemoryError", "") }
-}
+/// More columns than this are a `MemoryError`. Python builds lists this long, and stops where the
+/// machine does.
+priv const MAX_COLUMNS: i64 = 536_870_912
 
 /// `apply_tiff_predictor`.
 pub fn tiff_predictor(colors: i64, columns: i64, bits: i64, move data: Vec<u8>) -> Vec<u8> fails { markitdown.core.Error } {
     if bits != 8 { fail py_error("PDFValueError", "Unsupported `bitspercomponent': $bits") }
-    check_row(colors, columns)?
-    let row = colors * columns
+    let row = colors.saturating_mul(columns)
     if row == 0 { fail py_error("ValueError", "range() arg 3 must not be zero") }
     if row < 0 || data.is_empty() { return [] }
     if colors < 0 { fail py_error("IndexError", "list index out of range") }
@@ -204,9 +200,10 @@ pub fn tiff_predictor(colors: i64, columns: i64, bits: i64, move data: Vec<u8>) 
 /// survive.
 pub fn png_predictor(colors: i64, columns: i64, bits: i64, data: [u8]) -> Vec<u8> fails { markitdown.core.Error } {
     if bits != 8 && bits != 1 { fail py_error("PDFValueError", "Unsupported `bitspercomponent': $bits") }
-    check_row(colors, columns)?
-    let row = (colors * columns * bits) >> 3
-    let bpp = (colors * bits) >> 3
+    if columns == std.i64.MAX || columns == -std.i64.MAX { fail py_error("OverflowError", "cannot fit 'int' into an index-sized integer") }
+    if columns > MAX_COLUMNS { fail py_error("MemoryError", "") }
+    let row = colors.saturating_mul(columns).saturating_mul(bits) >> 3
+    let bpp = colors.saturating_mul(bits) >> 3
     if row == -1 { fail py_error("ValueError", "range() arg 3 must not be zero") }
     if row < 0 { return [] }
     let nbytes = row.to_u64()

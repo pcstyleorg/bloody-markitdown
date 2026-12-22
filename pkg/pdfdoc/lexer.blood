@@ -385,9 +385,10 @@ priv fn int_token(text: [u8]) -> Option<Token> {
     let acc: u64 = 0
     for c in text[from..] {
         // Python's integers have no limit. Past 64 bits the value becomes a `Real`.
-        if acc > 922_337_203_685_477_579 { return real_token(text) }
+        if acc > 922_337_203_685_477_580 { return real_token(text) }
         acc = acc * 10 + (c - '0').to_u64()
     }
+    if acc > std.i64.MAX.to_u64() { return real_token(text) }
     let n = acc.to_i64()
     .Some(.Int(if text[0] == '-' { -n } else { n }))
 }

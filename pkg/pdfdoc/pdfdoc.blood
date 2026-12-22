@@ -324,9 +324,8 @@ priv fn Document.unpack(mut d: Document, container: i64, index: i64) -> Obj fail
 
 /// `/N` as the factor in `n * 2 + index`.
 priv fn count_of(o: Obj) -> i64 fails { markitdown.core.Error } {
+    if whole(o) is .Some(n) { return n }
     match o {
-        .Int(n) => n,
-        .Bool(b) => if b { 1 } else { 0 },
         .Real(_) => fail py_error("TypeError", "list indices must be integers or slices, not float"),
         _ => fail py_error("TypeError", "unsupported operand type(s) for *: '${py_type(o)}' and 'int'"),
     }
@@ -350,8 +349,11 @@ priv fn decipher_all(s: Security, num: i64, generation: i64, move o: Obj) -> Obj
     }
 }
 
-/// `seek` on Python's file object, which refuses a negative position.
+priv fn overflow_error() -> markitdown.core.Error { py_error("OverflowError", "Python int too large to convert to C ssize_t") }
+
+/// `seek` on Python's file object, which refuses a negative position and one past 64 bits.
 priv fn seek_to(mut d: Document, pos: i64) fails { markitdown.core.Error } {
+    if pos == std.i64.MAX || pos == -std.i64.MAX { fail overflow_error() }
     if pos < 0 { fail py_error("ValueError", "negative seek value $pos") }
     d.parser.seek(pos.to_u64())
 }
@@ -451,6 +453,7 @@ priv fn Document.read_stream(mut d: Document) fails { markitdown.core.Error } {
     let .Some(line) = d.parser.lex.next_line(d.data) else { return }
     let size = d.data.len()
     let from = std.num.min<u64>(line.1, size)
+    if length > std.i64.MAX - from.to_i64() { fail overflow_error() }
     // Python reads everything for a negative length, but still goes back by it.
     let rest = (size - from).to_i64()
     let take = if length < 0 || length > rest { rest } else { length }
@@ -513,18 +516,26 @@ priv fn safe_number(o: Obj) -> Option<i64> {
     }
 }
 
+/// A Python `int`: booleans are, and so is a `Real` too large for an `i64`, which is held at the
+/// limit because it was written as an integer.
+priv fn whole(o: Obj) -> Option<i64> {
+    match o {
+        .Int(n) => .Some(n),
+        .Bool(b) => .Some(if b { 1 } else { 0 }),
+        .Real(x) => if x >= 9223372036854775808.0 { .Some(std.i64.MAX) } else if x <= -9223372036854775808.0 { .Some(-std.i64.MAX) } else { .None },
+        _ => .None,
+    }
+}
+
 /// `int_value`: 0 for anything that is not an integer.
 pub fn Document.int_value(mut d: Document, o: Obj) -> i64 fails { markitdown.core.Error } {
-    match o {
-        .Int(n) => n,
-        .Bool(b) => if b { 1 } else { 0 },
-        .Ref { num, .. } => match d.follow(num)? {
-            .Some(.Int(n)) => n,
-            .Some(.Bool(b)) => if b { 1 } else { 0 },
-            _ => 0,
-        },
-        _ => 0,
+    if o is .Ref { num, .. } {
+        return match d.follow(num)? {
+            .Some(target) => whole(target) ?? 0,
+            .None => 0,
+        }
     }
+    whole(o) ?? 0
 }
 
 /// `list_value`: empty for anything that is not an array.
