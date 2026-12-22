@@ -1,0 +1,145 @@
+namespace markitdown.youtube
+
+// Replays each scenario in testdata/scenarios.json through `http.Client.Stub` and compares the
+// requests sent, the lines printed, the sleeps and the result with what the original produced
+// for the same scenario (testdata/<name>.txt, written by a recording stub around requests).
+
+priv const TESTDATA: str = "pkg/youtube/testdata"
+
+/// Reads back what `Console.Record` kept.
+priv service ConsoleLog {
+    fn lines() -> Vec<str>;
+}
+
+/// Keeps every print and sleep as a line of the scenario log.
+priv layer Console.Record: Console, ConsoleLog {
+    let store: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex<Vec<str>>([])
+
+    fn print(line: str) {
+        let entry = "PRINT ${json_dumps_str(line)}"
+        std.sync.Shared.with_mutex<Vec<str>, ()>(store, { mut v: Vec<str> => v.push(entry.clone()) })
+    }
+    fn sleep_secs(secs: u64) {
+        std.sync.Shared.with_mutex<Vec<str>, ()>(store, { mut v: Vec<str> => v.push("SLEEP $secs") })
+    }
+    fn now_secs() -> i64 { 1_766_000_000 }
+    fn lines() -> Vec<str> {
+        let out: Vec<str> = []
+        std.sync.Shared.with_mutex<Vec<str>, ()>(store, { mut v: Vec<str> =>
+            for l in v { out.push(l.clone()) }
+        })
+        out
+    }
+}
+
+priv fn json_text(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) {
+        .Some(found) => found.as_str() ?? "",
+        .None => "",
+    }
+}
+
+priv fn stub_config(sc: std.json.Value) -> http.ClientStubConfig {
+    let config = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 404 })
+    let routes = sc.get_view("routes")
+    let items: Vec<std.json.Value> = match routes {
+        .Some(r) => py_iter(r.to_owned()) ?? [],
+        .None => [],
+    }
+    for route in items {
+        let headers = http.ClientHeaders.new()
+        let pairs: Vec<std.json.Value> = match route.get_view("headers") {
+            .Some(h) => py_iter(h.to_owned()) ?? [],
+            .None => [],
+        }
+        for pair in pairs {
+            let name = py_str(py_first(pair) ?? std.json.Value.Null)
+            let value = match pair {
+                .List { items } => if items.len() > 1 { py_str(items.get(1).clone()) } else { "" },
+                _ => "",
+            }
+            headers.append(name, value) ?? ()
+        }
+        let body: Vec<u8> = std.bytes.of_str(json_text(route, "body"))
+        let enc = json_text(route, "encode")
+        if enc == "gzip" { body = std.compress.gzip.compress(body) }
+        if enc == "deflate" {
+            // zlib: header, raw DEFLATE, Adler-32 (not checked by the reader).
+            let z: Vec<u8> = [0x78, 0x9C]
+            z.push_bytes(std.compress.deflate.deflate(body))
+            z.push_bytes([0, 0, 0, 0])
+            body = z
+        }
+        let status: u16 = match route.get_view("status") {
+            .Some(s) => (s.as_u64() ?? 200).to_u16(),
+            .None => 200,
+        }
+        let method: http.Method = if json_text(route, "method") == "POST" { .Post } else { .Get }
+        config = config.with_route(http.StubRoute.ok(method, http.StubMatch.Url { url: json_text(route, "url") }, status, move headers, move body))
+    }
+    config
+}
+
+priv fn request_lines(reqs: Vec<http.ClientRequest>) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in reqs {
+        out.push("REQ ${http.method_name(r.method)} ${r.url}")
+        for h in r.headers.entries() {
+            out.push("H ${h.name}: ${std.text.from_utf8_lossy(h.value)}")
+        }
+        match r.body {
+            .Json { data } => out.push("B $data"),
+            .Text { data } => out.push("B $data"),
+            _ => (),
+        }
+    }
+    out
+}
+
+priv fn run_scenario(sc: std.json.Value) -> str {
+    let langs: Vec<str> = []
+    if sc.get_view("languages") is .Some(l) {
+        for item in py_iter(l.to_owned()) ?? [] { langs.push(py_str(item)) }
+    }
+    let html = json_text(sc, "html")
+    let info = markitdown.core.StreamInfo { mimetype: .Some("text/html"), charset: .Some("utf-8"), url: .Some(json_text(sc, "url")) }
+    let opts = markitdown.core.Options { youtube_languages: langs }
+    let lines: Vec<str> = []
+    provide { http.Client.Stub(stub_config(sc)), Console.Record } {
+        let outcome = try convert_with(std.bytes.of_str(html), info, opts)
+        lines = request_lines(http.ClientStubCtrl.requests())
+        for l in ConsoleLog.lines() { lines.push(l.clone()) }
+        match outcome {
+            .Ok(c) => {
+                let title = match c.title {
+                    .Some(t) => json_dumps_str(t),
+                    .None => "null",
+                }
+                lines.push("RESULT title=$title")
+                lines.push(c.markdown.clone())
+            },
+            .Err(e) => match e {
+                .Failed { kind, message } => lines.push("RAISED $kind ${json_dumps_str(message)}"),
+                _ => lines.push("ERROR $e"),
+            },
+        }
+    }
+    let out = std.text.join(lines, "\n")
+    out.push("\n")
+    out
+}
+
+test "every scenario sends, prints and returns what the original did" {
+    provide { std.sys.SystemFs } {
+        let spec = std.sys.Fs.read("$TESTDATA/scenarios.json")?
+        let scenarios = py_iter(std.json.Value.parse_bytes(spec)?) ?? []
+        assert scenarios.len() == 30
+        for sc in scenarios {
+            let name = json_text(sc, "name")
+            let want = std.text.from_utf8_lossy(std.sys.Fs.read("$TESTDATA/$name.txt")?)
+            let got = run_scenario(sc)
+            if got != want { dbg(name) }
+            assert got == want
+        }
+    }
+}

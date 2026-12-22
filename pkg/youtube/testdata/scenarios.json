@@ -1,0 +1,1110 @@
+[
+ {
+  "name": "en",
+  "url": "https://www.youtube.com/watch?v=VID",
+  "html": "<html><body>b</body></html>",
+  "languages": [],
+  "routes": [
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/watch?v=VID",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/html; charset=utf-8"
+     ]
+    ],
+    "body": "<html><script>ytcfg.set({\"INNERTUBE_API_KEY\": \"KEY1\"})</script></html>"
+   },
+   {
+    "method": "POST",
+    "url": "https://www.youtube.com/youtubei/v1/player?key=KEY1",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "application/json; charset=UTF-8"
+     ]
+    ],
+    "body": "{\"playabilityStatus\": {\"status\": \"OK\"}, \"captions\": {\"playerCaptionsTracklistRenderer\": {\"captionTracks\": [{\"baseUrl\": \"https://www.youtube.com/api/timedtext?v=VID&lang=de&fmt=srv3\", \"name\": {\"runs\": [{\"text\": \"German\"}]}, \"languageCode\": \"de\", \"isTranslatable\": true}, {\"baseUrl\": \"https://www.youtube.com/api/timedtext?v=VID&lang=en&kind=asr&fmt=srv3\", \"name\": {\"runs\": [{\"text\": \"English (auto-generated)\"}]}, \"languageCode\": \"en\", \"kind\": \"asr\", \"isTranslatable\": true}], \"translationLanguages\": [{\"languageCode\": \"fr\", \"languageName\": {\"runs\": [{\"text\": \"French\"}]}}]}}}"
+   },
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/api/timedtext?v=VID&lang=en&kind=asr",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/xml; charset=UTF-8"
+     ]
+    ],
+    "body": "<?xml version=\"1.0\" encoding=\"utf-8\" ?><transcript><text start=\"0\" dur=\"1.5\">Hello &amp;amp; &lt;b&gt;world&lt;/b&gt;</text><text start=\"2\">second &amp;#39;quoted&amp;#39; café</text><text start=\"3\"></text><text start=\"4\">a<!-- c -->b<x/>tail</text>\n</transcript>"
+   }
+  ]
+ },
+ {
+  "name": "fr_translate_404",
+  "url": "https://www.youtube.com/watch?v=VID",
+  "html": "<html><body>b</body></html>",
+  "languages": [
+   "fr"
+  ],
+  "routes": [
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/watch?v=VID",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/html; charset=utf-8"
+     ]
+    ],
+    "body": "<html><script>ytcfg.set({\"INNERTUBE_API_KEY\": \"KEY1\"})</script></html>"
+   },
+   {
+    "method": "POST",
+    "url": "https://www.youtube.com/youtubei/v1/player?key=KEY1",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "application/json; charset=UTF-8"
+     ]
+    ],
+    "body": "{\"playabilityStatus\": {\"status\": \"OK\"}, \"captions\": {\"playerCaptionsTracklistRenderer\": {\"captionTracks\": [{\"baseUrl\": \"https://www.youtube.com/api/timedtext?v=VID&lang=de&fmt=srv3\", \"name\": {\"runs\": [{\"text\": \"German\"}]}, \"languageCode\": \"de\", \"isTranslatable\": true}, {\"baseUrl\": \"https://www.youtube.com/api/timedtext?v=VID&lang=en&kind=asr&fmt=srv3\", \"name\": {\"runs\": [{\"text\": \"English (auto-generated)\"}]}, \"languageCode\": \"en\", \"kind\": \"asr\", \"isTranslatable\": true}], \"translationLanguages\": [{\"languageCode\": \"fr\", \"languageName\": {\"runs\": [{\"text\": \"French\"}]}}]}}}"
+   },
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/api/timedtext?v=VID&lang=en&kind=asr",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/xml; charset=UTF-8"
+     ]
+    ],
+    "body": "<?xml version=\"1.0\" encoding=\"utf-8\" ?><transcript><text start=\"0\" dur=\"1.5\">Hello &amp;amp; &lt;b&gt;world&lt;/b&gt;</text><text start=\"2\">second &amp;#39;quoted&amp;#39; café</text><text start=\"3\"></text><text start=\"4\">a<!-- c -->b<x/>tail</text>\n</transcript>"
+   }
+  ]
+ },
+ {
+  "name": "fr_translate_ok",
+  "url": "https://www.youtube.com/watch?v=VID",
+  "html": "<html><body>b</body></html>",
+  "languages": [
+   "fr"
+  ],
+  "routes": [
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/watch?v=VID",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/html; charset=utf-8"
+     ]
+    ],
+    "body": "<html><script>ytcfg.set({\"INNERTUBE_API_KEY\": \"KEY1\"})</script></html>"
+   },
+   {
+    "method": "POST",
+    "url": "https://www.youtube.com/youtubei/v1/player?key=KEY1",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "application/json; charset=UTF-8"
+     ]
+    ],
+    "body": "{\"playabilityStatus\": {\"status\": \"OK\"}, \"captions\": {\"playerCaptionsTracklistRenderer\": {\"captionTracks\": [{\"baseUrl\": \"https://www.youtube.com/api/timedtext?v=VID&lang=de&fmt=srv3\", \"name\": {\"runs\": [{\"text\": \"German\"}]}, \"languageCode\": \"de\", \"isTranslatable\": true}, {\"baseUrl\": \"https://www.youtube.com/api/timedtext?v=VID&lang=en&kind=asr&fmt=srv3\", \"name\": {\"runs\": [{\"text\": \"English (auto-generated)\"}]}, \"languageCode\": \"en\", \"kind\": \"asr\", \"isTranslatable\": true}], \"translationLanguages\": [{\"languageCode\": \"fr\", \"languageName\": {\"runs\": [{\"text\": \"French\"}]}}]}}}"
+   },
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/api/timedtext?v=VID&lang=en&kind=asr&tlang=fr",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/xml; charset=UTF-8"
+     ]
+    ],
+    "body": "<?xml version=\"1.0\" encoding=\"utf-8\" ?><transcript><text start=\"0\" dur=\"1.5\">Hello &amp;amp; &lt;b&gt;world&lt;/b&gt;</text><text start=\"2\">second &amp;#39;quoted&amp;#39; café</text><text start=\"3\"></text><text start=\"4\">a<!-- c -->b<x/>tail</text>\n</transcript>"
+   }
+  ]
+ },
+ {
+  "name": "nolist",
+  "url": "https://www.youtube.com/watch?v=VID",
+  "html": "<html><body>b</body></html>",
+  "languages": [],
+  "routes": []
+ },
+ {
+  "name": "consent_fail",
+  "url": "https://www.youtube.com/watch?v=VID",
+  "html": "<html><body>b</body></html>",
+  "languages": [],
+  "routes": [
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/watch?v=VID",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/html; charset=utf-8"
+     ],
+     [
+      "Set-Cookie",
+      "YSC=abc; Domain=.youtube.com; Path=/; Secure; HttpOnly; SameSite=none"
+     ],
+     [
+      "Set-Cookie",
+      "VISITOR_INFO1_LIVE=xyz; Domain=.youtube.com; Expires=Sat, 20-Jun-2099 00:00:00 GMT; Path=/; Secure; HttpOnly; SameSite=none"
+     ]
+    ],
+    "body": "<form action=\"https://consent.youtube.com/s\"><input type=\"hidden\" name=\"v\" value=\"cb.20240101\"></form>"
+   }
+  ]
+ },
+ {
+  "name": "disabled",
+  "url": "https://www.youtube.com/watch?v=VID",
+  "html": "<html><body>b</body></html>",
+  "languages": [],
+  "routes": [
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/watch?v=VID",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/html; charset=utf-8"
+     ]
+    ],
+    "body": "<html><script>ytcfg.set({\"INNERTUBE_API_KEY\": \"KEY1\"})</script></html>"
+   },
+   {
+    "method": "POST",
+    "url": "https://www.youtube.com/youtubei/v1/player?key=KEY1",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "application/json; charset=UTF-8"
+     ]
+    ],
+    "body": "{\"playabilityStatus\": {\"status\": \"OK\"}}"
+   }
+  ]
+ },
+ {
+  "name": "unplayable",
+  "url": "https://www.youtube.com/watch?v=VID",
+  "html": "<html><body>b</body></html>",
+  "languages": [],
+  "routes": [
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/watch?v=VID",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/html; charset=utf-8"
+     ]
+    ],
+    "body": "<html><script>ytcfg.set({\"INNERTUBE_API_KEY\": \"KEY1\"})</script></html>"
+   },
+   {
+    "method": "POST",
+    "url": "https://www.youtube.com/youtubei/v1/player?key=KEY1",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "application/json; charset=UTF-8"
+     ]
+    ],
+    "body": "{\"playabilityStatus\": {\"status\": \"ERROR\", \"reason\": \"Video unavailable\", \"errorScreen\": {\"playerErrorMessageRenderer\": {\"subreason\": {\"runs\": [{\"text\": \"Private video\"}, {\"text\": 7}, {}]}}}}}"
+   }
+  ]
+ },
+ {
+  "name": "unplayable_noreason",
+  "url": "https://www.youtube.com/watch?v=VID",
+  "html": "<html><body>b</body></html>",
+  "languages": [],
+  "routes": [
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/watch?v=VID",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/html; charset=utf-8"
+     ]
+    ],
+    "body": "<html><script>ytcfg.set({\"INNERTUBE_API_KEY\": \"KEY1\"})</script></html>"
+   },
+   {
+    "method": "POST",
+    "url": "https://www.youtube.com/youtubei/v1/player?key=KEY1",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "application/json; charset=UTF-8"
+     ]
+    ],
+    "body": "{\"playabilityStatus\": {\"status\": \"UNPLAYABLE\"}}"
+   }
+  ]
+ },
+ {
+  "name": "unavailable",
+  "url": "https://www.youtube.com/watch?v=VID",
+  "html": "<html><body>b</body></html>",
+  "languages": [],
+  "routes": [
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/watch?v=VID",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/html; charset=utf-8"
+     ]
+    ],
+    "body": "<html><script>ytcfg.set({\"INNERTUBE_API_KEY\": \"KEY1\"})</script></html>"
+   },
+   {
+    "method": "POST",
+    "url": "https://www.youtube.com/youtubei/v1/player?key=KEY1",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "application/json; charset=UTF-8"
+     ]
+    ],
+    "body": "{\"playabilityStatus\": {\"status\": \"ERROR\", \"reason\": \"This video is unavailable\"}}"
+   }
+  ]
+ },
+ {
+  "name": "bot",
+  "url": "https://www.youtube.com/watch?v=VID",
+  "html": "<html><body>b</body></html>",
+  "languages": [],
+  "routes": [
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/watch?v=VID",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/html; charset=utf-8"
+     ]
+    ],
+    "body": "<html><script>ytcfg.set({\"INNERTUBE_API_KEY\": \"KEY1\"})</script></html>"
+   },
+   {
+    "method": "POST",
+    "url": "https://www.youtube.com/youtubei/v1/player?key=KEY1",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "application/json; charset=UTF-8"
+     ]
+    ],
+    "body": "{\"playabilityStatus\": {\"status\": \"LOGIN_REQUIRED\", \"reason\": \"Sign in to confirm you\\u2019re not a bot\"}}"
+   }
+  ]
+ },
+ {
+  "name": "age",
+  "url": "https://www.youtube.com/watch?v=VID",
+  "html": "<html><body>b</body></html>",
+  "languages": [],
+  "routes": [
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/watch?v=VID",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/html; charset=utf-8"
+     ]
+    ],
+    "body": "<html><script>ytcfg.set({\"INNERTUBE_API_KEY\": \"KEY1\"})</script></html>"
+   },
+   {
+    "method": "POST",
+    "url": "https://www.youtube.com/youtubei/v1/player?key=KEY1",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "application/json; charset=UTF-8"
+     ]
+    ],
+    "body": "{\"playabilityStatus\": {\"status\": \"LOGIN_REQUIRED\", \"reason\": \"This video may be inappropriate for some users.\"}}"
+   }
+  ]
+ },
+ {
+  "name": "no_status",
+  "url": "https://www.youtube.com/watch?v=VID",
+  "html": "<html><body>b</body></html>",
+  "languages": [],
+  "routes": [
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/watch?v=VID",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/html; charset=utf-8"
+     ]
+    ],
+    "body": "<html><script>ytcfg.set({\"INNERTUBE_API_KEY\": \"KEY1\"})</script></html>"
+   },
+   {
+    "method": "POST",
+    "url": "https://www.youtube.com/youtubei/v1/player?key=KEY1",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "application/json; charset=UTF-8"
+     ]
+    ],
+    "body": "{}"
+   }
+  ]
+ },
+ {
+  "name": "not_dict",
+  "url": "https://www.youtube.com/watch?v=VID",
+  "html": "<html><body>b</body></html>",
+  "languages": [],
+  "routes": [
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/watch?v=VID",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/html; charset=utf-8"
+     ]
+    ],
+    "body": "<html><script>ytcfg.set({\"INNERTUBE_API_KEY\": \"KEY1\"})</script></html>"
+   },
+   {
+    "method": "POST",
+    "url": "https://www.youtube.com/youtubei/v1/player?key=KEY1",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "application/json; charset=UTF-8"
+     ]
+    ],
+    "body": "[1, 2]"
+   }
+  ]
+ },
+ {
+  "name": "bad_json",
+  "url": "https://www.youtube.com/watch?v=VID",
+  "html": "<html><body>b</body></html>",
+  "languages": [],
+  "routes": [
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/watch?v=VID",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/html; charset=utf-8"
+     ]
+    ],
+    "body": "<html><script>ytcfg.set({\"INNERTUBE_API_KEY\": \"KEY1\"})</script></html>"
+   },
+   {
+    "method": "POST",
+    "url": "https://www.youtube.com/youtubei/v1/player?key=KEY1",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "application/json; charset=UTF-8"
+     ]
+    ],
+    "body": ""
+   }
+  ]
+ },
+ {
+  "name": "ipblocked_429",
+  "url": "https://www.youtube.com/watch?v=VID",
+  "html": "<html><body>b</body></html>",
+  "languages": [],
+  "routes": [
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/watch?v=VID",
+    "status": 429,
+    "headers": [
+     [
+      "Content-Type",
+      "text/html; charset=utf-8"
+     ]
+    ],
+    "body": ""
+   }
+  ]
+ },
+ {
+  "name": "recaptcha",
+  "url": "https://www.youtube.com/watch?v=VID",
+  "html": "<html><body>b</body></html>",
+  "languages": [],
+  "routes": [
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/watch?v=VID",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/html; charset=utf-8"
+     ]
+    ],
+    "body": "<div class=\"g-recaptcha\"></div>"
+   }
+  ]
+ },
+ {
+  "name": "unparsable",
+  "url": "https://www.youtube.com/watch?v=VID",
+  "html": "<html><body>b</body></html>",
+  "languages": [],
+  "routes": [
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/watch?v=VID",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/html; charset=utf-8"
+     ]
+    ],
+    "body": "<html>nothing</html>"
+   }
+  ]
+ },
+ {
+  "name": "server_error",
+  "url": "https://www.youtube.com/watch?v=VID",
+  "html": "<html><body>b</body></html>",
+  "languages": [],
+  "routes": [
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/watch?v=VID",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/html; charset=utf-8"
+     ]
+    ],
+    "body": "<html><script>ytcfg.set({\"INNERTUBE_API_KEY\": \"KEY1\"})</script></html>"
+   },
+   {
+    "method": "POST",
+    "url": "https://www.youtube.com/youtubei/v1/player?key=KEY1",
+    "status": 500,
+    "headers": [
+     [
+      "Content-Type",
+      "text/plain"
+     ]
+    ],
+    "body": "oops"
+   }
+  ]
+ },
+ {
+  "name": "empty_timedtext",
+  "url": "https://www.youtube.com/watch?v=VID",
+  "html": "<html><body>b</body></html>",
+  "languages": [],
+  "routes": [
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/watch?v=VID",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/html; charset=utf-8"
+     ]
+    ],
+    "body": "<html><script>ytcfg.set({\"INNERTUBE_API_KEY\": \"KEY1\"})</script></html>"
+   },
+   {
+    "method": "POST",
+    "url": "https://www.youtube.com/youtubei/v1/player?key=KEY1",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "application/json; charset=UTF-8"
+     ]
+    ],
+    "body": "{\"playabilityStatus\": {\"status\": \"OK\"}, \"captions\": {\"playerCaptionsTracklistRenderer\": {\"captionTracks\": [{\"baseUrl\": \"https://www.youtube.com/api/timedtext?v=VID&lang=de&fmt=srv3\", \"name\": {\"runs\": [{\"text\": \"German\"}]}, \"languageCode\": \"de\", \"isTranslatable\": true}, {\"baseUrl\": \"https://www.youtube.com/api/timedtext?v=VID&lang=en&kind=asr&fmt=srv3\", \"name\": {\"runs\": [{\"text\": \"English (auto-generated)\"}]}, \"languageCode\": \"en\", \"kind\": \"asr\", \"isTranslatable\": true}], \"translationLanguages\": [{\"languageCode\": \"fr\", \"languageName\": {\"runs\": [{\"text\": \"French\"}]}}]}}}"
+   },
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/api/timedtext?v=VID&lang=en&kind=asr",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/xml; charset=UTF-8"
+     ]
+    ],
+    "body": ""
+   }
+  ]
+ },
+ {
+  "name": "bad_start",
+  "url": "https://www.youtube.com/watch?v=VID",
+  "html": "<html><body>b</body></html>",
+  "languages": [],
+  "routes": [
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/watch?v=VID",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/html; charset=utf-8"
+     ]
+    ],
+    "body": "<html><script>ytcfg.set({\"INNERTUBE_API_KEY\": \"KEY1\"})</script></html>"
+   },
+   {
+    "method": "POST",
+    "url": "https://www.youtube.com/youtubei/v1/player?key=KEY1",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "application/json; charset=UTF-8"
+     ]
+    ],
+    "body": "{\"playabilityStatus\": {\"status\": \"OK\"}, \"captions\": {\"playerCaptionsTracklistRenderer\": {\"captionTracks\": [{\"baseUrl\": \"https://www.youtube.com/api/timedtext?v=VID&lang=en&fmt=srv3\", \"name\": {\"runs\": [{\"text\": \"English\"}]}, \"languageCode\": \"en\"}], \"translationLanguages\": [{\"languageCode\": \"fr\", \"languageName\": {\"runs\": [{\"text\": \"French\"}]}}]}}}"
+   },
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/api/timedtext?v=VID&lang=en",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/xml; charset=UTF-8"
+     ]
+    ],
+    "body": "<transcript><text start=\"x\">a</text></transcript>"
+   }
+  ]
+ },
+ {
+  "name": "missing_start",
+  "url": "https://www.youtube.com/watch?v=VID",
+  "html": "<html><body>b</body></html>",
+  "languages": [],
+  "routes": [
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/watch?v=VID",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/html; charset=utf-8"
+     ]
+    ],
+    "body": "<html><script>ytcfg.set({\"INNERTUBE_API_KEY\": \"KEY1\"})</script></html>"
+   },
+   {
+    "method": "POST",
+    "url": "https://www.youtube.com/youtubei/v1/player?key=KEY1",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "application/json; charset=UTF-8"
+     ]
+    ],
+    "body": "{\"playabilityStatus\": {\"status\": \"OK\"}, \"captions\": {\"playerCaptionsTracklistRenderer\": {\"captionTracks\": [{\"baseUrl\": \"https://www.youtube.com/api/timedtext?v=VID&lang=en&fmt=srv3\", \"name\": {\"runs\": [{\"text\": \"English\"}]}, \"languageCode\": \"en\"}], \"translationLanguages\": [{\"languageCode\": \"fr\", \"languageName\": {\"runs\": [{\"text\": \"French\"}]}}]}}}"
+   },
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/api/timedtext?v=VID&lang=en",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/xml; charset=UTF-8"
+     ]
+    ],
+    "body": "<transcript><text dur=\"1\">a</text></transcript>"
+   }
+  ]
+ },
+ {
+  "name": "duplicates",
+  "url": "https://www.youtube.com/watch?v=VID",
+  "html": "<html><body>b</body></html>",
+  "languages": [],
+  "routes": [
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/watch?v=VID",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/html; charset=utf-8"
+     ]
+    ],
+    "body": "<html><script>ytcfg.set({\"INNERTUBE_API_KEY\": \"KEY1\"})</script></html>"
+   },
+   {
+    "method": "POST",
+    "url": "https://www.youtube.com/youtubei/v1/player?key=KEY1",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "application/json; charset=UTF-8"
+     ]
+    ],
+    "body": "{\"playabilityStatus\": {\"status\": \"OK\"}, \"captions\": {\"playerCaptionsTracklistRenderer\": {\"captionTracks\": [{\"baseUrl\": \"https://www.youtube.com/api/timedtext?v=VID&lang=en&fmt=srv3\", \"name\": {\"runs\": [{\"text\": \"First\"}]}, \"languageCode\": \"en\", \"isTranslatable\": true}, {\"baseUrl\": \"https://www.youtube.com/api/timedtext?v=VID&lang=de&fmt=srv3\", \"name\": {\"runs\": [{\"text\": \"German\"}]}, \"languageCode\": \"de\", \"isTranslatable\": true}, {\"baseUrl\": \"https://www.youtube.com/api/timedtext?v=VID&lang=en&second=1\", \"name\": {\"runs\": [{\"text\": \"Second\"}]}, \"languageCode\": \"en\", \"isTranslatable\": true}], \"translationLanguages\": [{\"languageCode\": \"fr\", \"languageName\": {\"runs\": [{\"text\": \"French\"}]}}]}}}"
+   },
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/api/timedtext?v=VID&lang=en&second=1",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/xml; charset=UTF-8"
+     ]
+    ],
+    "body": "<?xml version=\"1.0\" encoding=\"utf-8\" ?><transcript><text start=\"0\" dur=\"1.5\">Hello &amp;amp; &lt;b&gt;world&lt;/b&gt;</text><text start=\"2\">second &amp;#39;quoted&amp;#39; café</text><text start=\"3\"></text><text start=\"4\">a<!-- c -->b<x/>tail</text>\n</transcript>"
+   }
+  ]
+ },
+ {
+  "name": "redirect",
+  "url": "https://www.youtube.com/watch?v=VID",
+  "html": "<html><body>b</body></html>",
+  "languages": [],
+  "routes": [
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/watch?v=VID",
+    "status": 302,
+    "headers": [
+     [
+      "Location",
+      "/watch_moved?v=VID"
+     ]
+    ],
+    "body": ""
+   },
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/watch_moved?v=VID",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/html; charset=utf-8"
+     ]
+    ],
+    "body": "<html><script>ytcfg.set({\"INNERTUBE_API_KEY\": \"KEY1\"})</script></html>"
+   },
+   {
+    "method": "POST",
+    "url": "https://www.youtube.com/youtubei/v1/player?key=KEY1",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "application/json; charset=UTF-8"
+     ]
+    ],
+    "body": "{\"playabilityStatus\": {\"status\": \"OK\"}, \"captions\": {\"playerCaptionsTracklistRenderer\": {\"captionTracks\": [{\"baseUrl\": \"https://www.youtube.com/api/timedtext?v=VID&lang=de&fmt=srv3\", \"name\": {\"runs\": [{\"text\": \"German\"}]}, \"languageCode\": \"de\", \"isTranslatable\": true}, {\"baseUrl\": \"https://www.youtube.com/api/timedtext?v=VID&lang=en&kind=asr&fmt=srv3\", \"name\": {\"runs\": [{\"text\": \"English (auto-generated)\"}]}, \"languageCode\": \"en\", \"kind\": \"asr\", \"isTranslatable\": true}], \"translationLanguages\": [{\"languageCode\": \"fr\", \"languageName\": {\"runs\": [{\"text\": \"French\"}]}}]}}}"
+   },
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/api/timedtext?v=VID&lang=en&kind=asr",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/xml; charset=UTF-8"
+     ]
+    ],
+    "body": "<?xml version=\"1.0\" encoding=\"utf-8\" ?><transcript><text start=\"0\" dur=\"1.5\">Hello &amp;amp; &lt;b&gt;world&lt;/b&gt;</text><text start=\"2\">second &amp;#39;quoted&amp;#39; café</text><text start=\"3\"></text><text start=\"4\">a<!-- c -->b<x/>tail</text>\n</transcript>"
+   }
+  ]
+ },
+ {
+  "name": "gzip",
+  "url": "https://www.youtube.com/watch?v=VID",
+  "html": "<html><body>b</body></html>",
+  "languages": [],
+  "routes": [
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/watch?v=VID",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/html; charset=utf-8"
+     ],
+     [
+      "Content-Encoding",
+      "gzip"
+     ]
+    ],
+    "body": "<html><script>ytcfg.set({\"INNERTUBE_API_KEY\": \"KEY1\"})</script></html>",
+    "encode": "gzip"
+   },
+   {
+    "method": "POST",
+    "url": "https://www.youtube.com/youtubei/v1/player?key=KEY1",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "application/json; charset=UTF-8"
+     ],
+     [
+      "Content-Encoding",
+      "deflate"
+     ]
+    ],
+    "body": "{\"playabilityStatus\": {\"status\": \"OK\"}, \"captions\": {\"playerCaptionsTracklistRenderer\": {\"captionTracks\": [{\"baseUrl\": \"https://www.youtube.com/api/timedtext?v=VID&lang=de&fmt=srv3\", \"name\": {\"runs\": [{\"text\": \"German\"}]}, \"languageCode\": \"de\", \"isTranslatable\": true}, {\"baseUrl\": \"https://www.youtube.com/api/timedtext?v=VID&lang=en&kind=asr&fmt=srv3\", \"name\": {\"runs\": [{\"text\": \"English (auto-generated)\"}]}, \"languageCode\": \"en\", \"kind\": \"asr\", \"isTranslatable\": true}], \"translationLanguages\": [{\"languageCode\": \"fr\", \"languageName\": {\"runs\": [{\"text\": \"French\"}]}}]}}}",
+    "encode": "deflate"
+   },
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/api/timedtext?v=VID&lang=en&kind=asr",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/xml; charset=UTF-8"
+     ],
+     [
+      "Content-Encoding",
+      "gzip"
+     ]
+    ],
+    "body": "<?xml version=\"1.0\" encoding=\"utf-8\" ?><transcript><text start=\"0\" dur=\"1.5\">Hello &amp;amp; &lt;b&gt;world&lt;/b&gt;</text><text start=\"2\">second &amp;#39;quoted&amp;#39; café</text><text start=\"3\"></text><text start=\"4\">a<!-- c -->b<x/>tail</text>\n</transcript>",
+    "encode": "gzip"
+   }
+  ]
+ },
+ {
+  "name": "entities",
+  "url": "https://www.youtube.com/watch?v=VID",
+  "html": "<html><body>b</body></html>",
+  "languages": [],
+  "routes": [
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/watch?v=VID",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/html; charset=utf-8"
+     ]
+    ],
+    "body": "<div data=\"{&quot;INNERTUBE_API_KEY&quot;:&quot;KEY1&quot;}\"></div>"
+   },
+   {
+    "method": "POST",
+    "url": "https://www.youtube.com/youtubei/v1/player?key=KEY1",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "application/json; charset=UTF-8"
+     ]
+    ],
+    "body": "{\"playabilityStatus\": {\"status\": \"OK\"}, \"captions\": {\"playerCaptionsTracklistRenderer\": {\"captionTracks\": [{\"baseUrl\": \"https://www.youtube.com/api/timedtext?v=VID&lang=de&fmt=srv3\", \"name\": {\"runs\": [{\"text\": \"German\"}]}, \"languageCode\": \"de\", \"isTranslatable\": true}, {\"baseUrl\": \"https://www.youtube.com/api/timedtext?v=VID&lang=en&kind=asr&fmt=srv3\", \"name\": {\"runs\": [{\"text\": \"English (auto-generated)\"}]}, \"languageCode\": \"en\", \"kind\": \"asr\", \"isTranslatable\": true}], \"translationLanguages\": [{\"languageCode\": \"fr\", \"languageName\": {\"runs\": [{\"text\": \"French\"}]}}]}}}"
+   },
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/api/timedtext?v=VID&lang=en&kind=asr",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/xml; charset=UTF-8"
+     ]
+    ],
+    "body": "<?xml version=\"1.0\" encoding=\"utf-8\" ?><transcript><text start=\"0\" dur=\"1.5\">Hello &amp;amp; &lt;b&gt;world&lt;/b&gt;</text><text start=\"2\">second &amp;#39;quoted&amp;#39; café</text><text start=\"3\"></text><text start=\"4\">a<!-- c -->b<x/>tail</text>\n</transcript>"
+   }
+  ]
+ },
+ {
+  "name": "space_id",
+  "url": "https://www.youtube.com/watch?v=a+b",
+  "html": "<html><body>b</body></html>",
+  "languages": [],
+  "routes": [
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/watch?v=a%20b",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/html; charset=utf-8"
+     ]
+    ],
+    "body": "<html><script>ytcfg.set({\"INNERTUBE_API_KEY\": \"KEY1\"})</script></html>"
+   },
+   {
+    "method": "POST",
+    "url": "https://www.youtube.com/youtubei/v1/player?key=KEY1",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "application/json; charset=UTF-8"
+     ]
+    ],
+    "body": "{\"playabilityStatus\": {\"status\": \"OK\"}, \"captions\": {\"playerCaptionsTracklistRenderer\": {\"captionTracks\": [{\"baseUrl\": \"https://www.youtube.com/api/timedtext?v=VID&lang=de&fmt=srv3\", \"name\": {\"runs\": [{\"text\": \"German\"}]}, \"languageCode\": \"de\", \"isTranslatable\": true}, {\"baseUrl\": \"https://www.youtube.com/api/timedtext?v=VID&lang=en&kind=asr&fmt=srv3\", \"name\": {\"runs\": [{\"text\": \"English (auto-generated)\"}]}, \"languageCode\": \"en\", \"kind\": \"asr\", \"isTranslatable\": true}], \"translationLanguages\": [{\"languageCode\": \"fr\", \"languageName\": {\"runs\": [{\"text\": \"French\"}]}}]}}}"
+   },
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/api/timedtext?v=VID&lang=en&kind=asr",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/xml; charset=UTF-8"
+     ]
+    ],
+    "body": "<?xml version=\"1.0\" encoding=\"utf-8\" ?><transcript><text start=\"0\" dur=\"1.5\">Hello &amp;amp; &lt;b&gt;world&lt;/b&gt;</text><text start=\"2\">second &amp;#39;quoted&amp;#39; café</text><text start=\"3\"></text><text start=\"4\">a<!-- c -->b<x/>tail</text>\n</transcript>"
+   }
+  ]
+ },
+ {
+  "name": "non_ascii_id",
+  "url": "https://www.youtube.com/watch?v=caf%C3%A9",
+  "html": "<html><body>b</body></html>",
+  "languages": [],
+  "routes": [
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/watch?v=caf%C3%A9",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/html; charset=utf-8"
+     ]
+    ],
+    "body": "<html><script>ytcfg.set({\"INNERTUBE_API_KEY\": \"KEY1\"})</script></html>"
+   },
+   {
+    "method": "POST",
+    "url": "https://www.youtube.com/youtubei/v1/player?key=KEY1",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "application/json; charset=UTF-8"
+     ]
+    ],
+    "body": "{\"playabilityStatus\": {\"status\": \"OK\"}, \"captions\": {\"playerCaptionsTracklistRenderer\": {\"captionTracks\": [{\"baseUrl\": \"https://www.youtube.com/api/timedtext?v=VID&lang=de&fmt=srv3\", \"name\": {\"runs\": [{\"text\": \"German\"}]}, \"languageCode\": \"de\", \"isTranslatable\": true}, {\"baseUrl\": \"https://www.youtube.com/api/timedtext?v=VID&lang=en&kind=asr&fmt=srv3\", \"name\": {\"runs\": [{\"text\": \"English (auto-generated)\"}]}, \"languageCode\": \"en\", \"kind\": \"asr\", \"isTranslatable\": true}], \"translationLanguages\": [{\"languageCode\": \"fr\", \"languageName\": {\"runs\": [{\"text\": \"French\"}]}}]}}}"
+   },
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/api/timedtext?v=VID&lang=en&kind=asr",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/xml; charset=UTF-8"
+     ]
+    ],
+    "body": "<?xml version=\"1.0\" encoding=\"utf-8\" ?><transcript><text start=\"0\" dur=\"1.5\">Hello &amp;amp; &lt;b&gt;world&lt;/b&gt;</text><text start=\"2\">second &amp;#39;quoted&amp;#39; café</text><text start=\"3\"></text><text start=\"4\">a<!-- c -->b<x/>tail</text>\n</transcript>"
+   }
+  ]
+ },
+ {
+  "name": "youtu_be",
+  "url": "https://youtu.be/VID?t=10",
+  "html": "<html><body>b</body></html>",
+  "languages": [],
+  "routes": [
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/watch?v=VID",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/html; charset=utf-8"
+     ]
+    ],
+    "body": "<html><script>ytcfg.set({\"INNERTUBE_API_KEY\": \"KEY1\"})</script></html>"
+   },
+   {
+    "method": "POST",
+    "url": "https://www.youtube.com/youtubei/v1/player?key=KEY1",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "application/json; charset=UTF-8"
+     ]
+    ],
+    "body": "{\"playabilityStatus\": {\"status\": \"OK\"}, \"captions\": {\"playerCaptionsTracklistRenderer\": {\"captionTracks\": [{\"baseUrl\": \"https://www.youtube.com/api/timedtext?v=VID&lang=de&fmt=srv3\", \"name\": {\"runs\": [{\"text\": \"German\"}]}, \"languageCode\": \"de\", \"isTranslatable\": true}, {\"baseUrl\": \"https://www.youtube.com/api/timedtext?v=VID&lang=en&kind=asr&fmt=srv3\", \"name\": {\"runs\": [{\"text\": \"English (auto-generated)\"}]}, \"languageCode\": \"en\", \"kind\": \"asr\", \"isTranslatable\": true}], \"translationLanguages\": [{\"languageCode\": \"fr\", \"languageName\": {\"runs\": [{\"text\": \"French\"}]}}]}}}"
+   },
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/api/timedtext?v=VID&lang=en&kind=asr",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/xml; charset=UTF-8"
+     ]
+    ],
+    "body": "<?xml version=\"1.0\" encoding=\"utf-8\" ?><transcript><text start=\"0\" dur=\"1.5\">Hello &amp;amp; &lt;b&gt;world&lt;/b&gt;</text><text start=\"2\">second &amp;#39;quoted&amp;#39; café</text><text start=\"3\"></text><text start=\"4\">a<!-- c -->b<x/>tail</text>\n</transcript>"
+   }
+  ]
+ },
+ {
+  "name": "not_translatable",
+  "url": "https://www.youtube.com/watch?v=VID",
+  "html": "<html><body>b</body></html>",
+  "languages": [
+   "fr"
+  ],
+  "routes": [
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/watch?v=VID",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/html; charset=utf-8"
+     ]
+    ],
+    "body": "<html><script>ytcfg.set({\"INNERTUBE_API_KEY\": \"KEY1\"})</script></html>"
+   },
+   {
+    "method": "POST",
+    "url": "https://www.youtube.com/youtubei/v1/player?key=KEY1",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "application/json; charset=UTF-8"
+     ]
+    ],
+    "body": "{\"playabilityStatus\": {\"status\": \"OK\"}, \"captions\": {\"playerCaptionsTracklistRenderer\": {\"captionTracks\": [{\"baseUrl\": \"https://www.youtube.com/api/timedtext?v=VID&lang=de&fmt=srv3\", \"name\": {\"runs\": [{\"text\": \"German\"}]}, \"languageCode\": \"de\"}], \"translationLanguages\": [{\"languageCode\": \"fr\", \"languageName\": {\"runs\": [{\"text\": \"French\"}]}}]}}}"
+   },
+   {
+    "method": "GET",
+    "url": "none",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/xml; charset=UTF-8"
+     ]
+    ],
+    "body": "<?xml version=\"1.0\" encoding=\"utf-8\" ?><transcript><text start=\"0\" dur=\"1.5\">Hello &amp;amp; &lt;b&gt;world&lt;/b&gt;</text><text start=\"2\">second &amp;#39;quoted&amp;#39; café</text><text start=\"3\"></text><text start=\"4\">a<!-- c -->b<x/>tail</text>\n</transcript>"
+   }
+  ]
+ },
+ {
+  "name": "po_token",
+  "url": "https://www.youtube.com/watch?v=VID",
+  "html": "<html><body>b</body></html>",
+  "languages": [],
+  "routes": [
+   {
+    "method": "GET",
+    "url": "https://www.youtube.com/watch?v=VID",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/html; charset=utf-8"
+     ]
+    ],
+    "body": "<html><script>ytcfg.set({\"INNERTUBE_API_KEY\": \"KEY1\"})</script></html>"
+   },
+   {
+    "method": "POST",
+    "url": "https://www.youtube.com/youtubei/v1/player?key=KEY1",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "application/json; charset=UTF-8"
+     ]
+    ],
+    "body": "{\"playabilityStatus\": {\"status\": \"OK\"}, \"captions\": {\"playerCaptionsTracklistRenderer\": {\"captionTracks\": [{\"baseUrl\": \"https://www.youtube.com/api/timedtext?v=VID&lang=en&exp=xpe\", \"name\": {\"runs\": [{\"text\": \"English\"}]}, \"languageCode\": \"en\", \"isTranslatable\": true}], \"translationLanguages\": [{\"languageCode\": \"fr\", \"languageName\": {\"runs\": [{\"text\": \"French\"}]}}]}}}"
+   },
+   {
+    "method": "GET",
+    "url": "none",
+    "status": 200,
+    "headers": [
+     [
+      "Content-Type",
+      "text/xml; charset=UTF-8"
+     ]
+    ],
+    "body": "<?xml version=\"1.0\" encoding=\"utf-8\" ?><transcript><text start=\"0\" dur=\"1.5\">Hello &amp;amp; &lt;b&gt;world&lt;/b&gt;</text><text start=\"2\">second &amp;#39;quoted&amp;#39; café</text><text start=\"3\"></text><text start=\"4\">a<!-- c -->b<x/>tail</text>\n</transcript>"
+   }
+  ]
+ }
+]

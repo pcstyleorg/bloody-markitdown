@@ -1,0 +1,425 @@
+namespace markitdown.youtube
+
+// youtube_transcript_api 1.2.6: listing a video's transcripts, choosing one by language,
+// translating it, and fetching and parsing its timed text.
+
+pub const WATCH_URL: str = "https://www.youtube.com/watch?v="
+pub const INNERTUBE_API_URL: str = "https://www.youtube.com/youtubei/v1/player?key="
+/// `json.dumps({"context": INNERTUBE_CONTEXT, "videoId": ...})` up to the video ID.
+priv const INNERTUBE_BODY_HEAD: str = "{\"context\": {\"client\": {\"clientName\": \"ANDROID\", \"clientVersion\": \"20.10.38\"}}, \"videoId\": "
+
+priv const GITHUB_REFERRAL: str = "\n\nIf you are sure that the described cause is not responsible for this error and that a transcript should be retrievable, please create an issue at https://github.com/jdepoix/youtube-transcript-api/issues. Please add which version of youtube_transcript_api you are using and provide the information needed to replicate the error. Also make sure that there are no open issues which already describe your problem!"
+priv const BASE_BLOCKED: str = "YouTube is blocking requests from your IP. This usually is due to one of the following reasons:\n- You have done too many requests and your IP has been blocked by YouTube\n- You are doing requests from an IP belonging to a cloud provider (like AWS, Google Cloud Platform, Azure, etc.). Unfortunately, most IPs from cloud providers are blocked by YouTube.\n\n"
+priv const CAUSE_REQUEST_BLOCKED: str = "There are two things you can do to work around this:\n1. Use proxies to hide your IP address, as explained in the \"Working around IP bans\" section of the README (https://github.com/jdepoix/youtube-transcript-api?tab=readme-ov-file#working-around-ip-bans-requestblocked-or-ipblocked-exception).\n2. (NOT RECOMMENDED) If you authenticate your requests using cookies, you will be able to continue doing requests for a while. However, YouTube will eventually permanently ban the account that you have used to authenticate with! So only do this if you don't mind your account being banned!"
+priv const CAUSE_IP_BLOCKED: str = "Ways to work around this are explained in the \"Working around IP bans\" section of the README (https://github.com/jdepoix/youtube-transcript-api?tab=readme-ov-file#working-around-ip-bans-requestblocked-or-ipblocked-exception).\n"
+priv const CAUSE_UNPARSABLE: str = "The data required to fetch the transcript is not parsable. This should not happen, please open an issue (make sure to include the video ID)!"
+priv const CAUSE_UNAVAILABLE: str = "The video is no longer available"
+priv const CAUSE_INVALID_ID: str = "You provided an invalid video id. Make sure you are using the video id and NOT the url!\n\nDo NOT run: `YouTubeTranscriptApi().fetch(\"https://www.youtube.com/watch?v=1234\")`\nInstead run: `YouTubeTranscriptApi().fetch(\"1234\")`"
+priv const CAUSE_DISABLED: str = "Subtitles are disabled for this video"
+priv const CAUSE_AGE: str = "This video is age-restricted. Therefore, you are unable to retrieve transcripts for it without authenticating yourself.\n\nUnfortunately, Cookie Authentication is temporarily unsupported in youtube-transcript-api, as recent changes in YouTube's API broke the previous implementation. I will do my best to re-implement it as soon as possible."
+priv const CAUSE_NOT_TRANSLATABLE: str = "The requested language is not translatable"
+priv const CAUSE_NO_TRANSLATION: str = "The requested translation language is not available"
+priv const CAUSE_CONSENT: str = "Failed to automatically give consent to saving cookies"
+priv const CAUSE_PO_TOKEN: str = "The requested video cannot be retrieved without a PO Token. If this happens, please open a GitHub issue!"
+
+priv const REASON_BOT: str = "Sign in to confirm you’re not a bot"
+priv const REASON_AGE: str = "This video may be inappropriate for some users."
+priv const REASON_UNAVAILABLE: str = "This video is unavailable"
+priv const CONSENT_ACTION: str = "action=\"https://consent.youtube.com/s\""
+
+/// A `CouldNotRetrieveTranscript` subclass called `kind`, with `str(e)` as its message.
+pub fn transcript_error(kind: str, video_id: str, cause: str) -> markitdown.core.Error {
+    let msg = "\nCould not retrieve a transcript for the video $WATCH_URL$video_id!"
+    if !cause.is_empty() {
+        msg.push(" This is most likely caused by:\n\n")
+        msg.push(cause)
+        msg.push(GITHUB_REFERRAL)
+    }
+    markitdown.core.failed(kind, msg)
+}
+
+/// A language a transcript can be translated into.
+@derive(Eq, Show)
+pub struct TranslationLanguage {
+    pub language: str
+    pub language_code: str
+}
+
+/// `Transcript`: one caption track. Language codes that are not strings in YouTube's JSON are
+/// held as Python's `str()` of them, so `1` and `"1"` name the same track here.
+@derive(Eq, Show)
+pub struct Transcript {
+    pub video_id: str
+    pub url: str
+    pub language: str
+    pub language_code: str
+    pub is_generated: bool
+    pub translation_languages: Vec<TranslationLanguage> = []
+}
+
+/// `TranscriptList`: the tracks, manually created first, each list in the order of the dict
+/// youtube_transcript_api builds (first position, last value for a repeated code).
+@derive(Eq, Show)
+pub struct TranscriptList {
+    pub video_id: str
+    pub manual: Vec<Transcript> = []
+    pub generated: Vec<Transcript> = []
+    pub translation_languages: Vec<TranslationLanguage> = []
+}
+
+/// One timed line of a transcript.
+@derive(Show)
+pub struct Snippet {
+    pub text: str
+    pub start: f64
+    pub duration: f64
+}
+
+/// `FetchedTranscript`.
+@derive(Show)
+pub struct FetchedTranscript {
+    pub snippets: Vec<Snippet> = []
+    pub video_id: str
+    pub language: str
+    pub language_code: str
+    pub is_generated: bool
+}
+
+/// `iter(transcript_list)`: manually created tracks, then generated ones.
+pub fn TranscriptList.all(l: TranscriptList) -> Vec<Transcript> {
+    let out: Vec<Transcript> = []
+    for t in l.manual { out.push(t.clone()) }
+    for t in l.generated { out.push(t.clone()) }
+    out
+}
+
+priv fn language_lines(items: Vec<str>) -> str {
+    if items.is_empty() { return "None" }
+    let lines: Vec<str> = []
+    for i in items { lines.push(" - $i") }
+    std.text.join(lines, "\n")
+}
+
+/// `str(transcript)`.
+pub fn Transcript.describe(t: Transcript) -> str {
+    let mark = if t.translation_languages.is_empty() { "" } else { "[TRANSLATABLE]" }
+    "${t.language_code} (\"${t.language}\")$mark"
+}
+
+/// `str(transcript_list)`.
+pub fn TranscriptList.describe(l: TranscriptList) -> str {
+    let manual: Vec<str> = []
+    for t in l.manual { manual.push(t.describe()) }
+    let generated: Vec<str> = []
+    for t in l.generated { generated.push(t.describe()) }
+    let langs: Vec<str> = []
+    for tl in l.translation_languages { langs.push("${tl.language_code} (\"${tl.language}\")") }
+    "For this video (${l.video_id}) transcripts are available in the following languages:\n\n(MANUALLY CREATED)\n${language_lines(manual)}\n\n(GENERATED)\n${language_lines(generated)}\n\n(TRANSLATION LANGUAGES)\n${language_lines(langs)}"
+}
+
+/// `TranscriptList.find_transcript(language_codes)`: the first code with a track, manual before
+/// generated, else `NoTranscriptFound`.
+pub fn TranscriptList.find_transcript(l: TranscriptList, codes: [str]) -> Transcript fails { markitdown.core.Error } {
+    for code in codes {
+        for t in l.manual {
+            if t.language_code == code { return t.clone() }
+        }
+        for t in l.generated {
+            if t.language_code == code { return t.clone() }
+        }
+    }
+    let cause = "No transcripts were found for any of the requested language codes: ${py_repr_list(codes)}\n\n${l.describe()}"
+    fail transcript_error("NoTranscriptFound", l.video_id, cause)
+}
+
+/// `Transcript.translate(language_code)`.
+pub fn Transcript.translate(t: Transcript, code: str) -> Transcript fails { markitdown.core.Error } {
+    if t.translation_languages.is_empty() { fail transcript_error("NotTranslatable", t.video_id, CAUSE_NOT_TRANSLATABLE) }
+    // The dict youtube_transcript_api builds keeps the last language for a repeated code.
+    let found: Option<str> = .None
+    for tl in t.translation_languages {
+        if tl.language_code == code { found = .Some(tl.language.clone()) }
+    }
+    let .Some(language) = found else { fail transcript_error("TranslationLanguageNotAvailable", t.video_id, CAUSE_NO_TRANSLATION) }
+    Transcript {
+        video_id: t.video_id.clone()
+        url: "${t.url}&tlang=$code"
+        language
+        language_code: code.clone()
+        is_generated: true
+    }
+}
+
+/// `Transcript.fetch()`.
+pub fn Transcript.fetch(t: Transcript, mut s: Session) -> FetchedTranscript needs { http.Client } fails { markitdown.core.Error } {
+    if t.url.contains("&exp=xpe") { fail transcript_error("PoTokenRequired", t.video_id, CAUSE_PO_TOKEN) }
+    let resp = s.request(.Get, t.url, .None)?
+    check_status(resp, t.video_id)?
+    FetchedTranscript {
+        snippets: parse_transcript(resp.text())?
+        video_id: t.video_id.clone()
+        language: t.language.clone()
+        language_code: t.language_code.clone()
+        is_generated: t.is_generated
+    }
+}
+
+/// `_raise_http_errors`: `IpBlocked` for 429, `YouTubeRequestFailed` for any other 4xx or 5xx.
+/// The reason phrase is the standard one for the status; requests shows the server's own.
+priv fn check_status(r: Response, video_id: str) fails { markitdown.core.Error } {
+    if r.status == 429 { fail transcript_error("IpBlocked", video_id, "$BASE_BLOCKED$CAUSE_IP_BLOCKED") }
+    let side = if r.status >= 400 && r.status < 500 { "Client" } else if r.status >= 500 && r.status < 600 { "Server" } else { return }
+    let reason = "${r.status} $side Error: ${status_phrase(r.status)} for url: ${r.url}"
+    fail transcript_error("YouTubeRequestFailed", video_id, "Request to YouTube failed: $reason")
+}
+
+/// `YouTubeTranscriptApi().list(video_id)` on `s`.
+pub fn list_transcripts(mut s: Session, video_id: str) -> TranscriptList needs { http.Client } fails { markitdown.core.Error } {
+    let html = fetch_video_html(mut s, video_id)?
+    let api_key = innertube_api_key(html, video_id)?
+    let body = INNERTUBE_BODY_HEAD.clone()
+    body.push(json_dumps_str(video_id))
+    body.push("}")
+    let resp = s.request(.Post, "$INNERTUBE_API_URL$api_key", .Some(body))?
+    check_status(resp, video_id)?
+    let data = resp.json()?
+    let captions = captions_json(data, video_id)?
+    build_list(captions, video_id)?
+}
+
+/// `YouTubeTranscriptApi().fetch(video_id, languages)` on `s`.
+pub fn fetch_transcript(mut s: Session, video_id: str, languages: [str]) -> FetchedTranscript needs { http.Client } fails { markitdown.core.Error } {
+    let list = list_transcripts(mut s, video_id)?
+    list.find_transcript(languages)?.fetch(mut s)?
+}
+
+priv fn fetch_html(mut s: Session, video_id: str) -> str needs { http.Client } fails { markitdown.core.Error } {
+    let resp = s.request(.Get, "$WATCH_URL$video_id", .None)?
+    check_status(resp, video_id)?
+    html_unescape(resp.text())
+}
+
+priv fn fetch_video_html(mut s: Session, video_id: str) -> str needs { http.Client } fails { markitdown.core.Error } {
+    let html = fetch_html(mut s, video_id)?
+    if !html.contains(CONSENT_ACTION) { return html }
+    // re.search('name="v" value="(.*?)"', html)
+    let .Some(value) = consent_value(html) else { fail transcript_error("FailedToCreateConsentCookie", video_id, CAUSE_CONSENT) }
+    let _ = s.jar.store_set_cookie("www.youtube.com", "/", true, "CONSENT=YES+$value; Domain=.youtube.com; Path=/", s.now_secs)
+    let again = fetch_html(mut s, video_id)?
+    if again.contains(CONSENT_ACTION) { fail transcript_error("FailedToCreateConsentCookie", video_id, CAUSE_CONSENT) }
+    again
+}
+
+/// The first `name="v" value="..."` whose value ends on the same line.
+priv fn consent_value(html: str) -> Option<str> {
+    let needle = "name=\"v\" value=\""
+    let from: u64 = 0
+    while (try std.text.find_from(html, needle, from)).ok() is .Some(at) {
+        let start = at + needle.len()
+        let e = start
+        while e < html.len() && html.byte(e) != '"' && html.byte(e) != '\n' { e += 1 }
+        if e < html.len() && html.byte(e) == '"' { return .Some(html[start..e].clone()) }
+        from = at + 1
+    }
+    .None
+}
+
+/// `re.search(r'"INNERTUBE_API_KEY":\s*"([a-zA-Z0-9_-]+)"', html)`, else `IpBlocked` when the
+/// page is a reCAPTCHA, else `YouTubeDataUnparsable`.
+priv fn innertube_api_key(html: str, video_id: str) -> str fails { markitdown.core.Error } {
+    let needle = "\"INNERTUBE_API_KEY\":"
+    let from: u64 = 0
+    while (try std.text.find_from(html, needle, from)).ok() is .Some(at) {
+        from = at + 1
+        let i = at + needle.len()
+        while i < html.len() {
+            let d = std.text.decode_char(html, i)
+            if !markitdown.core.is_py_space(d.c) { break }
+            i += d.len
+        }
+        if i >= html.len() || html.byte(i) != '"' { continue }
+        let start = i + 1
+        let e = start
+        while e < html.len() {
+            let b = html.byte(e)
+            if !(std.text.is_ascii_alnum(b) || b == '_' || b == '-') { break }
+            e += 1
+        }
+        if e > start && e < html.len() && html.byte(e) == '"' { return html[start..e].clone() }
+    }
+    if html.contains("class=\"g-recaptcha\"") { fail transcript_error("IpBlocked", video_id, "$BASE_BLOCKED$CAUSE_IP_BLOCKED") }
+    fail transcript_error("YouTubeDataUnparsable", video_id, CAUSE_UNPARSABLE)
+}
+
+priv fn str_value(s: str) -> std.json.Value { std.json.Value.Str { value: s.clone() } }
+
+priv fn empty_dict() -> std.json.Value { std.json.Value.Object { keys: std.buf.new<str>(), values: std.buf.new<std.json.Value>() } }
+
+priv fn empty_list() -> std.json.Value { std.json.Value.List { items: std.buf.new<std.json.Value>() } }
+
+priv fn is_str(v: std.json.Value, want: str) -> bool {
+    v is .Str { value } && value == want
+}
+
+/// `_extract_captions_json` with `_assert_playability`.
+priv fn captions_json(data: std.json.Value, video_id: str) -> std.json.Value fails { markitdown.core.Error } {
+    let status_data = py_get(data, "playabilityStatus", .Null)?
+    let status = py_get(status_data, "status", .Null)?
+    if !(status is .Null) && !is_str(status, "OK") {
+        let reason = py_get(status_data, "reason", .Null)?
+        if is_str(status, "LOGIN_REQUIRED") {
+            if is_str(reason, REASON_BOT) { fail transcript_error("RequestBlocked", video_id, "$BASE_BLOCKED$CAUSE_REQUEST_BLOCKED") }
+            if is_str(reason, REASON_AGE) { fail transcript_error("AgeRestricted", video_id, CAUSE_AGE) }
+        }
+        if is_str(status, "ERROR") && is_str(reason, REASON_UNAVAILABLE) {
+            if video_id.starts_with("http://") || video_id.starts_with("https://") { fail transcript_error("InvalidVideoId", video_id, CAUSE_INVALID_ID) }
+            fail transcript_error("VideoUnavailable", video_id, CAUSE_UNAVAILABLE)
+        }
+        let screen = py_get(status_data, "errorScreen", empty_dict())?
+        let renderer = py_get(screen, "playerErrorMessageRenderer", empty_dict())?
+        let subreason = py_get(renderer, "subreason", empty_dict())?
+        let runs = py_get(subreason, "runs", empty_list())?
+        let subs: Vec<str> = []
+        for run in py_iter(runs)? {
+            subs.push(py_str(py_get(run, "text", str_value(""))?))
+        }
+        let text = if reason is .Null { "No reason specified!" } else { py_str(reason) }
+        if !subs.is_empty() {
+            let lines: Vec<str> = []
+            for sr in subs { lines.push(" - $sr") }
+            text.push("\n\nAdditional Details:\n")
+            text.push(std.text.join(lines, "\n"))
+        }
+        fail transcript_error("VideoUnplayable", video_id, "The video is unplayable for the following reason: $text")
+    }
+    let captions = py_get(data, "captions", empty_dict())?
+    let tracks = py_get(captions, "playerCaptionsTracklistRenderer", .Null)?
+    if tracks is .Null || !py_contains(tracks, "captionTracks")? { fail transcript_error("TranscriptsDisabled", video_id, CAUSE_DISABLED) }
+    tracks
+}
+
+/// `run["runs"][0]["text"]`-style lookups: `v[a][b][0][c]`.
+priv fn runs_text(v: std.json.Value, field: str) -> std.json.Value fails { markitdown.core.Error } {
+    py_item(py_first(py_item(py_item(v, field)?, "runs")?)?, "text")?
+}
+
+/// A dict key from a JSON value: its `str()`, or `TypeError` for a list or a dict.
+priv fn dict_key(v: std.json.Value) -> str fails { markitdown.core.Error } {
+    if v is .List { .. } | .Object { .. } { fail markitdown.core.failed("TypeError", "unhashable type: '${py_type(v)}'") }
+    py_str(v)
+}
+
+/// Puts `t` in a dict-like list: a repeated code keeps its place and takes the new track.
+priv fn dict_put(mut list: Vec<Transcript>, move t: Transcript) {
+    for slot in mut list {
+        if slot.language_code == t.language_code {
+            slot = t
+            return
+        }
+    }
+    list.push(t)
+}
+
+/// `TranscriptList.build(http_client, video_id, captions_json)`.
+priv fn build_list(captions: std.json.Value, video_id: str) -> TranscriptList fails { markitdown.core.Error } {
+    let langs: Vec<TranslationLanguage> = []
+    let lang_codes: Vec<std.json.Value> = []
+    for tl in py_iter(py_get(captions, "translationLanguages", empty_list())?)? {
+        let language = py_str(runs_text(tl, "languageName")?)
+        let code = py_item(tl, "languageCode")?
+        langs.push(TranslationLanguage { language, language_code: py_str(code) })
+        lang_codes.push(code)
+    }
+    let list = TranscriptList { video_id: video_id.clone(), translation_languages: langs.clone() }
+    for caption in py_iter(py_item(captions, "captionTracks")?)? {
+        let generated = is_str(py_get(caption, "kind", str_value(""))?, "asr")
+        let base = py_item(caption, "baseUrl")?
+        let .Str { value: base_url } = base else { fail no_attribute(base, "replace") }
+        let url = std.text.replace(base_url, "&fmt=srv3", "")
+        let language = py_str(runs_text(caption, "name")?)
+        let code = py_item(caption, "languageCode")?
+        let translatable = py_truthy(py_get(caption, "isTranslatable", std.json.Value.Bool { value: false })?)
+        let own_langs: Vec<TranslationLanguage> = if translatable { langs.clone() } else { [] }
+        if translatable {
+            for c in lang_codes { let _ = dict_key(c)? }
+        }
+        let t = Transcript {
+            video_id: video_id.clone()
+            url
+            language
+            language_code: py_str(code)
+            is_generated: generated
+            translation_languages: own_langs
+        }
+        let _ = dict_key(code)?
+        if generated { dict_put(mut list.generated, t) } else { dict_put(mut list.manual, t) }
+    }
+    list
+}
+
+/// `_TranscriptParser(preserve_formatting=False).parse(raw)`: each child of the root element
+/// that has text, unescaped and stripped of tags. XML errors are `ParseError` with
+/// `markitdown.xmldom`'s message, which only matches expat's for an empty document.
+pub fn parse_transcript(raw: str) -> Vec<Snippet> fails { markitdown.core.Error } {
+    if markitdown.core.strip(raw).is_empty() {
+        let line = std.text.count(raw, "\n") + 1
+        let col = match (try std.text.rfind(raw, "\n")).ok() {
+            .Some(nl) => markitdown.core.char_len(raw[nl + 1..].clone()),
+            .None => markitdown.core.char_len(raw),
+        }
+        fail markitdown.core.failed("ParseError", "no element found: line $line, column $col")
+    }
+    let doc = markitdown.xmldom.parse(raw) catch {
+        e => fail markitdown.core.failed("ParseError", e.message),
+    }
+    let out: Vec<Snippet> = []
+    for el in doc.elements(doc.root) {
+        let .Some(text) = element_text(doc, el) else { continue }
+        let start_attr = doc.attr(el, "start")
+        let .Some(start_text) = start_attr else { fail markitdown.core.failed("KeyError", "'start'") }
+        let start = py_float(start_text)?
+        let duration = py_float(doc.attr(el, "dur") ?? "0.0")?
+        out.push(Snippet { text: strip_tags(html_unescape(text)), start, duration })
+    }
+    out
+}
+
+/// ElementTree's `element.text`: the character data before the first child element, or
+/// `.None` when there is none. Comments and processing instructions do not end it.
+priv fn element_text(doc: markitdown.xmldom.Doc, el: u64) -> Option<str> {
+    let text: Option<str> = .None
+    for c in doc.children(el) {
+        match doc.nodes[c].kind {
+            .Element => break,
+            .Text => {
+                let t = text ?? ""
+                t.push(doc.nodes[c].text)
+                text = .Some(t)
+            },
+            .Comment | .Pi => {},
+        }
+    }
+    text
+}
+
+/// `re.sub(r"<[^>]*>", "", s)`.
+priv fn strip_tags(s: str) -> str {
+    if !s.contains("<") { return s.clone() }
+    let out: str = std.text.with_capacity(s.len())
+    let at: u64 = 0
+    let n = s.len()
+    while at < n {
+        if s.byte(at) == '<' {
+            if (try std.text.find_from(s, ">", at)).ok() is .Some(close) {
+                at = close + 1
+                continue
+            }
+            out.push(s[at..].clone())
+            break
+        }
+        let next = (try std.text.find_from(s, "<", at)).ok() ?? n
+        out.push(s[at..next].clone())
+        at = next
+    }
+    out
+}
