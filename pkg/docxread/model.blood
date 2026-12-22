@@ -14,7 +14,8 @@ pub enum Element {
     Cell(TableCell)
     Break(BreakKind)
     Image(Image)
-    /// The bookmark's name.
+    /// The bookmark's name. A `w:bookmarkStart` without one holds `"None"`, which is what
+    /// mammoth's `None` turns into when it is written as an id.
     Bookmark(str)
     NoteReference(NoteKey)
     /// The comment's id.
