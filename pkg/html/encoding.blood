@@ -26,8 +26,9 @@ priv fn decode_page(data: [u8], known: Option<str>) -> str {
         names.push(name.clone())
     }
     for name in names {
-        if name == "ascii" { continue }
-        if codec(name) is .Some(c) { return markitdown.charset.decode_lossy(body, c) }
+        // A codec that is not for text, such as `hex`, has a name but reads nothing.
+        if name == "ascii" || decode_as([], name) is .None { continue }
+        return markitdown.charset.decode_lossy(body, codec(name) ?? "utf-8")
     }
     markitdown.charset.decode_lossy(body, "utf-8")
 }
