@@ -1,0 +1,360 @@
+namespace markitdown.web
+
+// The parts of Python's `urllib.parse`, `ipaddress` and `base64` that the Bing converter reaches.
+
+priv fn value_error(message: str) -> markitdown.core.Error { markitdown.core.failed("ValueError", message) }
+
+priv fn is_ascii_alpha(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+priv fn hex_value(b: u8) -> Option<u8> {
+    if is_digit(b) { return .Some(b - '0') }
+    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10) }
+    if b >= 'A' && b <= 'F' { return .Some(b - 'A' + 10) }
+    .None
+}
+
+priv fn is_ascii(s: str) -> bool {
+    for i in 0..s.len() {
+        if s.byte(i) >= 0x80 { return false }
+    }
+    true
+}
+
+/// The byte offset of the first `c` at or after `from`, or `.None`.
+priv fn find_byte(s: str, c: u8, from: u64) -> Option<u64> {
+    for i in from..s.len() {
+        if s.byte(i) == c { return .Some(i) }
+    }
+    .None
+}
+
+/// The byte offset of the last `c`, or `.None`.
+priv fn rfind_byte(s: str, c: u8) -> Option<u64> {
+    let i = s.len()
+    while i > 0 {
+        i -= 1
+        if s.byte(i) == c { return .Some(i) }
+    }
+    .None
+}
+
+/// Python's `repr` of a string, for error messages. Non-ASCII characters are kept as they are;
+/// Python escapes the ones it does not consider printable, which this does only for C1 controls.
+priv fn py_repr(s: str) -> str {
+    let quote: u8 = if s.contains("'") && !s.contains("\"") { '"' } else { '\'' }
+    let out = std.text.Builder.with_capacity(s.len() + 2)
+    out.push_byte(quote)
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        let c = d.c
+        if c == quote.to_u32() || c == '\\' {
+            out.push_byte('\\')
+            out.push_str(s[at..at + 1])
+        } else if c == '\t' {
+            out.push_str("\\t")
+        } else if c == '\n' {
+            out.push_str("\\n")
+        } else if c == '\r' {
+            out.push_str("\\r")
+        } else if c < 0x20 || (c >= 0x7F && c < 0xA0) {
+            let digits = "0123456789abcdef"
+            out.push_str("\\x")
+            out.push_str(digits[(c >> 4).to_u64()..(c >> 4).to_u64() + 1])
+            out.push_str(digits[(c & 15).to_u64()..(c & 15).to_u64() + 1])
+        } else {
+            out.push_str(s[at..at + d.len])
+        }
+        at += d.len
+    }
+    out.push_byte(quote)
+    out.finish()
+}
+
+/// `str.isascii() and str.isdigit()`, then the rest of `IPv4Address._parse_octet`.
+priv fn is_ipv4_octet(s: str) -> bool {
+    if s.is_empty() || s.len() > 3 { return false }
+    for i in 0..s.len() {
+        if !is_digit(s.byte(i)) { return false }
+    }
+    if s != "0" && s.byte(0) == '0' { return false }
+    let n: u64 = 0
+    for i in 0..s.len() { n = n * 10 + (s.byte(i) - '0').to_u64() }
+    n <= 255
+}
+
+/// Whether `ipaddress.IPv4Address(s)` accepts `s`.
+priv fn is_ipv4(s: str) -> bool {
+    if s.is_empty() || s.contains("/") { return false }
+    let octets = s.split(".")
+    if octets.len() != 4 { return false }
+    for o in octets {
+        if !is_ipv4_octet(o) { return false }
+    }
+    true
+}
+
+/// `IPv6Address._parse_hextet`.
+priv fn is_hextet(s: str) -> bool {
+    if s.len() > 4 { return false }
+    for i in 0..s.len() {
+        if hex_value(s.byte(i)) is .None { return false }
+    }
+    true
+}
+
+/// Whether `ipaddress.IPv6Address(s)` accepts `s`.
+priv fn is_ipv6(s: str) -> bool {
+    if s.contains("/") { return false }
+    let addr: str = s.clone()
+    if find_byte(s, '%', 0) is .Some(p) {
+        let scope: view str = s[p + 1..]
+        if scope.is_empty() || scope.contains("%") { return false }
+        addr = s[..p].clone()
+    }
+    if addr.is_empty() || markitdown.core.char_len(addr) > 45 { return false }
+    // `split(':', maxsplit=9)`.
+    let parts: Vec<str> = []
+    let start: u64 = 0
+    loop {
+        if parts.len() == 9 { break }
+        let .Some(c) = find_byte(addr, ':', start) else { break }
+        parts.push(addr[start..c].clone())
+        start = c + 1
+    }
+    parts.push(addr[start..].clone())
+    if parts.len() < 3 { return false }
+    let last = parts.len() - 1
+    if parts[last].contains(".") {
+        if !is_ipv4(parts[last]) { return false }
+        // Two hextets stand in for the IPv4 suffix; their digits are already known to be good.
+        parts.truncate(last)
+        parts.push("0")
+        parts.push("0")
+    }
+    let n = parts.len()
+    if n > 9 { return false }
+    let skip: Option<u64> = .None
+    for i in 1..n - 1 {
+        if parts[i].is_empty() {
+            if skip is .Some(_) { return false }
+            skip = .Some(i)
+        }
+    }
+    let hi: u64 = 0
+    let lo: u64 = 0
+    if skip is .Some(k) {
+        hi = k
+        lo = n - k - 1
+        if parts[0].is_empty() {
+            hi -= 1
+            if hi > 0 { return false }
+        }
+        if parts[n - 1].is_empty() {
+            lo -= 1
+            if lo > 0 { return false }
+        }
+        if hi + lo >= 8 { return false }
+    } else {
+        if n != 8 || parts[0].is_empty() || parts[n - 1].is_empty() { return false }
+        hi = n
+    }
+    for i in 0..hi {
+        if !is_hextet(parts[i]) { return false }
+    }
+    for i in n - lo..n {
+        if !is_hextet(parts[i]) { return false }
+    }
+    true
+}
+
+/// `urllib.parse._check_bracketed_host`.
+priv fn check_bracketed_host(host: str) fails { markitdown.core.Error } {
+    if host.starts_with("v") {
+        // `\Av[a-fA-F0-9]+\..+\Z`; line breaks are gone by now.
+        let i: u64 = 1
+        while i < host.len() && hex_value(host.byte(i)) is .Some(_) { i += 1 }
+        if i == 1 || i >= host.len() || host.byte(i) != '.' || i + 1 >= host.len() {
+            fail value_error("IPvFuture address is invalid")
+        }
+        return
+    }
+    if is_ipv4(host) { fail value_error("An IPv4 address cannot be in brackets") }
+    if !is_ipv6(host) { fail value_error("${py_repr(host)} does not appear to be an IPv4 or IPv6 address") }
+}
+
+/// `urllib.parse._check_bracketed_netloc`.
+priv fn check_bracketed_netloc(netloc: str) fails { markitdown.core.Error } {
+    let hostport: str = match rfind_byte(netloc, '@') {
+        .Some(at) => netloc[at + 1..].clone(),
+        .None => netloc.clone(),
+    }
+    if find_byte(hostport, '[', 0) is .Some(open) {
+        if open > 0 { fail value_error("Invalid IPv6 URL") }
+        let bracketed: view str = hostport[open + 1..]
+        let close = find_byte(bracketed, ']', 0) ?? bracketed.len()
+        let port: view str = if close < bracketed.len() { bracketed[close + 1..] } else { "" }
+        if !port.is_empty() && !port.starts_with(":") { fail value_error("Invalid IPv6 URL") }
+        check_bracketed_host(bracketed[..close])?
+    } else {
+        let colon = find_byte(hostport, ':', 0) ?? hostport.len()
+        check_bracketed_host(hostport[..colon])?
+    }
+}
+
+/// The `query` of `urllib.parse.urlsplit(url)`, failing where `urlsplit` raises `ValueError`.
+///
+/// Differs from the original: `urlsplit` also refuses a non-ASCII host that NFKC normalization
+/// would give a `/`, `?`, `#`, `@` or `:`. Without NFKC tables this accepts such a host.
+pub fn url_query(url: str) -> str fails { markitdown.core.Error } {
+    let from: u64 = 0
+    while from < url.len() && url.byte(from) <= ' ' { from += 1 }
+    let u: str = url[from..].clone()
+    u = u.replace("\t", "")
+    u = u.replace("\r", "")
+    u = u.replace("\n", "")
+    let rest: u64 = 0
+    if find_byte(u, ':', 0) is .Some(i) && i > 0 && is_ascii_alpha(u.byte(0)) {
+        let scheme = true
+        for j in 0..i {
+            let b = u.byte(j)
+            if !(is_ascii_alpha(b) || is_digit(b) || b == '+' || b == '-' || b == '.') { scheme = false }
+        }
+        if scheme { rest = i + 1 }
+    }
+    if u[rest..].starts_with("//") {
+        let delim = u.len()
+        let delims: [u8; 3] = ['/', '?', '#']
+        for c in delims {
+            if find_byte(u, c, rest + 2) is .Some(w) && w < delim { delim = w }
+        }
+        let netloc: view str = u[rest + 2..delim]
+        let open = netloc.contains("[")
+        let close = netloc.contains("]")
+        if open != close { fail value_error("Invalid IPv6 URL") }
+        if open { check_bracketed_netloc(netloc)? }
+        rest = delim
+    }
+    let end = find_byte(u, '#', rest) ?? u.len()
+    let .Some(q) = find_byte(u, '?', rest) else { return "" }
+    if q > end { return "" }
+    u[q + 1..end].clone()
+}
+
+/// `urllib.parse.unquote_plus(s)`: `+` is a space, and `%XX` escapes of ASCII runs decode as
+/// UTF-8 with U+FFFD for bad bytes.
+pub fn unquote_plus(s: str) -> str {
+    if !s.contains("%") { return s.replace("+", " ") }
+    let out = std.text.Builder.with_capacity(s.len())
+    let run = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b >= 0x80 {
+            if !run.is_empty() {
+                out.push_utf8_lossy(run)
+                run.clear()
+            }
+            let d = std.text.decode_char(s, i)
+            out.push_str(s[i..i + d.len])
+            i += d.len
+            continue
+        }
+        if b == '%' && i + 2 < s.len() {
+            if hex_value(s.byte(i + 1)) is .Some(h) && hex_value(s.byte(i + 2)) is .Some(l) {
+                run.push_byte(h * 16 + l)
+                i += 3
+                continue
+            }
+        }
+        run.push_byte(if b == '+' { ' ' } else { b })
+        i += 1
+    }
+    if !run.is_empty() { out.push_utf8_lossy(run) }
+    out.finish()
+}
+
+/// `parse_qs(query).get(name, [""])[0]` as an `Option`: the first field called `name` (after
+/// unquoting) with a value that is not empty.
+pub fn query_param(query: str, name: str) -> Option<str> {
+    for f in query.split("&") {
+        let field = f.clone()
+        let .Some(eq) = find_byte(field, '=', 0) else { continue }
+        if eq + 1 == field.len() { continue }
+        let key: str = field[..eq].clone()
+        if unquote_plus(key) != name { continue }
+        let value: str = field[eq + 1..].clone()
+        return .Some(unquote_plus(value))
+    }
+    .None
+}
+
+/// `base64.b64decode(s, altchars="-_")` for ASCII `s`, with `binascii.a2b_base64`'s leniency:
+/// other characters are skipped and decoding stops at the padding that ends a quad. `.None` is a
+/// `binascii.Error`.
+pub fn b64decode_urlsafe(s: str) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    let quad: u8 = 0
+    let left: u8 = 0
+    let pads: u8 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '=' {
+            if quad >= 2 {
+                pads += 1
+                if quad + pads >= 4 { return .Some(out) }
+            }
+            continue
+        }
+        let v: u8 = if c >= 'A' && c <= 'Z' {
+            c - 'A'
+        } else if c >= 'a' && c <= 'z' {
+            c - 'a' + 26
+        } else if is_digit(c) {
+            c - '0' + 52
+        } else if c == '+' || c == '-' {
+            62
+        } else if c == '/' || c == '_' {
+            63
+        } else {
+            continue
+        }
+        pads = 0
+        if quad == 0 {
+            left = v
+            quad = 1
+        } else if quad == 1 {
+            out.push((left << 2) | (v >> 4))
+            left = v & 0x0F
+            quad = 2
+        } else if quad == 2 {
+            out.push(((left << 4) & 0xFF) | (v >> 2))
+            left = v & 0x03
+            quad = 3
+        } else {
+            out.push(((left << 6) & 0xFF) | v)
+            left = 0
+            quad = 0
+        }
+    }
+    if quad != 0 { return .None }
+    .Some(out)
+}
+
+/// What the Bing converter does to one `href`: the target hidden base64-encoded in its `u`
+/// parameter after a two-character prefix, or `.None` to keep the link. Fails with the
+/// `ValueError`s the original lets through: a malformed bracketed host, or a non-ASCII `u`.
+pub fn bing_redirect_target(href: str) -> Option<str> fails { markitdown.core.Error } {
+    let .Some(u) = query_param(url_query(href)?, "u") else { return .None }
+    let at: u64 = 0
+    for _ in 0..2 {
+        if at < u.len() { at += std.text.decode_char(u, at).len }
+    }
+    let encoded = markitdown.core.strip(u[at..])
+    encoded.push("==")
+    if !is_ascii(encoded) { fail value_error("string argument should contain only ASCII characters") }
+    let .Some(bytes) = b64decode_urlsafe(encoded) else { return .None }
+    .Some(std.text.from_utf8(bytes) catch { std.Malformed { .. } => return .None })
+}

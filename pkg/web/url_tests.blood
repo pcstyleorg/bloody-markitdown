@@ -1,0 +1,108 @@
+namespace markitdown.web
+
+// Every expected value here was printed by Python 3.12.14 running the original's calls.
+
+priv fn target_of(href: str) -> str {
+    let r = try bing_redirect_target(href)
+    match r {
+        .Ok(.Some(t)) => t,
+        .Ok(.None) => "<keep>",
+        .Err(markitdown.core.Error.Failed { kind, message }) => "$kind: $message",
+        .Err(_) => "<other>",
+    }
+}
+
+test "redirect targets decode base64url after a two-character prefix" {
+    assert target_of("https://www.bing.com/ck/a?!&&p=x&u=a1aHR0cHM6Ly9lbi53aWtpcGVkaWEub3JnL3dpa2kvTWljcm9zb2Z0&ntb=1") == "https://en.wikipedia.org/wiki/Microsoft"
+    assert target_of("/ck/a?u=a1aHR0cHM6Ly9leGFtcGxlLmNvbS8_eD0-") == "https://example.com/?x=>"
+    assert target_of("?u=a1%2BA%2F%2B") == "<keep>"
+    assert target_of("?u=a1aHR0c") == "<keep>"
+    assert target_of("?u=a1/w") == "<keep>"
+    assert target_of("?u=a1gA") == "<keep>"
+    assert target_of("http://x/a?b#c?u=a1aGk") == "<keep>"
+}
+
+test "base64 skips stray characters and stops at padding that ends a quad" {
+    assert target_of("?u=a1aHR0cA") == "http"
+    assert target_of("?u=a1%20aHR0cA%20") == "http"
+    assert target_of("?u=a1aHR0=cA") == "http"
+    assert target_of("?u=a1a=HR0cA") == "http"
+    assert target_of("?u=a1aH=R0cA") == "http"
+    assert target_of("?u=a1aH==R0cA") == "h"
+    assert target_of("?u=a1\u{1c}aGk\u{1c}") == "hi"
+    assert target_of("?u=a1aGk%4") == "hi8"
+    assert target_of("?u=a1aGk%") == "hi"
+    assert target_of("http://x/?u=a1+aGk") == "hi"
+}
+
+test "the u parameter is found the way parse_qs finds it" {
+    assert target_of("?u=&u=a1aGk") == "hi"
+    assert target_of("?%75=a1aGk") == "hi"
+    assert target_of("?u=\u{e9}\u{e9} aHR0cA") == "http"
+    assert target_of("?u=a1\u{e9}aHR0cA") == "ValueError: string argument should contain only ASCII characters"
+    assert target_of("?u=a1%E9") == "ValueError: string argument should contain only ASCII characters"
+}
+
+test "urlsplit drops control characters and finds the query after scheme and host" {
+    assert target_of(" \u{1}http://x/a?u=a1aGk") == "hi"
+    assert target_of("x\t?u=a1a\nGk") == "hi"
+    assert target_of("http://[::1]\t/?u=a1aGk") == "hi"
+    assert target_of("http://x/a?u=a1aGk#frag") == "hi"
+    assert target_of("ht tp://x?u=a1aGk") == "hi"
+    assert target_of("mailto:?u=a1aGk") == "hi"
+    assert target_of("1http://[zz/?u=a1aGk") == "hi"
+}
+
+test "bracketed hosts are checked the way urlsplit checks them" {
+    assert target_of("http://[::1]/?u=a1aGk") == "hi"
+    assert target_of("http://[v1.x]/?u=a1aGk") == "hi"
+    assert target_of("http://[fe80::1%eth0]:80/?u=a1aGk") == "hi"
+    assert target_of("http://[::ffff:1.2.3.4]/?u=a1aGk") == "hi"
+    assert target_of("http://[::1/?u=a1aGk") == "ValueError: Invalid IPv6 URL"
+    assert target_of("//h[::1]?u=a1aGk") == "ValueError: Invalid IPv6 URL"
+    assert target_of("http://a[::1]/?u=a1aGk") == "ValueError: Invalid IPv6 URL"
+    assert target_of("http://[::1]x/?u=a1aGk") == "ValueError: Invalid IPv6 URL"
+    assert target_of("http://[1.2.3.4]/?u=a1aGk") == "ValueError: An IPv4 address cannot be in brackets"
+    assert target_of("http://[v.x]/?u=a1aGk") == "ValueError: IPvFuture address is invalid"
+    assert target_of("http://[x]@ex.com/?u=a1aGk") == "ValueError: 'ex.com' does not appear to be an IPv4 or IPv6 address"
+    assert target_of("http://[1:2:3:4:5:6:7:8:9]/?u=a1aGk") == "ValueError: '1:2:3:4:5:6:7:8:9' does not appear to be an IPv4 or IPv6 address"
+    assert target_of("http://[1::2::3]/?u=a1aGk") == "ValueError: '1::2::3' does not appear to be an IPv4 or IPv6 address"
+    assert target_of("http://[it's]/?u=a1aGk") == "ValueError: \"it's\" does not appear to be an IPv4 or IPv6 address"
+    assert target_of("http://[\u{85}]/?u=a1aGk") == "ValueError: '\\x85' does not appear to be an IPv4 or IPv6 address"
+}
+
+test "query values decode percent escapes as UTF-8 with replacement characters" {
+    assert query_param("q=%C3%A9%C3+x%ZZ", "q") == Option.Some("\u{e9}\u{fffd} x%ZZ")
+    assert query_param("q=a%F0%9F%98b", "q") == Option.Some("a\u{fffd}b")
+    assert query_param("q=%ED%A0%80", "q") == Option.Some("\u{fffd}\u{fffd}\u{fffd}")
+    assert query_param("q=%C0%AF%41", "q") == Option.Some("\u{fffd}\u{fffd}A")
+    assert query_param("q=%F4%90%80%80z", "q") == Option.Some("\u{fffd}\u{fffd}\u{fffd}\u{fffd}z")
+    assert query_param("q=\u{e9}%C3", "q") == Option.Some("\u{e9}\u{fffd}")
+    assert query_param("q=&q=2", "q") == Option.Some("2")
+    assert query_param("q", "q") == Option.None
+}
+
+test "only Wikipedia article URLs and Bing searches are accepted" {
+    let html = markitdown.core.StreamInfo { extension: .Some(".html"), url: .Some("https://en.wikipedia.org/wiki/X") }
+    assert accepts_wikipedia([], html)
+    assert !accepts_bing([], html)
+    let mime = markitdown.core.StreamInfo { mimetype: .Some("Application/XHTML+xml"), url: .Some("https://www.bing.com/search?q=x") }
+    assert accepts_bing([], mime)
+    assert !accepts_wikipedia([], mime)
+    assert !accepts_bing([], markitdown.core.StreamInfo { extension: .Some(".txt"), url: .Some("https://www.bing.com/search?q=x") })
+    assert !accepts_bing([], markitdown.core.StreamInfo { extension: .Some(".htm"), url: .Some("https://www.bing.com/search?form=x&q=x") })
+    assert !accepts_wikipedia([], markitdown.core.StreamInfo { extension: .Some(".htm") })
+}
+
+test "the Wikipedia URL pattern matches what Python's re matches" {
+    assert is_wikipedia_url("https://en.wikipedia.org/")
+    assert is_wikipedia_url("http://abc.m.wikipedia.org/wiki")
+    assert is_wikipedia_url("https://en.m.wikipediaxorg/")
+    assert !is_wikipedia_url("https://e.wikipedia.org/")
+    assert !is_wikipedia_url("https://abcd.wikipedia.org/")
+    assert !is_wikipedia_url("https://en.wikipedia\norg/")
+    assert !is_wikipedia_url("https://en.wikipedia.org")
+    assert !is_wikipedia_url("https://en.wikipedia.\u{e9}org/")
+    assert !is_wikipedia_url(" https://en.wikipedia.org/")
+    assert !is_wikipedia_url("HTTPS://en.wikipedia.org/")
+}

@@ -1,14 +1,118 @@
 namespace markitdown.web
 
+/// `re.search(r"^https?:\/\/[a-zA-Z]{2,3}(\.m)?\.wikipedia.org\/", url)`. The unescaped dot before
+/// `org` matches any character but a line break.
+pub fn is_wikipedia_url(url: str) -> bool {
+    let at: u64 = if url.starts_with("https://") { 8 } else if url.starts_with("http://") { 7 } else { return false }
+    for letters in 2..4 {
+        let end = at + letters
+        if end > url.len() { continue }
+        let ok = true
+        for i in at..end {
+            if !is_ascii_alpha(url.byte(i)) { ok = false }
+        }
+        if !ok { continue }
+        let tails: [str; 2] = [".m.wikipedia", ".wikipedia"]
+        for t in tails {
+            let rest: view str = url[end..]
+            if !rest.starts_with(t) { continue }
+            let after: u64 = end + t.len()
+            if after >= url.len() { continue }
+            let d = std.text.decode_char(url, after)
+            if d.c == '\n' { continue }
+            if url[after + d.len..].starts_with("org/") { return true }
+        }
+    }
+    false
+}
+
 /// Whether WikipediaConverter should be tried.
 pub fn accepts_wikipedia(data: [u8], info: markitdown.core.StreamInfo) -> bool {
     let _ = data
+    if !is_wikipedia_url(info.url ?? "") { return false }
     info.matches([".html", ".htm"], ["text/html", "application/xhtml"])
 }
 
 /// `WikipediaConverter.convert`.
 pub fn convert_wikipedia(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options) -> markitdown.core.Converted fails { markitdown.core.Error } {
-    let _ = (data.len(), opts.keep_data_uris)
-    let _ = info.url.is_some()
-    fail markitdown.core.failed("NotImplementedError", "WikipediaConverter is not ported yet")
+    let dom = markitdown.html.parse_bytes(data, info.charset)
+    let names: [str; 2] = ["script", "style"]
+    for id in dom.find_all(markitdown.html.ROOT, names) { dom.extract(id) }
+
+    let body = find_with_attr(dom, "div", "id", "mw-content-text")
+    let title_elm = find_with_class(dom, "span", "mw-page-title-main")
+    if title_elm is .None { title_elm = find_with_attr(dom, "h1", "id", "firstHeading") }
+    let main_title: Option<str> = match dom.find(markitdown.html.ROOT, "title") {
+        .Some(t) => dom.string(t),
+        .None => .None,
+    }
+    let .Some(body_id) = body else {
+        let markdown = markitdown.htmlmd.convert_node(dom, markitdown.html.ROOT, opts)?
+        return markitdown.core.Converted { markdown, title: main_title }
+    }
+    if title_elm is .Some(t) { main_title = .Some(dom.get_text(t, "", false)) }
+    if main_title is .Some(m) && !m.is_empty() {
+        let stripped = markitdown.core.strip(m)
+        main_title = if stripped.is_empty() { .None } else { .Some(stripped.clone()) }
+    }
+    let markdown: str = match main_title {
+        .Some(m) if !m.is_empty() => "# $m\n\n",
+        _ => "",
+    }
+    markdown.push(markitdown.htmlmd.convert_node(dom, body_id, opts)?)
+    markitdown.core.Converted { markdown, title: main_title }
+}
+
+/// Whether `id` is an element whose space-separated `class` holds `class`, splitting on Python's
+/// whitespace the way BeautifulSoup does.
+pub fn has_py_class(dom: markitdown.html.Dom, id: u64, class: str) -> bool {
+    if !(dom.nodes[id].kind is .Element) { return false }
+    let .Some(value) = dom.attr(id, "class") else { return false }
+    let at: u64 = 0
+    while at < value.len() {
+        while at < value.len() {
+            let d = std.text.decode_char(value, at)
+            if !markitdown.core.is_py_space(d.c) { break }
+            at += d.len
+        }
+        let start = at
+        while at < value.len() {
+            let d = std.text.decode_char(value, at)
+            if markitdown.core.is_py_space(d.c) { break }
+            at += d.len
+        }
+        if at > start && value[start..at] == class { return true }
+    }
+    false
+}
+
+/// `soup.find(name, {"class": class})`.
+priv fn find_with_class(dom: markitdown.html.Dom, name: str, class: str) -> Option<u64> {
+    let at = dom.next_in(markitdown.html.ROOT, markitdown.html.ROOT)
+    while at is .Some(n) {
+        if dom.is_element(n, name) && has_py_class(dom, n, class) { return .Some(n) }
+        at = dom.next_in(n, markitdown.html.ROOT)
+    }
+    .None
+}
+
+/// `soup.find(name, {attr: value})` for an attribute that holds one value.
+priv fn find_with_attr(dom: markitdown.html.Dom, name: str, attr: str, value: str) -> Option<u64> {
+    let at = dom.next_in(markitdown.html.ROOT, markitdown.html.ROOT)
+    while at is .Some(n) {
+        if dom.is_element(n, name) && dom.attr(n, attr) == Option.Some(value.clone()) { return .Some(n) }
+        at = dom.next_in(n, markitdown.html.ROOT)
+    }
+    .None
+}
+
+/// `root.find_all(class_=class)`: every element below `root` with that class, in document order.
+priv fn find_all_with_class(dom: markitdown.html.Dom, root: u64, class: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at = dom.next_in(root, root)
+    while at is .Some(n) {
+        if has_py_class(dom, n, class) { out.push(n) }
+        at = dom.next_in(n, root)
+    }
+    out
 }
