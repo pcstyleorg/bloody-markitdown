@@ -90,6 +90,15 @@ priv fn validate(md: MarkItDown) fails { markitdown.core.Error } {
     if md.enable_builtins && md.docintel is .Some(service) { service.validate()? }
 }
 
+/// What `MarkItDown(...)` does before any input is read: checks the arguments, and asks Content
+/// Understanding what a custom analyzer takes unless `md` already says.
+priv fn constructed(md: MarkItDown) -> MarkItDown needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error } {
+    validate(md)?
+    let out = md.clone()
+    if md.enable_builtins && md.understanding is .Some(service) { out.understanding = .Some(service.init()?) }
+    out
+}
+
 /// The directories an `exiftool` found on `PATH` is trusted in.
 const EXIFTOOL_DIRS: [str; 6] = ["/usr/bin", "/usr/local/bin", "/opt", "/opt/bin", "/opt/local/bin", "/opt/homebrew/bin"]
 

@@ -101,7 +101,7 @@ test "standard input that is a PDF stops at the input limit" {
                 false
             } catch {
                 markitdown.core.Error.Limit(message) => message == "PDF input byte limit exceeded",
-                _ => false,
+                e => fail e,
             }
             assert stopped
         }
@@ -109,5 +109,20 @@ test "standard input that is a PDF stops at the input limit" {
             std.sys.Stdio.Capture.feed_text(text)
             assert md.convert_stdin(markitdown.core.StreamInfo { extension: .Some(".txt") }, opts)?.markdown == markitdown.core.rstrip(text)
         }
+    }
+}
+
+test "a custom analyzer is looked up before the input is read" {
+    let config = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 404 })
+    provide { std.sys.Host, http.Client.Stub(config), markitdown.core.Llm.None } {
+        let service = markitdown.azure.Understanding { endpoint: "https://x", credential: .Key("k"), analyzer_id: .Some("mine") }
+        let md = MarkItDown { understanding: .Some(service) }
+        let message = try {
+            md.convert_local("missing.txt", markitdown.core.StreamInfo {}, markitdown.core.Options.default())?.markdown
+        } catch {
+            markitdown.core.Error.Failed { kind, message } => "$kind: $message",
+            e => fail e,
+        }
+        assert message.starts_with("ValueError: Failed to resolve analyzer 'mine': ")
     }
 }

@@ -16,6 +16,8 @@ expected=$root/testdata/expected
 out=$root/build/compare
 rm -rf "$out"
 mkdir -p "$out"
+# The expected files were made on a machine without exiftool. An empty path turns it off.
+export EXIFTOOL_PATH=
 # The ZIP converter prints the path it was given, and the expected files hold bare names.
 cd "$root/testdata/files" || exit 2
 

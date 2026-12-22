@@ -16,7 +16,8 @@ pub struct MarkItDown {
     pub ocr_limits: markitdown.ocr.Limits = markitdown.ocr.Limits {}
     /// Sends the formats it covers to Azure Document Intelligence.
     pub docintel: Option<markitdown.azure.DocIntel> = .None
-    /// Sends the formats it covers to Azure Content Understanding.
+    /// Sends the formats it covers to Azure Content Understanding. A custom analyzer is looked up
+    /// at the start of every conversion; pass the result of `Understanding.init` to do it once.
     pub understanding: Option<markitdown.azure.Understanding> = .None
 }
 
@@ -40,9 +41,9 @@ pub fn MarkItDown.convert_local(
     hint: markitdown.core.StreamInfo,
     opts: markitdown.core.Options,
 ) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error, markitdown.net.Error } {
-    validate(md)?
+    let ready = constructed(md)?
     let got = markitdown.net.read_local_hinted(path, hint, md.pdf_limits)?
-    md.convert_bytes(got.data, got.info, opts)?
+    ready.convert_bytes(got.data, got.info, opts)?
 }
 
 /// `convert_uri`. Fields set in `hint` replace what the address and the response say.
@@ -52,9 +53,9 @@ pub fn MarkItDown.convert_uri(
     hint: markitdown.core.StreamInfo,
     opts: markitdown.core.Options,
 ) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error, markitdown.net.Error } {
-    validate(md)?
+    let ready = constructed(md)?
     let got = markitdown.net.fetch_hinted(uri, hint, md.pdf_limits)?
-    md.convert_bytes(got.data, got.info, opts)?
+    ready.convert_bytes(got.data, got.info, opts)?
 }
 
 /// `convert_stream` for standard input. Reads in chunks, and stops as soon as an input known to be
@@ -64,7 +65,7 @@ pub fn MarkItDown.convert_stdin(
     hint: markitdown.core.StreamInfo,
     opts: markitdown.core.Options,
 ) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { markitdown.core.Error, std.sys.IoError } {
-    validate(md)?
+    let ready = constructed(md)?
     let data = std.bytes.Bytes.new()
     while std.sys.Stdio.read_in(mut data)? > 0 {
         let seen = data.view_of()
@@ -73,7 +74,7 @@ pub fn MarkItDown.convert_stdin(
             fail markitdown.core.Error.Limit(markitdown.net.PDF_LIMIT_MESSAGE)
         }
     }
-    md.convert_bytes(data, hint, opts)?
+    ready.convert_bytes(data, hint, opts)?
 }
 
 /// `convert_stream` for bytes in memory. `hint` is what is known about them.
@@ -83,9 +84,9 @@ pub fn MarkItDown.convert_bytes(
     hint: markitdown.core.StreamInfo,
     opts: markitdown.core.Options,
 ) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error } {
-    validate(md)?
+    let ready = constructed(md)?
     let budget = markitdown.core.Budget { archive: md.archive_limits.clone(), pdf: md.pdf_limits.clone() }
     let all = opts.clone()
     if all.exiftool_path is .None && md.enable_builtins { all.exiftool_path = find_exiftool() }
-    convert_shared(md, data, hint, all, mut budget)?
+    convert_shared(ready, data, hint, all, mut budget)?
 }
