@@ -185,7 +185,7 @@ priv fn Builder.end_tag(mut b: Builder, name: str) {
         let count = b.open_names.get_cloned(popped) ?? 1
         b.open_names.insert(popped.clone(), count - 1)
         if preserves_space(popped) { b.preserving -= 1 }
-        if container_kind(popped) is .Some(_) { let _ = try b.containers.pop() }
+        if container_kind(popped) is .Some(_) { b.containers.truncate(b.containers.len() - 1) }
         if popped == name { return }
     }
 }
@@ -298,10 +298,28 @@ priv struct Tokenizer {
     raw_name: str
 }
 
-/// `BeautifulSoup(source, "html.parser")` for text.
+/// `BeautifulSoup(source, "html.parser")` for text. A decimal character reference of more than 4300
+/// digits, where Python raises `ValueError`, reads as U+FFFD; `try_parse` fails there instead.
 pub fn parse(source: str) -> Dom {
     let t = tokenize(source)
     t.out.dom
+}
+
+/// `BeautifulSoup(data, "html.parser", from_encoding=charset)` for bytes. `.None` leaves the
+/// charset to the page and to detection; markitdown's own converters pass `utf-8` when they know
+/// no charset.
+pub fn parse_bytes(data: [u8], charset: Option<str>) -> Dom { parse(decode_page(data, charset)) }
+
+/// `parse`, failing where BeautifulSoup raises.
+pub fn try_parse(source: str) -> Dom fails { markitdown.core.Error } {
+    let t = tokenize(source)
+    if t.out.error is .Some(message) { fail markitdown.core.failed("ValueError", message) }
+    t.out.dom
+}
+
+/// `parse_bytes`, failing where BeautifulSoup raises.
+pub fn try_parse_bytes(data: [u8], charset: Option<str>) -> Dom fails { markitdown.core.Error } {
+    try_parse(decode_page(data, charset))?
 }
 
 /// Runs the whole source through the tokenizer: `feed`, `close`, and the last `endData`.
@@ -572,11 +590,6 @@ priv fn Tokenizer.named(mut t: Tokenizer, source: str, i: u64) -> Option<u64> {
     .Some(if b[to] == ';' { to + 1 } else { to })
 }
 
-/// `BeautifulSoup(data, "html.parser", from_encoding=charset)` for bytes.
-pub fn parse_bytes(data: [u8], charset: Option<str>) -> Dom {
-    parse(markitdown.charset.decode_lossy(data, charset.clone() ?? "utf-8"))
-}
-
 /// `tag.get_text(separator, strip=strip)`.
 pub fn Dom.get_text(d: Dom, id: u64, separator: str, strip: bool) -> str {
     let wanted: Option<Kind> = if d.nodes[id].kind is .Element { container_kind(d.nodes[id].name) } else { .None }
@@ -613,10 +626,4 @@ pub fn Dom.string(d: Dom, id: u64) -> Option<str> {
             return .Some(d.nodes[at].text.clone())
         }
     }
-}
-
-/// `str(tag)`, or the whole page for the document node.
-pub fn Dom.to_html(d: Dom, id: u64) -> str {
-    let _ = (d.nodes.len(), id)
-    ""
 }
