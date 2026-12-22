@@ -7,7 +7,6 @@ Package {
     deps: [
         Dep { name: "markitdown.core" }
         Dep { name: "markitdown.archive" }
-        Dep { name: "markitdown.xmldom" }
         Dep { name: "markitdown.docxread" }
         Dep { name: "markitdown.docxhtml" }
         Dep { name: "markitdown.docxmath" }

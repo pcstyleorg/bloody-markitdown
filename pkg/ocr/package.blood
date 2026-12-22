@@ -12,7 +12,6 @@ Package {
         Dep { name: "markitdown.pdf" }
         Dep { name: "markitdown.pdfdoc" }
         Dep { name: "markitdown.pdfinterp" }
-        Dep { name: "markitdown.pdflayout" }
         Dep { name: "markitdown.pdfplumb" }
         Dep { name: "markitdown.xmldom" }
         Dep { name: "image", source: .Blood }

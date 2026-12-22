@@ -6,10 +6,8 @@ Package {
     test_caps: [.Fs]
     deps: [
         Dep { name: "markitdown.core" }
-        Dep { name: "markitdown.charset" }
         Dep { name: "markitdown.xmldom" }
         Dep { name: "markitdown.html" }
         Dep { name: "markitdown.htmlmd" }
-        Dep { name: "regex", source: .Blood }
     ]
 }

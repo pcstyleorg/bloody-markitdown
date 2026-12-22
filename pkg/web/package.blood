@@ -8,6 +8,5 @@ Package {
         Dep { name: "markitdown.core" }
         Dep { name: "markitdown.html" }
         Dep { name: "markitdown.htmlmd" }
-        Dep { name: "regex", source: .Blood }
     ]
 }

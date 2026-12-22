@@ -7,7 +7,5 @@ Package {
     deps: [
         Dep { name: "markitdown.core" }
         Dep { name: "markitdown.charset" }
-        Dep { name: "csv", source: .Blood }
-        Dep { name: "regex", source: .Blood }
     ]
 }

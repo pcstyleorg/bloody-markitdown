@@ -10,6 +10,5 @@ Package {
         Dep { name: "markitdown.pdfinterp" }
         Dep { name: "markitdown.pdflayout" }
         Dep { name: "markitdown.pdfplumb" }
-        Dep { name: "regex", source: .Blood }
     ]
 }

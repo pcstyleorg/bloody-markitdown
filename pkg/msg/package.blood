@@ -8,7 +8,5 @@ Package {
         Dep { name: "markitdown.core" }
         Dep { name: "markitdown.cfb" }
         Dep { name: "markitdown.charset" }
-        Dep { name: "markitdown.html" }
-        Dep { name: "markitdown.htmlmd" }
     ]
 }
