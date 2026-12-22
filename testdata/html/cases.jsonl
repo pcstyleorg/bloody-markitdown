@@ -1,0 +1,343 @@
+{"source": "", "tree": "[document]()", "text": "", "html": ""}
+{"source": " ", "tree": "[document](Text\" \")", "text": "", "html": " "}
+{"source": "\n", "tree": "[document](Text\"\n\")", "text": "", "html": "\n"}
+{"source": "a", "tree": "[document](Text\"a\")", "text": "a", "html": "a"}
+{"source": "<", "tree": "[document](Text\"<\")", "text": "<", "html": "&lt;"}
+{"source": "<<", "tree": "[document](Text\"<<\")", "text": "<<", "html": "&lt;&lt;"}
+{"source": "<<a>", "tree": "[document](Text\"<\" a())", "text": "<", "html": "&lt;<a></a>"}
+{"source": "< a>", "tree": "[document](Text\"< a>\")", "text": "< a>", "html": "&lt; a&gt;"}
+{"source": "&", "tree": "[document](Text\"&\")", "text": "&", "html": "&amp;"}
+{"source": "&a", "tree": "[document](Text\"a\")", "text": "a", "html": "a"}
+{"source": "&am", "tree": "[document](Text\"&am\")", "text": "&am", "html": "&amp;am"}
+{"source": "&amp", "tree": "[document](Text\"&amp\")", "text": "&amp", "html": "&amp;amp"}
+{"source": "&amp;", "tree": "[document](Text\"&\")", "text": "&", "html": "&amp;"}
+{"source": "&amp.", "tree": "[document](Text\"&.\")", "text": "&.", "html": "&amp;."}
+{"source": "&amp b", "tree": "[document](Text\"& b\")", "text": "& b", "html": "&amp; b"}
+{"source": "&foo;", "tree": "[document](Text\"&foo\")", "text": "&foo", "html": "&amp;foo"}
+{"source": "&foo", "tree": "[document](Text\"&foo\")", "text": "&foo", "html": "&amp;foo"}
+{"source": "&foo-", "tree": "[document](Text\"&foo-\")", "text": "&foo-", "html": "&amp;foo-"}
+{"source": "&foo-bar", "tree": "[document](Text\"&foo-bar\")", "text": "&foo-bar", "html": "&amp;foo-bar"}
+{"source": "&foo.bar;", "tree": "[document](Text\"&foo.bar\")", "text": "&foo.bar", "html": "&amp;foo.bar"}
+{"source": "a&#", "tree": "[document](Text\"a&#\")", "text": "a&#", "html": "a&amp;#"}
+{"source": "a&#x", "tree": "[document](Text\"a&#x\")", "text": "a&#x", "html": "a&amp;#x"}
+{"source": "a&#;b&#;<b>c</b>", "tree": "[document](Text\"a&#;b&#;<b>c</b>\")", "text": "a&#;b&#;<b>c</b>", "html": "a&amp;#;b&amp;#;&lt;b&gt;c&lt;/b&gt;"}
+{"source": "&#;<p>x</p>", "tree": "[document](Text\"&#;\" p(Text\"x\"))", "text": "&#;|x", "html": "&amp;#;<p>x</p>"}
+{"source": "&#65", "tree": "[document](Text\"&#65\")", "text": "&#65", "html": "&amp;#65"}
+{"source": "&#65;", "tree": "[document](Text\"A\")", "text": "A", "html": "A"}
+{"source": "&#65a", "tree": "[document](Text\"&#65a\")", "text": "&#65a", "html": "&amp;#65a"}
+{"source": "&#65 b", "tree": "[document](Text\"A b\")", "text": "A b", "html": "A b"}
+{"source": "&#x41;", "tree": "[document](Text\"A\")", "text": "A", "html": "A"}
+{"source": "&#X41g", "tree": "[document](Text\"Ag\")", "text": "Ag", "html": "Ag"}
+{"source": "&#x;", "tree": "[document](Text\"&#x;\")", "text": "&#x;", "html": "&amp;#x;"}
+{"source": "&#0;&#128;&#129;&#150;&#xD800;&#x110000;&#xFFFE;&#13;&#1;", "tree": "[document](Text\"�€–��￾\r\u0001\")", "text": "�€–��￾\r\u0001", "html": "�€–��￾\r\u0001"}
+{"source": "&#99999999999999999999999;", "tree": "[document](Text\"�\")", "text": "�", "html": "�"}
+{"source": "<a", "tree": "[document]()", "text": "", "html": ""}
+{"source": "<a ", "tree": "[document]()", "text": "", "html": ""}
+{"source": "<a b", "tree": "[document]()", "text": "", "html": ""}
+{"source": "<a b='c", "tree": "[document]()", "text": "", "html": ""}
+{"source": "<a b='c>x</a>", "tree": "[document]()", "text": "", "html": ""}
+{"source": "<a b= 'c>x</a>", "tree": "[document](a b=\"\" 'c=\"\"(Text\"x\"))", "text": "x", "html": "<a 'c=\"\" b=\"\">x</a>"}
+{"source": "<a b =  \"c>x</a>", "tree": "[document](a b=\"\" \"c=\"\"(Text\"x\"))", "text": "x", "html": "<a \"c=\"\" b=\"\">x</a>"}
+{"source": "<a b=c/>x", "tree": "[document](a b=\"c/\"(Text\"x\"))", "text": "x", "html": "<a b=\"c/\">x</a>"}
+{"source": "<a b='c'/>x", "tree": "[document](a b=\"c\"() Text\"x\")", "text": "x", "html": "<a b=\"c\"></a>x"}
+{"source": "<a b='c'd>x", "tree": "[document](a b=\"c\" d=\"\"(Text\"x\"))", "text": "x", "html": "<a b=\"c\" d=\"\">x</a>"}
+{"source": "<a b='c'd='e'>x", "tree": "[document](a b=\"c\" d=\"e\"(Text\"x\"))", "text": "x", "html": "<a b=\"c\" d=\"e\">x</a>"}
+{"source": "<a/b>x", "tree": "[document](a b=\"\"(Text\"x\"))", "text": "x", "html": "<a b=\"\">x</a>"}
+{"source": "<a / b>x", "tree": "[document](a b=\"\"(Text\"x\"))", "text": "x", "html": "<a b=\"\">x</a>"}
+{"source": "<a //>x</a>", "tree": "[document](a() Text\"x\")", "text": "x", "html": "<a></a>x"}
+{"source": "<a/ >x", "tree": "[document](a(Text\"x\"))", "text": "x", "html": "<a>x</a>"}
+{"source": "<a =b>x", "tree": "[document](a =b=\"\"(Text\"x\"))", "text": "x", "html": "<a =b=\"\">x</a>"}
+{"source": "<a ==b>x", "tree": "[document](a ==\"b\"(Text\"x\"))", "text": "x", "html": "<a ==\"b\">x</a>"}
+{"source": "<a b==c>x", "tree": "[document](a b=\"=c\"(Text\"x\"))", "text": "x", "html": "<a b=\"=c\">x</a>"}
+{"source": "<a b= >x", "tree": "[document](a b=\"\"(Text\"x\"))", "text": "x", "html": "<a b=\"\">x</a>"}
+{"source": "<a b=>x", "tree": "[document](a b=\"\"(Text\"x\"))", "text": "x", "html": "<a b=\"\">x</a>"}
+{"source": "<a b\"='c'>x", "tree": "[document](a b\"=\"c\"(Text\"x\"))", "text": "x", "html": "<a b\"=\"c\">x</a>"}
+{"source": "<a b\"='c>x", "tree": "[document](a b\"=\"\" ='c=\"\"(Text\"x\"))", "text": "x", "html": "<a ='c=\"\" b\"=\"\">x</a>"}
+{"source": "<a b=\"c\"\"d\">x", "tree": "[document](a b=\"c\" \"d\"=\"\"(Text\"x\"))", "text": "x", "html": "<a \"d\"=\"\" b=\"c\">x</a>"}
+{"source": "<a 'b'>x", "tree": "[document](a 'b'=\"\"(Text\"x\"))", "text": "x", "html": "<a 'b'=\"\">x</a>"}
+{"source": "<a b=c'd'>x", "tree": "[document](a b=\"c'd'\"(Text\"x\"))", "text": "x", "html": "<a b=\"c'd'\">x</a>"}
+{"source": "<a\"b>x", "tree": "[document](a\"b(Text\"x\"))", "text": "x", "html": "<a\"b>x</a\"b>"}
+{"source": "<a b='x' b=\"y\" B=z>q", "tree": "[document](a b=\"z\"(Text\"q\"))", "text": "q", "html": "<a b=\"z\">q</a>"}
+{"source": "<A HREF=X>y</A >z", "tree": "[document](a href=\"X\"(Text\"y\") Text\"z\")", "text": "y|z", "html": "<a href=\"X\">y</a>z"}
+{"source": "</a", "tree": "[document]()", "text": "", "html": ""}
+{"source": "</", "tree": "[document](Text\"</\")", "text": "</", "html": "&lt;/"}
+{"source": "</>", "tree": "[document]()", "text": "", "html": ""}
+{"source": "</ a>", "tree": "[document](Comment\" a\")", "text": "", "html": "<!-- a-->"}
+{"source": "</a b='>", "tree": "[document]()", "text": "", "html": ""}
+{"source": "</a b='>'>x", "tree": "[document](Text\"x\")", "text": "x", "html": "x"}
+{"source": "</1>x", "tree": "[document](Comment\"1\" Text\"x\")", "text": "x", "html": "<!--1-->x"}
+{"source": "</1", "tree": "[document](Comment\"1\")", "text": "", "html": "<!--1-->"}
+{"source": "x</p>y", "tree": "[document](Text\"x\" Text\"y\")", "text": "x|y", "html": "xy"}
+{"source": "<p>a</b>b</p>", "tree": "[document](p(Text\"a\" Text\"b\"))", "text": "a|b", "html": "<p>ab</p>"}
+{"source": "<br>a</br>b</br>c", "tree": "[document](br() Text\"ab\" Text\"c\")", "text": "ab|c", "html": "<br/>abc"}
+{"source": "<br/>a</br>b", "tree": "[document](br() Text\"a\" Text\"b\")", "text": "a|b", "html": "<br/>ab"}
+{"source": "<img><img>a</img>b</img>c</img>d", "tree": "[document](img() img() Text\"abc\" Text\"d\")", "text": "abc|d", "html": "<img/><img/>abcd"}
+{"source": "<p><br></p></br>x", "tree": "[document](p(br()) Text\"x\")", "text": "x", "html": "<p><br/></p>x"}
+{"source": "<!", "tree": "[document](Comment\" \")", "text": "", "html": "<!-- -->"}
+{"source": "<!>", "tree": "[document](Comment\" \")", "text": "", "html": "<!-- -->"}
+{"source": "<!->", "tree": "[document](Comment\"-\")", "text": "", "html": "<!----->"}
+{"source": "<!-->", "tree": "[document](Comment\" \")", "text": "", "html": "<!-- -->"}
+{"source": "<!--->", "tree": "[document](Comment\" \")", "text": "", "html": "<!-- -->"}
+{"source": "<!---->", "tree": "[document](Comment\" \")", "text": "", "html": "<!-- -->"}
+{"source": "<!-- -->", "tree": "[document](Comment\" \")", "text": "", "html": "<!-- -->"}
+{"source": "<!--\n-->", "tree": "[document](Comment\"\n\")", "text": "", "html": "<!--\n-->"}
+{"source": "<!--a--!>b", "tree": "[document](Comment\"a\" Text\"b\")", "text": "b", "html": "<!--a-->b"}
+{"source": "<!--a--b-->", "tree": "[document](Comment\"a--b\")", "text": "", "html": "<!--a--b-->"}
+{"source": "<!--a--", "tree": "[document](Comment\"a\")", "text": "", "html": "<!--a-->"}
+{"source": "<!--a--!", "tree": "[document](Comment\"a\")", "text": "", "html": "<!--a-->"}
+{"source": "<!--a-", "tree": "[document](Comment\"a\")", "text": "", "html": "<!--a-->"}
+{"source": "<!--", "tree": "[document](Comment\" \")", "text": "", "html": "<!-- -->"}
+{"source": "<!---", "tree": "[document](Comment\" \")", "text": "", "html": "<!-- -->"}
+{"source": "<!--> x -->y", "tree": "[document](Comment\"> x \" Text\"y\")", "text": "y", "html": "<!--> x -->y"}
+{"source": "<!-->x", "tree": "[document](Comment\" \" Text\"x\")", "text": "x", "html": "<!-- -->x"}
+{"source": "<!--a---->b", "tree": "[document](Comment\"a--\" Text\"b\")", "text": "b", "html": "<!--a---->b"}
+{"source": "<!--a--->b", "tree": "[document](Comment\"a-\" Text\"b\")", "text": "b", "html": "<!--a--->b"}
+{"source": "<!a>b", "tree": "[document](Comment\"a\" Text\"b\")", "text": "b", "html": "<!--a-->b"}
+{"source": "<!a", "tree": "[document](Comment\"a\")", "text": "", "html": "<!--a-->"}
+{"source": "<!DOCTYPE html>x", "tree": "[document](Doctype\"html\" Text\"x\")", "text": "x", "html": "<!DOCTYPE html>\nx"}
+{"source": "<!doctypehtml>", "tree": "[document](Doctype\"tml\")", "text": "", "html": "<!DOCTYPE tml>\n"}
+{"source": "<!DOCTYPE>", "tree": "[document](Doctype\" \")", "text": "", "html": "<!DOCTYPE  >\n"}
+{"source": "<!DOCTYPE", "tree": "[document](Doctype\" \")", "text": "", "html": "<!DOCTYPE  >\n"}
+{"source": "<!DOCTYPE html", "tree": "[document](Doctype\"html\")", "text": "", "html": "<!DOCTYPE html>\n"}
+{"source": "<!doctypé>x", "tree": "[document](Comment\"doctypé\" Text\"x\")", "text": "x", "html": "<!--doctypé-->x"}
+{"source": "<!DOCTYPE\nhtml PUBLIC \"-//W3C//DTD\" \"x>y\">z", "tree": "[document](Doctype\"html PUBLIC \"-//W3C//DTD\" \"x\" Text\"y\">z\")", "text": "y\">z", "html": "<!DOCTYPE html PUBLIC \"-//W3C//DTD\" \"x>\ny\"&gt;z"}
+{"source": "<![CDATA[a]]>b", "tree": "[document](Cdata\"a\" Text\"b\")", "text": "a|b", "html": "<![CDATA[a]]>b"}
+{"source": "<![CDATA[a", "tree": "[document](Cdata\"a\")", "text": "a", "html": "<![CDATA[a]]>"}
+{"source": "<![CDATA[]]>", "tree": "[document](Cdata\" \")", "text": "", "html": "<![CDATA[ ]]>"}
+{"source": "<![cdata[a]]>b", "tree": "[document](Cdata\"a]\" Text\"b\")", "text": "a]|b", "html": "<![CDATA[a]]]>b"}
+{"source": "<![if IE]>a<![endif]>b", "tree": "[document](Declaration\"if IE\" Text\"a\" Declaration\"endif\" Text\"b\")", "text": "a|b", "html": "<?if IE?>a<?endif?>b"}
+{"source": "<![if", "tree": "[document](Comment\"[if\")", "text": "", "html": "<!--[if-->"}
+{"source": "<![>x", "tree": "[document](Comment\"[\" Text\"x\")", "text": "x", "html": "<!--[-->x"}
+{"source": "<![]>x", "tree": "[document](Declaration\" \" Text\"x\")", "text": "x", "html": "<? ?>x"}
+{"source": "<![x>y", "tree": "[document](Comment\"[x\" Text\"y\")", "text": "y", "html": "<!--[x-->y"}
+{"source": "<![CDATA[a>b]]>c", "tree": "[document](Cdata\"a>b\" Text\"c\")", "text": "a>b|c", "html": "<![CDATA[a>b]]>c"}
+{"source": "<![CDATA[a]>b", "tree": "[document](Cdata\"a]>b\")", "text": "a]>b", "html": "<![CDATA[a]>b]]>"}
+{"source": "<pre><![CDATA[]]></pre>", "tree": "[document](pre(Cdata\"\"))", "text": "", "html": "<pre><![CDATA[]]></pre>"}
+{"source": "<pre><!----></pre>", "tree": "[document](pre(Comment\"\"))", "text": "", "html": "<pre><!----></pre>"}
+{"source": "<?xml version='1.0'?><a>b</a>", "tree": "[document](Pi\"xml version='1.0'?\" a(Text\"b\"))", "text": "b", "html": "<?xml version='1.0'?><a>b</a>"}
+{"source": "<?php echo 1 ?>x", "tree": "[document](Pi\"php echo 1 ?\" Text\"x\")", "text": "x", "html": "<?php echo 1 ?>x"}
+{"source": "<?", "tree": "[document](Pi\" \")", "text": "", "html": "<? >"}
+{"source": "<?x", "tree": "[document](Pi\"x\")", "text": "", "html": "<?x>"}
+{"source": "<?>", "tree": "[document](Pi\" \")", "text": "", "html": "<? >"}
+{"source": "<script>a<b>c</script>d", "tree": "[document](script(Script\"a<b>c\") Text\"d\")", "text": "d", "html": "<script>a<b>c</script>d"}
+{"source": "<script>a</scriptx>b</script >c", "tree": "[document](script(Script\"a</scriptx>b\") Text\"c\")", "text": "c", "html": "<script>a</scriptx>b</script>c"}
+{"source": "<script>a</script", "tree": "[document](script(Script\"a</script\"))", "text": "", "html": "<script>a</script</script>"}
+{"source": "<script>a</script x='>", "tree": "[document](script(Script\"a\"))", "text": "", "html": "<script>a</script>"}
+{"source": "<script>a&amp;b</script>c", "tree": "[document](script(Script\"a&amp;b\") Text\"c\")", "text": "c", "html": "<script>a&amp;b</script>c"}
+{"source": "<SCRIPT>a</Script\n>b", "tree": "[document](script(Script\"a\") Text\"b\")", "text": "b", "html": "<script>a</script>b"}
+{"source": "<script/>a<b>c</b>", "tree": "[document](script() Text\"a\" b(Text\"c\"))", "text": "a|c", "html": "<script></script>a<b>c</b>"}
+{"source": "<script>", "tree": "[document](script())", "text": "", "html": "<script></script>"}
+{"source": "<script></script>", "tree": "[document](script())", "text": "", "html": "<script></script>"}
+{"source": "<script>a", "tree": "[document](script(Script\"a\"))", "text": "", "html": "<script>a</script>"}
+{"source": "<script> </script>", "tree": "[document](script(Script\" \"))", "text": "", "html": "<script> </script>"}
+{"source": "<style><!-- a --></style>b", "tree": "[document](style(Style\"<!-- a -->\") Text\"b\")", "text": "b", "html": "<style><!-- a --></style>b"}
+{"source": "<style>a</style", "tree": "[document](style(Style\"a</style\"))", "text": "", "html": "<style>a</style</style>"}
+{"source": "<xmp><b>a</b></xmp>", "tree": "[document](xmp(Text\"<b>a</b>\"))", "text": "<b>a</b>", "html": "<xmp>&lt;b&gt;a&lt;/b&gt;</xmp>"}
+{"source": "<iframe><b></iframe>c", "tree": "[document](iframe(Text\"<b>\") Text\"c\")", "text": "<b>|c", "html": "<iframe>&lt;b&gt;</iframe>c"}
+{"source": "<noembed><b></noembed>", "tree": "[document](noembed(Text\"<b>\"))", "text": "<b>", "html": "<noembed>&lt;b&gt;</noembed>"}
+{"source": "<noframes><b></noframes>", "tree": "[document](noframes(Text\"<b>\"))", "text": "<b>", "html": "<noframes>&lt;b&gt;</noframes>"}
+{"source": "<noscript><b>a</b></noscript>", "tree": "[document](noscript(b(Text\"a\")))", "text": "a", "html": "<noscript><b>a</b></noscript>"}
+{"source": "<title>a&amp;b<c>&lt;</title>d", "tree": "[document](title(Text\"a&b<c><\") Text\"d\")", "text": "a&b<c><|d", "html": "<title>a&amp;b&lt;c&gt;&lt;</title>d"}
+{"source": "<title>a", "tree": "[document](title(Text\"a\"))", "text": "a", "html": "<title>a</title>"}
+{"source": "<title>a & b", "tree": "[document](title(Text\"a & b\"))", "text": "a & b", "html": "<title>a &amp; b</title>"}
+{"source": "<title>a &# b; c", "tree": "[document](title(Text\"a &# b; c\"))", "text": "a &# b; c", "html": "<title>a &amp;# b; c</title>"}
+{"source": "<title>&#;&#;</title><p>", "tree": "[document](title(Text\"&#;&#;</title><p>\"))", "text": "&#;&#;</title><p>", "html": "<title>&amp;#;&amp;#;&lt;/title&gt;&lt;p&gt;</title>"}
+{"source": "<textarea> \n </textarea> \n ", "tree": "[document](textarea(Text\" \n \") Text\"\n\")", "text": "", "html": "<textarea> \n </textarea>\n"}
+{"source": "<textarea><p>&copy;</textarea><p>", "tree": "[document](textarea(Text\"<p>©\") p())", "text": "<p>©", "html": "<textarea>&lt;p&gt;©</textarea><p></p>"}
+{"source": "<title><!-- x --></title>", "tree": "[document](title(Text\"<!-- x -->\"))", "text": "<!-- x -->", "html": "<title>&lt;!-- x --&gt;</title>"}
+{"source": "<title>a</b>c</title>", "tree": "[document](title(Text\"a</b>c\"))", "text": "a</b>c", "html": "<title>a&lt;/b&gt;c</title>"}
+{"source": "<plaintext>a</plaintext><b>&amp;", "tree": "[document](plaintext(Text\"a</plaintext><b>&amp;\"))", "text": "a</plaintext><b>&amp;", "html": "<plaintext>a&lt;/plaintext&gt;&lt;b&gt;&amp;amp;</plaintext>"}
+{"source": "<title/>a<b>c</b>", "tree": "[document](title() Text\"a\" b(Text\"c\"))", "text": "a|c", "html": "<title></title>a<b>c</b>"}
+{"source": "<title></title >x", "tree": "[document](title() Text\"x\")", "text": "x", "html": "<title></title>x"}
+{"source": "<pre> \n </pre> \n ", "tree": "[document](pre(Text\" \n \") Text\"\n\")", "text": "", "html": "<pre> \n </pre>\n"}
+{"source": "<pre><b> </b></pre> <b>  </b>", "tree": "[document](pre(b(Text\" \")) Text\" \" b(Text\" \"))", "text": "", "html": "<pre><b> </b></pre> <b> </b>"}
+{"source": "<pre><p> </pre>  <p>  ", "tree": "[document](pre(p(Text\" \")) Text\" \" p(Text\" \"))", "text": "", "html": "<pre><p> </p></pre> <p> </p>"}
+{"source": "<pre></pre><pre>  </pre>  ", "tree": "[document](pre() pre(Text\"  \") Text\" \")", "text": "", "html": "<pre></pre><pre>  </pre> "}
+{"source": "<rt>a<b>c</b></rt>d", "tree": "[document](rt(RubyText\"a\" b(RubyText\"c\")) Text\"d\")", "text": "d", "html": "<rt>a<b>c</b></rt>d"}
+{"source": "<ruby>x<rp>(</rp><rt>y</rt><rp>)</rp></ruby>", "tree": "[document](ruby(Text\"x\" rp(RubyParen\"(\") rt(RubyText\"y\") rp(RubyParen\")\")))", "text": "x", "html": "<ruby>x<rp>(</rp><rt>y</rt><rp>)</rp></ruby>"}
+{"source": "<template>a<p>b</p><script>c</script>d</template>e", "tree": "[document](template(Template\"a\" p(Template\"b\") script(Script\"c\") Template\"d\") Text\"e\")", "text": "e", "html": "<template>a<p>b</p><script>c</script>d</template>e"}
+{"source": "<template><rt>a</template>b", "tree": "[document](template(rt(RubyText\"a\")) Text\"b\")", "text": "b", "html": "<template><rt>a</rt></template>b"}
+{"source": "<template><!--a--></template>", "tree": "[document](template(Comment\"a\"))", "text": "", "html": "<template><!--a--></template>"}
+{"source": "<p class=' a  b\tc\n'>x", "tree": "[document](p class=\"a b c\"(Text\"x\"))", "text": "x", "html": "<p class=\"a b c\">x</p>"}
+{"source": "<p class=''>x", "tree": "[document](p class=\"\"(Text\"x\"))", "text": "x", "html": "<p class=\"\">x</p>"}
+{"source": "<p class>x", "tree": "[document](p class=\"\"(Text\"x\"))", "text": "x", "html": "<p class=\"\">x</p>"}
+{"source": "<p class='a b　c'>x", "tree": "[document](p class=\"a b c\"(Text\"x\"))", "text": "x", "html": "<p class=\"a b c\">x</p>"}
+{"source": "<a rel='x  y' rev=' z ' headers=' q  r '>", "tree": "[document](a rel=\"x y\" rev=\"z\" headers=\" q  r \"())", "text": "", "html": "<a headers=\" q  r \" rel=\"x y\" rev=\"z\"></a>"}
+{"source": "<td headers=' q  r '><th headers=' s '>", "tree": "[document](td headers=\"q r\"(th headers=\"s\"()))", "text": "", "html": "<td headers=\"q r\"><th headers=\"s\"></th></td>"}
+{"source": "<form accept-charset=' a  b '>", "tree": "[document](form accept-charset=\"a b\"())", "text": "", "html": "<form accept-charset=\"a b\"></form>"}
+{"source": "<object archive=' a  b '><iframe sandbox=' a  b '></iframe><output for=' a  b '><icon sizes=' a  b '><area rel=' a  b '><link rel=' a  b'>", "tree": "[document](object archive=\"a b\"(iframe sandbox=\"a b\"() output for=\"a b\"(icon sizes=\"a b\"(area rel=\"a b\"() link rel=\"a b\"()))))", "text": "", "html": "<object archive=\"a b\"><iframe sandbox=\"a b\"></iframe><output for=\"a b\"><icon sizes=\"a b\"><area rel=\"a b\"/><link rel=\"a b\"/></icon></output></object>"}
+{"source": "<p accesskey=' a  b ' dropzone=' c  d ' id=' e  f '>", "tree": "[document](p accesskey=\"a b\" dropzone=\"c d\" id=\" e  f \"())", "text": "", "html": "<p accesskey=\"a b\" dropzone=\"c d\" id=\" e  f \"></p>"}
+{"source": "<a href='?a=1&b=2&copy=3&copy;4&amp;5&notit;&not;in&#65&#x41;&#;&#x;&unknown;&zz&'>", "tree": "[document](a href=\"?a=1&b=2©=3©4&5¬it;¬inAA&#;&#x;&unknown;&zz&\"())", "text": "", "html": "<a href=\"?a=1&amp;b=2©=3©4&amp;5¬it;¬inAA&amp;#;&amp;#x;&amp;unknown;&amp;zz&amp;\"></a>"}
+{"source": "<a b='&#128;&#129;&#0;&#13;&#1;&#127;&#xFDD0;&#x1FFFF;&#xD800;&#x110000;&#12;&#11;'>", "tree": "[document](a b=\"€�\r��\f\"())", "text": "", "html": "<a b=\"€�\r��\f\"></a>"}
+{"source": "<a b='&CounterClockwiseContourIntegral;&aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;&ampaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;'>", "tree": "[document](a b=\"∳&aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;&aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;\"())", "text": "", "html": "<a b=\"∳&amp;aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;&amp;aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;\"></a>"}
+{"source": "<a b='&amp&lt&gt;&quot&frac12x&there4;&thetasym;&NotSubset;&bne;'>", "tree": "[document](a b=\"&<>\"½x∴ϑ⊂⃒=⃥\"())", "text": "", "html": "<a b='&amp;&lt;&gt;\"½x∴ϑ⊂⃒=⃥'></a>"}
+{"source": "&NotSubset;&bne;&NewLine;&Tab;&AMP;&fjlig;", "tree": "[document](Text\"⊂⃒=⃥\n\t&fj\")", "text": "⊂⃒=⃥\n\t&fj", "html": "⊂⃒=⃥\n\t&amp;fj"}
+{"source": "<p>é中😀<é>&é;</p>", "tree": "[document](p(Text\"é中😀<é>&é;\"))", "text": "é中😀<é>&é;", "html": "<p>é中😀&lt;é&gt;&amp;é;</p>"}
+{"source": "<aÉİ BÉ='É'>x</aéi̇>y", "tree": "[document](aéi̇ bé=\"É\"(Text\"x\") Text\"y\")", "text": "x|y", "html": "<aéi̇ bé=\"É\">x</aéi̇>y"}
+{"source": "<a b=é中>x", "tree": "[document](a b=\"é中\"(Text\"x\"))", "text": "x", "html": "<a b=\"é中\">x</a>"}
+{"source": "<linK>a</link>b", "tree": "[document](link() Text\"ab\")", "text": "ab", "html": "<link/>ab"}
+{"source": "<div><p>a<div>b</p>c</div>d", "tree": "[document](div(p(Text\"a\" div(Text\"b\")) Text\"c\") Text\"d\")", "text": "a|b|c|d", "html": "<div><p>a<div>b</div></p>c</div>d"}
+{"source": "<table><tr><td>a<tr><td>b</table>c", "tree": "[document](table(tr(td(Text\"a\" tr(td(Text\"b\"))))) Text\"c\")", "text": "a|b|c", "html": "<table><tr><td>a<tr><td>b</td></tr></td></tr></table>c"}
+{"source": "<b><i>a</b>b</i>c", "tree": "[document](b(i(Text\"a\")) Text\"b\" Text\"c\")", "text": "a|b|c", "html": "<b><i>a</i></b>bc"}
+{"source": "<ul><li>a<li>b</ul>c", "tree": "[document](ul(li(Text\"a\" li(Text\"b\"))) Text\"c\")", "text": "a|b|c", "html": "<ul><li>a<li>b</li></li></ul>c"}
+{"source": "<html><body>a</html>b</body>c", "tree": "[document](html(body(Text\"a\")) Text\"b\" Text\"c\")", "text": "a|b|c", "html": "<html><body>a</body></html>bc"}
+{"source": "a\r\nb<p>\r\n</p>", "tree": "[document](Text\"a\r\nb\" p(Text\"\n\"))", "text": "a\r\nb", "html": "a\r\nb<p>\n</p>"}
+{"source": "\u0000<p>\u0000</p>", "tree": "[document](Text\"\u0000\" p(Text\"\u0000\"))", "text": "\u0000|\u0000", "html": "\u0000<p>\u0000</p>"}
+{"source": "<p>\u000b</p>", "tree": "[document](p(Text\"\u000b\"))", "text": "", "html": "<p>\u000b</p>"}
+{"source": "<p>\u001c</p>", "tree": "[document](p(Text\"\u001c\"))", "text": "", "html": "<p>\u001c</p>"}
+{"source": "<p> </p>", "tree": "[document](p(Text\" \"))", "text": "", "html": "<p> </p>"}
+{"source": "<p>\f \t</p>", "tree": "[document](p(Text\" \"))", "text": "", "html": "<p> </p>"}
+{"source": "<meta charset=latin-1><meta http-equiv='Content-Type' content='text/html; charset=latin-1; x=y'><meta content='text/html; charset=x'><meta http-equiv=content-type content='charset=a;\n charset=b; Charset=c'>", "tree": "[document](meta charset=\"latin-1\"() meta http-equiv=\"Content-Type\" content=\"text/html; charset=latin-1; x=y\"() meta content=\"text/html; charset=x\"() meta http-equiv=\"content-type\" content=\"charset=a;\n charset=b; Charset=c\"())", "text": "", "html": "<meta charset=\"utf-8\"/><meta content=\"text/html; charset=utf-8; x=y\" http-equiv=\"Content-Type\"/><meta content=\"text/html; charset=x\"/><meta content=\"charset=utf-8;\n charset=utf-8; Charset=c\" http-equiv=\"content-type\"/>"}
+{"source": "<p title='a\"b'>&lt;&amp;&gt;\"'</p><p title=\"a'b\"><p title='&quot;&apos;<&>'><script>a<b&c</script><style>a>b</style>", "tree": "[document](p title=\"a\"b\"(Text\"<&>\"'\") p title=\"a'b\"(p title=\"\"'<&>\"(script(Script\"a<b&c\") style(Style\"a>b\"))))", "text": "<&>\"'", "html": "<p title='a\"b'>&lt;&amp;&gt;\"'</p><p title=\"a'b\"><p title=\"&quot;'&lt;&amp;&gt;\"><script>a<b&c</script><style>a>b</style></p></p>"}
+{"source": "<p z=1 a=2 m=3 é=4>", "tree": "[document](p z=\"1\" a=\"2\" m=\"3\" é=\"4\"())", "text": "", "html": "<p a=\"2\" m=\"3\" z=\"1\" é=\"4\"></p>"}
+{"source": "<br></br><p/>x<hr/>", "tree": "[document](br() p() Text\"x\" hr())", "text": "x", "html": "<br/><p></p>x<hr/>"}
+{"source": "</iframe><script>\"<img src=x>&&lt  1&</script<p></rt>=&amp", "tree": "[document](script(Script\"\"<img src=x>&&lt  1&</script<p></rt>=&amp\"))", "text": "", "html": "<script>\"<img src=x>&&lt  1&</script<p></rt>=&amp</script>"}
+{"source": "&copy&lt=&#65;\"1&amp;-</script<rt>&amp", "tree": "[document](Text\"©<=A\"1&-\" Text\"&amp\")", "text": "©<=A\"1&-|&amp", "html": "©&lt;=A\"1&amp;-&amp;amp"}
+{"source": "</div>]&lt&copy;<?</rt>==x&#150;<style><!--&#65;<title><br/> <a href='<p>&amp</template><A", "tree": "[document](Text\"]<©\" Pi\"</rt\" Text\"==x–\" style(Style\"<!--&#65;<title><br/> <a href='<p>&amp</template><A\"))", "text": "]<©|==x–", "html": "]&lt;©<?</rt>==x–<style><!--&#65;<title><br/> <a href='<p>&amp</template><A</style>"}
+{"source": "</br><table>!</script\f?</textarea>'&notin;\f&amp<A<!--<a href='&#65;&lt<title></img>", "tree": "[document](table(Text\"!\" Text\"'∉\f&\"))", "text": "!|'∉\f&", "html": "<table>!'∉\f&amp;</table>"}
+{"source": "<textarea>&notin;=<a href='&copy;</table><img src=x><br>?>&notin;/</title>", "tree": "[document](textarea(Text\"∉=<a href='©</table><img src=x><br>?>∉/</title>\"))", "text": "∉=<a href='©</table><img src=x><br>?>∉/</title>", "html": "<textarea>∉=&lt;a href='©&lt;/table&gt;&lt;img src=x&gt;&lt;br&gt;?&gt;∉/&lt;/title&gt;</textarea>"}
+{"source": "&#<pre>1</br>\t<script><xmp><pre>[", "tree": "[document](Text\"&#<pre>1</br>\t<script><xmp><pre>[\")", "text": "&#<pre>1</br>\t<script><xmp><pre>[", "html": "&amp;#&lt;pre&gt;1&lt;/br&gt;\t&lt;script&gt;&lt;xmp&gt;&lt;pre&gt;["}
+{"source": "</rt><ScRiPt<img src=x><!<br></script]]><ScRiPt<li>?]pp</textarea>&#65;<b>", "tree": "[document](script<img src=\"x\"(Comment\"<br\" script<li(Text\"?]pp\" Text\"A\" b())))", "text": "?]pp|A", "html": "<script<img src=\"x\"><!--<br--><script<li>?]ppA<b></b></script<li></script<img>"}
+{"source": "--<rt>&#<!--", "tree": "[document](Text\"--\" rt(RubyText\"&#<!--\"))", "text": "--", "html": "--<rt>&amp;#&lt;!--</rt>"}
+{"source": "<a href=<template>&#x&#150;=text中<A", "tree": "[document](a href=\"<template\"(Text\"&#x–=text中\"))", "text": "&#x–=text中", "html": "<a href=\"&lt;template\">&amp;#x–=text中</a>"}
+{"source": "?><script>;&copy= x[--!>\"<?;<!DOCTYPE /<A&#--</p><![CDATA[<!DOCTYPE ", "tree": "[document](Text\"?>\" script(Script\";&copy= x[--!>\"<?;<!DOCTYPE /<A&#--</p><![CDATA[<!DOCTYPE \"))", "text": "?>", "html": "?&gt;<script>;&copy= x[--!>\"<?;<!DOCTYPE /<A&#--</p><![CDATA[<!DOCTYPE </script>"}
+{"source": "#</textarea></li></textarea><!----\r", "tree": "[document](Text\"#\" Comment\"--\r\")", "text": "#", "html": "#<!----\r-->"}
+{"source": "<textarea><a href='<template>x</iframe><!DOCTYPE <a href=  \f<br/>&copy;&", "tree": "[document](textarea(Text\"<a href='<template>x</iframe><!DOCTYPE <a href=  \f<br/>©&\"))", "text": "<a href='<template>x</iframe><!DOCTYPE <a href=  \f<br/>©&", "html": "<textarea>&lt;a href='&lt;template&gt;x&lt;/iframe&gt;&lt;!DOCTYPE &lt;a href=  \f&lt;br/&gt;©&amp;</textarea>"}
+{"source": "<template>  ]]>1<rt></pre>&copy&# \fb<p>", "tree": "[document](template(Template\"  ]]>1\" rt(RubyText\"©&# \fb<p>\")))", "text": "", "html": "<template>  ]]&gt;1<rt>©&amp;# \fb&lt;p&gt;</rt></template>"}
+{"source": "\tp<template>]]>//<br><b><a href='</iframe><title><iframe><table></iframe><!DOCTYPE 1", "tree": "[document](Text\"\tp\" template(Template\"]]>//\" br() b()))", "text": "p", "html": "\tp<template>]]&gt;//<br/><b></b></template>"}
+{"source": "<textarea>--!></textarea><table>&#<  <![CDATA[&copy;</img>!", "tree": "[document](textarea(Text\"--!>\") table(Text\"&#<  \" Cdata\"&copy;</img>!\"))", "text": "--!>|&#<|&copy;</img>!", "html": "<textarea>--!&gt;</textarea><table>&amp;#&lt;  <![CDATA[&copy;</img>!]]></table>"}
+{"source": "中\r<textarea>] --!><div></li><script><script><iframe><p class='a  b'[!?  ", "tree": "[document](Text\"中\r\" textarea(Text\"] --!><div></li><script><script><iframe><p class='a  b'[!?  \"))", "text": "中|] --!><div></li><script><script><iframe><p class='a  b'[!?", "html": "中\r<textarea>] --!&gt;&lt;div&gt;&lt;/li&gt;&lt;script&gt;&lt;script&gt;&lt;iframe&gt;&lt;p class='a  b'[!?  </textarea>"}
+{"source": "--<img src=x><table>&not<![CDATA[</rt>-></li>&not</template></xmp><style><!<img src=x>x</p></br><p>&#65;<b></script-  ", "tree": "[document](Text\"--\" img src=\"x\"() table(Text\"¬\" Cdata\"</rt>-></li>&not</template></xmp><style><!<img src=x>x</p></br><p>&#65;<b></script-  \"))", "text": "--|¬|</rt>-></li>&not</template></xmp><style><!<img src=x>x</p></br><p>&#65;<b></script-", "html": "--<img src=\"x\"/><table>¬<![CDATA[</rt>-></li>&not</template></xmp><style><!<img src=x>x</p></br><p>&#65;<b></script-  ]]></table>"}
+{"source": "text&notin;</div><template><img src=x><A-?</pre><Aé&#é?--", "tree": "[document](Text\"text∉\" template(img src=\"x\"() a-?< pre=\"\"()))", "text": "text∉", "html": "text∉<template><img src=\"x\"/><a-?< pre=\"\"></a-?<></template>"}
+{"source": "<p class='a  b'&amp;--><template>&amp;中;&amp;</p><br>é</pre>&amp;\f  </style>&#</pre><template><a href='<title><rt><textarea>", "tree": "[document](p class=\"a b\" &amp;--=\"\"(template(Template\"&中;&\")) br() Text\"é\" Text\"&\f  \" Text\"&#</pre><template><a href='<title><rt><textarea>\")", "text": "é|&|&#</pre><template><a href='<title><rt><textarea>", "html": "<p &amp;--=\"\" class=\"a b\"><template>&amp;中;&amp;</template></p><br/>é&amp;\f  &amp;#&lt;/pre&gt;&lt;template&gt;&lt;a href='&lt;title&gt;&lt;rt&gt;&lt;textarea&gt;"}
+{"source": "<a href='<A<iframe><b>&amp;<iframe></img>-!</style> ", "tree": "[document]()", "text": "", "html": ""}
+{"source": "<style>x<br/>!中<iframe>&copy;<!DOCTYPE </p>-</title>", "tree": "[document](style(Style\"x<br/>!中<iframe>&copy;<!DOCTYPE </p>-</title>\"))", "text": "", "html": "<style>x<br/>!中<iframe>&copy;<!DOCTYPE </p>-</title></style>"}
+{"source": "<script></textarea></table></img>[<style><template>", "tree": "[document](script(Script\"</textarea></table></img>[<style><template>\"))", "text": "", "html": "<script></textarea></table></img>[<style><template></script>"}
+{"source": "</script]]>&<!DOCTYPE --!></title><a href=\"?><template></br><li>#<xmp>p", "tree": "[document](Text\"&\" Doctype\"--!\")", "text": "&", "html": "&amp;<!DOCTYPE --!>\n"}
+{"source": "\n</b>  a\f<img src=x><plaintext>", "tree": "[document](Text\"\n\" Text\"  a\f\" img src=\"x\"() plaintext())", "text": "a", "html": "\n  a\f<img src=\"x\"/><plaintext></plaintext>"}
+{"source": "</script><rt><template><pre>--><br><div>atext</b>>&", "tree": "[document](rt(template(pre(Template\"-->\" br() div(Template\"atext\" Template\">&\")))))", "text": "", "html": "<rt><template><pre>--&gt;<br/><div>atext&gt;&amp;</div></pre></template></rt>"}
+{"source": "\n</ <!<title>--!></rt></xmp></b>-</template><p>", "tree": "[document](Text\"\n\" Comment\" <!<title\" Text\"--!>\" Text\"-\" p())", "text": "--!>|-", "html": "\n<!-- <!<title-->--!&gt;-<p></p>"}
+{"source": "</li><b>a</xmp>&copy</template>x", "tree": "[document](b(Text\"a\" Text\"©\" Text\"x\"))", "text": "a|©|x", "html": "<b>a©x</b>"}
+{"source": "</pre>]<![CDATA[></p>><p class='a  b'</rt>a<textarea></xmp>;</div><style><pre></img>?></pre>", "tree": "[document](Text\"]\" Cdata\"></p>><p class='a  b'</rt>a<textarea></xmp>;</div><style><pre></img>?></pre>\")", "text": "]|></p>><p class='a  b'</rt>a<textarea></xmp>;</div><style><pre></img>?></pre>", "html": "]<![CDATA[></p>><p class='a  b'</rt>a<textarea></xmp>;</div><style><pre></img>?></pre>]]>"}
+{"source": "<table><![CDATA[</img><a href=\"&copy</script><![CDATA[=- ", "tree": "[document](table(Cdata\"</img><a href=\"&copy</script><![CDATA[=- \"))", "text": "</img><a href=\"&copy</script><![CDATA[=-", "html": "<table><![CDATA[</img><a href=\"&copy</script><![CDATA[=- ]]></table>"}
+{"source": "<style>=&notin;<?</pre></li>&#x41;<a href='\"a</b><", "tree": "[document](style(Style\"=&notin;<?</pre></li>&#x41;<a href='\"a</b><\"))", "text": "", "html": "<style>=&notin;<?</pre></li>&#x41;<a href='\"a</b><</style>"}
+{"source": "<li></li></rt><p><li><!--]]><<?<textarea></pre>b</pre><<b>", "tree": "[document](li() p(li(Comment\"]]><<?<textarea></pre>b</pre><<b>\")))", "text": "", "html": "<li></li><p><li><!--]]><<?<textarea></pre>b</pre><<b>--></li></p>"}
+{"source": "--&#65;<script><br/>&copy\n", "tree": "[document](Text\"--A\" script(Script\"<br/>&copy\n\"))", "text": "--A", "html": "--A<script><br/>&copy\n</script>"}
+{"source": "</?<ScRiPt中&#x41;\fclass=<pre><br>&#x--<img src=x>class=<template><style><a href='</pre>  \r&amp", "tree": "[document](Comment\"?<ScRiPt中&#x41;\fclass=<pre\" br() Text\"&#x--<img src=x>class=<template><style><a href='</pre>  \r&amp\")", "text": "&#x--<img src=x>class=<template><style><a href='</pre>  \r&amp", "html": "<!--?<ScRiPt中&#x41;\fclass=<pre--><br/>&amp;#x--&lt;img src=x&gt;class=&lt;template&gt;&lt;style&gt;&lt;a href='&lt;/pre&gt;  \r&amp;amp"}
+{"source": "<img src=x>&lt<ScRiPt<a href=", "tree": "[document](img src=\"x\"() Text\"<\")", "text": "<", "html": "<img src=\"x\"/>&lt;"}
+{"source": "p/-]]>;</img>&amp;&copy&#x&#150;</textarea>< \r</pre><rt>&not \t</p> <b><p class='a  b'x", "tree": "[document](Text\"p/-]]>;\" Text\"&©&#x–\" Text\"< \r\" rt(RubyText\"¬ \t\" RubyText\" \" b()))", "text": "p/-]]>;|&©&#x–|<", "html": "p/-]]&gt;;&amp;©&amp;#x–&lt; \r<rt>¬ \t <b></b></rt>"}
+{"source": "</li><pre><?</textarea><a href=é&#&copy;\n--</p>\t<br/>&amp>=</b>&#150;<a href='&#150;</br><template></title></title>", "tree": "[document](pre(Pi\"</textarea\" a href=\"é&#©\" --<=\"\" p=\"\"(Text\"\t\" br() Text\"&>=\" Text\"–\")))", "text": "&>=|–", "html": "<pre><?</textarea><a --<=\"\" href=\"é&amp;#©\" p=\"\">\t<br/>&amp;&gt;=–</a></pre>"}
+{"source": "</table></rt><!--&<textarea></br>\n", "tree": "[document](Comment\"&<textarea></br>\n\")", "text": "", "html": "<!--&<textarea></br>\n-->"}
+{"source": "</li><title></b>x<iframe>x&lt--</template></iframe>-<img src=x></pre><ScRiPt<a href=\"ptext</textarea>/<", "tree": "[document](title(Text\"</b>x<iframe>x&lt--</template></iframe>-<img src=x></pre><ScRiPt<a href=\"ptext</textarea>/<\"))", "text": "</b>x<iframe>x&lt--</template></iframe>-<img src=x></pre><ScRiPt<a href=\"ptext</textarea>/<", "html": "<title>&lt;/b&gt;x&lt;iframe&gt;x&amp;lt--&lt;/template&gt;&lt;/iframe&gt;-&lt;img src=x&gt;&lt;/pre&gt;&lt;ScRiPt&lt;a href=\"ptext&lt;/textarea&gt;/&lt;</title>"}
+{"source": "<a href=</script><p class='a  b'</script<?!--!>-->--!><script><iframe>b>\t</p> ?><!\n", "tree": "[document](a href=\"</script\"(p class=\"a b\" <=\"\" script<?!--!=\"\"(Text\"-->--!>\" script(Script\"<iframe>b>\t</p> ?><!\n\"))))", "text": "-->--!>", "html": "<a href=\"&lt;/script\"><p <=\"\" class=\"a b\" script<?!--!=\"\">--&gt;--!&gt;<script><iframe>b>\t</p> ?><!\n</script></p></a>"}
+{"source": "\f</<br>\"&notin;&copy--</li></style><!--é中<style>/\f<script><A", "tree": "[document](Text\" \" Comment\"<br\" Text\"\"∉&copy--\" Comment\"é中<style>/\f<script><A\")", "text": "\"∉&copy--", "html": " <!--<br-->\"∉&amp;copy--<!--é中<style>/\f<script><A-->"}
+{"source": "</rt>class=\"<p class='a  b'<title>\r&copy;<br>\"</xmp>!<textarea><![CDATA[</br>\t</li><b>&not<br/>&amp;<script>", "tree": "[document](Text\"class=\"\" p class=\"a b\" <title=\"\"(Text\"\r©\" br() Text\"\"\" Text\"!\" textarea(Text\"<![CDATA[</br>\t</li><b>¬<br/>&<script>\")))", "text": "class=\"|©|\"|!|<![CDATA[</br>\t</li><b>¬<br/>&<script>", "html": "class=\"<p <title=\"\" class=\"a b\">\r©<br/>\"!<textarea>&lt;![CDATA[&lt;/br&gt;\t&lt;/li&gt;&lt;b&gt;¬&lt;br/&gt;&amp;&lt;script&gt;</textarea></p>"}
+{"source": "&copy;\n</pre></div></rt><title>--!>\f<style>", "tree": "[document](Text\"©\n\" title(Text\"--!>\f<style>\"))", "text": "©|--!>\f<style>", "html": "©\n<title>--!&gt;\f&lt;style&gt;</title>"}
+{"source": "b&<![CDATA[&<p><b>&amp<ScRiPt\r</script></script></template><?--!>=<br><li>!</pre>&copy<!", "tree": "[document](Text\"b&\" Cdata\"&<p><b>&amp<ScRiPt\r</script></script></template><?--!>=<br><li>!</pre>&copy<!\")", "text": "b&|&<p><b>&amp<ScRiPt\r</script></script></template><?--!>=<br><li>!</pre>&copy<!", "html": "b&amp;<![CDATA[&<p><b>&amp<ScRiPt\r</script></script></template><?--!>=<br><li>!</pre>&copy<!]]>"}
+{"source": "&text?>&copy;<style><!--</div><li>!</script", "tree": "[document](Text\"&text?>©\" style(Style\"<!--</div><li>!</script\"))", "text": "&text?>©", "html": "&amp;text?&gt;©<style><!--</div><li>!</script</style>"}
+{"source": "</li><pre> </xmp></xmp></template><textarea><title>中p?</li>#<img src=x><a href='<plaintext>text\n中", "tree": "[document](pre(Text\" \" textarea(Text\"<title>中p?</li>#<img src=x><a href='<plaintext>text\n中\")))", "text": "<title>中p?</li>#<img src=x><a href='<plaintext>text\n中", "html": "<pre> <textarea>&lt;title&gt;中p?&lt;/li&gt;#&lt;img src=x&gt;&lt;a href='&lt;plaintext&gt;text\n中</textarea></pre>"}
+{"source": "中p<xmp>&copy;", "tree": "[document](Text\"中p\" xmp(Text\"&copy;\"))", "text": "中p|&copy;", "html": "中p<xmp>&amp;copy;</xmp>"}
+{"source": "<li>&#x</template></style>\f;<br/><iframe>b<b> <<rt>", "tree": "[document](li(Text\"&#x\" Text\"\f;\" br() iframe(Text\"b<b> <<rt>\")))", "text": "&#x|;|b<b> <<rt>", "html": "<li>&amp;#x\f;<br/><iframe>b&lt;b&gt; &lt;&lt;rt&gt;</iframe></li>"}
+{"source": "<br><!--</img><p></template></rt>/</script>&not=b<ScRiPt&copy;\np</script<!DOCTYPE <pre>", "tree": "[document](br() Comment\"</img><p></template></rt>/</script>&not=b<ScRiPt&copy;\np</script<!DOCTYPE <pre>\")", "text": "", "html": "<br/><!--</img><p></template></rt>/</script>&not=b<ScRiPt&copy;\np</script<!DOCTYPE <pre>-->"}
+{"source": "class=<!DOCTYPE <script><</br><plaintext> <pre>b\fb</title><b><ScRiPt", "tree": "[document](Text\"class=\" Doctype\"<script\" Text\"<\" plaintext(Text\" <pre>b\fb</title><b><ScRiPt\"))", "text": "class=|<|<pre>b\fb</title><b><ScRiPt", "html": "class=<!DOCTYPE <script>\n&lt;<plaintext> &lt;pre&gt;b\fb&lt;/title&gt;&lt;b&gt;&lt;ScRiPt</plaintext>"}
+{"source": "</iframe><pre>a1</script&notin;</iframe>", "tree": "[document](pre(Text\"a1\"))", "text": "a1", "html": "<pre>a1</pre>"}
+{"source": "<xmp>=/&#x41;</script<a href=\"a<title>", "tree": "[document](xmp(Text\"=/&#x41;</script<a href=\"a<title>\"))", "text": "=/&#x41;</script<a href=\"a<title>", "html": "<xmp>=/&amp;#x41;&lt;/script&lt;a href=\"a&lt;title&gt;</xmp>"}
+{"source": "<p class='a  b'</table></xmp>-->a</xmp>\r/&notin;<?<?--!>[<", "tree": "[document](p class=\"a b\" <=\"\" table=\"\"(Text\"-->a\" Text\"\r/∉\" Pi\"<?--!\" Text\"[<\"))", "text": "-->a|/∉|[<", "html": "<p <=\"\" class=\"a b\" table=\"\">--&gt;a\r/∉<?<?--!>[&lt;</p>"}
+{"source": "\n</script<ScRiPt&amp;\f<?é<!--<div>&<a href=\"b", "tree": "[document](Text\"\n\" Text\"&\")", "text": "&", "html": "\n&amp;"}
+{"source": "<xmp>b<!DOCTYPE text/</script></div>é''=<xmp><b>\rtext--!></b><li>&#<b>class=", "tree": "[document](xmp(Text\"b<!DOCTYPE text/</script></div>é''=<xmp><b>\rtext--!></b><li>&#<b>class=\"))", "text": "b<!DOCTYPE text/</script></div>é''=<xmp><b>\rtext--!></b><li>&#<b>class=", "html": "<xmp>b&lt;!DOCTYPE text/&lt;/script&gt;&lt;/div&gt;é''=&lt;xmp&gt;&lt;b&gt;\rtext--!&gt;&lt;/b&gt;&lt;li&gt;&amp;#&lt;b&gt;class=</xmp>"}
+{"source": "<xmp></br>class=&#65;<div><iframe> <img src=x>#class=</title>é   ", "tree": "[document](xmp(Text\"</br>class=&#65;<div><iframe> <img src=x>#class=</title>é   \"))", "text": "</br>class=&#65;<div><iframe> <img src=x>#class=</title>é", "html": "<xmp>&lt;/br&gt;class=&amp;#65;&lt;div&gt;&lt;iframe&gt; &lt;img src=x&gt;#class=&lt;/title&gt;é   </xmp>"}
+{"source": "-<pre><</xmp><br/><a href='?<p></</title>中&#65;<template>?>[</script>&not</textarea></rt>", "tree": "[document](Text\"-\" pre(Text\"<\" br()))", "text": "-|<", "html": "-<pre>&lt;<br/></pre>"}
+{"source": "<table><ScRiPt<table><b>\n;<pre><a href=\"<title>", "tree": "[document](table(script<table(b(Text\"\n;\" pre()))))", "text": ";", "html": "<table><script<table><b>\n;<pre></pre></b></script<table></table>"}
+{"source": "-</title><ScRiPt<p><rt>é\f中</br><br></b>", "tree": "[document](Text\"-\" script<p(rt(RubyText\"é\f中\" br())))", "text": "-", "html": "-<script<p><rt>é\f中<br/></rt></script<p>"}
+{"source": "\tb</p></p>?<ScRiPt&lt--><script></table></pre>p", "tree": "[document](Text\"\tb\" Text\"?\" script&lt--(script(Script\"</table></pre>p\")))", "text": "b|?", "html": "\tb?<script&lt--><script></table></pre>p</script></script&lt-->"}
+{"source": "&not</table>;<textarea></div><plaintext>  ", "tree": "[document](Text\"¬\" Text\";\" textarea(Text\"</div><plaintext>  \"))", "text": "¬|;|</div><plaintext>", "html": "¬;<textarea>&lt;/div&gt;&lt;plaintext&gt;  </textarea>"}
+{"source": "<Ap\"&#x41;<img src=x>", "tree": "[document](ap\"&#x41;<img src=\"x\"())", "text": "", "html": "<ap\"&#x41;<img src=\"x\"></ap\"&#x41;<img>"}
+{"source": "</xmp><!DOCTYPE <!<title><b>中<iframe>;&#x41;&#x", "tree": "[document](Doctype\"<!<title\" b(Text\"中\" iframe(Text\";&#x41;&#x\")))", "text": "中|;&#x41;&#x", "html": "<!DOCTYPE <!<title>\n<b>中<iframe>;&amp;#x41;&amp;#x</iframe></b>"}
+{"source": "'--!>\"</table>'<p class='a  b'  </div></div></script>", "tree": "[document](Text\"'--!>\"\" Text\"'\" p class=\"a b\" <=\"\" div=\"\"())", "text": "'--!>\"|'", "html": "'--!&gt;\"'<p <=\"\" class=\"a b\" div=\"\"></p>"}
+{"source": "a<!--x </rt>=;<script></rt>&copy;&[<a href='</script><br>", "tree": "[document](Text\"a\" Comment\"x </rt>=;<script></rt>&copy;&[<a href='</script><br>\")", "text": "a", "html": "a<!--x </rt>=;<script></rt>&copy;&[<a href='</script><br>-->"}
+{"source": "</script\"\r<ScRiPt</script>>é<div>&copy;?></script><iframe><style>", "tree": "[document](Text\">é\" div(Text\"©?>\" iframe(Text\"<style>\")))", "text": ">é|©?>|<style>", "html": "&gt;é<div>©?&gt;<iframe>&lt;style&gt;</iframe></div>"}
+{"source": "</script<img src=x></script><A</title>[></rt>&copy;", "tree": "[document](a< title=\"\"(Text\"[>\" Text\"©\"))", "text": "[>|©", "html": "<a< title=\"\">[&gt;©</a<>"}
+{"source": "&&#x<!DOCTYPE </pre>--<br><template><xmp>#<pre><div><li>b!<iframe></li>", "tree": "[document](Text\"&&#x<!DOCTYPE </pre>--<br><template><xmp>#<pre><div><li>b!<iframe></li>\")", "text": "&&#x<!DOCTYPE </pre>--<br><template><xmp>#<pre><div><li>b!<iframe></li>", "html": "&amp;&amp;#x&lt;!DOCTYPE &lt;/pre&gt;--&lt;br&gt;&lt;template&gt;&lt;xmp&gt;#&lt;pre&gt;&lt;div&gt;&lt;li&gt;b!&lt;iframe&gt;&lt;/li&gt;"}
+{"source": "<!--&#&copy&<a href=\"<a href=<ScRiPt&copy;</&#x&#b<textarea>&amp'<iframe>?]]>?", "tree": "[document](Comment\"&#&copy&<a href=\"<a href=<ScRiPt&copy;</&#x&#b<textarea>&amp'<iframe>?]]>?\")", "text": "", "html": "<!--&#&copy&<a href=\"<a href=<ScRiPt&copy;</&#x&#b<textarea>&amp'<iframe>?]]>?-->"}
+{"source": "'&amp;\f'</img>!&#x41;</rt>&#x<br/>", "tree": "[document](Text\"'&\f'\" Text\"!A\" Text\"&#x<br/>\")", "text": "'&\f'|!A|&#x<br/>", "html": "'&amp;\f'!A&amp;#x&lt;br/&gt;"}
+{"source": "<br/></p>?><!DOCTYPE </pre>]<<table></title><title>&#x</div></img></div><script> ]]>", "tree": "[document](br() Text\"?>\" Doctype\"</pre\" Text\"]<\" table(title(Text\"&#x</div></img></div><script> ]]>\")))", "text": "?>|]<|&#x</div></img></div><script> ]]>", "html": "<br/>?&gt;<!DOCTYPE </pre>\n]&lt;<table><title>&amp;#x&lt;/div&gt;&lt;/img&gt;&lt;/div&gt;&lt;script&gt; ]]&gt;</title></table>"}
+{"source": "&</style></pre>'&copy\n<p class='a  b'中<template>=</pre><?</iframe>-</", "tree": "[document](Text\"&\" Text\"'©\n\" p class=\"a b\" 中<template=\"\"(Text\"=\" Pi\"</iframe\" Text\"-</\"))", "text": "&|'©|=|-</", "html": "&amp;'©\n<p class=\"a b\" 中<template=\"\">=<?</iframe>-&lt;/</p>"}
+{"source": "<p class='a  b'</div>b<table><pre></iframe><xmp>[ </xmp> <![CDATA[\f?text</b></div>--</pre><xmp>x<b></pre>", "tree": "[document](p class=\"a b\" <=\"\" div=\"\"(Text\"b\" table(pre(xmp(Text\"[ \") Text\" \" Cdata\"\f?text</b></div>--</pre><xmp>x<b></pre>\"))))", "text": "b|[|?text</b></div>--</pre><xmp>x<b></pre>", "html": "<p <=\"\" class=\"a b\" div=\"\">b<table><pre><xmp>[ </xmp> <![CDATA[\f?text</b></div>--</pre><xmp>x<b></pre>]]></pre></table></p>"}
+{"source": "<!DOCTYPE b<script>&copy<br>--><? <b>é\"</<li><title>", "tree": "[document](Doctype\"b<script\" Text\"©\" br() Text\"-->\" Pi\" <b\" Text\"é\"\" Comment\"<li\" title())", "text": "©|-->|é\"", "html": "<!DOCTYPE b<script>\n©<br/>--&gt;<? <b>é\"<!--<li--><title></title>"}
+{"source": "&lt<A;</table>&copy<script> <b></table>&lt]]>\f</style>]\t\"<img src=x></p>&copy;<table>", "tree": "[document](Text\"<\" a;< table=\"\"(Text\"©\" script(Script\" <b></table>&lt]]>\f</style>]\t\"<img src=x></p>&copy;<table>\")))", "text": "<|©", "html": "&lt;<a;< table=\"\">©<script> <b></table>&lt]]>\f</style>]\t\"<img src=x></p>&copy;<table></script></a;<>"}
+{"source": "</xmp>text<p class='a  b'\r1</br>&#x</script<!DOCTYPE \"</textarea>&#\"=&amp<br/></template><rt></script><br/>-<!DOCTYPE ", "tree": "[document](Text\"text\" p class=\"a b\" 1<=\"\" br=\"\"(Text\"&#x</script<!DOCTYPE \"</textarea>&#\"=&amp<br/></template><rt></script><br/>-<!DOCTYPE \"))", "text": "text|&#x</script<!DOCTYPE \"</textarea>&#\"=&amp<br/></template><rt></script><br/>-<!DOCTYPE", "html": "text<p 1<=\"\" br=\"\" class=\"a b\">&amp;#x&lt;/script&lt;!DOCTYPE \"&lt;/textarea&gt;&amp;#\"=&amp;amp&lt;br/&gt;&lt;/template&gt;&lt;rt&gt;&lt;/script&gt;&lt;br/&gt;-&lt;!DOCTYPE </p>"}
+{"source": "?><div><a href=\"<title>=--&notin;</b></div><li>=<img src=x><ScRiPt&#65;&lt&#x41;<template><pre>", "tree": "[document](Text\"?>\" div())", "text": "?>", "html": "?&gt;<div></div>"}
+{"source": "text\"</template></script><p>=中></rt>", "tree": "[document](Text\"text\"\" p(Text\"=中>\"))", "text": "text\"|=中>", "html": "text\"<p>=中&gt;</p>"}
+{"source": "--b&#</pre>&copy;</div>]<!--<br/>\"", "tree": "[document](Text\"--b&#\" Text\"©\" Text\"]\" Comment\"<br/>\"\")", "text": "--b&#|©|]", "html": "--b&amp;#©]<!--<br/>\"-->"}
+{"source": "class=<<plaintext>\r</title>\t<title>p;p'--!>\r<a href='<plaintext><a href=\"</b>&amp;<style>", "tree": "[document](Text\"class=<\" plaintext(Text\"\r</title>\t<title>p;p'--!>\r<a href='<plaintext><a href=\"</b>&amp;<style>\"))", "text": "class=<|</title>\t<title>p;p'--!>\r<a href='<plaintext><a href=\"</b>&amp;<style>", "html": "class=&lt;<plaintext>\r&lt;/title&gt;\t&lt;title&gt;p;p'--!&gt;\r&lt;a href='&lt;plaintext&gt;&lt;a href=\"&lt;/b&gt;&amp;amp;&lt;style&gt;</plaintext>"}
+{"source": "</li></br></xmp>text&</pre>[  <plaintext>x?<xmp>b?>&#x41;<?</<xmp><table><plaintext>", "tree": "[document](Text\"text&\" Text\"[  \" plaintext(Text\"x?<xmp>b?>&#x41;<?</<xmp><table><plaintext>\"))", "text": "text&|[|x?<xmp>b?>&#x41;<?</<xmp><table><plaintext>", "html": "text&amp;[  <plaintext>x?&lt;xmp&gt;b?&gt;&amp;#x41;&lt;?&lt;/&lt;xmp&gt;&lt;table&gt;&lt;plaintext&gt;</plaintext>"}
+{"source": "<textarea></img><a href='</</style><p class='a  b'&amp<br/>x&#x\n  --/#</xmp><![CDATA[--/'<a href='", "tree": "[document](textarea(Text\"</img><a href='</</style><p class='a  b'&<br/>x&#x\n  --/#</xmp><![CDATA[--/'<a href='\"))", "text": "</img><a href='</</style><p class='a  b'&<br/>x&#x\n  --/#</xmp><![CDATA[--/'<a href='", "html": "<textarea>&lt;/img&gt;&lt;a href='&lt;/&lt;/style&gt;&lt;p class='a  b'&amp;&lt;br/&gt;x&amp;#x\n  --/#&lt;/xmp&gt;&lt;![CDATA[--/'&lt;a href='</textarea>"}
+{"source": "\" \"</\fb</iframe><rt>&notin;<A\f<a href=\"?></p>x'</iframe>  \r&\r&copy<textarea>-", "tree": "[document](Text\"\" \"\" Comment\"\fb</iframe\" rt(RubyText\"∉\"))", "text": "\" \"", "html": "\" \"<!--\fb</iframe--><rt>∉</rt>"}
+{"source": "x<!--</script><b><br>class=<!DOCTYPE --><li></pre></&#x/</script></style>é<![CDATA[<a href=\"<rt>1<!&<img src=x>", "tree": "[document](Text\"x\" Comment\"</script><b><br>class=<!DOCTYPE \" li(Comment\"&#x/</script\" Text\"é\" Cdata\"<a href=\"<rt>1<!&<img src=x>\"))", "text": "x|é|<a href=\"<rt>1<!&<img src=x>", "html": "x<!--</script><b><br>class=<!DOCTYPE --><li><!--&#x/</script-->é<![CDATA[<a href=\"<rt>1<!&<img src=x>]]></li>"}
+{"source": "<style></template></br>\r=<![CDATA[&<a href='<img src=x>", "tree": "[document](style(Style\"</template></br>\r=<![CDATA[&<a href='<img src=x>\"))", "text": "", "html": "<style></template></br>\r=<![CDATA[&<a href='<img src=x></style>"}
+{"source": "&#65;</iframe><template>&lt?</div><iframe>p[<iframe>é<pre></table>&amp;;-->&</xmp><ScRiPt", "tree": "[document](Text\"A\" template(Template\"<?\" iframe(Template\"p[<iframe>é<pre></table>&amp;;-->&</xmp><ScRiPt\")))", "text": "A", "html": "A<template>&lt;?<iframe>p[&lt;iframe&gt;é&lt;pre&gt;&lt;/table&gt;&amp;amp;;--&gt;&amp;&lt;/xmp&gt;&lt;ScRiPt</iframe></template>"}
+{"source": "</script&copy;<!DOCTYPE <br/><style></rt>", "tree": "[document](style(Style\"</rt>\"))", "text": "", "html": "<style></rt></style>"}
+{"source": "<?<ScRiPtp</title></template>\r\r&copy;<![CDATA[", "tree": "[document](Pi\"<ScRiPtp</title\" Text\"\r\r©\" Cdata\" \")", "text": "©", "html": "<?<ScRiPtp</title>\r\r©<![CDATA[ ]]>"}
+{"source": "</template><!<title>&amp;--></title><a href=<b>p--!>&copy;<a href='</pre></b>", "tree": "[document](Comment\"<title\" Text\"&-->\" a href=\"<b\"(Text\"p--!>©\"))", "text": "&-->|p--!>©", "html": "<!--<title-->&amp;--&gt;<a href=\"&lt;b\">p--!&gt;©</a>"}
+{"source": "??</p>--></template>[-->a</li><p class='a  b';<li>;?><table> <p class='a  b'<style>b&copy#x?>", "tree": "[document](Text\"??\" Text\"-->\" Text\"[-->a\" p class=\"a b\" ;<li=\"\"(Text\";?>\" table(Text\" \" p class=\"a b\" <style=\"\"(Text\"b©#x?>\"))))", "text": "??|-->|[-->a|;?>|b©#x?>", "html": "??--&gt;[--&gt;a<p ;<li=\"\" class=\"a b\">;?&gt;<table> <p <style=\"\" class=\"a b\">b©#x?&gt;</p></table></p>"}
+{"source": "></</style>1<table>", "tree": "[document](Text\">\" Comment\"</style\" Text\"1\" table())", "text": ">|1", "html": "&gt;<!--</style-->1<table></table>"}
+{"source": "</title>--&#x41;</script>\t  <style>&amp\r</scriptpclass=<A", "tree": "[document](Text\"--A\" Text\" \" style(Style\"&amp\r</scriptpclass=<A\"))", "text": "--A", "html": "--A <style>&amp\r</scriptpclass=<A</style>"}
+{"source": "<a href='</&#150;&copy;<title><!--&copy;</script中class=&copy</p></script<title>&#x</script>&#150;</xmp>a&not中?><pre>", "tree": "[document]()", "text": "", "html": ""}
+{"source": "'</rt>[中<iframe><template>;", "tree": "[document](Text\"'\" Text\"[中\" iframe(Text\"<template>;\"))", "text": "'|[中|<template>;", "html": "'[中<iframe>&lt;template&gt;;</iframe>"}
+{"source": "<title>x<textarea>> <!DOCTYPE <![CDATA[\t<title></table>a<template></xmp><p class='a  b'&#&copy</p><?=\n<xmp>&copy", "tree": "[document](title(Text\"x<textarea>> <!DOCTYPE <![CDATA[\t<title></table>a<template></xmp><p class='a  b'&#&copy</p><?=\n<xmp>&copy\"))", "text": "x<textarea>> <!DOCTYPE <![CDATA[\t<title></table>a<template></xmp><p class='a  b'&#&copy</p><?=\n<xmp>&copy", "html": "<title>x&lt;textarea&gt;&gt; &lt;!DOCTYPE &lt;![CDATA[\t&lt;title&gt;&lt;/table&gt;a&lt;template&gt;&lt;/xmp&gt;&lt;p class='a  b'&amp;#&amp;copy&lt;/p&gt;&lt;?=\n&lt;xmp&gt;&amp;copy</title>"}
+{"source": "&lt#<br/><script></iframe></li></table><li></title>[</xmp> <div>b&copy;", "tree": "[document](Text\"<#\" br() script(Script\"</iframe></li></table><li></title>[</xmp> <div>b&copy;\"))", "text": "<#", "html": "&lt;#<br/><script></iframe></li></table><li></title>[</xmp> <div>b&copy;</script>"}
+{"source": "</div>--&notin;</img> </script></table>\f&not中<textarea>", "tree": "[document](Text\"--∉\" Text\" \" Text\"\f¬中\" textarea())", "text": "--∉|¬中", "html": "--∉ \f¬中<textarea></textarea>"}
+{"source": "</b><?</p><style>a<class=<br></p><br/></textarea>", "tree": "[document](Pi\"</p\" style(Style\"a<class=<br></p><br/></textarea>\"))", "text": "", "html": "<?</p><style>a<class=<br></p><br/></textarea></style>"}
+{"source": "&#x&text?<br/>?>&&amp--><iframe></template><![CDATA[&lt&notx </br>", "tree": "[document](Text\"&#x&text?<br/>?>&&amp--><iframe></template><![CDATA[&lt&notx </br>\")", "text": "&#x&text?<br/>?>&&amp--><iframe></template><![CDATA[&lt&notx </br>", "html": "&amp;#x&amp;text?&lt;br/&gt;?&gt;&amp;&amp;amp--&gt;&lt;iframe&gt;&lt;/template&gt;&lt;![CDATA[&amp;lt&amp;notx &lt;/br&gt;"}
+{"source": ";--pé<![CDATA[?text [<ScRiPt&#中&notin;text </img>b<a href='</template>\t</style><A&amp;", "tree": "[document](Text\";--pé\" Cdata\"?text [<ScRiPt&#中&notin;text </img>b<a href='</template>\t</style><A&amp;\")", "text": ";--pé|?text [<ScRiPt&#中&notin;text </img>b<a href='</template>\t</style><A&amp;", "html": ";--pé<![CDATA[?text [<ScRiPt&#中&notin;text </img>b<a href='</template>\t</style><A&amp;]]>"}
+{"source": "</script<img src=x><textarea>&amp;</textarea>  <a href='</p>[&#x41;\t[", "tree": "[document](textarea(Text\"&\") Text\" \")", "text": "&", "html": "<textarea>&amp;</textarea> "}
+{"source": "</title>&amp;&notin;<plaintext><?</script<li>\n&copy&copy/&#<a href=</xmp>", "tree": "[document](Text\"&∉\" plaintext(Text\"<?</script<li>\n&copy&copy/&#<a href=</xmp>\"))", "text": "&∉|<?</script<li>\n&copy&copy/&#<a href=</xmp>", "html": "&amp;∉<plaintext>&lt;?&lt;/script&lt;li&gt;\n&amp;copy&amp;copy/&amp;#&lt;a href=&lt;/xmp&gt;</plaintext>"}
+{"source": "</div>&</textarea>\f--1</script!&&not<![CDATA[中&amp;  ", "tree": "[document](Text\"&\" Text\"\f--1\")", "text": "&|--1", "html": "&amp;\f--1"}
+{"source": "<style></script&amp;<img src=x></br><img src=x><script></pre></b></pre></li>&not ", "tree": "[document](style(Style\"</script&amp;<img src=x></br><img src=x><script></pre></b></pre></li>&not \"))", "text": "", "html": "<style></script&amp;<img src=x></br><img src=x><script></pre></b></pre></li>&not </style>"}
+{"source": "bclass=!</li>&</table><script>&amp;</script>&amp<script>#\"<img src=x>", "tree": "[document](Text\"bclass=!\" Text\"&\" script(Script\"&amp;\") Text\"&\" script(Script\"#\"<img src=x>\"))", "text": "bclass=!|&|&", "html": "bclass=!&amp;<script>&amp;</script>&amp;<script>#\"<img src=x></script>"}
+{"source": "&#&not   &#&#&#x<a href='&#x41;<a href=x&notin;</title>\f;a'é  ", "tree": "[document](Text\"&#¬   &#&#&#x<a href='&#x41;<a href=x&notin;</title>\f;a'é  \")", "text": "&#¬   &#&#&#x<a href='&#x41;<a href=x&notin;</title>\f;a'é", "html": "&amp;#¬   &amp;#&amp;#&amp;#x&lt;a href='&amp;#x41;&lt;a href=x&amp;notin;&lt;/title&gt;\f;a'é  "}
+{"source": "><!--<!--<a href=\"<!a'>&amp&lt  <pre></template><img src=x>é</script<a href='</script> &#150;&#65;</table>&not", "tree": "[document](Text\">\" Comment\"<!--<a href=\"<!a'>&amp&lt  <pre></template><img src=x>é</script<a href='</script> &#150;&#65;</table>&not\")", "text": ">", "html": "&gt;<!--<!--<a href=\"<!a'>&amp&lt  <pre></template><img src=x>é</script<a href='</script> &#150;&#65;</table>&not-->"}
+{"source": "<textarea></script>;&copy;x?><", "tree": "[document](textarea(Text\"</script>;©x?><\"))", "text": "</script>;©x?><", "html": "<textarea>&lt;/script&gt;;©x?&gt;&lt;</textarea>"}
+{"source": "<table></1!<textarea></b>&amp", "tree": "[document](table(Comment\"1!<textarea\" Text\"&amp\"))", "text": "&amp", "html": "<table><!--1!<textarea-->&amp;amp</table>"}
+{"source": "<p class='a  b'a\"éclass=</<p class='a  b'\n&copy<a href=\"</title></xmp></p><li>class=>>&not", "tree": "[document]()", "text": "", "html": ""}
+{"source": "\n<!--<p class='a  b'[</</textarea>=<!DOCTYPE &lt</style>&#150;-- <!DOCTYPE &copy;&copy</script?>中<iframe>中&amp</br>", "tree": "[document](Text\"\n\" Comment\"<p class='a  b'[</</textarea>=<!DOCTYPE &lt</style>&#150;-- <!DOCTYPE &copy;&copy</script?>中<iframe>中&amp</br>\")", "text": "", "html": "\n<!--<p class='a  b'[</</textarea>=<!DOCTYPE &lt</style>&#150;-- <!DOCTYPE &copy;&copy</script?>中<iframe>中&amp</br>-->"}
+{"source": "&#x&not<div>&#x41;<!", "tree": "[document](Text\"&#x¬\" div(Text\"A\" Comment\" \"))", "text": "&#x¬|A", "html": "&amp;#x¬<div>A<!-- --></div>"}
+{"source": "</img>&#x41;<!--<style>", "tree": "[document](Text\"A\" Comment\"<style>\")", "text": "A", "html": "A<!--<style>-->"}
+{"source": "<?<a href=&#x41;text<div><br><<b></script&#65;</div>", "tree": "[document](Pi\"<a href=&#x41;text<div\" br() Text\"<\" b())", "text": "<", "html": "<?<a href=&#x41;text<div><br/>&lt;<b></b>"}
+{"source": "</br>--<ScRiPt</table>--", "tree": "[document](Text\"--\" script< table=\"\"(Text\"--\"))", "text": "--|--", "html": "--<script< table=\"\">--</script<>"}
+{"source": "<a href=  <![CDATA[\n&amp; b\r</xmp>p&#&#150;</title>x</p>\r </title>&<div>é", "tree": "[document](a href=\"<![CDATA[\" &amp; b=\"\" <=\"\" xmp=\"\"(Text\"p&#–\" Text\"x\" Text\"\r \" Text\"&\" div(Text\"é\")))", "text": "p&#–|x|&|é", "html": "<a &amp; b=\"\" <=\"\" href=\"&lt;![CDATA[\" xmp=\"\">p&amp;#–x\r &amp;<div>é</div></a>"}
+{"source": "<script><template><b></img>--></pre>bx&<div></br>", "tree": "[document](script(Script\"<template><b></img>--></pre>bx&<div></br>\"))", "text": "", "html": "<script><template><b></img>--></pre>bx&<div></br></script>"}
+{"source": "&amp<script><template>?\"</table><?;&copy ?&#x41;<![CDATA[<template>>'</table><!</textarea>&amp<b>中", "tree": "[document](Text\"&\" script(Script\"<template>?\"</table><?;&copy ?&#x41;<![CDATA[<template>>'</table><!</textarea>&amp<b>中\"))", "text": "&", "html": "&amp;<script><template>?\"</table><?;&copy ?&#x41;<![CDATA[<template>>'</table><!</textarea>&amp<b>中</script>"}
+{"source": ";<title>&#65;&#-<plaintext>--!></table><?/'<!DOCTYPE <a href=\"</textarea><plaintext>text<!", "tree": "[document](Text\";\" title(Text\"A&#-<plaintext>--!></table><?/'<!DOCTYPE <a href=\"</textarea><plaintext>text<!\"))", "text": ";|A&#-<plaintext>--!></table><?/'<!DOCTYPE <a href=\"</textarea><plaintext>text<!", "html": ";<title>A&amp;#-&lt;plaintext&gt;--!&gt;&lt;/table&gt;&lt;?/'&lt;!DOCTYPE &lt;a href=\"&lt;/textarea&gt;&lt;plaintext&gt;text&lt;!</title>"}
+{"source": "<script>!<li><b>&amp&copy;</iframe>&notin;?><title>[<li></table>1'<b>]]>text  </img>\"中<a href=\"&copy;", "tree": "[document](script(Script\"!<li><b>&amp&copy;</iframe>&notin;?><title>[<li></table>1'<b>]]>text  </img>\"中<a href=\"&copy;\"))", "text": "", "html": "<script>!<li><b>&amp&copy;</iframe>&notin;?><title>[<li></table>1'<b>]]>text  </img>\"中<a href=\"&copy;</script>"}
+{"source": "=--\r<iframe>&#150;<br/>&#65;\f;--><b>!</textarea>[<p>--&#150;>class=", "tree": "[document](Text\"=--\r\" iframe(Text\"&#150;<br/>&#65;\f;--><b>!</textarea>[<p>--&#150;>class=\"))", "text": "=--|&#150;<br/>&#65;\f;--><b>!</textarea>[<p>--&#150;>class=", "html": "=--\r<iframe>&amp;#150;&lt;br/&gt;&amp;#65;\f;--&gt;&lt;b&gt;!&lt;/textarea&gt;[&lt;p&gt;--&amp;#150;&gt;class=</iframe>"}
+{"source": "<div>?</img>\n&#x<?\r中<li></xmp>", "tree": "[document](div(Text\"?\" Text\"\n&#x<?\r中<li></xmp>\"))", "text": "?|&#x<?\r中<li></xmp>", "html": "<div>?\n&amp;#x&lt;?\r中&lt;li&gt;&lt;/xmp&gt;</div>"}
+{"source": "<plaintext>&copy<title>--!><img src=x><textarea>&copy--1=class=&amp;--<!</b></script>", "tree": "[document](plaintext(Text\"&copy<title>--!><img src=x><textarea>&copy--1=class=&amp;--<!</b></script>\"))", "text": "&copy<title>--!><img src=x><textarea>&copy--1=class=&amp;--<!</b></script>", "html": "<plaintext>&amp;copy&lt;title&gt;--!&gt;&lt;img src=x&gt;&lt;textarea&gt;&amp;copy--1=class=&amp;amp;--&lt;!&lt;/b&gt;&lt;/script&gt;</plaintext>"}
+{"source": "/&amp</br><div><b>#<title></textarea>", "tree": "[document](Text\"/&\" div(b(Text\"#\" title(Text\"</textarea>\"))))", "text": "/&|#|</textarea>", "html": "/&amp;<div><b>#<title>&lt;/textarea&gt;</title></b></div>"}
+{"source": "</li>=text&notin;x<textarea><br><b>", "tree": "[document](Text\"=text∉x\" textarea(Text\"<br><b>\"))", "text": "=text∉x|<br><b>", "html": "=text∉x<textarea>&lt;br&gt;&lt;b&gt;</textarea>"}
+{"source": "</li><style><b><p><p>?></script[</img></li>", "tree": "[document](style(Style\"<b><p><p>?></script[</img></li>\"))", "text": "", "html": "<style><b><p><p>?></script[</img></li></style>"}
+{"source": "</li>><div><![CDATA[--<</img></template>", "tree": "[document](Text\">\" div(Cdata\"--<</img></template>\"))", "text": ">|--<</img></template>", "html": "&gt;<div><![CDATA[--<</img></template>]]></div>"}
+{"source": "]]>'</script><br>]<plaintext></template>p]", "tree": "[document](Text\"]]>'\" br() Text\"]\" plaintext(Text\"</template>p]\"))", "text": "]]>'|]|</template>p]", "html": "]]&gt;'<br/>]<plaintext>&lt;/template&gt;p]</plaintext>"}
+{"source": "\n&&#<pre></b>x&#<a href=\"</div>&ltx <p class='a  b'</script>class==</div>--!><plaintext><!<pre>>  ", "tree": "[document](Text\"\n&&#<pre></b>x&#<a href=\"</div>&ltx <p class='a  b'</script>class==</div>--!><plaintext><!<pre>>  \")", "text": "&&#<pre></b>x&#<a href=\"</div>&ltx <p class='a  b'</script>class==</div>--!><plaintext><!<pre>>", "html": "\n&amp;&amp;#&lt;pre&gt;&lt;/b&gt;x&amp;#&lt;a href=\"&lt;/div&gt;&amp;ltx &lt;p class='a  b'&lt;/script&gt;class==&lt;/div&gt;--!&gt;&lt;plaintext&gt;&lt;!&lt;pre&gt;&gt;  "}
+{"source": "-&notin;</p>&amp;<table>'<a href=\"&lt</]]></xmp></li> ]]></p></img>  中<!", "tree": "[document](Text\"-∉\" Text\"&\" table(Text\"'\"))", "text": "-∉|&|'", "html": "-∉&amp;<table>'</table>"}
+{"source": "\r=<A</iframe><pre><template></template><rt>><li>pa;</p></div>/;<a href='b>&#x41;&lt", "tree": "[document](Text\"\r=\" a< iframe=\"\"(pre(template() rt(RubyText\">\" li(RubyText\"pa;\" RubyText\"/;\")))))", "text": "=", "html": "\r=<a< iframe=\"\"><pre><template></template><rt>&gt;<li>pa;/;</li></rt></pre></a<>"}
+{"source": "<p></style><![CDATA[&]</b></title>&#65;\f#!<ScRiPt<rt>pp&notin;</title><script></iframe>>", "tree": "[document](p(Cdata\"&]</b></title>&#65;\f#!<ScRiPt<rt>pp&notin;</title><script></iframe>>\"))", "text": "&]</b></title>&#65;\f#!<ScRiPt<rt>pp&notin;</title><script></iframe>>", "html": "<p><![CDATA[&]</b></title>&#65;\f#!<ScRiPt<rt>pp&notin;</title><script></iframe>>]]></p>"}
+{"source": "?></script</img></template><script><iframe>中--!><p>--!><style><table><div>  </div><plaintext>=<template><li></xmp></p></script&copy<!DOCTYPE ", "tree": "[document](Text\"?>\" script(Script\"<iframe>中--!><p>--!><style><table><div>  </div><plaintext>=<template><li></xmp></p></script&copy<!DOCTYPE \"))", "text": "?>", "html": "?&gt;<script><iframe>中--!><p>--!><style><table><div>  </div><plaintext>=<template><li></xmp></p></script&copy<!DOCTYPE </script>"}
+{"source": "a-->b&notin;p</script<script></table><title>\"<table></li>'<!&#x<xmp>&#x&copy<div>'", "tree": "[document](Text\"a-->b∉p\" title(Text\"\"<table></li>'<!&#x<xmp>&#x&copy<div>'\"))", "text": "a-->b∉p|\"<table></li>'<!&#x<xmp>&#x&copy<div>'", "html": "a--&gt;b∉p<title>\"&lt;table&gt;&lt;/li&gt;'&lt;!&amp;#x&lt;xmp&gt;&amp;#x&amp;copy&lt;div&gt;'</title>"}
+{"source": "</p><template><style></iframe></br><br/>&copy;", "tree": "[document](template(style(Style\"</iframe></br><br/>&copy;\")))", "text": "", "html": "<template><style></iframe></br><br/>&copy;</style></template>"}
+{"source": "=<li><xmp>text\n&#65;</xmp>", "tree": "[document](Text\"=\" li(xmp(Text\"text\n&#65;\")))", "text": "=|text\n&#65;", "html": "=<li><xmp>text\n&amp;#65;</xmp></li>"}
+{"source": "!-</br></script></br><p>&</rt></img>&#&amp&notb<a href=\"</title></rt>&#<textarea>", "tree": "[document](Text\"!-\" p(Text\"&\" Text\"&#&amp&notb<a href=\"</title></rt>&#<textarea>\"))", "text": "!-|&|&#&amp&notb<a href=\"</title></rt>&#<textarea>", "html": "!-<p>&amp;&amp;#&amp;amp&amp;notb&lt;a href=\"&lt;/title&gt;&lt;/rt&gt;&amp;#&lt;textarea&gt;</p>"}
+{"source": "/--!>a</rt></li><script><xmp>[</iframe>-->--></b><A", "tree": "[document](Text\"/--!>a\" script(Script\"<xmp>[</iframe>-->--></b><A\"))", "text": "/--!>a", "html": "/--!&gt;a<script><xmp>[</iframe>-->--></b><A</script>"}
+{"source": "</br>é? <!</style>=?></style>\t", "tree": "[document](Text\"é? \" Comment\"</style\" Text\"=?>\" Text\" \")", "text": "é?|=?>", "html": "é? <!--</style-->=?&gt; "}
+{"source": "<template><table>&#150;</xmp></script&notin;--", "tree": "[document](template(table(Template\"–\")))", "text": "", "html": "<template><table>–</table></template>"}
+{"source": "&#<plaintext><img src=x><template>\t\t\f<textarea>中<a href=\"", "tree": "[document](Text\"&#<plaintext><img src=x><template>\t\t\f<textarea>中<a href=\"\")", "text": "&#<plaintext><img src=x><template>\t\t\f<textarea>中<a href=\"", "html": "&amp;#&lt;plaintext&gt;&lt;img src=x&gt;&lt;template&gt;\t\t\f&lt;textarea&gt;中&lt;a href=\""}
+{"source": "</script>;</script></rt>!<script></table>?", "tree": "[document](Text\";\" Text\"!\" script(Script\"</table>?\"))", "text": ";|!", "html": ";!<script></table>?</script>"}
+{"source": "<A&#<?<title></title>class=</br>?>&amp;?>-->中", "tree": "[document](a&#<?<title(Text\"class=\" Text\"?>&?>-->中\"))", "text": "class=|?>&?>-->中", "html": "<a&#<?<title>class=?&gt;&amp;?&gt;--&gt;中</a&#<?<title>"}
+{"source": "<?<br/><rt><div><style><?p<img src=x>--!></li>&#<p>--></li><ScRiPt</iframe>/<b>text", "tree": "[document](Pi\"<br/\" rt(div(style(Style\"<?p<img src=x>--!></li>&#<p>--></li><ScRiPt</iframe>/<b>text\"))))", "text": "", "html": "<?<br/><rt><div><style><?p<img src=x>--!></li>&#<p>--></li><ScRiPt</iframe>/<b>text</style></div></rt>"}
+{"source": "<xmp>é<rt></table><template><template><a href=?>]]>&#65;]]></iframe>&#150;", "tree": "[document](xmp(Text\"é<rt></table><template><template><a href=?>]]>&#65;]]></iframe>&#150;\"))", "text": "é<rt></table><template><template><a href=?>]]>&#65;]]></iframe>&#150;", "html": "<xmp>é&lt;rt&gt;&lt;/table&gt;&lt;template&gt;&lt;template&gt;&lt;a href=?&gt;]]&gt;&amp;#65;]]&gt;&lt;/iframe&gt;&amp;#150;</xmp>"}
+{"source": "p</script></pre>&copy;</xmp>?a</script<script>étext&#65;<a href='\r&<!DOCTYPE <!DOCTYPE \n<!--]", "tree": "[document](Text\"p\" Text\"©\" Text\"?a\" Text\"étextA\")", "text": "p|©|?a|étextA", "html": "p©?aétextA"}
+{"source": "text<a href=<img src=x></table><ScRiPt</script?</br><template></pre>aa&copy&#x41;]]></table>&copy'</script> <br/><a href=<<br/>", "tree": "[document](Text\"text\" a href=\"<img\" src=\"x\"(script< script?<=\"\" br=\"\"(template(Template\"aa©A]]>\" Template\"©'\" Template\" \" br() a href=\"<<br/\"()))))", "text": "text", "html": "text<a href=\"&lt;img\" src=\"x\"><script< br=\"\" script?<=\"\"><template>aa©A]]&gt;©' <br/><a href=\"&lt;&lt;br/\"></a></template></script<></a>"}
+{"source": "&#65;&notin;b<pre>&amp;</b>&copy;", "tree": "[document](Text\"A∉b\" pre(Text\"&\" Text\"©\"))", "text": "A∉b|&|©", "html": "A∉b<pre>&amp;©</pre>"}
+{"source": "<template>--b&#x41;--<template></pre>/\n</iframe><pre></title><style><div>&not<a href=&lt--<p></b>'", "tree": "[document](template(Template\"--bA--\" template(Template\"/\n\" pre(style(Style\"<div>&not<a href=&lt--<p></b>'\")))))", "text": "", "html": "<template>--bA--<template>/\n<pre><style><div>&not<a href=&lt--<p></b>'</style></pre></template></template>"}
+{"source": ";text&lt<![CDATA[<title>?>=<ScRiPt&lt<li></style>&#x</p>\"</xmp></<!--text</div><br/>&#x41;<li><pre></iframe>", "tree": "[document](Text\";text<\" Cdata\"<title>?>=<ScRiPt&lt<li></style>&#x</p>\"</xmp></<!--text</div><br/>&#x41;<li><pre></iframe>\")", "text": ";text<|<title>?>=<ScRiPt&lt<li></style>&#x</p>\"</xmp></<!--text</div><br/>&#x41;<li><pre></iframe>", "html": ";text&lt;<![CDATA[<title>?>=<ScRiPt&lt<li></style>&#x</p>\"</xmp></<!--text</div><br/>&#x41;<li><pre></iframe>]]>"}
+{"source": "&#150;&#150;&lt</script><script><a href=\"/<!&[<?", "tree": "[document](Text\"––<\" script(Script\"<a href=\"/<!&[<?\"))", "text": "––<", "html": "––&lt;<script><a href=\"/<!&[<?</script>"}
