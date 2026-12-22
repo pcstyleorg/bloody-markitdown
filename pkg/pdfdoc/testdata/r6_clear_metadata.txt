@@ -1,0 +1,12 @@
+catalog {'Extensions': {'ADBE': {'BaseVersion': /'1.7', 'ExtensionLevel': 8}}, 'Metadata': <PDFObjRef:3>, 'Pages': <PDFObjRef:4>, 'Type': /'Catalog'}
+info {'Empty': b'', 'Nested': [b'a', {'B': b'b'}], 'Title': b'Secret title'}
+1 {'Extensions': {'ADBE': {'BaseVersion': /'1.7', 'ExtensionLevel': 8}}, 'Metadata': <PDFObjRef:3>, 'Pages': <PDFObjRef:4>, 'Type': /'Catalog'}
+2 {'Empty': b'', 'Nested': [b'a', {'B': b'b'}], 'Title': b'Secret title'}
+3 <PDFStream(3): raw=222, {'Subtype': /'XML', 'Type': /'Metadata', 'Length': 222}>
+  222 5f4ea14efa97a95ddc8f821d155b69380e663fa94d0fb4d59632907b58d1cdb8
+4 {'Count': 1, 'Kids': [<PDFObjRef:5>], 'Type': /'Pages'}
+5 {'Contents': <PDFObjRef:6>, 'MediaBox': [0, 0, 612, 792], 'Parent': <PDFObjRef:4>, 'Resources': {}, 'Type': /'Page'}
+6 <PDFStream(6): raw=48, {'Length': 48, 'Filter': /'FlateDecode'}>
+  b'BT (Hello) Tj ET'
+7 {'CF': {'StdCF': {'AuthEvent': /'DocOpen', 'CFM': /'AESV3', 'Length': 32}}, 'EncryptMetadata': False, 'Filter': /'Standard', 'Length': 256, 'O': b'\xf6\xa6\rGuf|\x19B\x80\xa6\x88\xc31\xbeJ \x1b\xd7\xb7\x8e_\xb9Y\xf6b\x884ndI}\xe8:\x83\xe74\xf3|S\x88 3\xe5\x89w~\xcc', 'OE': b'\x0b\xf6\xf8<\x9f\xc2\x8c\xa8\xdf=\xb9\x16\xd6\xd1o\xbdJOckh}\xb6\x8cD\x08ly\xa8D\x82L', 'P': -1028, 'Perms': b'\xd0O\x1a_\x90\xf1\x06\xeaq\xe1R\x18\xf5Q\x1a\xc1', 'R': 6, 'StmF': /'StdCF', 'StrF': /'StdCF', 'U': b'd\xaa\x98\xb4\xeft\xfa#\xdf\xf4\xb4\xa2\x0e\xb4\xfa\xde\x86\x817}LO\x8cm\x9emPly_\xed\xe3w$\x9c8\xc7\xebc\x17\x12\xd6\xea\x85fy\xd1\xfc', 'UE': b'\xfd\xcf\xf1\xa5\x04\x80\xee35\xbe\xe4\xe2\xd4$\x95\xfc*\xddba\xdb\xa2\x19[\x84T\x87:;\xbe\xdd<', 'V': 5}
+page 5 [0.0, 0.0, 612.0, 792.0, 0.0, 0.0, 612.0, 792.0] 0 {}

@@ -1,0 +1,63 @@
+namespace markitdown.pdfdoc
+
+// The expected values are what `PSBaseParser` of pdfminer.six 20260107 returns.
+
+priv fn tokens(src: [u8]) -> Vec<Token> fails { markitdown.core.Error } {
+    let l = Lexer.new()
+    let out: Vec<Token> = []
+    while l.next(src)? is .Some(t) { out.push(move t) }
+    out
+}
+
+test "numbers end where pdfminer ends them" {
+    // A sign or point alone is dropped, and a second point starts another number.
+    assert tokens(b"1 -2 +3 4.5 -.5 5. - . 1.2.3 007 5-3 1e3 --4")? == [
+        .Int(1), .Int(-2), .Int(3), .Real(4.5), .Real(-0.5), .Real(5.0), .Real(1.2), .Real(0.3), .Int(7),
+        .Int(5), .Int(-3), .Int(1), .Keyword("e3"), .Int(-4),
+    ]
+    assert tokens(b"9223372036854775807 9223372036854775808")? == [.Int(9223372036854775807), .Real(9223372036854775808.0)]
+}
+
+test "names resolve their hex escapes" {
+    assert tokens(b"/Name /A#20B /#zz /A#4 /#C3#A9 /#FF / //x")? == [
+        .Name("Name"), .Name("A B"), .Name("zz"), .Name("A\u{4}"), .Name("é"), .Name(r"b'\xff'"), .Name(""), .Name(""), .Name("x"),
+    ]
+}
+
+test "strings resolve escapes and keep line ends" {
+    assert tokens(b"(a(b)c) (\\n\\101\\7\\18\\q\\\\\\)) (x\\\r\ny\\\nz) (a\r\nb) ()")? == [
+        .Str(b"a(b)c"), .Str(b"\nA\x07\x018\\)"), .Str(b"xyz"), .Str(b"a\r\nb"), .Str([]),
+    ]
+    assert tokens(b"<48 65 6C6c6F> <4> <> <4g>")? == [.Str(b"Hello"), .Str(b"\x04"), .Str([]), .Str(b"\x04"), .Keyword("g")]
+    assert (try tokens(b"(\\400)")) is .Err(_)
+}
+
+test "keywords, brackets and comments" {
+    assert tokens(b"<</K[1]>>{ }true false null R*T'%c\nq)")? == [
+        .Keyword("<<"), .Name("K"), .Keyword("["), .Int(1), .Keyword("]"), .Keyword(">>"), .Keyword("{"), .Keyword("}"),
+        .Bool(true), .Bool(false), .Keyword("null"), .Keyword("R*T'"), .Keyword("q"), .Keyword(")"),
+    ]
+    assert tokens(b"a%b\rc")? == [.Keyword("a"), .Keyword("c")]
+}
+
+test "what the end of the input completes" {
+    assert tokens(b"/open")? == [.Name("open")]
+    assert tokens(b"12")? == [.Int(12)]
+    assert tokens(b"(open")? == []
+    assert tokens(b"% only")? == []
+}
+
+test "an escaped line end keeps its newline when two reads share it" {
+    // pdfminer reads 4096 bytes at a time.
+    for pad in 4092..=4095 {
+        let src: Vec<u8> = b"("
+        for _ in 0..pad { src.push('a') }
+        src.push_bytes(b"\\\r\nb)")
+        let found = tokens(src)?
+        let .Str(s) = found[0] else {
+            assert false
+            return
+        }
+        assert s.len() == (if pad == 4093 { pad + 2 } else { pad + 1 })
+    }
+}

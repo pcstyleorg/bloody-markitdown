@@ -117,6 +117,8 @@ priv fn ContentParser.inline_image(mut p: ContentParser, mut d: Document) fails 
             false
         },
         .Some(.Dict(_)) => fail py_error("KeyError", "0"),
+        // `null` is a keyword like any other in a content stream.
+        .Some(.Null) => fail py_error("TypeError", "'PSKeyword' object is not subscriptable"),
         .Some(o) => fail py_error("TypeError", "'${py_type(o)}' object is not subscriptable"),
         .None => false,
     }

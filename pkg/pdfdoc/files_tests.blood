@@ -1,0 +1,64 @@
+namespace markitdown.pdfdoc
+
+priv fn error_text(e: markitdown.core.Error) -> str {
+    match e {
+        .Failed { kind, message } => "$kind: $message",
+        _ => "another error",
+    }
+}
+
+/// What the port reads from a file, in the format of `dump` in `testdata/generate.py`.
+priv fn dump(data: [u8]) -> str {
+    let out = std.text.Builder.new()
+    let d = open(data) catch { e => return "open failed ${error_text(e)}\n" }
+    out.push_str("catalog ${d.catalog.py_repr()}\n")
+    for i in d.info { out.push_str("info ${i.py_repr()}\n") }
+    let numbers = d.numbers() catch { e => return "numbers failed ${error_text(e)}\n" }
+    for n in numbers {
+        let o = d.try_resolve(Obj.Ref { num: n, generation: 0 }) catch {
+            e => {
+                out.push_str("${n.to_i64()} failed ${error_text(e)}\n")
+                continue
+            },
+        }
+        out.push_str("${n.to_i64()} ${o.py_repr()}\n")
+        if o is .Stream(s) {
+            let text = try { data_text(d.stream_data(s)?) } catch { e => "failed ${error_text(e)}" }
+            out.push_str("  $text\n")
+        }
+    }
+    let pages = d.pages() catch {
+        e => {
+            out.push_str("pages failed ${error_text(e)}\n")
+            return out.finish()
+        },
+    }
+    for p in pages {
+        let m = p.mediabox
+        let c = p.cropbox
+        let boxes = Obj.Array([.Real(m.0), .Real(m.1), .Real(m.2), .Real(m.3), .Real(c.0), .Real(c.1), .Real(c.2), .Real(c.3)])
+        out.push_str("page ${p.num.to_i64()} ${boxes.py_repr()} ${p.rotate} ${p.resources.py_repr()}\n")
+    }
+    out.finish()
+}
+
+priv fn data_text(data: Vec<u8>) -> str {
+    if data.len() <= 80 { return py_bytes(data) }
+    let hash = std.bytes.Bytes.new()
+    for c in std.crypto.sha256(data) { hash.push_hex(c.to_u64(), 2, .Lower) }
+    "${data.len()} ${hash.to_str() ?? ""}"
+}
+
+test "files in testdata read as pdfminer reads them" {
+    provide { std.sys.Host } {
+        let dir = "pkg/pdfdoc/testdata"
+        let checked: u64 = 0
+        for e in std.sys.Fs.list(dir)? {
+            if !e.name.ends_with(".pdf") { continue }
+            let want = std.sys.Fs.read_text("$dir/${e.name.replace(".pdf", ".txt")}")?
+            std.test.assert_eq(e.name, dump(std.sys.Fs.read("$dir/${e.name}")?), want)
+            checked += 1
+        }
+        assert checked >= 22
+    }
+}

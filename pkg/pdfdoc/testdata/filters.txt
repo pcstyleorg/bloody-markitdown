@@ -1,0 +1,69 @@
+catalog {'Type': /'Catalog', 'Pages': <PDFObjRef:2>}
+1 {'Type': /'Catalog', 'Pages': <PDFObjRef:2>}
+2 {'Type': /'Pages', 'Kids': [<PDFObjRef:3>], 'Count': 1}
+3 {'Type': /'Page', 'Parent': <PDFObjRef:2>, 'MediaBox': [0, 0, 612, 792], 'Contents': <PDFObjRef:4>}
+4 <PDFStream(4): raw=1, {'Length': 1}>
+  b'q'
+5 <PDFStream(5): raw=1589, {'Length': 1589, 'Filter': /'FlateDecode'}>
+  6044 d21ca62c1db0b6678ab84f7a11911494a777da44c1530115561bf55b9bf41175
+6 <PDFStream(6): raw=794, {'Length': 794, 'Filter': /'FlateDecode'}>
+  2973 6f44cc2394a3b0a9a4c38f3a46ebfdb63d18bb8daa60df35aeea743b75540444
+7 <PDFStream(7): raw=1589, {'Length': 1589, 'Filter': /'FlateDecode'}>
+  6043 642c7aa054d58d18c0728a0576885a3cded339c6c736fd23b363033e9328e429
+8 <PDFStream(8): raw=1589, {'Length': 1589, 'Filter': /'FlateDecode'}>
+  6044 d21ca62c1db0b6678ab84f7a11911494a777da44c1530115561bf55b9bf41175
+9 <PDFStream(9): raw=1597, {'Length': 1597, 'Filter': /'Fl'}>
+  6044 d21ca62c1db0b6678ab84f7a11911494a777da44c1530115561bf55b9bf41175
+10 <PDFStream(10): raw=1583, {'Length': 1583, 'Filter': /'FlateDecode'}>
+  b''
+11 <PDFStream(11): raw=8, {'Length': 8, 'Filter': /'FlateDecode'}>
+  b''
+12 <PDFStream(12): raw=1765, {'Length': 1765, 'Filter': /'LZWDecode'}>
+  6044 d21ca62c1db0b6678ab84f7a11911494a777da44c1530115561bf55b9bf41175
+13 <PDFStream(13): raw=700, {'Length': 700, 'Filter': /'LZW'}>
+  2078 c208c5fcdaf5dc8fae2a90f683177a1df90004cf64cd24f969e62915dd9ba90b
+14 <PDFStream(14): raw=19, {'Length': 19, 'Filter': /'ASCII85Decode'}>
+  b'Hello World!'
+15 <PDFStream(15): raw=17, {'Length': 17, 'Filter': /'A85'}>
+  b'Hell\x00\x00\x00\x00o Worl'
+16 <PDFStream(16): raw=17, {'Length': 17, 'Filter': /'ASCIIHexDecode'}>
+  b'Hello '
+17 <PDFStream(17): raw=8, {'Length': 8, 'Filter': /'AHx'}>
+  failed Error: Non-hexadecimal digit found
+18 <PDFStream(18): raw=18, {'Length': 18, 'Filter': /'RunLengthDecode'}>
+  b'Hello!!!?'
+19 <PDFStream(19): raw=6, {'Length': 6, 'Filter': /'RL'}>
+  failed RuntimeError: generator raised StopIteration
+20 <PDFStream(20): raw=35, {'Length': 35, 'Filter': [/'AHx', /'Fl', /'RL']}>
+  b'Hello!!!'
+21 <PDFStream(21): raw=65, {'Length': 65, 'Filter': /'FlateDecode', 'DecodeParms': {'Predictor': 15, 'Columns': 8}}>
+  b"\x00\x07\x0e\x15\x1c$+29y\xc1\x10f\xc3'\x93\xac\xf3B\x98\xf6Z\xc58\x02.\xf3\x87\x87@Z(\xe8\xd5\xe7\x83\x86Jk@\x08\xfc\x15\xb8\xc2\x8e\xb6\x92"
+22 <PDFStream(22): raw=65, {'Length': 65, 'Filter': /'FlateDecode', 'DecodeParms': {'Predictor': 10, 'Columns': 4, 'Colors': 2}}>
+  b'\x00\x07\x0e\x15\x1c$+29@\x81\x8f\xd7\xec;X\xac\xba\x02\x17g\x83\xd9\xfd\x02\x11\xbd\xd6[|r\x9b\xe8\xfe\xdc\xfa^\x86\x83\xb3\x08%\n/\x9a\xca\xce\x05'
+23 <PDFStream(23): raw=51, {'Length': 51, 'Filter': /'FlateDecode', 'DecodeParms': {'Predictor': 15, 'Columns': 8}}>
+  b"\x00\x07\x0e\x15\x1c$+29y\xc1\x10f\xc3'\x93\xac\xf3B\x98\xf6Z\xc58\x02.\xf3\x87\x87@Z(\xe8\xd5\xe7"
+24 <PDFStream(24): raw=66, {'Length': 66, 'Filter': /'FlateDecode', 'DecodeParms': {'Predictor': 15, 'Columns': 8}}>
+  failed PDFValueError: Unsupported predictor value: 7
+25 <PDFStream(25): raw=59, {'Length': 59, 'Filter': /'FlateDecode', 'DecodeParms': [{'Predictor': 2, 'Columns': 4, 'Colors': 3}]}>
+  b'\x00\x07\x0e\x15#2@Uk\x80\x9d\xbaV]d\xc2\xd0\xdeCXn\xda\xf6\x13\xac\xb4\xbbn}\x8bF\\q3Pm\x03\n\x11\x1b*8I_t\x8d\xaa\xc6'
+26 <PDFStream(26): raw=59, {'Length': 59, 'Filter': /'FlateDecode', 'DecodeParms': {'Predictor': 2, 'Columns': 5, 'Colors': 3}}>
+  failed IndexError: index out of range
+27 <PDFStream(27): raw=59, {'Length': 59, 'Filter': /'FlateDecode', 'DecodeParms': {'Predictor': 3}}>
+  failed PDFNotImplementedError: Unsupported predictor: 3
+28 <PDFStream(28): raw=8, {'Length': 8, 'Filter': /'CCITTFaxDecode', 'DecodeParms': {'K': -1, 'Columns': 16}}>
+  b'\xf1\xff\xf1\xff\xfb\xff\xff\xff\xff\xff\xff\xfc'
+29 <PDFStream(29): raw=8, {'Length': 8, 'Filter': /'CCITTFaxDecode', 'DecodeParms': {'K': -1, 'Columns': 16, 'BlackIs1': True}}>
+  b'\x0e\x00\x0e\x00\x04\x00\x00\x00\x00\x00\x00\x03'
+30 <PDFStream(30): raw=8, {'Length': 8, 'Filter': /'CCITTFaxDecode', 'DecodeParms': {'K': -1, 'Columns': 16, 'EncodedByteAlign': True}}>
+  b'\xf1\xff\xf1\xff\xfb\xff\xff\xff'
+31 <PDFStream(31): raw=6, {'Length': 6, 'Filter': /'CCITTFaxDecode', 'DecodeParms': {'K': -1, 'Columns': 16}}>
+  b'H\x84'
+32 <PDFStream(32): raw=8, {'Length': 8, 'Filter': /'CCITTFaxDecode', 'DecodeParms': {'K': 0, 'Columns': 16}}>
+  failed PDFValueError: 0
+33 <PDFStream(33): raw=10, {'Length': 10, 'Filter': /'DCTDecode'}>
+  b'\xff\xd8 a photo'
+34 <PDFStream(34): raw=1, {'Length': 1, 'Filter': /'Crypt'}>
+  failed PDFNotImplementedError: /Crypt filter is unsupported
+35 <PDFStream(35): raw=1, {'Length': 1, 'Filter': /'Nope'}>
+  failed PDFNotImplementedError: Unsupported filter: /'Nope'
+page 3 [0.0, 0.0, 612.0, 792.0, 0.0, 0.0, 612.0, 792.0] 0 {}

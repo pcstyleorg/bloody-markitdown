@@ -1,0 +1,59 @@
+namespace markitdown.pdfdoc
+
+// The expected values are what `PDFContentParser` of pdfminer.six 20260107 returns.
+
+/// Everything the parser returns for these streams: operands as Python prints them, and operators
+/// after `op`.
+priv fn run(parts: Vec<Vec<u8>>) -> str {
+    let doc = open(b"1 0 obj\n<<>>\nendobj\ntrailer<</Root 1 0 R>>\nstartxref\n") catch { e => return "open failed ${error_text(e)}" }
+    let streams = [Stream { dict: Dict { entries: [] }, raw: raw.clone() } for raw in parts]
+    let p = ContentParser.new(move streams)
+    let out: Vec<str> = []
+    loop {
+        let step = p.next(mut doc) catch {
+            e => {
+                out.push("failed ${error_text(e)}")
+                break
+            },
+        }
+        match step {
+            .Some(.Keyword(op)) => out.push("op $op"),
+            .Some(.Obj(.Stream(s))) => out.push("image ${s.dict.py_repr()} ${py_bytes(s.raw)}"),
+            .Some(.Obj(o)) => out.push(o.py_repr()),
+            .None => break,
+        }
+    }
+    std.text.join(out, " | ")
+}
+
+test "operands and operators" {
+    assert run([b"q 1 0 0 1 72.5 -3 cm /F1 12 Tf [(A) -120 (B)] TJ (it''s) ' T* f* true null << /MCID 0 >> BDC"])
+        == "op q | 1 | 0 | 0 | 1 | 72.5 | -3 | op cm | /'F1' | 12 | op Tf | [b'A', -120, b'B'] | op TJ | b\"it''s\" | op ' | op T* | op f* | True | op null | {'MCID': 0} | op BDC"
+    assert run([]) == ""
+    assert run([b""]) == ""
+}
+
+test "an inline image ends at EI and a space" {
+    assert run([b"BI /W 2 /H 1 /CS /RGB ID \x00EI\xff E\nEI Q"]) == r"image {'W': 2, 'H': 1, 'CS': /'RGB'} b'\x00EI\xff E' | op EI | op Q"
+    assert run([b"BI /W 1 ID \r\ndata\r\nEI\nQ"]) == r"image {'W': 1} b'\r\ndata' | op EI | op Q"
+    assert run([b"BI /W 1 ID no end"]) == ""
+    // Without a value for `/W` there is no image, and its data is read as operators.
+    assert run([b"BI /W ID x EI Q"]) == "op x | op EI | op Q"
+}
+
+test "an inline image in ASCII85 ends at its own marker" {
+    assert run([b"BI /F /A85 /W 1 ID 87cURD]~>\nEI Q"]) == "image {'F': /'A85', 'W': 1} b'87cURD]~>' | op EI | op Q"
+    assert run([b"BI /F [/A85 /Fl] ID ab~> EI Q"]) == "image {'F': [/'A85', /'Fl']} b'ab~>' | op EI | op Q"
+    assert run([b"BI /F [] ID x EI "]) == "failed IndexError: list index out of range"
+    assert run([b"BI /F null ID x EI "]) == "failed TypeError: 'PSKeyword' object is not subscriptable"
+}
+
+test "content streams are read as one, with a line end between them" {
+    assert run([b"12", b"34 Td (ab", b"cd) Tj /F", b"1 1 Tf B", b"I Q"]) == r"12 | 34 | op Td | b'ab\ncd' | op Tj | /'F' | 1 | 1 | op Tf | op B | op I | op Q"
+    assert run([b"q [1 2", b"", b"3] Q [4 5"]) == "op q | [1, 2, 3] | op Q"
+}
+
+test "brackets that do not match" {
+    assert run([b"5 ] >> Q"]) == "5 | op Q"
+    assert run([b"<< /A 1 /B >> Q"]) == "failed PSSyntaxError: Invalid dictionary construct: [/'A', 1, /'B']"
+}

@@ -1,0 +1,19 @@
+catalog {'Type': /'Catalog', 'Pages': <PDFObjRef:2>}
+1 {'Type': /'Catalog', 'Pages': <PDFObjRef:2>}
+2 {'Type': /'Pages', 'Kids': [<PDFObjRef:3>, <PDFObjRef:4>, <PDFObjRef:9>, <PDFObjRef:2>, <PDFObjRef:99>, <PDFObjRef:11>], 'MediaBox': [0, 0, 100, 200], 'Resources': {'A': 1}, 'Rotate': 90}
+3 {'Type': /'Page', 'Rotate': 450}
+4 {'Type': /'Pages', 'Kids': [<PDFObjRef:5>, <PDFObjRef:6>, <PDFObjRef:7>], 'CropBox': [10, 10, 50, 50], 'Rotate': -90}
+5 {'Type': /'Page', 'MediaBox': [300, 400, 0, 0], 'Resources': <PDFObjRef:8>}
+6 {'Type': /'Page', 'MediaBox': <PDFObjRef:10>, 'CropBox': [b'x', 1, 2, 3], 'Rotate': 45}
+7 {'Type': /'Page', 'MediaBox': [1, 2, 3], 'Rotate': /'R'}
+8 {'Font': {'F1': <PDFObjRef:3>}}
+9 {'type': /'Page', 'MediaBox': [0, 0, 1.5, 2.5]}
+10 [0, 0, <PDFObjRef:12>, 9]
+11 {'Kids': [<PDFObjRef:3>], 'Type': /'Pages'}
+12 7.5
+13 {'Type': /'Page', 'MediaBox': [0, 0, <PDFObjRef:8>, 9]}
+page 3 [0.0, 0.0, 100.0, 200.0, 0.0, 0.0, 100.0, 200.0] 90 {'A': 1}
+page 5 [300.0, 400.0, 0.0, 0.0, 10.0, 10.0, 50.0, 50.0] 270 {'Font': {'F1': <PDFObjRef:3>}}
+page 6 [0.0, 0.0, 7.5, 9.0, 0.0, 0.0, 7.5, 9.0] 45 {'A': 1}
+page 7 [0.0, 0.0, 612.0, 792.0, 10.0, 10.0, 50.0, 50.0] 0 {'A': 1}
+page 9 [0.0, 0.0, 1.5, 2.5, 0.0, 0.0, 1.5, 2.5] 90 {'A': 1}

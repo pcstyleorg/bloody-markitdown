@@ -1,0 +1,13 @@
+catalog {'Type': /'Catalog', 'Pages': <PDFObjRef:2>}
+-9223372036854775806 None
+1 {'Type': /'Catalog', 'Pages': <PDFObjRef:2>}
+2 {'Type': /'Pages', 'Kids': [<PDFObjRef:3>, <PDFObjRef:99>], 'Count': 1}
+3 {'Type': /'Page', 'Parent': <PDFObjRef:2>, 'MediaBox': [0, 0, 612, 792], 'Contents': <PDFObjRef:4>}
+4 <PDFStream(4): raw=3, {'Length': 3}>
+  b'q Q'
+5 <PDFStream(5): raw=92, {'Length': 92, 'Type': /'ObjStm', 'N': 3, 'First': 14, 'Filter': /'FlateDecode'}>
+  105 213c24b74ccd7fec0990cba22efef93c7fda0f1f8d46ce99cc66d5b544fccb36
+6 {'In': b'a stream'}
+7 <PDFStream(7): raw=43, {'Length': 43, 'Type': /'XRef', 'W': [1, 2, 1], 'Root': <PDFObjRef:1>, 'Size': 8, 'Index': [0, 8, -9223372036854775807, 2], 'Filter': /'FlateDecode', 'DecodeParms': {'Predictor': 12, 'Columns': 4}}>
+  b'\x00\x00\x00\xff\x02\x00\x05\x00\x02\x00\x05\x01\x01\x00\t\x00\x01\x00Y\x00\x01\x00\x8b\x00\x02\x00\x05\x02\x01\x01C\x00'
+page 3 [0.0, 0.0, 612.0, 792.0, 0.0, 0.0, 612.0, 792.0] 0 {}
