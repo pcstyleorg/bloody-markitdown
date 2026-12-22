@@ -247,7 +247,12 @@ priv fn Document.read_trailer(mut d: Document) -> Dict fails { markitdown.core.E
 
 priv fn Document.next_trailer(mut d: Document) -> Obj fails { markitdown.core.Error } {
     let t = read_token(mut d)?
-    if !(t is .Keyword("trailer")) { fail py_error("AssertionError", "") }
+    match t {
+        .Keyword(kw) => {
+            if kw != "trailer" { fail py_error("AssertionError", "/${py_bytes(kw)}") }
+        },
+        _ => fail py_error("AssertionError", ""),
+    }
     read_object(mut d)?
 }
 
@@ -316,8 +321,10 @@ priv fn Document.list_object_stream(mut d: Document, container: i64, s: Stream, 
         o => fail py_error("TypeError", "'<' not supported between instances of 'int' and '${py_type(o)}'"),
     }
     for i in 0..std.num.min<i64>(n, (objs.len() / 2).to_i64()) {
+        let key = objs[i.to_u64() * 2]
+        if key is .Array(_) | .Dict(_) { fail py_error("TypeError", "unhashable type: '${py_type(key)}'") }
         // A key that is not a number can never be asked for.
-        if safe_number(objs[i.to_u64() * 2]) is .Some(num) { entries.push((num, Place { container: .Some(container), at: i, generation: 0 })) }
+        if safe_number(key) is .Some(num) { entries.push((num, Place { container: .Some(container), at: i, generation: 0 })) }
     }
 }
 
@@ -339,6 +346,7 @@ priv fn Document.read_xref_stream(mut d: Document) -> XRef fails { markitdown.co
     let .Array(w) = s.dict.get("W") else { fail py_error("TypeError", "cannot unpack non-iterable ${py_type(s.dict.get("W"))} object") }
     if w.len() < 3 { fail py_error("ValueError", "not enough values to unpack (expected 3, got ${w.len()})") }
     if w.len() > 3 { fail py_error("ValueError", "too many values to unpack (expected 3)") }
+    if w.contains(.Null) { fail py_error("AssertionError", "") }
     x.widths = Widths { a: width(w[0])?, b: width(w[1])?, c: width(w[2])? }
     x.data = d.stream_data(s)?
     x
