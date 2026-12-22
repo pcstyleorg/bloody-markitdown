@@ -289,3 +289,65 @@ test "compressed bodies decode as urllib3 decodes them" {
         assert get("/bad").err() == .Some(bad)
     }
 }
+
+test "local files are read and described as convert_local describes them" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("net")?
+        defer { std.r#test.TempDir.close_quiet(move tmp) }
+        let root: str = std.r#test.TempDir.path(tmp)
+        let path = std.path.join(root, "notes café.tar.gz")
+        std.sys.Fs.write(path, std.bytes.of_str("Local file contents"))?
+        let f = read_local(path, markitdown.core.PdfLimits {})?
+        assert f.data == std.bytes.of_str("Local file contents")
+        assert f.info == markitdown.core.StreamInfo { local_path: .Some(path.clone()), extension: .Some(".gz"), filename: .Some("notes café.tar.gz") }
+        let uri = "file://localhost${quote(path, "/")}"
+        provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+            let g = fetch(uri, markitdown.core.PdfLimits {})?
+            assert g.data == f.data && g.info == f.info
+        }
+        let noext = std.path.join(root, ".bashrc")
+        std.sys.Fs.write(noext, [])?
+        let h = read_local_hinted(noext, markitdown.core.StreamInfo { mimetype: .Some("text/plain") }, markitdown.core.PdfLimits {})?
+        assert h.data.is_empty()
+        assert h.info == markitdown.core.StreamInfo { local_path: .Some(noext.clone()), extension: .Some(""), filename: .Some(".bashrc"), mimetype: .Some("text/plain") }
+        let missing = std.path.join(root, "it's.txt")
+        assert (try read_local(missing, markitdown.core.PdfLimits {})).err() == .Some(Error.Io { errno: .Some(2), message: "[Errno 2] No such file or directory: \"${missing}\"" })
+        assert (try read_local(root, markitdown.core.PdfLimits {})).err() == .Some(Error.Io { errno: .Some(21), message: "[Errno 21] Is a directory: '${root}'" })
+        assert (try read_local("a\u{0}b", markitdown.core.PdfLimits {})).err() == .Some(Error.BadUri("embedded null byte"))
+    }
+}
+
+test "max_input_bytes applies once the input is recognized as a PDF" {
+    provide { std.sys.SystemFs, http.Client.Stub(stub_site()
+        .with_route(route("/doc.pdf", reply(200, [], [], b"0123456789ABC")))
+        .with_route(route("/version", reply(200, [], [], b"%PDF-1.7\nrest of it")))
+        .with_route(route("/zip.pdf", reply(200, [], [], b"PK\x03\x04 then more bytes")))) } {
+        let small = markitdown.core.PdfLimits { max_input_bytes: 12 }
+        let limit = Error.Limit(PDF_LIMIT_MESSAGE)
+        assert (try fetch("http://example.com/doc.pdf", small)).err() == .Some(limit.clone())
+        assert (try fetch("http://example.com/version", small)).err() == .Some(limit.clone())
+        assert (try fetch("http://example.com/zip.pdf", small))?.data.len() == 20
+        assert (try fetch("data:application/pdf;base64,MDEyMzQ1Njc4OUFCQw==", small)).err() == .Some(limit.clone())
+        assert (try fetch_hinted("data:,0123456789ABC", markitdown.core.StreamInfo { extension: .Some(".PDF") }, small)).err() == .Some(limit.clone())
+        assert (try fetch("data:,0123456789ABC", small))?.data.len() == 13
+        assert (try fetch("data:application/pdf,0123456789AB", small))?.data.len() == 12
+    }
+}
+
+test "basic credentials in the URL are sent until the host changes" {
+    let cfg = http.ClientStubConfig.empty()
+        .with_route(route("/start", reply(302, ["Location"], ["/same"], b"")))
+        .with_route(route("/same", reply(302, ["Location"], ["https://other.example/end"], b"")))
+        .with_route(route("/end", reply(200, [], [], b"done")))
+    provide { std.sys.SystemFs, http.Client.Stub(cfg) } {
+        let f = fetch("http://user:p%40ss@example.com/start", markitdown.core.PdfLimits {})?
+        assert f.data == std.bytes.of_str("done")
+        assert f.info.url == .Some("https://other.example/end")
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 3
+        assert sent[0].url == "http://example.com/start"
+        assert sent[0].headers.get("Authorization") == .Some("Basic dXNlcjpwQHNz")
+        assert sent[1].headers.get("Authorization") == .Some("Basic dXNlcjpwQHNz")
+        assert sent[2].headers.get("Authorization") == .None
+    }
+}
