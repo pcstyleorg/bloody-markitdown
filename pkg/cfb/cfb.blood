@@ -7,36 +7,463 @@ pub struct Entry {
     pub path: str
     pub is_stream: bool
     pub size: u64
+    /// The directory entry's index.
     priv sector: u32
+}
+
+/// One directory entry that the walk from the root reached, as olefile's `OleDirectoryEntry`.
+priv struct Node {
+    name: str
+    kind: u8
+    start: u32
+    size: u64
+    left: u32
+    right: u32
+    child: u32
+    name_length: u64
+    size_high: u64
+    kids: Vec<u64> = []
+    used: bool = false
+    /// Where its `Entry` is: in `File.entries`, or in `File.hidden` when `hidden`.
+    slot: u64 = 0xFFFFFFFFFFFFFFFF
+    hidden: bool = false
 }
 
 /// An open compound file. It owns a copy of the bytes.
 pub struct File {
+    /// What olefile's `listdir(streams=True, storages=True)` lists, in its order.
     pub entries: Vec<Entry>
     priv data: Vec<u8>
+    priv ss: u64 = 512
+    priv mini_ss: u64 = 64
+    priv mini_fat_start: u32 = 0
+    priv mini_fat_sectors: u32 = 0
+    priv fat: Vec<u32> = []
+    priv nodes: Vec<Node> = []
+    /// `Entry` values for nodes that `listdir` skips but olefile's `_find` still reaches, such as
+    /// the root or a child of a stream.
+    priv hidden: Vec<Entry> = []
 }
+
+const MAGIC: [u8; 8] = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1"
+const ENDOFCHAIN: u32 = 0xFFFFFFFE
+const FREESECT: u32 = 0xFFFFFFFF
+const NOSTREAM: u32 = 0xFFFFFFFF
+const SSIZE_MAX: u64 = 0x7FFFFFFFFFFFFFFF
+const MINI_CUTOFF: u64 = 4096
+/// How far one stream may grow past the file's own size by revisiting sectors in a looping
+/// chain. olefile has no limit; it runs out of memory instead.
+const LOOP_SLACK: u64 = 67108864
+/// How many Python frames olefile's recursive directory walk may stack, counted from the root's
+/// `build_storage_tree` as 1, before Python raises `RecursionError`. Measured on the original
+/// called through `MarkItDown.convert_stream`, where `accepts` and `convert` open the file at
+/// the same depth.
+const MAX_FRAMES: u64 = 992
 
 /// Whether `data` starts with the compound file signature.
 pub fn is_cfb(data: [u8]) -> bool {
-    data.len() >= 8 && data[..8] == b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1"
+    data.len() >= 8 && data[..8] == MAGIC
 }
 
-/// Reads the directory. Damaged files fail the way olefile does.
+priv fn ole_error(message: str) -> markitdown.core.Error { markitdown.core.failed("OleFileError", message) }
+
+priv fn u16_at(d: [u8], at: u64) -> u64 { d[at].to_u64() | (d[at + 1].to_u64() << 8) }
+
+priv fn u32_at(d: [u8], at: u64) -> u32 {
+    d[at].to_u32() | (d[at + 1].to_u32() << 8) | (d[at + 2].to_u32() << 16) | (d[at + 3].to_u32() << 24)
+}
+
+/// `2 ** shift`, or `u64` max when that does not fit. Every use of a value that large ends
+/// in the same branch the exact value would take.
+priv fn pow2(shift: u64) -> u64 { if shift >= 64 { std.u64.MAX } else { 1u64 << shift } }
+
+priv fn ceil_div(n: u64, d: u64) -> u64 {
+    let q = n / d
+    if n % d != 0 { q + 1 } else { q }
+}
+
+/// Python's `a // b` on integers, for `b != 0`.
+priv fn floor_div(a: i64, b: i64) -> i64 {
+    let q = a / b
+    if a % b != 0 && ((a < 0) != (b < 0)) { q - 1 } else { q }
+}
+
+/// Reads the directory. Damaged files fail the way olefile does, with its default tolerance:
+/// only defects it rates fatal, and Python's own exceptions, stop it.
 pub fn open(data: [u8]) -> File fails { markitdown.core.Error } {
-    if !is_cfb(data) { fail markitdown.core.failed("NotOleFileError", "not an OLE2 structured storage file") }
-    File { entries: [], data: data.to_vec() }
+    let filesize = data.len()
+    if filesize < 512 || !is_cfb(data) {
+        fail markitdown.core.failed("NotOleFileError", "not an OLE2 structured storage file")
+    }
+    let shift = u16_at(data, 30)
+    let mini_shift = u16_at(data, 32)
+    // olefile logs both sizes with `%d` before it checks them, and Python refuses to format an
+    // integer of more than 4300 digits.
+    if shift >= 14285 || mini_shift >= 14285 {
+        fail markitdown.core.failed("ValueError", "Exceeds the limit (4300 digits) for integer string conversion; use sys.set_int_max_str_digits() to increase the limit")
+    }
+    let ss = pow2(shift)
+    let mini_ss = pow2(mini_shift)
+    let num_fat = u32_at(data, 44)
+    let first_dir = u32_at(data, 48)
+    let first_difat = u32_at(data, 68)
+    let num_difat = u32_at(data, 72)
+    let nb_sect = ceil_div(filesize, ss) - 1
+    let fat = load_fat(data, ss, nb_sect, num_fat, first_difat, num_difat)?
+    let f = File {
+        entries: []
+        data: data.to_vec()
+        ss
+        mini_ss
+        mini_fat_start: u32_at(data, 60)
+        mini_fat_sectors: u32_at(data, 64)
+        fat
+    }
+    load_directory(mut f, first_dir)?
+    f
+}
+
+/// `OleFileIO.getsect`: the offset of sector `sect`, whose `ss` bytes all lie in the file.
+priv fn sector_at(data: [u8], ss: u64, sect: u32) -> u64 fails { markitdown.core.Error } {
+    let pos = ss.saturating_mul(sect.to_u64() + 1)
+    if pos > SSIZE_MAX { fail ole_error("OLE sector index out of range") }
+    if pos.saturating_add(ss) > data.len() { fail ole_error("incomplete OLE sector") }
+    pos
+}
+
+/// The check `array.array("I", sector)` makes.
+priv fn check_array(len: u64) fails { markitdown.core.Error } {
+    if len % 4 != 0 { fail markitdown.core.failed("ValueError", "bytes length not a multiple of item size") }
+}
+
+/// Appends the little-endian words of `s` to `fat` while it holds fewer than `cap`.
+priv fn push_words(mut fat: Vec<u32>, s: [u8], cap: u64) {
+    let at: u64 = 0
+    while at + 4 <= s.len() && fat.len() < cap {
+        fat.push(u32_at(s, at))
+        at += 4
+    }
+}
+
+/// `OleFileIO.loadfat_sect`: follows the first `count` FAT sector numbers in `index` up to the
+/// first end marker.
+priv fn load_fat_sectors(data: [u8], ss: u64, mut fat: Vec<u32>, index: [u8], count: u64, cap: u64) fails { markitdown.core.Error } {
+    for i in 0..count {
+        let isect = u32_at(index, i * 4)
+        if isect == ENDOFCHAIN || isect == FREESECT { return }
+        let pos = sector_at(data, ss, isect)?
+        check_array(ss)?
+        push_words(mut fat, data[pos..pos + ss], cap)
+    }
+}
+
+/// `OleFileIO.loadfat`. The FAT is kept to the `nb_sect` entries olefile keeps after loading,
+/// and a looping DIFAT chain is followed by arithmetic once it repeats.
+priv fn load_fat(data: [u8], ss: u64, nb_sect: u64, num_fat: u32, first_difat: u32, num_difat: u32) -> Vec<u32> fails { markitdown.core.Error } {
+    let fat: Vec<u32> = []
+    load_fat_sectors(data, ss, mut fat, data[76..512], 109, nb_sect)?
+    if num_difat == 0 { return fat }
+    if first_difat.to_u64() >= nb_sect { fail ole_error("incorrect DIFAT, first index out of range") }
+    let per = (ss / 4).to_i64() - 1
+    if per == 0 { fail markitdown.core.failed("ZeroDivisionError", "integer division or modulo by zero") }
+    let nb_difat = floor_div(num_fat.to_i64() - 109 + per - 1, per)
+    if num_difat.to_i64() != nb_difat { fail markitdown.core.failed("OSError", "incorrect DIFAT") }
+    let total = nb_difat.to_u64()
+    let seen: Vec<u64> = Vec.filled(nb_sect, 0u64)
+    let seq: Vec<u32> = []
+    let lens: Vec<u64> = []
+    let cur = first_difat
+    let i: u64 = 0
+    while i < total {
+        let c = cur.to_u64()
+        if c < nb_sect && seen[c] != 0 {
+            // The chain has come back to a sector it read before, so every later step repeats
+            // the cycle: no new sector is read, and the FAT grows by the same block each time.
+            let j = seen[c] - 1
+            let cycle = i - j
+            let left = total - i
+            let block: Vec<u32> = fat.view_of()[lens[j]..].to_vec()
+            if !block.is_empty() {
+                let rounds: u64 = 0
+                while rounds < left / cycle && fat.len() < nb_sect {
+                    for x in block {
+                        if fat.len() < nb_sect { fat.push(x) }
+                    }
+                    rounds += 1
+                }
+                let part = lens[j + left % cycle] - lens[j]
+                for k in 0..part {
+                    if fat.len() < nb_sect { fat.push(block[k]) }
+                }
+            }
+            cur = seq[j + left % cycle]
+            break
+        }
+        if c < nb_sect { seen[c] = i + 1 }
+        seq.push(cur)
+        lens.push(fat.len())
+        let pos = sector_at(data, ss, cur)?
+        check_array(ss)?
+        let n = per.to_u64()
+        let s = data[pos..pos + ss]
+        load_fat_sectors(data, ss, mut fat, s, n, nb_sect)?
+        cur = u32_at(s, n * 4)
+        i += 1
+    }
+    if cur != ENDOFCHAIN && cur != FREESECT { fail markitdown.core.failed("OSError", "incorrect end of DIFAT") }
+    fat
+}
+
+/// `OleStream`: the bytes of the chain from `start` through `fat`, in sectors of `ss` bytes
+/// that begin `offset` bytes into `src`. `size` is `.None` where olefile does not know it.
+priv fn read_chain(src: [u8], offset: u64, ss: u64, fat: [u32], start: u32, size: Option<u64>, limit: u64) -> Vec<u8> fails { markitdown.core.Error } {
+    let unknown = size.is_none()
+    let want = size ?? ss.saturating_mul(fat.len())
+    let count = if want == 0 { 0 } else { ceil_div(want, ss) }
+    let out = std.bytes.Bytes.new()
+    let sect = start
+    let i: u64 = 0
+    while i < count {
+        if !unknown && out.len() >= want { break }
+        if sect == ENDOFCHAIN && unknown { break }
+        if sect.to_u64() >= fat.len() { break }
+        let pos = offset.saturating_add(ss.saturating_mul(sect.to_u64()))
+        if pos > SSIZE_MAX { break }
+        if ss > SSIZE_MAX { fail markitdown.core.failed("OverflowError", "cannot fit 'int' into an index-sized integer") }
+        let from = std.num.min(pos, src.len())
+        let to = std.num.min(pos.saturating_add(ss), src.len())
+        if out.len() + (to - from) > limit { fail markitdown.core.Error.Limit("an OLE stream chain loops past ${limit} bytes") }
+        out.push_bytes(src[from..to])
+        sect = fat[sect.to_u64()]
+        i += 1
+    }
+    if out.len() > want { out.truncate(want) }
+    out.into_vec()
+}
+
+priv fn chain_limit(f: File) -> u64 { f.data.len() + LOOP_SLACK }
+
+/// `OleFileIO.loaddirectory`, which builds the tree from the root.
+priv fn load_directory(mut f: File, first_dir: u32) fails { markitdown.core.Error } {
+    let dir = read_chain(f.data, f.ss, f.ss, f.fat, first_dir, .None, chain_limit(f))?
+    let max_entries = dir.len() / 128
+    if max_entries == 0 { fail ole_error("OLE directory index out of range") }
+    let slots: Vec<u64> = Vec.filled(max_entries, std.u64.MAX)
+    let root = load_entry(mut f, dir, mut slots, 0)
+    build_tree(mut f, dir, mut slots, root, 1)?
+    list(mut f, root, "", 0)
+    for i in 0..f.nodes.len() {
+        if f.nodes[i].slot == std.u64.MAX {
+            let path = if i == 0 { "" } else { f.nodes[i].name.clone() }
+            f.hidden.push(Entry { path, is_stream: f.nodes[i].kind == 2, size: f.nodes[i].size, sector: i.to_u32() })
+            f.nodes[i].slot = f.hidden.len() - 1
+            f.nodes[i].hidden = true
+        }
+    }
+}
+
+/// `OleDirectoryEntry.__init__` for entry `sid`, or the node already made for it.
+priv fn load_entry(mut f: File, dir: [u8], mut slots: Vec<u64>, sid: u32) -> u64 {
+    let s = sid.to_u64()
+    if slots[s] != std.u64.MAX { return slots[s] }
+    let e = dir[s * 128..s * 128 + 128]
+    let name_length = u16_at(e, 64)
+    let namelength = std.num.min(name_length, 64)
+    // Python's `name_raw[:namelength - 2]`: a length below 2 slices from the end.
+    let cut = if namelength >= 2 { namelength - 2 } else { 62 + namelength }
+    let low = u32_at(e, 120).to_u64()
+    let high = u32_at(e, 124).to_u64()
+    let size = if f.ss == 512 { low } else { low + (high << 32) }
+    f.nodes.push(Node {
+        name: utf16le_replace(e[..cut])
+        kind: e[66]
+        start: u32_at(e, 116)
+        size
+        left: u32_at(e, 68)
+        right: u32_at(e, 72)
+        child: u32_at(e, 76)
+        name_length
+        size_high: high
+    })
+    slots[s] = f.nodes.len() - 1
+    slots[s]
+}
+
+/// Fails as Python does when the walk stacks a frame at `depth`.
+priv fn frame(depth: u64) fails { markitdown.core.Error } {
+    if depth > MAX_FRAMES { fail markitdown.core.failed("RecursionError", "maximum recursion depth exceeded") }
+}
+
+/// How many frames deeper than its caller `OleDirectoryEntry.__init__` reaches for the entry at
+/// `node`: its logging calls, plus a defect report or the duplicate-stream check where olefile
+/// makes them. A stream whose first sector repeats another's reaches one frame further; that
+/// case is not tracked.
+priv fn init_frames(f: File, node: u64, sid: u32) -> u64 {
+    let n = f.nodes.get_view(node) ?? return 4
+    let defect = (n.kind > 2 && n.kind != 5) || (n.kind == 5) != (sid == 0) || n.name_length > 64
+        || (f.ss == 512 && n.size_high != 0 && n.size_high != 0xFFFFFFFF) || (n.kind == 1 && n.size != 0)
+    if defect || ((n.kind == 2 || n.kind == 5) && n.size > 0) { 5 } else { 4 }
+}
+
+/// `OleDirectoryEntry.build_storage_tree`. `depth` counts the Python frames of the walk.
+priv fn build_tree(mut f: File, dir: [u8], mut slots: Vec<u64>, node: u64, depth: u64) fails { markitdown.core.Error } {
+    frame(depth + 2)?
+    let child = f.nodes[node].child
+    if child == NOSTREAM { return }
+    append_kids(mut f, dir, mut slots, node, child, depth + 1)?
+    let kids = std.mem.take(mut f.nodes[node].kids)
+    f.nodes[node].kids = sort_by_name(f, kids)
+}
+
+/// `OleDirectoryEntry.append_kids`: an in-order walk of one storage's red-black tree.
+priv fn append_kids(mut f: File, dir: [u8], mut slots: Vec<u64>, parent: u64, sid: u32, depth: u64) fails { markitdown.core.Error } {
+    frame(depth + 2)?
+    if sid == NOSTREAM { return }
+    if sid.to_u64() >= slots.len() {
+        frame(depth + 3)?
+        return
+    }
+    let fresh = slots[sid.to_u64()] == std.u64.MAX
+    let kid = load_entry(mut f, dir, mut slots, sid)
+    frame(depth + if fresh { init_frames(f, kid, sid) } else { 4 })?
+    if f.nodes[kid].used { return }
+    f.nodes[kid].used = true
+    let left = f.nodes[kid].left
+    append_kids(mut f, dir, mut slots, parent, left, depth + 1)?
+    f.nodes[parent].kids.push(kid)
+    let right = f.nodes[kid].right
+    append_kids(mut f, dir, mut slots, parent, right, depth + 1)?
+    build_tree(mut f, dir, mut slots, kid, depth + 1)?
+}
+
+/// `list.sort()` over entries compared by name: stable, in code point order.
+priv fn sort_by_name(f: File, kids: Vec<u64>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for k in kids {
+        out.push(k)
+        let at = out.len() - 1
+        while at > 0 && name_less(f.nodes[k].name, f.nodes[out[at - 1]].name) {
+            out[at] = out[at - 1]
+            out[at - 1] = k
+            at -= 1
+        }
+    }
+    out
+}
+
+/// Compares names as UTF-8 bytes, which orders them by code point as Python does.
+priv fn name_less(a: str, b: str) -> bool {
+    let x: [u8] = a
+    let y: [u8] = b
+    let n = std.num.min(x.len(), y.len())
+    for i in 0..n {
+        if x[i] != y[i] { return x[i] < y[i] }
+    }
+    x.len() < y.len()
+}
+
+priv fn join(prefix: str, name: str) -> str { if prefix.is_empty() { name.clone() } else { "$prefix/$name" } }
+
+/// `OleFileIO._list` with both streams and storages. Each node is listed once, since the walk
+/// that built the tree gave each one a single parent.
+priv fn list(mut f: File, node: u64, prefix: str, depth: u64) {
+    if depth > MAX_FRAMES { return }
+    let kids = f.nodes[node].kids.clone()
+    for k in kids {
+        let path = join(prefix, f.nodes[k].name)
+        let kind = f.nodes[k].kind
+        if kind == 1 || kind == 2 {
+            f.entries.push(Entry { path: path.clone(), is_stream: kind == 2, size: f.nodes[k].size, sector: k.to_u32() })
+            f.nodes[k].slot = f.entries.len() - 1
+        }
+        if kind == 1 { list(mut f, k, path, depth + 1) }
+    }
+}
+
+/// Python's `str.lower()` for comparing names. The one unconditional multi-character mapping,
+/// `İ` to `i̇`, is applied; the final-sigma rule is not.
+priv fn py_lower(s: str) -> str {
+    if !s.contains("\u{130}") { return std.text.lower(s) }
+    std.text.lower(s.replace("\u{130}", "i\u{307}"))
+}
+
+/// `OleFileIO._find`: the node at `path`, walking from the root through every child list,
+/// including the ones `listdir` does not enter.
+priv fn find_node(f: File, path: str) -> Option<u64> {
+    let node: u64 = 0
+    for part in path.split("/") {
+        let want = py_lower(part)
+        let found: Option<u64> = .None
+        for k in f.nodes[node].kids {
+            if py_lower(f.nodes[k].name) == want {
+                found = .Some(k)
+                break
+            }
+        }
+        let .Some(k) = found else { return .None }
+        node = k
+    }
+    .Some(node)
 }
 
 /// The entry at `path`. Names compare without case, as olefile compares them.
 pub fn File.find(f: File, path: str) -> Option<view Entry> {
-    for i in 0..f.entries.len() {
-        if std.text.eq_ignore_ascii_case(f.entries[i].path, path) { return f.entries.get_view(i) }
-    }
-    .None
+    let .Some(node) = find_node(f, path) else { return .None }
+    if f.nodes[node].hidden { f.hidden.get_view(f.nodes[node].slot) } else { f.entries.get_view(f.nodes[node].slot) }
 }
 
-/// The bytes of the stream at `path`.
+/// `OleFileIO.loadminifat` and the mini stream it reads from.
+priv fn mini_parts(f: File) -> (Vec<u32>, Vec<u8>) fails { markitdown.core.Error } {
+    let root_size = f.nodes[0].size
+    let root_start = f.nodes[0].start
+    let stream_size = f.mini_fat_sectors.to_u64().saturating_mul(f.ss)
+    let nb_mini = if root_size == 0 { 0 } else { ceil_div(root_size, f.mini_ss) }
+    let raw = read_chain(f.data, f.ss, f.ss, f.fat, f.mini_fat_start, .Some(stream_size), chain_limit(f))?
+    check_array(raw.len())?
+    let minifat: Vec<u32> = []
+    push_words(mut minifat, raw, nb_mini)
+    let ministream = read_chain(f.data, f.ss, f.ss, f.fat, root_start, .Some(root_size), chain_limit(f))?
+    (minifat, ministream)
+}
+
+/// The bytes of the stream at `path`, as olefile's `openstream(path).read()`.
 pub fn File.read(f: File, path: str) -> Vec<u8> fails { markitdown.core.Error } {
-    let _ = f.data.len()
-    fail markitdown.core.failed("OSError", "file not found: $path")
+    let .Some(node) = find_node(f, path) else { fail markitdown.core.failed("OSError", "file not found") }
+    if f.nodes[node].kind != 2 { fail markitdown.core.failed("OSError", "this file is not a stream") }
+    let start = f.nodes[node].start
+    let size = f.nodes[node].size
+    if size < MINI_CUTOFF {
+        let (minifat, ministream) = mini_parts(f)?
+        return read_chain(ministream, 0, f.mini_ss, minifat, start, .Some(size), chain_limit(f))?
+    }
+    read_chain(f.data, f.ss, f.ss, f.fat, start, .Some(size), chain_limit(f))?
+}
+
+/// Python's `bytes.decode("utf-16-le", "replace")`, which olefile applies to entry names.
+pub fn utf16le_replace(b: [u8]) -> str {
+    let out = std.text.Builder.with_capacity(b.len())
+    let at: u64 = 0
+    while at + 1 < b.len() {
+        let u = b[at].to_u32() | (b[at + 1].to_u32() << 8)
+        at += 2
+        if u < 0xD800 || u > 0xDFFF {
+            let _ = out.push_scalar(u)
+        } else if u > 0xDBFF {
+            let _ = out.push_scalar(0xFFFD)
+        } else if at + 1 >= b.len() {
+            // A high surrogate cut off by the end: one replacement for all that is left.
+            let _ = out.push_scalar(0xFFFD)
+            at = b.len()
+        } else {
+            let v = b[at].to_u32() | (b[at + 1].to_u32() << 8)
+            if v >= 0xDC00 && v <= 0xDFFF {
+                let _ = out.push_scalar(0x10000 + ((u - 0xD800) << 10) + (v - 0xDC00))
+                at += 2
+            } else {
+                let _ = out.push_scalar(0xFFFD)
+            }
+        }
+    }
+    if at < b.len() { let _ = out.push_scalar(0xFFFD) }
+    out.finish()
 }

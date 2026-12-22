@@ -1,0 +1,194 @@
+namespace markitdown.pdffont
+
+/// A predefined CMap as cmaps.blood stores it: what differs from `base`, deflated and in base64.
+/// testdata/generate_cmaps.py describes the format.
+priv struct PackedCmap {
+    base: str = ""
+    recoding: Recoding = .Same
+    vertical: bool = false
+    data: str
+}
+
+/// What becomes of a base's codes, which are then UTF-16.
+@derive(Copy, Eq)
+priv enum Recoding { Same, Utf8, Utf32 }
+
+/// `CMap.code2cid`: what each byte leads to, in rows of 256. An entry is 0 for nothing, the number
+/// of the row for the next byte, or `LEAF` plus an id. Row 0 is for the first byte.
+@derive(Show)
+pub struct CodeTable { priv rows: Vec<u32> }
+
+const LEAF: u32 = 0x8000_0000
+
+/// `CMap.decode`, up to `limit` ids. A byte that leads nowhere is dropped, along with those that
+/// led to it.
+pub fn CodeTable.decode(t: CodeTable, bytes: [u8], limit: u64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if t.rows.is_empty() { return out }
+    let row: u32 = 0
+    for b in bytes {
+        if out.len() >= limit { break }
+        let next = t.rows[(row * 256 + b.to_u32()).to_u64()]
+        if next >= LEAF { out.push(next - LEAF) }
+        row = if next >= LEAF { 0 } else { next }
+    }
+    out
+}
+
+/// `CMapDB.get_cmap`, and whether the CMap is vertical. An unknown name gives an empty CMap, which
+/// decodes every string to nothing.
+priv fn find_cmap(name: str) -> (CidSplit, bool) fails { markitdown.core.Error } {
+    match name {
+        "Identity-H" => return (.Words, false),
+        "Identity-V" => return (.Words, true),
+        "OneByteIdentityH" => return (.Bytes, false),
+        "OneByteIdentityV" => return (.Bytes, true),
+        _ => {},
+    }
+    let table = CodeTable { rows: [] }
+    let .Some(top) = packed_cmap(name.replace("\0", "")) else { return (.Table(table), false) }
+    // The CMaps this one is built from, itself first, and how their codes are written.
+    let chain: Vec<(str, Recoding)> = [(top.data.clone(), top.recoding)]
+    let base = top.base.clone()
+    let recoding = top.recoding
+    while packed_cmap(base) is .Some(next) {
+        if recoding is .Same { recoding = next.recoding }
+        chain.push((next.data.clone(), recoding))
+        base = next.base.clone()
+    }
+    table.rows = Vec.filled(256, 0)
+    chain.reverse()
+    for part in chain { table.apply(unpack_data(part.0)?, part.1) }
+    table.prune()
+    (.Table(table), top.vertical)
+}
+
+/// `CMapDB.get_unicode_map` for a collection such as `Adobe-Japan1`, or `.None` for one that
+/// pdfminer has no map for.
+priv fn collection_map(coding: str, vertical: bool) -> Option<UnicodeMap> fails { markitdown.core.Error } {
+    let .Some(packed) = packed_text(coding.replace("\0", "")) else { return .None }
+    let map = new_unicode_map()
+    add_packed_text(mut map, unpack_data(packed.0)?)
+    if vertical { add_packed_text(mut map, unpack_data(packed.1)?) }
+    .Some(map)
+}
+
+priv fn add_packed_text(mut map: UnicodeMap, data: [u8]) {
+    let at: u64 = 0
+    let cid: u64 = 0
+    let next: i64 = 0
+    while at < data.len() {
+        if signed_varint(data, mut at) is .Some(delta) {
+            page_set(mut map.codes, cid, (next + delta).to_u32())
+            next += delta + 1
+        }
+        cid += 1
+    }
+}
+
+priv fn unpack_data(text: str) -> Vec<u8> fails { markitdown.core.Error } {
+    let packed = std.enc.base64_decode_vec(std.bytes.of_str(text), .StandardNoPad) catch { _ => fail damaged() }
+    std.compress.deflate.inflate(packed, std.compress.deflate.Options {}) catch { _ => fail damaged() }
+}
+
+/// The tables are compiled in and tested, so this is a bug here and not a fault of the input.
+priv fn damaged() -> markitdown.core.Error { markitdown.core.failed("AssertionError", "a built-in CMap is damaged") }
+
+priv fn varint(data: [u8], mut at: u64) -> u64 {
+    let n: u64 = 0
+    let shift: u64 = 0
+    while at < data.len() && shift < 63 {
+        let b = data[at].to_u64()
+        at += 1
+        n |= (b & 127) << shift
+        if b < 128 { break }
+        shift += 7
+    }
+    n
+}
+
+/// Zigzag plus one, so that 0 can mean "none".
+priv fn signed_varint(data: [u8], mut at: u64) -> Option<i64> {
+    let n = varint(data, mut at)
+    if n == 0 { return .None }
+    let half = ((n - 1) / 2).to_i64()
+    .Some(if (n - 1) & 1 == 1 { -half - 1 } else { half })
+}
+
+/// Writes the runs of codes in `data` over the table.
+priv fn CodeTable.apply(mut t: CodeTable, data: [u8], recoding: Recoding) {
+    let at: u64 = 0
+    let runs = varint(data, mut at)
+    // The bytes in a code, the gap before the run and its length.
+    let places: Vec<(u64, u64, u64)> = []
+    let size: u64 = 0
+    for _ in 0..runs {
+        let gap = varint(data, mut at)
+        if gap == 0 {
+            size = varint(data, mut at)
+            gap = varint(data, mut at)
+        }
+        places.push((size, gap - 1, 0))
+    }
+    for p in mut places { p.2 = varint(data, mut at) }
+    size = 0
+    let code: u64 = 0
+    let cid: i64 = 0
+    for p in places {
+        if p.0 != size {
+            size = p.0
+            code = 0
+        }
+        code += p.1
+        let delta = signed_varint(data, mut at)
+        if delta is .Some(d) { cid += d }
+        for _ in 0..p.2 {
+            let (as_size, as_code) = recode(size, code, recoding)
+            t.set(as_size, as_code, if delta is .None { 0 } else { LEAF + cid.to_u32() })
+            code += 1
+            if delta is .Some(_) { cid += 1 }
+        }
+    }
+}
+
+/// A UTF-16 code of 2 or 4 bytes in another encoding: its length and its bytes as a number.
+priv fn recode(size: u64, code: u64, recoding: Recoding) -> (u64, u64) {
+    if recoding is .Same { return (size, code) }
+    let c = if size == 4 { 0x10000 + ((code >> 16) - 0xD800) * 1024 + ((code & 0xFFFF) - 0xDC00) } else { code }
+    if recoding is .Utf32 { return (4, c) }
+    let tail = 0x80 | (c & 63)
+    if c < 0x80 { return (1, c) }
+    if c < 0x800 { return (2, (0xC0 | c >> 6) << 8 | tail) }
+    let middle = (0x80 | (c >> 6 & 63)) << 8 | tail
+    if c < 0x10000 { return (3, (0xE0 | c >> 12) << 16 | middle) }
+    (4, (0xF0 | c >> 18) << 24 | (0x80 | (c >> 12 & 63)) << 16 | middle)
+}
+
+/// Sets what the code of `size` bytes leads to.
+priv fn CodeTable.set(mut t: CodeTable, size: u64, code: u64, entry: u32) {
+    let row: u64 = 0
+    for i in 1..size {
+        let slot = row * 256 + (code >> (8 * (size - i)) & 255)
+        if t.rows[slot] == 0 || t.rows[slot] >= LEAF {
+            t.rows[slot] = (t.rows.len() / 256).to_u32()
+            for _ in 0..256 { t.rows.push(0) }
+        }
+        row = t.rows[slot].to_u64()
+    }
+    t.rows[row * 256 + (code & 255)] = entry
+}
+
+/// Unlinks the rows that removals emptied, so that a byte leading there is dropped alone. A row
+/// always comes after the one that leads to it.
+priv fn CodeTable.prune(mut t: CodeTable) {
+    let count = t.rows.len() / 256
+    let used: Vec<bool> = Vec.filled(count, false)
+    for back in 0..count {
+        let row = count - 1 - back
+        for slot in row * 256..row * 256 + 256 {
+            let entry = t.rows[slot]
+            if entry != 0 && entry < LEAF && !used[entry.to_u64()] { t.rows[slot] = 0 }
+            if t.rows[slot] != 0 { used[row] = true }
+        }
+    }
+}

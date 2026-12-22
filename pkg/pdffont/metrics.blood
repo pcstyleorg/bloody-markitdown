@@ -1,0 +1,79 @@
+namespace markitdown.pdffont
+
+/// `FONT_METRICS[name]`: what pdfminer knows about one of the fourteen standard fonts.
+priv struct StandardFont {
+    /// The descriptor's `FontName`: `Helvetica` for `Arial`.
+    name: str
+    face: Face
+}
+
+/// The standard fonts that differ in their widths. The oblique ones share the upright ones'.
+@derive(Copy)
+priv enum Face { Courier, Helvetica, HelveticaBold, Times, TimesBold, TimesItalic, TimesBoldItalic, Symbol, Dingbats }
+
+priv fn standard_font(base_font: str) -> Option<StandardFont> {
+    let (name, face) = match base_font {
+        "Courier" | "CourierNew" => ("Courier", Face.Courier),
+        "Courier-Bold" | "CourierNew,Bold" => ("Courier-Bold", Face.Courier),
+        "Courier-Oblique" | "CourierNew,Italic" => ("Courier-Oblique", Face.Courier),
+        "Courier-BoldOblique" | "CourierNew,BoldItalic" => ("Courier-BoldOblique", Face.Courier),
+        "Helvetica" | "Arial" => ("Helvetica", Face.Helvetica),
+        "Helvetica-Bold" | "Arial,Bold" => ("Helvetica-Bold", Face.HelveticaBold),
+        "Helvetica-Oblique" | "Arial,Italic" => ("Helvetica-Oblique", Face.Helvetica),
+        "Helvetica-BoldOblique" | "Arial,BoldItalic" => ("Helvetica-BoldOblique", Face.HelveticaBold),
+        "Times-Roman" | "TimesNewRoman" => ("Times-Roman", Face.Times),
+        "Times-Bold" | "TimesNewRoman,Bold" => ("Times-Bold", Face.TimesBold),
+        "Times-Italic" | "TimesNewRoman,Italic" => ("Times-Italic", Face.TimesItalic),
+        "Times-BoldItalic" | "TimesNewRoman,BoldItalic" => ("Times-BoldItalic", Face.TimesBoldItalic),
+        "Symbol" => ("Symbol", Face.Symbol),
+        "ZapfDingbats" => ("ZapfDingbats", Face.Dingbats),
+        _ => return .None,
+    }
+    .Some(StandardFont { name, face })
+}
+
+/// `Ascent` and `Descent`. Symbol and ZapfDingbats have none.
+priv fn standard_extent(face: Face) -> (f64, f64) {
+    match face {
+        .Courier => (627.0, -194.0),
+        .Helvetica | .HelveticaBold => (718.0, -207.0),
+        .Times | .TimesBold | .TimesItalic | .TimesBoldItalic => (683.0, -217.0),
+        .Symbol | .Dingbats => (0.0, 0.0),
+    }
+}
+
+/// The width of a character's text. Only single characters have one.
+priv fn standard_width(face: Face, text: str) -> Option<f64> {
+    if text.is_empty() { return .None }
+    let first = std.text.decode_char(text, 0)
+    if first.len != text.len() { return .None }
+    let c: u32 = first.c
+    match face {
+        .Courier => if place_of(LATIN_CHARS, c) is .Some(_) { .Some(600.0) } else { .None },
+        .Helvetica => listed_width(LATIN_CHARS, HELVETICA_WIDTHS, c),
+        .HelveticaBold => listed_width(LATIN_CHARS, HELVETICA_BOLD_WIDTHS, c),
+        .Times => listed_width(LATIN_CHARS, TIMES_ROMAN_WIDTHS, c),
+        .TimesBold => listed_width(LATIN_CHARS, TIMES_BOLD_WIDTHS, c),
+        .TimesItalic => listed_width(LATIN_CHARS, TIMES_ITALIC_WIDTHS, c),
+        .TimesBoldItalic => listed_width(LATIN_CHARS, TIMES_BOLD_ITALIC_WIDTHS, c),
+        .Symbol => listed_width(SYMBOL_CHARS, SYMBOL_WIDTHS, c),
+        .Dingbats => listed_width(DINGBATS_CHARS, DINGBATS_WIDTHS, c),
+    }
+}
+
+priv fn listed_width(chars: [u16], widths: [u16], c: u32) -> Option<f64> {
+    if place_of(chars, c) is .Some(i) { .Some(widths[i].to_f64()) } else { .None }
+}
+
+/// Where `c` is in a sorted list.
+priv fn place_of(chars: [u16], c: u32) -> Option<u64> {
+    let lo: u64 = 0
+    let hi = chars.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let at = chars[mid].to_u32()
+        if at == c { return .Some(mid) }
+        if at < c { lo = mid + 1 } else { hi = mid }
+    }
+    .None
+}

@@ -1,0 +1,402 @@
+namespace markitdown.pdfdoc
+
+/// Where an object is: at byte `at` of the file, or number `at` in the object stream `container`.
+@derive(Copy, Eq, Show)
+priv struct Place { container: Option<i64>, at: i64, generation: i64 }
+
+/// The sizes of the three fields in a cross-reference stream.
+@derive(Copy, Show)
+priv struct Widths { a: i64 = 0, b: i64 = 0, c: i64 = 0 }
+
+/// `PDFXRef`, `PDFXRefFallback` and `PDFXRefStream` in one.
+@derive(Show)
+priv struct XRef {
+    trailer: Dict
+    /// The entries in the order a Python dictionary keeps them.
+    entries: Vec<(i64, Place)> = []
+    /// Object number and index in `entries`, sorted.
+    sorted: Vec<(i64, u64)> = []
+    is_stream: bool = false
+    /// First object number and count.
+    ranges: Vec<(i64, i64)> = []
+    widths: Widths = Widths {}
+    data: Vec<u8> = []
+}
+
+/// Sorts the entries for `find`. An object listed twice keeps its first place in the order and its
+/// last value.
+priv fn index_entries(mut x: XRef) {
+    let n = x.entries.len()
+    let sorted: Vec<(i64, u64)> = Vec.with_capacity(n)
+    for i in 0..n { sorted.push((x.entries[i].0, i)) }
+    let ordered = true
+    for i in 1..std.num.max<u64>(n, 1) { ordered = ordered && x.entries[i - 1].0 < x.entries[i].0 }
+    if ordered {
+        x.sorted = move sorted
+        return
+    }
+    sorted.sort()
+    let last: Vec<bool> = Vec.filled(n, true)
+    let first: u64 = 0
+    for i in 1..n {
+        if sorted[i].0 == sorted[first].0 {
+            x.entries[sorted[first].1].1 = x.entries[sorted[i].1].1
+            last[sorted[i].1] = false
+        } else {
+            first = i
+        }
+    }
+    let kept: Vec<(i64, Place)> = Vec.with_capacity(n)
+    for i in 0..n {
+        if last[i] { kept.push(x.entries[i]) }
+    }
+    sorted.clear()
+    for i in 0..kept.len() { sorted.push((kept[i].0, i)) }
+    sorted.sort()
+    x.entries = move kept
+    x.sorted = move sorted
+}
+
+/// `nunpack`, held at the largest `i64`.
+priv fn nunpack(d: [u8], default: i64) -> i64 {
+    if d.len() == 0 { return default }
+    let n: i64 = 0
+    for c in d {
+        if n > (std.i64.MAX - 255) / 256 { return std.i64.MAX }
+        n = n * 256 + c.to_i64()
+    }
+    n
+}
+
+/// Entry `i` of a cross-reference stream: the bytes of its three fields. Past the end they are empty.
+priv fn XRef.fields(x: XRef, i: i64) -> ([u8], [u8], [u8]) from { x } {
+    let Widths { a, b, c } = x.widths
+    let size = a + b + c
+    let d: [u8] = x.data
+    let at = if size != 0 && (i > d.len().to_i64() || i < 0) { d.len().to_i64() } else { size * i }
+    let row = py_slice(d, at, at + size)
+    (py_slice(row, 0, a), py_slice(row, a, a + b), py_slice(row, a + b, std.i64.MAX))
+}
+
+/// `get_pos`, or `.None` for its `KeyError`. A missing type field means 1, and data that ends too
+/// soon has no type field, so such an object is looked for at byte 0.
+priv fn find_place(x: XRef, num: i64) -> Option<Place> {
+    if !x.is_stream {
+        let lo: u64 = 0
+        let hi = x.sorted.len()
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if x.sorted[mid].0 < num { lo = mid + 1 } else { hi = mid }
+        }
+        if lo == x.sorted.len() || x.sorted[lo].0 != num { return .None }
+        return .Some(x.entries[x.sorted[lo].1].1)
+    }
+    let index: i64 = 0
+    for r in x.ranges {
+        let (start, count) = r
+        let offset = num.saturating_sub(start)
+        if start <= num && offset < count {
+            let (a, b, c) = x.fields(index.saturating_add(offset))
+            let at = nunpack(b, 0)
+            let more = nunpack(c, 0)
+            return match nunpack(a, 1) {
+                1 => .Some(Place { container: .None, at, generation: more }),
+                2 => .Some(Place { container: .Some(at), at: more, generation: 0 }),
+                _ => .None,
+            }
+        }
+        index = index.saturating_add(count)
+    }
+    .None
+}
+
+/// `get_objids`. For a stream it reads every range from the start of the data, as pdfminer does.
+/// pdfminer would go on forever over a range of a billion objects; the port stops at `limit`.
+priv fn object_numbers(x: XRef, limit: u64) -> Vec<i64> fails { markitdown.core.Error } {
+    let out: Vec<i64> = []
+    for e in x.entries { out.push(e.0) }
+    for r in x.ranges {
+        let (start, count) = r
+        let i: i64 = 0
+        while i < count {
+            let (a, _, _) = x.fields(i)
+            let kind = nunpack(a, 1)
+            if kind == 1 || kind == 2 {
+                if out.len() >= limit { fail markitdown.core.Error.Limit("PDF object limit exceeded") }
+                out.push(start.saturating_add(i))
+            }
+            i += 1
+        }
+    }
+    out
+}
+
+/// `find_xref`: the number on the line after the last `startxref`.
+priv fn find_xref(data: [u8]) -> i64 fails { markitdown.core.Error } {
+    let end = data.len()
+    let prev: (u64, u64) = (0, 0)
+    let i = end
+    while i > 0 {
+        i -= 1
+        if data[i] != '\n' && data[i] != '\r' { continue }
+        let (a, b) = strip_range(data, i, end)
+        end = i
+        if std.bytes.eq(data[a..b], b"startxref") {
+            let digits = data[prev.0..prev.1]
+            if digits.len() == 0 { fail no_xref("Invalid xref position, no digit: b''") }
+            for c in digits {
+                if !is_digit(c) { fail no_xref("Invalid xref position, no digit: ${py_bytes(digits)}") }
+            }
+            if digits.len() > MAX_INT_DIGITS { fail int_digits(digits.len()) }
+            let n = py_int(digits) ?? std.i64.MAX
+            if n >= 0x8000_0000 { fail no_xref("Invalid xref position, too large: $n") }
+            return n
+        }
+        if b > a { prev = (a, b) }
+    }
+    fail no_xref("Unexpected EOF")
+}
+
+priv fn no_xref(message: str) -> markitdown.core.Error { py_error("PDFNoValidXRef", message) }
+
+priv fn syntax_error(message: str) -> markitdown.core.Error { py_error("PDFSyntaxError", message) }
+
+priv fn eof_error() -> markitdown.core.Error { py_error("PSEOF", "Unexpected EOF") }
+
+priv fn int_digits(n: u64) -> markitdown.core.Error {
+    py_error("ValueError", "Exceeds the limit (4300 digits) for integer string conversion: value has $n digits; use sys.set_int_max_str_digits() to increase the limit")
+}
+
+/// Whether this is the Python exception `kind`.
+priv fn is_kind(e: markitdown.core.Error, kind: str) -> bool {
+    match e {
+        .Failed { kind: k, .. } => k == kind,
+        _ => false,
+    }
+}
+
+/// `line.split(b" ")`.
+priv fn split_spaces(line: [u8]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    for i in 0..line.len() {
+        if line[i] == ' ' {
+            out.push((from, i))
+            from = i + 1
+        }
+    }
+    out.push((from, line.len()))
+    out
+}
+
+/// The next line without the whitespace around it, and where it starts.
+priv fn Document.stripped_line(mut d: Document) -> Option<(u64, u64, u64)> {
+    let .Some(line) = d.parser.lex.next_line(d.data) else { return .None }
+    let (a, b) = strip_range(d.data, line.0, line.1)
+    .Some((line.0, a, b))
+}
+
+/// `PDFXRef.load`.
+priv fn Document.read_table(mut d: Document) -> XRef fails { markitdown.core.Error } {
+    let entries: Vec<(i64, Place)> = []
+    loop {
+        let .Some((pos, a, b)) = d.stripped_line() else { fail no_xref("Unexpected EOF - file corrupted?") }
+        if a == b { continue }
+        let line = d.data.view_of()[a..b]
+        if line.starts_with(b"trailer") {
+            d.parser.seek(pos)
+            break
+        }
+        let f = split_spaces(line)
+        if f.len() != 2 { fail no_xref("Trailer not found: line=${py_bytes(line)}") }
+        let .Some(start) = py_int(line[f[0].0..f[0].1]) else { fail no_xref("Invalid line: line=${py_bytes(line)}") }
+        let .Some(count) = py_int(line[f[1].0..f[1].1]) else { fail no_xref("Invalid line: line=${py_bytes(line)}") }
+        let i: i64 = 0
+        while i < count {
+            let num = start.saturating_add(i)
+            i += 1
+            let .Some((_, from, to)) = d.stripped_line() else { fail no_xref("Unexpected EOF - file corrupted?") }
+            let row = d.data.view_of()[from..to]
+            let g = split_spaces(row)
+            if g.len() != 3 { fail no_xref("Invalid XRef format: line=${py_bytes(row)}") }
+            if !std.bytes.eq(row[g[2].0..g[2].1], b"n") { continue }
+            let at = py_int(row[g[0].0..g[0].1])
+            let generation = py_int(row[g[1].0..g[1].1])
+            if at is .Some(at) {
+                if generation is .Some(generation) { entries.push((num, Place { container: .None, at, generation })) }
+            }
+        }
+    }
+    let trailer = d.read_trailer()?
+    let x = XRef { trailer, entries }
+    index_entries(mut x)
+    x
+}
+
+/// `load_trailer`.
+priv fn Document.read_trailer(mut d: Document) -> Dict fails { markitdown.core.Error } {
+    let v = try { d.next_trailer()? } catch {
+        e => {
+            if !is_kind(e, "PSEOF") { fail e }
+            let left = d.parser.pop(1)
+            let .Some(item) = left.try_pop() else { fail no_xref("Unexpected EOF - file corrupted") }
+            into_obj(move item.val)
+        },
+    }
+    d.dict_value(v)?
+}
+
+priv fn Document.next_trailer(mut d: Document) -> Obj fails { markitdown.core.Error } {
+    let t = read_token(mut d)?
+    match t {
+        .Keyword(kw) => {
+            if kw != "trailer" { fail py_error("AssertionError", "/${py_bytes(kw)}") }
+        },
+        _ => fail py_error("AssertionError", ""),
+    }
+    read_object(mut d)?
+}
+
+/// Whether a line starts with `\d+\s+\d+\s+obj\b`, and the two numbers.
+priv fn object_cue(line: [u8]) -> Option<(i64, i64)> fails { markitdown.core.Error } {
+    let a = find_non_digit(line, 0)
+    if a == 0 { return .None }
+    let b = skip_text_space(line, a)
+    let c = find_non_digit(line, b)
+    if b == a || c == b { return .None }
+    let e = skip_text_space(line, c)
+    if e == c || line.len() - e < 3 || !std.bytes.eq(line[e..e + 3], b"obj") { return .None }
+    if e + 3 < line.len() && is_word(line[e + 3]) { return .None }
+    if a > MAX_INT_DIGITS { fail int_digits(a) }
+    if c - b > MAX_INT_DIGITS { fail int_digits(c - b) }
+    .Some((py_int(line[..a]) ?? 0, py_int(line[b..c]) ?? 0))
+}
+
+/// `\s*` in a pattern for text decoded as Latin-1.
+priv fn skip_text_space(s: [u8], from: u64) -> u64 {
+    let i = from
+    while i < s.len() && (is_space(s[i]) || (s[i] >= 28 && s[i] <= 31) || s[i] == 0x85 || s[i] == 0xA0) { i += 1 }
+    i
+}
+
+/// `\w` in a pattern for text decoded as Latin-1.
+priv fn is_word(c: u8) -> bool {
+    if c < 128 { return is_digit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' }
+    if c >= 0xC0 { return c != 0xD7 && c != 0xF7 }
+    match c {
+        0xAA | 0xB2 | 0xB3 | 0xB5 | 0xB9 | 0xBA | 0xBC | 0xBD | 0xBE => true,
+        _ => false,
+    }
+}
+
+/// `PDFXRefFallback.load`: every line of the file that starts an object, up to the first trailer.
+priv fn scan_file(mut d: Document) -> XRef fails { markitdown.core.Error } {
+    let x = XRef { trailer: Dict { entries: [] } }
+    d.parser.seek(0)
+    while d.parser.lex.next_line(d.data) is .Some(line) {
+        let text = d.data.view_of()[line.0..line.1]
+        if text.starts_with(b"trailer") {
+            d.parser.seek(line.0)
+            x.trailer = d.read_trailer()?
+            break
+        }
+        let .Some((num, generation)) = object_cue(text)? else { continue }
+        x.entries.push((num, Place { container: .None, at: line.0.to_i64(), generation }))
+        d.parser.seek(line.0)
+        if read_object(mut d)? is .Stream(s) {
+            if s.dict.get("Type") == Obj.Name("ObjStm") { d.list_object_stream(num, s, mut x.entries)? }
+        }
+    }
+    index_entries(mut x)
+    x
+}
+
+/// Adds the objects that an object stream says it holds.
+priv fn Document.list_object_stream(mut d: Document, container: i64, s: Stream, mut entries: Vec<(i64, Place)>) fails { markitdown.core.Error } {
+    let objs = parse_object_stream(d.stream_data(s)?)?
+    let n: i64 = match s.dict.get_view("N") {
+        .Some(.Real(x)) if whole(.Real(x)).is_none() => {
+            // Python takes the smaller number first, and only a float cannot count a loop.
+            if x < (objs.len() / 2).to_f64() { fail py_error("TypeError", "'float' object cannot be interpreted as an integer") }
+            std.i64.MAX
+        },
+        .Some(o) => match whole(o) {
+            .Some(n) => n,
+            .None => fail py_error("TypeError", "'<' not supported between instances of 'int' and '${py_type(o)}'"),
+        },
+        // Without `/N` it holds nothing.
+        .None => 0,
+    }
+    for i in 0..std.num.min<i64>(n, (objs.len() / 2).to_i64()) {
+        let key = objs[i.to_u64() * 2]
+        if key is .Array(_) | .Dict(_) { fail py_error("TypeError", "unhashable type: '${py_type(key)}'") }
+        // A key that is not a number can never be asked for.
+        if safe_number(key) is .Some(num) { entries.push((num, Place { container: .Some(container), at: i, generation: 0 })) }
+    }
+}
+
+/// `PDFXRefStream.load`.
+priv fn Document.read_xref_stream(mut d: Document) -> XRef fails { markitdown.core.Error } {
+    for _ in 0..3 { let _ = read_token(mut d)? }
+    let .Stream(s) = read_object(mut d)? else { fail no_xref("Invalid PDF stream spec.") }
+    if s.dict.get("Type") != Obj.Name("XRef") { fail no_xref("Invalid PDF stream spec.") }
+    if !s.dict.has("Size") { fail stream_key_error(s, "Size") }
+    let x = XRef { trailer: s.dict.clone(), is_stream: true }
+    if s.dict.has("Index") {
+        let .Array(index) = s.dict.get("Index") else { fail py_error("TypeError", "object of type '${py_type(s.dict.get("Index"))}' has no len()") }
+        if index.len() % 2 != 0 { fail syntax_error("Invalid index number") }
+        for i in 0..index.len() / 2 { x.ranges.push((plain_int(index[i * 2])?, plain_int(index[i * 2 + 1])?)) }
+    } else {
+        x.ranges.push((0, plain_int(s.dict.get("Size"))?))
+    }
+    if !s.dict.has("W") { fail stream_key_error(s, "W") }
+    let .Array(w) = s.dict.get("W") else { fail py_error("TypeError", "cannot unpack non-iterable ${py_type(s.dict.get("W"))} object") }
+    if w.len() < 3 { fail py_error("ValueError", "not enough values to unpack (expected 3, got ${w.len()})") }
+    if w.len() > 3 { fail py_error("ValueError", "too many values to unpack (expected 3)") }
+    if w.contains(.Null) { fail py_error("AssertionError", "") }
+    x.widths = Widths { a: width(w[0])?, b: width(w[1])?, c: width(w[2])? }
+    x.data = d.stream_data(s)?
+    x
+}
+
+/// A field width, held to what fits any file.
+priv fn width(o: Obj) -> i64 fails { markitdown.core.Error } { std.num.clamp<i64>(plain_int(o)?, -0x4000_0000, 0x4000_0000) }
+
+priv fn plain_int(o: Obj) -> i64 fails { markitdown.core.Error } {
+    match whole(o) {
+        .Some(n) => n,
+        .None => fail py_error("TypeError", "'${py_type(o)}' object cannot be interpreted as an integer"),
+    }
+}
+
+/// `PDFStream.__getitem__` for a key that is missing.
+priv fn stream_key_error(s: Stream, key: str) -> markitdown.core.Error {
+    let num = match s.num { .Some(n) => "${n.to_i64()}", .None => "None" }
+    py_error("PDFKeyError", "\"PDF stream object $num does not have attribute '$key'\"")
+}
+
+/// `read_xref_from`: the table or stream at `start`, then the ones it names. What was read stays in
+/// `xrefs` when a later one fails.
+priv fn read_xref_from(mut d: Document, start: i64, depth: u64) fails { markitdown.core.Error } {
+    if depth > MAX_PYTHON_DEPTH { fail recursion_error() }
+    seek_to(mut d, start)?
+    let .Some(token) = d.parser.lex.next(d.data)? else { fail no_xref("Unexpected EOF") }
+    let x = if token is .Int(_) | .Bool(_) {
+        d.parser.seek(d.parser.lex.token_pos)
+        d.read_xref_stream()?
+    } else {
+        if token is .Keyword("xref") {
+            if d.parser.lex.next_line(d.data).is_none() { fail eof_error() }
+        }
+        d.read_table()?
+    }
+    let next: Vec<Obj> = []
+    for key in ["XRefStm", "Prev"] {
+        if x.trailer.has(key) { next.push(x.trailer.get(key)) }
+    }
+    d.xrefs.push(move x)
+    for o in next {
+        let at = d.int_value(o)?
+        read_xref_from(mut d, at, depth + 1)?
+    }
+}

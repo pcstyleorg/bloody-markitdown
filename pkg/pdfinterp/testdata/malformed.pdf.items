@@ -1,0 +1,51 @@
+page	1	0	0 0 612.0 792.0	0.0 0.0 612.0 792.0	0.0 0.0 612.0 792.0
+char	72.0 697.516 78.672 709.516	a	Helvetica	12.0	6.672000000000001	1	1 0 0 1 72.0 700.0	0	-	-	DeviceGray	0	0
+char	72.0 697.516 78.672 709.516	b	Helvetica	12.0	6.672000000000001	1	1 0 0 1 72.0 700.0	0	-	-	DeviceGray	0	0
+char	72.0 697.516 78.0 709.516	c	Helvetica	12.0	6.0	1	1 0 0 1 72.0 700.0	0	-	-	DeviceGray	0	0
+char	77.0 704.516 83.672 716.516	d	Helvetica	12.0	6.672000000000001	1	1 0 0 1 77.0 707.0	0	-	-	DeviceGray	0	0
+endpage
+page	2	0	0 0 612.0 792.0	0.0 0.0 612.0 792.0	0.0 0.0 612.0 792.0
+line	1.0 1.0 5.0 5.0	1.0,1.0 5.0,5.0	0	1	0	0	0	0	-	-
+line	1.0 1.0 5.0 5.0	1.0,1.0 5.0,5.0	0	1	0	0	0	0	-	-
+endpage
+page	3	0	0 0 612.0 792.0	0.0 0.0 612.0 792.0	0.0 0.0 612.0 792.0
+char	72.0 697.516 78.672 709.516	a	Helvetica	12.0	6.672000000000001	1	1 0 0 1 72.0 700.0	0	-	-	DeviceGray	0	0
+char	80.172 697.516 86.844 709.516	b	Helvetica	12.0	6.672000000000001	1	1 0 0 1 80.172 700.0	0	-	-	DeviceGray	0	0
+char	86.844 697.516 93.51599999999999 709.516	a	Helvetica	12.0	6.672000000000001	1	1 0 0 1 86.844 700.0	0	-	-	DeviceGray	0	0
+char	95.016 697.516 98.352 709.516	 	Helvetica	12.0	3.3360000000000003	1	1 0 0 1 95.016 700.0	0	-	-	DeviceGray	0	0
+char	102.852 697.516 109.524 709.516	b	Helvetica	12.0	6.672000000000001	1	1 0 0 1 102.852 700.0	0	-	-	DeviceGray	0	0
+char	109.524 697.516 116.196 709.516	a	Helvetica	12.0	6.672000000000001	1	1 0 0 1 109.524 700.0	0	-	-	DeviceGray	0	0
+char	126.196 697.516 132.868 709.516	b	Helvetica	12.0	6.672000000000001	1	1 0 0 1 126.196 700.0	0	-	-	DeviceGray	0	0
+char	132.868 707.516 139.54 719.516	e	Helvetica	12.0	6.672000000000001	1	1 0 0 1 132.868 700.0	0	-	-	DeviceGray	0	0
+endpage
+page	4	0	0 0 612.0 792.0	0.0 0.0 612.0 792.0	0.0 0.0 612.0 792.0
+char	68.472 697.516 74.472 709.516	x	Helvetica	12.0	6.0	1	1 0 0 1 68.472 700.0	0	-	-	DeviceGray	0	0
+char	74.472 697.516 80.472 709.516	x	Helvetica	12.0	6.0	1	1 0 0 1 74.472 700.0	0	-	-	DeviceGray	0	0
+char	80.46000000000001 697.516 89.12400000000001 709.516	w	Helvetica	12.0	8.664	1	1 0 0 1 80.46000000000001 700.0	0	-	-	DeviceGray	0	0
+char	89.06400000000001 697.516 95.736 709.516	n	Helvetica	12.0	6.672000000000001	1	1 0 0 1 89.06400000000001 700.0	0	-	-	DeviceGray	0	0
+char	95.724 697.516 99.06 709.516	t	Helvetica	12.0	3.3360000000000003	1	1 0 0 1 95.724 700.0	0	-	-	DeviceGray	0	0
+endpage
+page	5	0	0 0 612.0 792.0	0.0 0.0 612.0 792.0	0.0 0.0 612.0 792.0
+char	7.0 5.516 13.672 17.516	a	Helvetica	11.999999999999998	6.672000000000001	1	1 0 0 1 7.0 8.0	0	-	-	DeviceGray	0	0
+char	12.0 11.516 18.672 23.516	b	Helvetica	11.999999999999998	6.672000000000001	1	1 0 0 1 12.0 14.0	0	-	-	DeviceGray	0	0
+char	76.064 100.58 136.064 178.57999999999998	c	Helvetica	77.99999999999999	6.0	0	2.0 3.0 4.0 5.0 86.0 113.0	0	-	-	DeviceGray	0	0
+curve	12.0 15.0 18.0 23.0	12.0,15.0 14.0,18.0 18.0,23.0 16.0,20.0 12.0,15.0	0	0	1	0	0	0	-	-
+endpage
+error	6	TypeError	'int' object is not iterable
+error	7	TypeError	'PSLiteral' object is not iterable
+error	8	OverflowError	(34, 'Numerical result out of range')
+error	9	OverflowError	cannot convert float infinity to integer
+error	10	ValueError	not enough values to unpack (expected 4, got 3)
+error	11	ValueError	too many values to unpack (expected 4)
+error	12	TypeError	unsupported operand type(s) for +: 'int' and 'PSLiteral'
+page	13	0	0 0 612.0 792.0	0.0 0.0 612.0 792.0	0.0 0.0 612.0 792.0
+char	0.0 -2.484 6.0 9.516	x	Helvetica	12.0	6.0	1	1 0 0 1 0.0 0.0	0	-	-	DeviceGray	0	0
+figure	0.0 0.0 1.0 15.0	X	1 0 0.0 1.5 0.0 0.0
+rect	1.0 1.5 3.0 4.5	1.0,1.5 3.0,1.5 3.0,4.5 1.0,4.5	0	0	1	0	0	0	-	-
+end
+endpage
+error	14	ValueError	not enough values to unpack (expected 6, got 5)
+error	15	TypeError	unsupported operand type(s) for *: 'int' and 'PSLiteral'
+error	16	TypeError	unsupported operand type(s) for +: 'int' and 'PDFObjRef'
+error	17	PDFKeyError	"PDF stream object 46 does not have attribute 'N'"
+error	18	IndexError	list index out of range

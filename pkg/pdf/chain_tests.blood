@@ -1,0 +1,92 @@
+namespace markitdown.pdf
+
+// Runs the whole chain (pdfdoc, pdffont, pdfinterp, pdflayout, pdfplumb and this package) on
+// real PDFs and compares the Markdown with the original's.
+
+/// Each directory with PDFs, and where the original's output for `<name>` is: `testdata/expected`
+/// holds `markitdown` output (normalized); the `.words` fixtures hold `PdfConverter` output.
+/// Answers how many PDFs matched; prints each one that did not.
+priv fn check_chain_dir(dir: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let checked: u64 = 0
+    for e in std.sys.Fs.list(dir)? {
+        if !e.name.ends_with(".pdf") { continue }
+        let data = std.sys.Fs.read(std.path.join(dir, e.name))?
+        let info = markitdown.core.StreamInfo { extension: .Some(".pdf") }
+        let budget = markitdown.core.Budget.new()
+        let got = match (try convert(data, info, markitdown.core.Options.default(), mut budget)) {
+            .Ok(c) => c.markdown,
+            .Err(err) => "ERROR ${std.text.show(err)}",
+        }
+        let words = std.sys.Fs.read_text(std.path.join(WORDS_DIR, "${e.name}.words"))?
+        let want = parse_fixture(words).output
+        if got != want {
+            let head: str = got[0..got.floor_char_boundary(std.num.min(got.len(), 300))].clone()
+            let _ = dbg("chain mismatch: ${e.name}: $head")
+            continue
+        }
+        let expected = std.path.join("testdata/expected", "${e.name}.md")
+        if std.sys.Fs.exists(expected)? && markitdown.core.normalize_output(got) != std.sys.Fs.read_text(expected)? {
+            let _ = dbg("normalized mismatch: ${e.name}")
+            continue
+        }
+        checked += 1
+    }
+    checked
+}
+
+test "the whole chain gives the original's Markdown for every fixture" {
+    provide { std.sys.SystemFs } {
+        assert check_chain_dir("testdata/files")? == 10
+        assert check_chain_dir("pkg/pdf/testdata/ocr")? == 6
+    }
+}
+
+priv const CASES_DIR: str = "pkg/pdf/testdata/cases"
+
+/// What `convert` answers, in the form `make_cases.py` writes the original's answer.
+priv fn outcome(r: Result<markitdown.core.Converted, markitdown.core.Error>) -> str {
+    match r {
+        .Ok(c) => "OK\n${c.markdown}",
+        .Err(e) => match e {
+            .Limit(m) => "Limit\n$m",
+            .Unsupported(m) => "Unsupported\n$m",
+            .Failed { kind, message } => "Failed $kind\n$message",
+            .AllFailed(m) => "AllFailed\n$m",
+        },
+    }
+}
+
+/// Answers how many cases matched; prints each one that did not.
+priv fn check_cases() -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, NotFound, std.Overflow } {
+    let matched: u64 = 0
+    for e in std.sys.Fs.list(CASES_DIR)? {
+        if !e.name.ends_with(".expect") { continue }
+        let expect = std.sys.Fs.read_text(std.path.join(CASES_DIR, e.name))?
+        let nl = expect.find("\n")?
+        let head: str = expect[0..nl].clone()
+        let fields = head.split(" ")
+        let name: str = e.name[0..e.name.len() - 7].clone()
+        let path = if fields.len() > 4 { std.path.join("testdata/files", fields[4]) } else { std.path.join(CASES_DIR, "$name.pdf") }
+        let data = std.sys.Fs.read(path)?
+        let limits = markitdown.core.PdfLimits {
+            max_input_bytes: std.num.parse_u64(fields[0])?
+            max_chars_per_page: std.num.parse_u64(fields[1])?
+            max_total_chars: std.num.parse_u64(fields[2])?
+            max_output_chars: std.num.parse_u64(fields[3])?
+        }
+        let budget = markitdown.core.Budget { archive: markitdown.core.ArchiveLimits {}, pdf: limits }
+        let info = markitdown.core.StreamInfo { extension: .Some(".pdf") }
+        let got = outcome(try convert(data, info, markitdown.core.Options.default(), mut budget))
+        let want: str = expect[nl + 1..].clone()
+        if got != want {
+            let _ = dbg("case mismatch: $name: $got")
+            continue
+        }
+        matched += 1
+    }
+    matched
+}
+
+test "made-up inputs and limits give the original's answers" {
+    provide { std.sys.SystemFs } { assert check_cases()? == 22 }
+}

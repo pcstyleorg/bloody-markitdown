@@ -1,0 +1,125 @@
+/// Expected values come from Python: `magika.Magika().identify_bytes(data).prediction` and
+/// `mimetypes.MimeTypes(filenames=())`.
+namespace markitdown.sniff
+
+/// `model label, output label, score`, or what was wrong with the score.
+priv fn summary(data: [u8], score: f32) -> str {
+    let p = predict(data)
+    if (p.score - score).abs() > 0.00003 { return "score ${p.score} for ${p.model_label}" }
+    "${p.model_label} ${p.output.label}"
+}
+
+test "fixtures get magika's labels and scores" {
+    let cases: Vec<(str, f32, str)> = [
+        ("equations.docx", 0.999954104423523, "docx docx"),
+        ("json_late_non_ascii.json", 0.8918893337249756, "json json"),
+        ("random.bin", 0.9117791652679443, "randombytes unknown"),
+        ("test.m4a", 0.9970031380653381, "mp4 mp4"),
+        ("test.pdf", 0.999981164932251, "pdf pdf"),
+        ("test_files.zip", 0.8900421261787415, "zip zip"),
+        ("test_outlook_msg.msg", 0.991397500038147, "outlook outlook"),
+        ("test_rss.xml", 0.9702403545379639, "xml xml"),
+    ]
+    provide { std.sys.Host } {
+        for c in cases {
+            let data = std.sys.Fs.read("testdata/files/${c.0}")?
+            assert summary(data, c.1) == c.2
+        }
+    }
+}
+
+test "a score under the label's own threshold gives a generic label" {
+    // The default threshold is 0.5; markdown needs 0.75, rst and sql 0.9.
+    assert summary(b"# here to text dog more\n\n* a\n", 0.6250113844871521) == "markdown txt"
+    assert summary(b"jumps some follow lazy and fox words\n====\n", 0.8511465191841125) == "rst txt"
+    assert summary(b"# Title\n\nSome *text* with a [link](http://example.com).\n\n- one\n- two\n", 0.9847651720046997) == "markdown markdown"
+    let bytes: Vec<u8> = []
+    for i in 0..5120u64 { bytes.push(i.to_u8()) }
+    assert summary(bytes, 0.3439214825630188) == "psd unknown"
+}
+
+test "random text is overwritten to txt" {
+    assert summary(b"9urld6g12brxouhEoxiHFGviFtBE4ycD8z+EhF1B", 0.5624403357505798) == "randomtxt txt"
+}
+
+test "a constant input keeps the original's rounding" {
+    assert summary(std.Vec.filled<u8>(5000, 'a'), 0.9985970854759216) == "iso iso"
+}
+
+test "short data is judged by UTF-8 alone" {
+    assert summary(b"", 1.0) == "undefined empty"
+    assert summary(b"abcdefg", 1.0) == "undefined txt"
+    assert summary(b"abc\xff", 1.0) == "undefined unknown"
+    assert summary(b"\xed\xa0\x80", 1.0) == "undefined unknown"
+    // Leading whitespace does not count towards the 8 bytes the model needs.
+    assert summary(b" \n\t\r\x0b\x0cabcdefg", 1.0) == "undefined txt"
+    assert summary(b" \n\t\r\x0b\x0cabcdefgh", 0.7069536447525024) == "txt txt"
+}
+
+test "only the first 4096 bytes are searched for the start" {
+    let code: Vec<u8> = b"import os\nimport os\nimport os\nimport os\nimport os\nimport os\nimport os\nimport os\nimport os\nimport os\n"
+    let data: Vec<u8> = std.Vec.filled<u8>(4088, ' ')
+    for _ in 0..3 { data.append_copy(code) }
+    assert summary(data, 0.8325594663619995) == "python python"
+    data = std.Vec.filled<u8>(4090, ' ')
+    for _ in 0..3 { data.append_copy(code) }
+    assert summary(data, 1.0) == "undefined txt"
+    // The block ends inside a character, so the text is not valid UTF-8.
+    data = std.Vec.filled<u8>(4095, ' ')
+    data.append_copy(b"\xc3\xa9")
+    assert summary(data, 1.0) == "undefined unknown"
+}
+
+test "identify returns the content type table's entry" {
+    let .Some(html) = identify(b"<!DOCTYPE html>\n<html><head><title>x</title></head><body><p>Hi</p></body></html>\n") else {
+        assert false
+        return
+    }
+    assert html == Kind { label: "html", mime_type: "text/html", extensions: ["html", "htm", "xhtml", "xht"], is_text: true }
+    assert identify(b"") == .Some(Kind { label: "empty", mime_type: "inode/x-empty", extensions: [], is_text: false })
+}
+
+test "the content type table has every output label" {
+    for target in TARGETS { assert kind(target.output).label == target.output }
+}
+
+test "guess_type follows mimetypes" {
+    let cases: Vec<(str, str)> = [
+        (".html", "text/html"),
+        (".JPG", "image/jpeg"),
+        (".webp", "image/webp"),
+        (".tar.gz", "application/x-tar"),
+        (".TGZ", "application/x-tar"),
+        (".svgz", "image/svg+xml"),
+        (".png.Z", "image/png"),
+        (".png.z", "-"),
+        (".docx", "-"),
+        (".gİf", "-"),
+        ("", "-"),
+        (".x:y.png?z.gif", "image/png"),
+    ]
+    for c in cases { assert (guess_type(c.0) ?? "-") == c.1 }
+}
+
+test "guess_url_type parses URLs and data URLs" {
+    let cases: Vec<(str, str)> = [
+        ("xl/media/image1.PNG", "image/png"),
+        ("xl/media/image1.webp", "-"),
+        ("http://h/a.png;v=1?q=.gif#.txt", "image/png"),
+        ("zz://h/a.png;v=1", "-"),
+        ("http://a.png", "-"),
+        ("c:a.png", "image/png"),
+        ("data:image/x-y;base64,AA", "image/x-y"),
+        ("data:,x", "text/plain"),
+        ("data:image/png", "-"),
+    ]
+    for c in cases { assert (guess_url_type(c.0, true) ?? "-") == c.1 }
+}
+
+test "extensions come in Python's order" {
+    assert guess_all_extensions("image/jpeg", false) == [".jpg", ".jpe", ".jpeg"]
+    assert guess_all_extensions("TEXT/PLAIN", false) == [".txt", ".bat", ".c", ".h", ".ksh", ".pl", ".srt"]
+    assert guess_all_extensions("image/webp", true).is_empty()
+    assert guess_extension("image/webp") == .Some(".webp")
+    assert guess_extension("text/html; charset=utf-8") == .None
+}

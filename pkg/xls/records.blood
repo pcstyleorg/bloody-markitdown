@@ -1,0 +1,203 @@
+namespace markitdown.xls
+
+// Worksheet records that never reach a cell but whose parsing can fail or consume the records
+// that follow them: hyperlinks, quick tips, drawing objects, text boxes and comments.
+
+priv fn pack_range(frowx: u16, lrowx: u16, fcolx: u16, lcolx: u16) -> u64 {
+    frowx.to_u64() | (lrowx.to_u64() << 16) | (fcolx.to_u64() << 32) | (lcolx.to_u64() << 48)
+}
+
+/// `get_nul_terminated_unicode` inside `Sheet.handle_hlink`: the offset after the string.
+priv fn skip_nul_terminated_unicode(data: [u8], ofs: i64) -> i64 fails { markitdown.core.Error } {
+    need(data, ofs, 4)?
+    let nb = u32_at(data, span(data.len(), ofs, ofs + 4).lo).to_i64() * 2
+    let at = ofs + 4
+    let _ = utf16le(pyslice(data, at, at + nb))?
+    at + nb
+}
+
+/// `Sheet.handle_hlink`.
+priv fn handle_hlink(mut sh: XSheet, data: [u8]) fails { markitdown.core.Error } {
+    let record_size = data.len().to_i64()
+    need(data, 0, 32)?
+    if data[8..24] != b"\xD0\xC9\xEA\x79\xF9\xBA\xCE\x11\x8C\x82\x00\xAA\x00\x4B\xA9\x0B" { fail assertion() }
+    if data[24..28] != b"\x02\x00\x00\x00" { fail assertion() }
+    let options = u32_at(data, 28)
+    let offset: i64 = 32
+    if options & 0x14 != 0 { offset = skip_nul_terminated_unicode(data, offset)? }
+    if options & 0x80 != 0 { offset = skip_nul_terminated_unicode(data, offset)? }
+    if options & 1 != 0 && options & 0x100 == 0 {
+        need(data, offset, 16)?
+        let clsid = pyslice(data, offset, offset + 16)
+        offset += 16
+        if clsid == b"\xE0\xC9\xEA\x79\xF9\xBA\xCE\x11\x8C\x82\x00\xAA\x00\x4B\xA9\x0B".to_vec() {
+            need(data, offset, 4)?
+            let nbytes = u32_at(data, offset.to_u64()).to_i64()
+            offset += 4
+            let url = utf16le(pyslice(data, offset, offset + nbytes))?
+            // `url.find('\x00')`, counted in characters; -1 when there is none.
+            let endpos: i64 = -1
+            let chars: i64 = 0
+            for c in url.chars() {
+                if c == 0 {
+                    endpos = chars
+                    break
+                }
+                chars += 1
+            }
+            let true_nbytes = 2 * (endpos + 1)
+            offset += true_nbytes
+            let extra_nbytes = nbytes - true_nbytes
+            offset += extra_nbytes
+            if extra_nbytes != 24 && extra_nbytes != 0 { fail assertion() }
+        } else if clsid == b"\x03\x03\x00\x00\x00\x00\x00\x00\xC0\x00\x00\x00\x00\x00\x00\x46".to_vec() {
+            need(data, offset, 6)?
+            let nbytes = i32_at(data, (offset + 2).to_u64()).to_i64()
+            offset += 6
+            offset += nbytes
+            offset += 24
+            need(data, offset, 4)?
+            let sz = i32_at(data, span(data.len(), offset, offset + 4).lo).to_i64()
+            offset += 4
+            if sz != 0 {
+                need(data, offset, 4)?
+                let xl = i32_at(data, span(data.len(), offset, offset + 4).lo).to_i64()
+                offset += 4
+                offset += 2
+                let _ = utf16le(pyslice(data, offset, offset + xl))?
+                offset += xl
+            }
+        }
+    } else if options & 0x163 == 0x103 {
+        offset = skip_nul_terminated_unicode(data, offset)?
+    }
+    if options & 0x8 != 0 { offset = skip_nul_terminated_unicode(data, offset)? }
+    if record_size - offset < 0 { fail xlrd_error("Bug or corrupt file, send copy of input file for debugging") }
+    sh.hyperlinks.push(pack_range(u16_at(data, 0), u16_at(data, 2), u16_at(data, 4), u16_at(data, 6)))
+}
+
+/// `Sheet.handle_quicktip`.
+priv fn handle_quicktip(sh: XSheet, data: [u8]) fails { markitdown.core.Error } {
+    need(data, 0, 10)?
+    if u16_at(data, 0) != XL_QUICKTIP { fail assertion() }
+    if sh.hyperlinks.is_empty() { fail assertion() }
+    let last = sh.hyperlinks[sh.hyperlinks.len() - 1]
+    if pack_range(u16_at(data, 2), u16_at(data, 4), u16_at(data, 6), u16_at(data, 8)) != last { fail assertion() }
+    let n = data.len().to_i64()
+    if pyslice(data, -2, n) != b"\x00\x00".to_vec() { fail assertion() }
+    let _ = utf16le(pyslice(data, 10, -2))?
+}
+
+/// `Sheet.handle_obj`, and what `Sheet.read` keeps of it: the object id the next TXO pairs with.
+priv fn handle_obj(b: Book, mut sh: XSheet, data: [u8]) fails { markitdown.core.Error } {
+    if b.biff_version < 80 {
+        sh.obj_state = 1
+        return
+    }
+    let data_len = data.len()
+    if data_len == 0 { fail markitdown.core.failed("AttributeError", "'MSObj' object has no attribute 'id'") }
+    let pos: u64 = 0
+    let id: u64 = 0
+    let autofilter = false
+    while pos < data_len {
+        need(data, pos.to_i64(), 4)?
+        let ft = u16_at(data, pos)
+        let cb = u16_at(data, pos + 2).to_u64()
+        if pos == 0 && !(ft == 0x15 && cb == 18) {
+            sh.obj_state = 1
+            return
+        }
+        if ft == 0x15 {
+            if pos != 0 { fail assertion() }
+            need(data, (pos + 4).to_i64(), 6)?
+            id = u16_at(data, pos + 6).to_u64()
+            autofilter = u16_at(data, pos + 8) & 0x0100 != 0
+        } else if ft == 0x00 {
+            let zero = true
+            for i in pos..data_len {
+                if data[i] != 0 { zero = false }
+            }
+            if zero { break }
+            fail xlrd_error("Unexpected data at end of OBJECT record")
+        } else if ft == 0x0C {
+            need(data, (pos + 8).to_i64(), 10)?
+        } else if ft == 0x13 {
+            if autofilter { break }
+        }
+        pos += cb + 4
+    }
+    sh.obj_state = 2
+    sh.obj_id = id
+}
+
+/// `Sheet.handle_txo`, and the pairing `Sheet.read` does with the last OBJ.
+priv fn handle_txo(mut b: Book, mut sh: XSheet, data: [u8]) fails { markitdown.core.Error } {
+    if b.biff_version < 80 { return }
+    need(data, 0, 16)?
+    let cch_text = u16_at(data, 10).to_i64()
+    let cb_runs = u16_at(data, 12).to_i64()
+    let totchars: i64 = 0
+    while totchars < cch_text {
+        let r = get_record(mut b)?
+        if r.code != XL_CONTINUE { fail assertion() }
+        let nb = pyindex(r.data, 0)?
+        let nchars = r.length.to_i64() - 1
+        if nb != 0 {
+            if std.i64.rem_floor(nchars, 2) != 0 { fail assertion() }
+            nchars = std.i64.div_floor(nchars, 2)
+        }
+        let endpos: i64 = 0
+        let _ = unpack_unicode_pos(r.data, 0, 0, nchars, mut endpos)?
+        if endpos != r.length.to_i64() { fail assertion() }
+        totchars += nchars
+    }
+    let totruns: i64 = 0
+    while totruns < cb_runs {
+        let r = get_record(mut b)?
+        if r.code != XL_CONTINUE { fail assertion() }
+        if r.length % 8 != 0 { fail assertion() }
+        let pos: u64 = 0
+        while pos < r.length {
+            need(r.data, pos.to_i64(), 8)?
+            totruns += 8
+            pos += 8
+        }
+    }
+    // `if txo and saved_obj_id:` in `Sheet.read`.
+    if sh.obj_state == 0 {
+        fail markitdown.core.failed("UnboundLocalError", "cannot access local variable 'saved_obj_id' where it is not associated with a value")
+    }
+    sh.obj_state = 1
+}
+
+/// `Sheet.handle_note`.
+priv fn handle_note(mut b: Book, data: [u8]) fails { markitdown.core.Error } {
+    let data_len = data.len().to_i64()
+    if b.biff_version < 80 {
+        need(data, 0, 6)?
+        let expected = u16_at(data, 4).to_i64()
+        let nb = data_len - 6
+        if nb > expected { fail assertion() }
+        let pieces = data[6..].to_vec()
+        expected -= nb
+        while expected > 0 {
+            let r = get_record(mut b)?
+            if r.code != XL_NOTE { fail assertion() }
+            need(r.data, 0, 6)?
+            if u16_at(r.data, 0) != 0xFFFF { fail assertion() }
+            let nb2 = u16_at(r.data, 4).to_i64()
+            if nb2 != r.length.to_i64() - 6 { fail assertion() }
+            push_bytes(mut pieces, r.data[6..])
+            expected -= nb2
+        }
+        if expected != 0 { fail assertion() }
+        let enc = encoding(mut b)?
+        let _ = decode(pieces, enc)?
+        return
+    }
+    need(data, 0, 8)?
+    let endpos: i64 = 0
+    let _ = unpack_unicode_pos(data, 8, 2, 0, mut endpos)?
+    let rest = data_len - endpos
+    if rest != 0 && rest != 1 { fail assertion() }
+}

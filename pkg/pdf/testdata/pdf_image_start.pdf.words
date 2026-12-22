@@ -1,0 +1,7 @@
+P 4083200000000000
+W 4052000000000000 406e2c8b43958107 40654f7ced916874 This is text BEFORE the image.
+W 4052000000000000 407241db22d0e561 4069cf7ced916874 The image should appear above this text.
+W 4052000000000000 4070abf7ced91688 406e4f7ced916874 This is more content after the image.
+T This is text BEFORE the image.\nThe image should appear above this text.\nThis is more content after the image.
+M This is text BEFORE the image.\n\nThe image should appear above this text.\n\nThis is more content after the image.\n\n
+O This is text BEFORE the image.\n\nThe image should appear above this text.\n\nThis is more content after the image.\n\n

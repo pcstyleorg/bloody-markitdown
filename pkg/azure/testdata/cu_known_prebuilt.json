@@ -1,0 +1,53 @@
+{
+ "name": "cu_known_prebuilt",
+ "kind": "cu",
+ "note": "",
+ "ctor": {
+  "endpoint": "https://example.cognitiveservices.azure.com/",
+  "credential": "k",
+  "analyzer_id": "prebuilt-invoice"
+ },
+ "info": {
+  "extension": ".png"
+ },
+ "data_b64": "iVBORw==",
+ "responses": [
+  {
+   "status": 202,
+   "headers": {
+    "Operation-Location": "https://example.cognitiveservices.azure.com/contentunderstanding/analyzerResults/op-1?api-version=2026-06-01-preview"
+   },
+   "body_b64": ""
+  },
+  {
+   "status": 200,
+   "headers": {
+    "Content-Type": "application/json"
+   },
+   "body_b64": "eyJpZCI6ICJvcC0xIiwgInN0YXR1cyI6ICJTdWNjZWVkZWQiLCAicmVzdWx0IjogeyJhbmFseXplcklkIjogInByZWJ1aWx0LWRvY3VtZW50U2VhcmNoIiwgImFwaVZlcnNpb24iOiAiMjAyNi0wNi0wMS1wcmV2aWV3IiwgImNyZWF0ZWRBdCI6ICIyMDI2LTAxLTAxVDAwOjAwOjAwWiIsICJjb250ZW50cyI6IFt7ImtpbmQiOiAiZG9jdW1lbnQiLCAibWltZVR5cGUiOiAiaW1hZ2UvcG5nIiwgIm1hcmtkb3duIjogImludiIsICJmaWVsZHMiOiB7IlZlbmRvck5hbWUiOiB7InR5cGUiOiAic3RyaW5nIiwgInZhbHVlU3RyaW5nIjogIkNvbnRvc28ifX19XX19"
+  }
+ ],
+ "accepts": true,
+ "markdown": "---\nmimeType: image/png\nfields:\n  VendorName: Contoso\n---\n<!-- InputPageNumber: 1 -->\n\ninv",
+ "requests": [
+  {
+   "method": "POST",
+   "url": "https://example.cognitiveservices.azure.com//contentunderstanding/analyzers/prebuilt-invoice:analyzeBinary?stringEncoding=codePoint&api-version=2026-06-01-preview",
+   "headers": {
+    "accept": "application/json",
+    "content-type": "image/png",
+    "ocp-apim-subscription-key": "k"
+   },
+   "body_b64": "iVBORw=="
+  },
+  {
+   "method": "GET",
+   "url": "https://example.cognitiveservices.azure.com/contentunderstanding/analyzerResults/op-1?api-version=2026-06-01-preview",
+   "headers": {
+    "ocp-apim-subscription-key": "k"
+   },
+   "body_b64": ""
+  }
+ ],
+ "sleeps": []
+}

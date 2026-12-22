@@ -1,0 +1,111 @@
+namespace markitdown.xlsx
+
+// `openpyxl.utils.cell`: cell coordinates and ranges.
+
+priv fn is_letter(b: u8) -> bool { (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') }
+
+/// `column_index_from_string`: 1 for `A`.
+priv fn column_index(name: str) -> u64 fails { markitdown.core.Error } {
+    let n: u64 = 0
+    let ok = name.len() >= 1 && name.len() <= 3
+    if ok {
+        for b in std.bytes.of_str(name) {
+            if !is_letter(b) {
+                ok = false
+                break
+            }
+            n = n * 26 + ((b & 0xDF) - 'A').to_u64() + 1
+        }
+    }
+    if !ok { fail markitdown.core.failed("ValueError", "'$name' is not a valid column name. Column names are from A to ZZZ") }
+    n
+}
+
+/// The column `coordinate_to_tuple` finds in a cell's `r`. Its row has to be a number, and is
+/// then ignored: the row element decides.
+priv fn coordinate_column(r: str) -> u64 fails { markitdown.core.Error } {
+    let b: [u8] = r
+    let i: u64 = 0
+    while i < b.len() && !is_digit(b[i]) { i += 1 }
+    // Without a digit, Python's loop leaves its index on the last character.
+    if i == b.len() { i = r.floor_char_boundary(b.len() - 1) }
+    let row: view str = r[i..]
+    if parse_int(row) is .None { fail int_error(row) }
+    column_index(r[..i])?
+}
+
+/// The corners of a range; a part that is not written is `.None`.
+@derive(Copy)
+priv struct Corners {
+    min_col: Option<u64>
+    min_row: Option<u64>
+    max_col: Option<u64>
+    max_row: Option<u64>
+}
+
+/// Rows beyond this are read as this, which is past any limit they are compared with.
+const HUGE_ROW: u64 = 1_000_000_000
+
+/// `[$]?([A-Za-z]{1,3})?[$]?(\d+)?` at `i`, moved past what matched.
+priv fn corner(b: [u8], mut i: u64, mut col: Option<str>, mut row: Option<u64>) {
+    if byte_at(b, i) == '$' { i += 1 }
+    let from = i
+    while i < from + 3 && is_letter(byte_at(b, i)) { i += 1 }
+    if i > from { col = .Some(std.text.from_utf8_lossy(b[from..i])) }
+    if byte_at(b, i) == '$' { i += 1 }
+    let digits = i
+    let n: u64 = 0
+    while is_digit(byte_at(b, i)) {
+        n = std.num.min<u64>(n * 10 + (b[i] - '0').to_u64(), HUGE_ROW)
+        i += 1
+    }
+    if i > digits { row = .Some(n) }
+}
+
+/// `range_boundaries`.
+priv fn range_boundaries(range: str) -> Corners fails { markitdown.core.Error } {
+    let b: [u8] = range
+    let i: u64 = 0
+    let col_a: Option<str> = .None
+    let col_b: Option<str> = .None
+    let row_a: Option<u64> = .None
+    let row_b: Option<u64> = .None
+    corner(b, mut i, mut col_a, mut row_a)
+    let pair = byte_at(b, i) == ':'
+    if pair {
+        i += 1
+        corner(b, mut i, mut col_b, mut row_b)
+    }
+    let ok = i == b.len() || (i + 1 == b.len() && b[i] == '\n')
+    if ok && pair {
+        let cols = col_a.is_some() && col_b.is_some()
+        let rows = row_a.is_some() && row_b.is_some()
+        let no_cols = col_a.is_none() && col_b.is_none()
+        let no_rows = row_a.is_none() && row_b.is_none()
+        ok = (cols && rows) || (cols && no_rows) || (rows && no_cols)
+    }
+    if !ok { fail markitdown.core.failed("ValueError", "$range is not a valid coordinate or range") }
+    let min_col: Option<u64> = if col_a is .Some(name) { .Some(column_index(name)?) } else { .None }
+    let max_col: Option<u64> = if col_b is .Some(name) { .Some(column_index(name)?) } else { min_col }
+    Corners { min_col, min_row: row_a, max_col, max_row: if row_b is .Some(_) { row_b } else { row_a } }
+}
+
+/// `CellRange(range)`, which also has to be a rectangle inside the largest sheet.
+priv fn check_cell_range(range: str) fails { markitdown.core.Error } {
+    // A sheet name in front is dropped; the original reads it with a regular expression.
+    let at = (std.text.rfind(range, "!") catch { NotFound { .. } => std.u64.MAX }).wrapping_add(1)
+    let c = range_boundaries(range[at..])?
+    let min_col = bounded(c.min_col, 18_278)?
+    let min_row = bounded(c.min_row, 1_048_576)?
+    let max_col = bounded(c.max_col, 18_278)?
+    let max_row = bounded(c.max_row, 1_048_576)?
+    if min_col > max_col { fail markitdown.core.failed("ValueError", "$max_col must be greater than $min_col") }
+    if min_row > max_row { fail markitdown.core.failed("ValueError", "$max_row must be greater than $min_row") }
+}
+
+priv fn bounded(n: Option<u64>, max: u64) -> u64 fails { markitdown.core.Error } {
+    let .Some(x) = n else { fail markitdown.core.failed("TypeError", "expected <class 'int'>") }
+    if x < 1 { fail markitdown.core.failed("ValueError", "Min value is 1") }
+    if x > max { fail markitdown.core.failed("ValueError", "Max value is $max") }
+    x
+}

@@ -1,13 +1,272 @@
 namespace markitdown.youtube
 
-/// Whether YouTubeConverter should be tried.
-pub fn accepts(data: [u8], info: markitdown.core.StreamInfo) -> bool {
-    let _ = (data.len(), info.url.is_some())
-    false
+/// What the converter does besides HTTP: it prints, sleeps between transcript attempts, and its
+/// cookie jar needs the time. `Console.Quiet` does none of it; `Console.Live` prints to standard
+/// output, sleeps, and reads the wall clock.
+pub service Console default Console.Quiet {
+    /// `print(line)`.
+    fn print(line: str);
+    /// `time.sleep(secs)`.
+    fn sleep_secs(secs: u64);
+    /// `time.time()`, in whole seconds.
+    fn now_secs() -> i64;
 }
 
-/// `YouTubeConverter.convert`.
+/// Prints nothing, never sleeps, and reads the time as 0.
+pub layer Console.Quiet: Console {
+    fn print(line: str) { let _ = line }
+    fn sleep_secs(secs: u64) { let _ = secs }
+    fn now_secs() -> i64 { 0 }
+}
+
+/// Standard output and the system clock, as the original uses them.
+pub layer Console.Live: Console needs { std.sys.Stdio, std.sys.Clock } {
+    fn print(line: str) {
+        let out = line.clone()
+        out.push("\n")
+        std.sys.Stdio.write_out(out) ?? ()
+    }
+    fn sleep_secs(secs: u64) {
+        std.time.sleep(std.time.seconds(std.num.min<u64>(secs, 1_000_000).to_i64()))
+    }
+    fn now_secs() -> i64 {
+        std.i64.div_floor(std.sys.Clock.wall().ns, 1_000_000_000)
+    }
+}
+
+/// `YouTubeConverter._get_video_id(url)`.
+pub fn video_id(url: str) -> Option<str> {
+    let .Some(parts) = py_urlparse(url) else { return .None }
+    let host = std.text.lower(parts.netloc)
+    let path: Vec<str> = []
+    for p in parts.path.split("/") {
+        if !p.is_empty() { path.push(p.clone()) }
+    }
+    if host == "youtu.be" || host == "www.youtu.be" {
+        return if path.is_empty() { .None } else { .Some(path[0].clone()) }
+    }
+    if host == "youtube.com" || host == "www.youtube.com" || host == "m.youtube.com" {
+        if path.len() > 0 && path[0] == "watch" { return py_parse_qs_first(parts.query, "v") }
+        if path.len() > 0 && (path[0] == "shorts" || path[0] == "embed") {
+            return if path.len() > 1 { .Some(path[1].clone()) } else { .None }
+        }
+    }
+    .None
+}
+
+/// Whether YouTubeConverter should be tried: HTML from a YouTube video URL. Python raises
+/// `ValueError` for a URL with unbalanced brackets in its host; this answers `false`.
+pub fn accepts(data: [u8], info: markitdown.core.StreamInfo) -> bool {
+    let _ = data.len()
+    let url = py_unquote(info.url ?? "")
+    url = std.text.replace(std.text.replace(url, "\\?", "?"), "\\=", "=")
+    if video_id(url) is .None { return false }
+    info.matches([".html", ".htm"], ["text/html", "application/xhtml"])
+}
+
+/// The page part of the Markdown, before any transcript.
+pub struct Page {
+    /// `webpage_text`.
+    pub text: str = ""
+    /// `title`, `""` when the page has none.
+    pub title: str = ""
+}
+
+priv fn meta_set(mut metadata: Vec<(str, str)>, key: str, value: str) {
+    for entry in mut metadata {
+        let (k, _) = entry
+        if k == key {
+            entry = (key.clone(), value.clone())
+            return
+        }
+    }
+    metadata.push((key.clone(), value.clone()))
+}
+
+/// `YouTubeConverter._get(metadata, keys)`: the value of the first key present.
+priv fn meta_get(metadata: Vec<(str, str)>, keys: [str]) -> Option<str> {
+    for want in keys {
+        for entry in metadata {
+            let (k, v) = entry
+            if k == want { return .Some(v.clone()) }
+        }
+    }
+    .None
+}
+
+/// The description the `ytInitialData` script holds, if its JSON has a non-empty
+/// `attributedDescriptionBodyText` dict. `Some("")` when that dict has no `content`. A JSON error
+/// is printed as the original prints it, with `std.json`'s position.
+pub fn script_description(content: str) -> Option<str> needs { Console } {
+    // re.search(r"var ytInitialData = ({.*?});", content)
+    let needle = "var ytInitialData = {"
+    let from: u64 = 0
+    while (try std.text.find_from(content, needle, from)).ok() is .Some(at) {
+        from = at + 1
+        let brace = at + needle.len() - 1
+        let e = brace + 1
+        let found: Option<u64> = .None
+        while e < content.len() {
+            let b = content.byte(e)
+            if b == '\n' { break }
+            if b == '}' && e + 1 < content.len() && content.byte(e + 1) == ';' {
+                found = .Some(e + 1)
+                break
+            }
+            e += 1
+        }
+        let .Some(end) = found else { continue }
+        let data = py_json_loads(content[brace..end].clone()) catch {
+            err => {
+                match err {
+                    .Failed { message, .. } => Console.print("Error extracting description: $message"),
+                    _ => Console.print("Error extracting description: $err"),
+                }
+                return .None
+            },
+        }
+        let .Some(desc) = find_key(data, "attributedDescriptionBodyText") else { return .None }
+        if desc is .Object { .. } && py_truthy(desc) {
+            let content_value = desc.get_view("content")
+            return match content_value {
+                .Some(v) => .Some(py_str(v.to_owned())),
+                .None => .Some(""),
+            }
+        }
+        return .None
+    }
+    .None
+}
+
+/// The metadata the original reads from a parsed page, and the Markdown it makes of it.
+pub fn page_text(dom: markitdown.html.Dom) -> Page needs { Console } {
+    let metadata: Vec<(str, str)> = []
+    if dom.find(markitdown.html.ROOT, "title") is .Some(t) {
+        if dom.string(t) is .Some(s) && !s.is_empty() { meta_set(mut metadata, "title", s) }
+    }
+    for meta in dom.find_all(markitdown.html.ROOT, ["meta"]) {
+        for a in dom.nodes[meta].attrs {
+            if a.name == "itemprop" || a.name == "property" || a.name == "name" {
+                let key = a.value.clone()
+                let content = dom.attr(meta, "content") ?? ""
+                if !key.is_empty() && !content.is_empty() { meta_set(mut metadata, key, content) }
+                break
+            }
+        }
+    }
+    for script in dom.find_all(markitdown.html.ROOT, ["script"]) {
+        let .Some(content) = dom.string(script) else { continue }
+        if content.is_empty() { continue }
+        if content.contains("ytInitialData") {
+            if script_description(content) is .Some(d) { meta_set(mut metadata, "description", d) }
+            break
+        }
+    }
+    let text: str = ""
+    let title = meta_get(metadata, ["title", "og:title", "name"]) ?? ""
+    if !title.is_empty() { text.push("\n## $title\n") }
+    let stats: str = ""
+    if meta_get(metadata, ["interactionCount"]) is .Some(v) && !v.is_empty() { stats.push("- **Views:** $v\n") }
+    if meta_get(metadata, ["keywords"]) is .Some(v) && !v.is_empty() { stats.push("- **Keywords:** $v\n") }
+    if meta_get(metadata, ["duration"]) is .Some(v) && !v.is_empty() { stats.push("- **Runtime:** $v\n") }
+    if !stats.is_empty() { text.push("\n### Video Metadata\n$stats\n") }
+    if meta_get(metadata, ["description", "og:description"]) is .Some(d) && !d.is_empty() { text.push("\n### Description\n$d\n") }
+    Page { text, title }
+}
+
+priv fn join_snippets(t: FetchedTranscript) -> str {
+    let parts: Vec<str> = []
+    for s in t.snippets { parts.push(s.text.clone()) }
+    std.text.join(parts, " ")
+}
+
+/// `YouTubeConverter._retry_operation(lambda: ytt_api.fetch(video_id, languages), 3, 2)`.
+/// `.None` stands for `Exception("Operation failed after 3 attempts.")`.
+priv fn fetch_with_retries(mut s: Session, video: str, languages: [str]) -> Option<FetchedTranscript> needs { http.Client, Console } fails { markitdown.core.Error } {
+    for attempt in 0u64..3 {
+        let outcome = try fetch_transcript(mut s, video, languages)
+        match outcome {
+            .Ok(t) => return .Some(t),
+            .Err(e) => match e {
+                .Failed { message, .. } => {
+                    Console.print("Attempt ${attempt + 1} failed: $message")
+                    if attempt < 2 { Console.sleep_secs(2) }
+                },
+                _ => fail e,
+            },
+        }
+    }
+    .None
+}
+
+/// The transcript text for `video`, as the converter gets it: list, retry `fetch`, then fall back
+/// to translating. Failures of the first list and of the translation are not caught.
+priv fn transcript_text(video: str, opts: markitdown.core.Options) -> str needs { http.Client, Console } fails { markitdown.core.Error } {
+    let s = Session.new(Console.now_secs())
+    let list = list_transcripts(mut s, video)?
+    let languages: Vec<str> = ["en"]
+    let all = list.all()
+    if all.len() > 0 { languages.push(all[0].language_code.clone()) }
+    let wanted = if opts.youtube_languages.is_empty() { languages.clone() } else { opts.youtube_languages.clone() }
+    match fetch_with_retries(mut s, video, wanted)? {
+        .Some(t) => join_snippets(t),
+        .None => {
+            if languages.len() == 1 {
+                Console.print("Error fetching transcript: Operation failed after 3 attempts.")
+                return ""
+            }
+            let t = list.find_transcript(languages)?.translate(wanted[0])?.fetch(mut s)?
+            join_snippets(t)
+        },
+    }
+}
+
+priv fn finish(page: Page, transcript: str, data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options) -> markitdown.core.Converted fails { markitdown.core.Error } {
+    let text = page.text.clone()
+    if !transcript.is_empty() { text.push("\n### Transcript\n$transcript\n") }
+    if text.is_empty() { return markitdown.htmlmd.convert(data, info, opts)? }
+    markitdown.core.Converted { markdown: "# YouTube\n$text", title: .Some(page.title.clone()) }
+}
+
+/// `bs4.BeautifulSoup(file_stream, "html.parser", from_encoding=encoding)`.
+priv fn parse_page(data: [u8], info: markitdown.core.StreamInfo) -> markitdown.html.Dom fails { markitdown.core.Error } {
+    markitdown.html.try_parse_bytes(data, .Some(info.charset.clone() ?? "utf-8"))?
+}
+
+/// `YouTubeConverter.convert`, printing and sleeping through `Console`. `transcripts` is
+/// `IS_YOUTUBE_TRANSCRIPT_CAPABLE`: whether youtube_transcript_api is installed. An empty
+/// `opts.youtube_languages` means the keyword was not passed; Python would try an explicitly
+/// empty list and fail with `IndexError`.
+pub fn convert_with(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options, transcripts: bool = true) -> markitdown.core.Converted needs { http.Client, Console } fails { markitdown.core.Error } {
+    let page = page_text(parse_page(data, info)?)
+    let transcript: str = if !transcripts { "" } else {
+        match video_id(info.url ?? "") {
+            .Some(v) => transcript_text(v, opts)?,
+            .None => "",
+        }
+    }
+    finish(page, transcript, data, info, opts)?
+}
+
+/// `YouTubeConverter.convert`, as `convert_with` under `Console.Quiet`: nothing is printed, and
+/// the retries do not wait the original's 2 seconds.
 pub fn convert(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options) -> markitdown.core.Converted needs { http.Client } fails { markitdown.core.Error } {
-    let _ = (data.len(), info.url.is_some(), opts.youtube_languages.len())
-    fail markitdown.core.failed("NotImplementedError", "YouTubeConverter is not ported yet")
+    provide { Console.Quiet } {
+        convert_with(data, info, opts)?
+    }
+}
+
+/// `YouTubeConverter.convert` printing to standard output and sleeping between retries, as the
+/// original does.
+pub fn convert_logged(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options) -> markitdown.core.Converted needs { http.Client, std.sys.Stdio, std.sys.Clock } fails { markitdown.core.Error } {
+    provide { Console.Live } {
+        convert_with(data, info, opts)?
+    }
+}
+
+/// `YouTubeConverter.convert` without youtube_transcript_api (`IS_YOUTUBE_TRANSCRIPT_CAPABLE`
+/// false): metadata only, then the HTML fallback. Nothing is printed.
+pub fn convert_without_transcript(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options) -> markitdown.core.Converted fails { markitdown.core.Error } {
+    let page = provide { Console.Quiet } { page_text(parse_page(data, info)?) }
+    finish(page, "", data, info, opts)?
 }

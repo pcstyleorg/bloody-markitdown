@@ -1,0 +1,56 @@
+{
+ "name": "cu_restricted_types",
+ "kind": "cu",
+ "note": "",
+ "ctor": {
+  "endpoint": "https://example.cognitiveservices.azure.com/",
+  "credential": "k",
+  "file_types": [
+   "mp3"
+  ]
+ },
+ "info": {
+  "extension": ".pdf",
+  "mimetype": "audio/mpeg"
+ },
+ "data_b64": "eA==",
+ "responses": [
+  {
+   "status": 202,
+   "headers": {
+    "Operation-Location": "https://example.cognitiveservices.azure.com/contentunderstanding/analyzerResults/op-1?api-version=2026-06-01-preview"
+   },
+   "body_b64": ""
+  },
+  {
+   "status": 200,
+   "headers": {
+    "Content-Type": "application/json"
+   },
+   "body_b64": "eyJpZCI6ICJvcC0xIiwgInN0YXR1cyI6ICJTdWNjZWVkZWQiLCAicmVzdWx0IjogeyJhbmFseXplcklkIjogInByZWJ1aWx0LWRvY3VtZW50U2VhcmNoIiwgImFwaVZlcnNpb24iOiAiMjAyNi0wNi0wMS1wcmV2aWV3IiwgImNyZWF0ZWRBdCI6ICIyMDI2LTAxLTAxVDAwOjAwOjAwWiIsICJjb250ZW50cyI6IFt7ImtpbmQiOiAiYXVkaW9WaXN1YWwiLCAibWltZVR5cGUiOiAiYXVkaW8vbXBlZyIsICJtYXJrZG93biI6ICJzb25nIn1dfX0="
+  }
+ ],
+ "accepts": true,
+ "markdown": "---\nmimeType: audio/mpeg\n---\nsong",
+ "requests": [
+  {
+   "method": "POST",
+   "url": "https://example.cognitiveservices.azure.com//contentunderstanding/analyzers/prebuilt-audioSearch:analyzeBinary?stringEncoding=codePoint&api-version=2026-06-01-preview",
+   "headers": {
+    "accept": "application/json",
+    "content-type": "audio/mpeg",
+    "ocp-apim-subscription-key": "k"
+   },
+   "body_b64": "eA=="
+  },
+  {
+   "method": "GET",
+   "url": "https://example.cognitiveservices.azure.com/contentunderstanding/analyzerResults/op-1?api-version=2026-06-01-preview",
+   "headers": {
+    "ocp-apim-subscription-key": "k"
+   },
+   "body_b64": ""
+  }
+ ],
+ "sleeps": []
+}

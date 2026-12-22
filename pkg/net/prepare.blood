@@ -1,0 +1,277 @@
+namespace markitdown.net
+
+// `requests.PreparedRequest.prepare_url` over `urllib3.util.parse_url`, and `requote_uri`.
+
+/// `requote_uri`: unescapes unreserved characters, then escapes what is neither reserved nor
+/// unreserved. An invalid escape keeps every `%` as written and escapes the rest.
+pub fn requote_uri(uri: str) -> str {
+    let unq = unquote_unreserved(uri) ?? return quote(uri, "!#$&'()*+,/:;=?@[]~")
+    quote(unq, "!#$%&'()*+,/:;=?@[]~")
+}
+
+priv fn is_unreserved(b: u8) -> bool { is_ascii_alpha(b) || is_ascii_digit(b) || b == '-' || b == '.' || b == '_' || b == '~' }
+
+/// `unquote_unreserved`, `.None` where it raises `InvalidURL`.
+priv fn unquote_unreserved(uri: str) -> Option<str> {
+    let parts = uri.split("%")
+    let out = parts[0].clone()
+    for i in 1..parts.len() {
+        let p = parts[i]
+        let h: str = if p.len() >= 2 && p.is_char_boundary(2) { p[..2].clone() } else { p.clone() }
+        if p.len() >= 2 && p.is_char_boundary(2) && is_alnum_pair(h) {
+            if !is_hex(h.byte(0)) || !is_hex(h.byte(1)) { return .None }
+            let c = hex_value(h.byte(0)) * 16 + hex_value(h.byte(1))
+            if is_unreserved(c) {
+                out.push(std.text.from_utf8_lossy([c]))
+                out.push(p[2..])
+            } else {
+                out.push("%")
+                out.push(p)
+            }
+        } else if !p.is_char_boundary(std.num.min<u64>(2, p.len())) && starts_alnum2(p) {
+            // A non-ASCII letter or digit among the two characters: `int(h, 16)` fails.
+            return .None
+        } else {
+            out.push("%")
+            out.push(p)
+        }
+    }
+    .Some(out)
+}
+
+/// Whether the first two characters of `p` are both alphanumeric, when one is not ASCII.
+priv fn starts_alnum2(p: str) -> bool {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < p.len() && n < 2 {
+        let d = std.text.decode_char(p, i)
+        let c: u32 = d.c
+        if c < 0x80 {
+            if !is_ascii_alpha(c.to_u8()) && !is_ascii_digit(c.to_u8()) { return false }
+        } else if !std.text.is_alphanumeric(d.c) {
+            return false
+        }
+        n += 1
+        i += d.len
+    }
+    n == 2
+}
+
+priv fn is_alnum_pair(h: str) -> bool {
+    h.len() == 2 && (is_ascii_alpha(h.byte(0)) || is_ascii_digit(h.byte(0))) && (is_ascii_alpha(h.byte(1)) || is_ascii_digit(h.byte(1)))
+}
+
+/// `prepare_url` for an `http:` or `https:` URL, failing as the `requests` exception would.
+/// Hosts that are not ASCII are refused: `requests` encodes them with IDNA.
+pub fn prepare_url(raw: str) -> str fails { Error } {
+    let url: str = markitdown.core.lstrip(raw).clone()
+    if url.contains(":") && !std.text.ascii_lower_str(url).starts_with("http") {
+        fail Error.Request("No connection adapters were found for ${py_repr(url)}")
+    }
+    let src = if has_scheme_or_slash(url) { url.clone() } else { "//$url" }
+    // `_URI_RE`.
+    let scheme: Option<str> = .None
+    let rest = src.clone()
+    let i: u64 = 0
+    if rest.len() > 0 && is_ascii_alpha(rest.byte(0)) {
+        i = 1
+        while i < rest.len() && (is_ascii_alpha(rest.byte(i)) || is_ascii_digit(rest.byte(i)) || rest.byte(i) == '+' || rest.byte(i) == '-' || rest.byte(i) == '.') { i += 1 }
+        if i < rest.len() && rest.byte(i) == ':' {
+            scheme = .Some(std.text.ascii_lower_str(rest[..i].clone()))
+            rest = rest[i + 1..].clone()
+        }
+    }
+    let authority: Option<str> = .None
+    if rest.starts_with("//") {
+        let end: u64 = 2
+        while end < rest.len() && !(rest.byte(end) == '\\' || rest.byte(end) == '/' || rest.byte(end) == '?' || rest.byte(end) == '#') { end += 1 }
+        authority = .Some(rest[2..end].clone())
+        rest = rest[end..].clone()
+    }
+    let fragment: Option<str> = .None
+    if find_at(rest, "#", 0) is .Some(at) {
+        fragment = .Some(rest[at + 1..].clone())
+        rest = rest[..at].clone()
+    }
+    let query: Option<str> = .None
+    if find_at(rest, "?", 0) is .Some(at) {
+        query = .Some(rest[at + 1..].clone())
+        rest = rest[..at].clone()
+    }
+    let path = rest
+    let auth: str = ""
+    let host: str = ""
+    let port: str = ""
+    if authority is .Some(a) {
+        let host_port: str = a.clone()
+        if rfind_in(a, "@") is .Some(at) {
+            auth = encode_invalid(a[..at].clone(), USERINFO_EXTRA)
+            host_port = a[at + 1..].clone()
+        }
+        let (h, p) = split_host_port(host_port, url)?
+        host = h
+        port = p
+    }
+    if host.len() > 0 {
+        for b in std.bytes.of_str(host) {
+            if b <= 0x20 || b == 0x7F {
+                fail Error.Request("Failed to parse: Host ${py_repr(host)} contains invalid character ${py_repr(std.text.from_utf8_lossy([b]))}")
+            }
+        }
+        if !host.starts_with("[") { host = std.text.ascii_lower_str(host) }
+    }
+    if path.len() > 0 {
+        path = remove_dot_segments(path)
+        path = encode_invalid(path, PATH_EXTRA)
+    }
+    if query is .Some(q) { query = .Some(encode_invalid(q, QUERY_EXTRA)) }
+    if fragment is .Some(f) { fragment = .Some(encode_invalid(f, QUERY_EXTRA)) }
+    let .Some(sch) = scheme else {
+        fail Error.Request("Invalid URL ${py_repr(url)}: No scheme supplied. Perhaps you meant https://$url?")
+    }
+    if host.len() == 0 { fail Error.Request("Invalid URL ${py_repr(url)}: No host supplied") }
+    for b in std.bytes.of_str(host) {
+        if b >= 0x80 { fail Error.Request("URL has an invalid label.") }
+    }
+    if host.starts_with("*") || host.starts_with(".") { fail Error.Request("URL has an invalid label.") }
+    let netloc = if auth.len() > 0 { "$auth@$host" } else { host.clone() }
+    if port.len() > 0 { netloc = "$netloc:$port" }
+    if path.len() == 0 { path = "/" }
+    let joined = py_urlunparse(PyUrl { scheme: sch, netloc, path, query: query ?? "", fragment: fragment ?? "" })
+    requote_uri(joined)
+}
+
+/// `_SCHEME_RE`: `^(?:[a-zA-Z][a-zA-Z0-9+-]*:|/)`.
+priv fn has_scheme_or_slash(url: str) -> bool {
+    if url.starts_with("/") { return true }
+    if url.len() == 0 || !is_ascii_alpha(url.byte(0)) { return false }
+    let i: u64 = 1
+    while i < url.len() && (is_ascii_alpha(url.byte(i)) || is_ascii_digit(url.byte(i)) || url.byte(i) == '+' || url.byte(i) == '-') { i += 1 }
+    i < url.len() && url.byte(i) == ':'
+}
+
+/// `_HOST_PORT_RE`: a registered name, IPv4 address or bracketed IPv6 address, and an optional
+/// port without its leading zeros.
+priv fn split_host_port(hp: str, url: str) -> (str, str) fails { Error } {
+    let host: str = hp.clone()
+    let port_text: Option<str> = .None
+    if hp.starts_with("[") {
+        let close = find_at(hp, "]", 0) ?? fail bad_host(hp)
+        host = hp[..close + 1].clone()
+        let rest: str = hp[close + 1..].clone()
+        if rest.len() > 0 {
+            if !rest.starts_with(":") { fail bad_host(hp) }
+            port_text = .Some(rest[1..].clone())
+        }
+        if !is_ipv6(hp[1..close].clone()) { fail bad_host(hp) }
+    } else {
+        if rfind_in(hp, ":") is .Some(at) {
+            host = hp[..at].clone()
+            port_text = .Some(hp[at + 1..].clone())
+        }
+        // `_REG_NAME_PAT`: no brackets, colons or stray `%`.
+        let bs: [u8] = host
+        let i: u64 = 0
+        while i < bs.len() {
+            let b = bs[i]
+            if b == '[' || b == ']' || b == ':' { fail bad_host(hp) }
+            if b == '%' {
+                if i + 2 >= bs.len() + 0 || !is_hex(bs[i + 1]) || !is_hex(bs[i + 2]) { fail bad_host(hp) }
+                i += 3
+                continue
+            }
+            i += 1
+        }
+    }
+    let port = ""
+    if port_text is .Some(p) {
+        let digits: u64 = 0
+        for b in std.bytes.of_str(p) {
+            if !is_ascii_digit(b) { fail bad_host(hp) }
+            digits += 1
+        }
+        let t = trim_zeros(p)
+        if p.len() > 0 {
+            if t.len() > 5 { fail bad_host(hp) }
+            let n = std.num.parse_u64(t) ?? 0
+            if n > 65535 { fail Error.Request("Failed to parse: $url") }
+            port = t
+        }
+        let _ = digits
+    }
+    (host, port)
+}
+
+priv fn bad_host(hp: str) -> Error {
+    for b in std.bytes.of_str(hp) {
+        if b <= 0x20 || b == 0x7F {
+            return Error.Request("Failed to parse: Host ${py_repr(hp)} contains invalid character ${py_repr(std.text.from_utf8_lossy([b]))}")
+        }
+    }
+    Error.Request("Failed to parse: ${py_repr(hp)} is not a valid host or port")
+}
+
+/// Characters `urllib3` keeps besides the unreserved ones.
+const USERINFO_EXTRA: str = "!$&'()*+,;=:"
+const PATH_EXTRA: str = "!$&'()*+,;=:@/"
+const QUERY_EXTRA: str = "!$&'()*+,;=:@/?"
+
+/// `_encode_invalid_chars`: escapes what is not allowed, and uppercases existing escapes. A `%`
+/// is kept only when every `%` already starts an escape.
+priv fn encode_invalid(component: str, extra: str) -> str {
+    let bs: [u8] = component
+    let escapes: u64 = 0
+    let percents: u64 = 0
+    let i: u64 = 0
+    while i < bs.len() {
+        if bs[i] == '%' {
+            percents += 1
+            if i + 2 < bs.len() + 0 && is_hex(bs[i + 1]) && is_hex(bs[i + 2]) {
+                escapes += 1
+                i += 3
+                continue
+            }
+        }
+        i += 1
+    }
+    let encoded = escapes == percents
+    let out = std.bytes.Bytes.with_capacity(component.len())
+    i = 0
+    while i < bs.len() {
+        let b = bs[i]
+        if b == '%' && i + 2 < bs.len() + 0 && is_hex(bs[i + 1]) && is_hex(bs[i + 2]) {
+            if encoded { out.push_byte('%') } else { out.push_str("%25") }
+            out.push_byte(upper_hex(bs[i + 1]))
+            out.push_byte(upper_hex(bs[i + 2]))
+            i += 3
+            continue
+        }
+        if (encoded && b == '%') || (b < 0x80 && (is_unreserved(b) || extra.contains(std.text.from_utf8_lossy([b])))) {
+            out.push_byte(b)
+        } else {
+            push_pct(mut out, b)
+        }
+        i += 1
+    }
+    out.to_str() ?? component.clone()
+}
+
+priv fn upper_hex(b: u8) -> u8 { if b >= 'a' && b <= 'f' { b - 32 } else { b } }
+
+/// `_remove_path_dot_segments`.
+priv fn remove_dot_segments(path: str) -> str {
+    if !path.contains("/.") && !path.starts_with(".") { return path.clone() }
+    let output: Vec<str> = []
+    for seg in path.split("/") {
+        if seg == "." { continue }
+        if seg != ".." {
+            output.push(seg.clone())
+        } else if !output.is_empty() {
+            output.truncate(output.len() - 1)
+        }
+    }
+    let lead = path.starts_with("/") && (output.is_empty() || output[0].len() > 0)
+    if path.ends_with("/.") || path.ends_with("/..") { output.push("") }
+    let joined = std.text.join(output, "/")
+    if lead { "/$joined" } else { joined }
+}

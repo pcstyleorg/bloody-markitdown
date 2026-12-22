@@ -1,0 +1,55 @@
+namespace markitdown.cli
+
+/// Runs a command line written with `|` between its arguments, with `input` on standard input:
+/// the exit status, standard output and standard error.
+priv fn ran(line: str, input: str) -> (u8, str, str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Tty } fails { std.Malformed } {
+    provide { http.Client.Stub(http.ClientStubConfig {}), markitdown.core.Llm.None, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text(input)
+        let status = run(line.split("|"))
+        (status, std.sys.Stdio.Capture.stdout_text()?, std.sys.Stdio.Capture.stderr_text()?)
+    }
+}
+
+test "standard input converts to standard output or to a file" {
+    provide { std.sys.Host } {
+        assert ran("-x|html", "<html><body><h1>Test HTML</h1></body></html>")? == (0, "# Test HTML\n", "")
+        provide { std.sys.MemFs } {
+            assert ran("-x|csv|-o|out.md", "a,b\n1,2\n")? == (0, "", "")
+            assert std.sys.Fs.read_text("out.md")? == "| a | b |\n| --- | --- |\n| 1 | 2 |"
+            assert ran("-x|csv|-o|out.md/x", "a,b\n1,2\n")? == (1, "", "NotADirectoryError: [Errno 20] Not a directory: 'out.md/x'\n")
+        }
+    }
+}
+
+test "bad values are refused on standard output with status 1" {
+    provide { std.sys.Host } {
+        assert ran("-m| x ", "")? == (1, "Invalid MIME type: x\n", "")
+        assert ran("-c|nope", "")? == (1, "Invalid charset: nope\n", "")
+        assert ran("--use-cu|--cu-endpoint|https://x|--cu-file-types| PDF,, nonsense|a.pdf", "")? == (1, "Unknown file type: nonsense\n", "")
+        assert ran("-d|-e|https://x", "")? == (1, "Filename is required when using Document Intelligence.\n", "")
+        provide { std.sys.Env.Empty } {
+            assert ran("-d|a.pdf", "")? == (1, "Document Intelligence Endpoint is required when using Document Intelligence. Pass -e/--endpoint or set MARKITDOWN_DOCINTEL_ENDPOINT.\n", "")
+            assert ran("--use-cu|a.pdf", "")? == (1, "Content Understanding Endpoint (--cu-endpoint) is required when using --use-cu. Pass --cu-endpoint or set MARKITDOWN_CU_ENDPOINT.\n", "")
+        }
+    }
+}
+
+test "options become converter settings" {
+    let md = configure(parse("-pd|-e|https://di|--docintel-model-id|prebuilt-read|--docintel-features|formulas, ocrHighResolution,|--docintel-query-fields|Title,Author|a.pdf".split("|"), Args {}, 80)?)?
+    let .Some(service) = md.docintel else { fail NotFound {} }
+    assert md.enable_plugins && service.endpoint == "https://di" && service.model_id == "prebuilt-read"
+    let features: Vec<str> = ["formulas", "ocrHighResolution"]
+    let fields: Vec<str> = ["Title", "Author"]
+    assert service.features == features && service.query_fields == fields
+    let hint = read_hint(Args { extension: .Some(" PDF "), mime_type: .Some(""), charset: .Some("UTF8") })?
+    assert hint == markitdown.core.StreamInfo { extension: .Some(".pdf"), charset: .Some("utf-8") }
+}
+
+test "an uncaught error prints its last traceback line" {
+    provide { std.sys.Host } {
+        assert ran("it's missing", "")? == (1, "", "FileNotFoundError: [Errno 2] No such file or directory: \"it's missing\"\n")
+        let (status, out, err) = ran("testdata/files/random.bin", "")?
+        assert status == 1 && out == "" && err.starts_with("markitdown._exceptions.UnsupportedFormatException: Could not convert stream to Markdown.")
+    }
+    assert limit_name("Archive member size limit exceeded: 'a'") != limit_name("PDF input byte limit exceeded")
+}

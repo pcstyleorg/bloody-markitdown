@@ -1,6 +1,150 @@
 namespace markitdown.cli
 
-pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out("markitdown ${markitdown.VERSION}\n")?
-    0
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(markitdown.net.client_config()), markitdown.core.Llm.None } {
+        std.sys.Process.ignore_sigpipe()
+        run(std.os.args())
+    }
+}
+
+/// `main()` of the original's `__main__.py`, answering the exit status.
+priv fn run(argv: Vec<str>) -> u8 needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Tty } {
+    let exit = try {
+        let defaults = Args {
+            endpoint: std.sys.Env.var_non_empty("MARKITDOWN_DOCINTEL_ENDPOINT")
+            cu_endpoint: std.sys.Env.var_non_empty("MARKITDOWN_CU_ENDPOINT")
+        }
+        let args = parse(argv.clone(), defaults, terminal_columns())?
+        let hint = read_hint(args)?
+        if args.list_plugins { fail Exit { status: 0, out: PLUGIN_LIST } }
+        let md = configure(args)?
+        let text = convert(md, args, hint)?
+        write_result(args, text)?
+        Exit { status: 0 }
+    } catch {
+        e => e,
+    }
+    // Nothing is left to tell anyone when the standard streams are gone.
+    let printed = (try std.sys.Stdio.write_out(exit.out)).is_ok()
+    let reported = (try std.sys.Stdio.write_err_bytes(exit.err)).is_ok()
+    if exit.status == 0 && !(printed && reported) { 1 } else { exit.status }
+}
+
+/// What `--list-plugins` prints. The original looks for installed Python packages; the two it
+/// comes with are compiled in here, under the names they have there.
+const PLUGIN_LIST: str = "Installed MarkItDown 3rd-party Plugins:\n\n  * ocr             \t(package: markitdown_ocr)\n  * sample_plugin   \t(package: markitdown_sample_plugin)\n\nUse the -p (or --use-plugins) option to enable 3rd-party plugins.\n\n"
+
+/// `shutil.get_terminal_size().columns`.
+priv fn terminal_columns() -> u64 needs { std.sys.Env, std.sys.Tty } {
+    let columns = std.num.parse_u64(std.text.trim(std.sys.Env.var("COLUMNS") ?? "")) ?? 0
+    if columns > 0 { return columns }
+    let stdout = std.os.from_raw(1)
+    let size = try std.sys.Tty.winsize(stdout)
+    let _ = std.os.into_raw(move stdout)
+    if size is .Ok(found) && found.cols > 0 { found.cols.to_u64() } else { 80 }
+}
+
+/// `_exit_with_error`.
+priv fn refused(message: str) -> Exit { Exit { status: 1, out: "$message\n" } }
+
+/// The `-x`, `-m` and `-c` options.
+priv fn read_hint(args: Args) -> markitdown.core.StreamInfo fails { Exit } {
+    let extension = stripped(args.extension)
+    if extension is .Some(text) {
+        let lower = std.text.lower(text)
+        extension = .Some(if lower.starts_with(".") { lower } else { ".$lower" })
+    }
+    let mimetype = stripped(args.mime_type)
+    if mimetype is .Some(text) && std.text.count(text, "/") != 1 { fail refused("Invalid MIME type: $text") }
+    let charset = stripped(args.charset)
+    if charset is .Some(text) {
+        let .Some(name) = markitdown.charset.lookup(text) else { fail refused("Invalid charset: $text") }
+        charset = .Some(name)
+    }
+    markitdown.core.StreamInfo { extension, mimetype, charset }
+}
+
+/// The text without surrounding whitespace, or `.None` when nothing is left.
+priv fn stripped(text: Option<str>) -> Option<str> {
+    let .Some(given) = text else { return .None }
+    let inner = markitdown.core.strip(given).clone()
+    if inner == "" { .None } else { .Some(inner) }
+}
+
+/// `[item.strip() for item in text.split(",") if item.strip()]`.
+priv fn split_list(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in text.split(",") {
+        if stripped(.Some(item.clone())) is .Some(inner) { out.push(inner) }
+    }
+    out
+}
+
+/// The converter settings the options ask for.
+priv fn configure(args: Args) -> markitdown.MarkItDown fails { Exit } {
+    let md = markitdown.MarkItDown { enable_plugins: args.use_plugins }
+    if args.use_docintel {
+        let .Some(endpoint) = args.endpoint else {
+            fail refused("Document Intelligence Endpoint is required when using Document Intelligence. Pass -e/--endpoint or set MARKITDOWN_DOCINTEL_ENDPOINT.")
+        }
+        if args.filename is .None { fail refused("Filename is required when using Document Intelligence.") }
+        let service = markitdown.azure.DocIntel { endpoint: endpoint.clone() }
+        if args.docintel_model_id is .Some(model) && model != "" { service.model_id = model.clone() }
+        if args.docintel_features is .Some(names) && std.text.lower(markitdown.core.strip(names).clone()) != "none" { service.features = split_list(names) }
+        if args.docintel_query_fields is .Some(names) { service.query_fields = split_list(names) }
+        md.docintel = .Some(service)
+    } else if args.use_cu {
+        let .Some(endpoint) = args.cu_endpoint else {
+            fail refused("Content Understanding Endpoint (--cu-endpoint) is required when using --use-cu. Pass --cu-endpoint or set MARKITDOWN_CU_ENDPOINT.")
+        }
+        let service = markitdown.azure.Understanding { endpoint: endpoint.clone(), analyzer_id: args.cu_analyzer.clone() }
+        if args.cu_file_types is .Some(names) {
+            let types = [std.text.lower(name) for name in split_list(names)]
+            for name in types {
+                if !markitdown.azure.is_understanding_type(name) { fail refused("Unknown file type: $name") }
+            }
+            service.file_types = .Some(types)
+        }
+        md.understanding = .Some(service)
+    }
+    md
+}
+
+/// Converts the file, the address, or standard input. An exception the original does not catch
+/// ends the program with its last traceback line on standard error.
+priv fn convert(md: markitdown.MarkItDown, args: Args, hint: markitdown.core.StreamInfo) -> str needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Exit } {
+    let options = markitdown.core.Options { keep_data_uris: args.keep_data_uris }
+    let converted = try {
+        match args.filename {
+            .Some(source) => md.convert(source, hint, options)?,
+            .None => md.convert_stdin(hint, options)?,
+        }
+    } catch {
+        markitdown.core.Error.Failed { kind, message } => fail uncaught(kind, message),
+        markitdown.core.Error.Limit(message) | markitdown.net.Error.Limit(message) => fail uncaught(limit_name(message), message),
+        markitdown.core.Error.Unsupported(message) => fail uncaught("markitdown._exceptions.UnsupportedFormatException", message),
+        markitdown.core.Error.AllFailed(message) => fail uncaught("markitdown._exceptions.FileConversionException", message),
+        markitdown.net.Error.BadUri(message) => fail uncaught("ValueError", message),
+        markitdown.net.Error.Status { message, .. } => fail uncaught("requests.exceptions.HTTPError", message),
+        markitdown.net.Error.Request(message) => fail uncaught_request(message),
+        markitdown.net.Error.Io { errno, message } => fail uncaught(os_error_name(errno ?? 0), message),
+        std.sys.IoError { kind, .. } => fail uncaught_io(kind, .None),
+    }
+    converted.markdown.clone()
+}
+
+/// `_handle_output`.
+priv fn write_result(args: Args, text: str) needs { std.sys.Fs, std.sys.Stdio } fails { Exit } {
+    if args.output is .Some(path) && path != "" {
+        write_file(path, text) catch { e => fail uncaught_io(e.kind, .Some(path.clone())) }
+        return
+    }
+    std.sys.Stdio.write_out("$text\n") catch { e => fail uncaught_io(e.kind, .None) }
+}
+
+/// `open(path, "w")` and `write`. This writes in place, so a link or a device stays what it is.
+priv fn write_file(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .Truncate)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, text)?
 }

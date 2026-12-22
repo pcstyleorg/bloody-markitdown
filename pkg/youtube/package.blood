@@ -3,10 +3,13 @@ Package {
     name: "markitdown.youtube"
     src: "."
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    test_caps: [.Fs]
     deps: [
         Dep { name: "markitdown.core" }
+        Dep { name: "markitdown.charset" }
         Dep { name: "markitdown.html" }
+        Dep { name: "markitdown.htmlmd" }
+        Dep { name: "markitdown.xmldom" }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-        Dep { name: "regex", source: .Blood }
     ]
 }

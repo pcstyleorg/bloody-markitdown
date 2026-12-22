@@ -1,0 +1,141 @@
+namespace markitdown.media
+
+/// What `speech_recognition.AudioFile` read from a WAV file: its header and every byte the data
+/// chunk yields, before any channel mixing.
+@derive(Eq, Show)
+pub struct WavAudio {
+    pub channels: u64
+    pub sample_width: u64
+    pub sample_rate: u64
+    pub frames: u64
+    pub data: Vec<u8>
+}
+
+/// Why `wave.open` gave up. `NotWav` stands for `wave.Error` and `EOFError`, which make
+/// `AudioFile` try AIFF and FLAC next; `Seek` is the bare `RuntimeError` a chunk that runs past
+/// the RIFF chunk raises when it is skipped, which nothing catches.
+@derive(Copy, Eq, Show)
+pub enum WavError {
+    NotWav
+    Seek
+}
+
+/// One `wave._Chunk` reading through a parent: the file itself, or the RIFF chunk.
+@derive(Copy)
+priv struct Chunk {
+    size: u64
+    read: u64
+    /// Where the parent stood when this chunk's body began (`offset` in Python).
+    offset: u64
+}
+
+/// The file and the RIFF chunk read through it, with Python's position rules.
+priv struct Reader {
+    data: [u8]
+    pos: u64
+    riff: Chunk
+}
+
+priv fn file_read(mut r: Reader, n: u64) -> (u64, u64) {
+    let start = r.pos
+    let avail = if r.pos < r.data.len() { r.data.len() - r.pos } else { 0 }
+    let take = std.num.min(n, avail)
+    r.pos += take
+    (start, take)
+}
+
+/// `_Chunk.read` on the RIFF chunk, reading the file. Returns where the bytes start and how many.
+priv fn riff_read(mut r: Reader, n: u64) -> (u64, u64) {
+    if r.riff.read >= r.riff.size { return (r.pos, 0) }
+    let want = std.num.min(n, r.riff.size - r.riff.read)
+    let (start, got) = file_read(mut r, want)
+    r.riff.read += got
+    if r.riff.read == r.riff.size && r.riff.size & 1 == 1 {
+        let (_, dummy) = file_read(mut r, 1)
+        r.riff.read += dummy
+    }
+    (start, got)
+}
+
+/// `_Chunk.read` on a chunk inside RIFF.
+priv fn inner_read(mut r: Reader, mut c: Chunk, n: u64) -> (u64, u64) {
+    if c.read >= c.size { return (r.pos, 0) }
+    let want = std.num.min(n, c.size - c.read)
+    let (start, got) = riff_read(mut r, want)
+    c.read += got
+    if c.read == c.size && c.size & 1 == 1 {
+        let (_, dummy) = riff_read(mut r, 1)
+        c.read += dummy
+    }
+    (start, got)
+}
+
+/// `_Chunk.skip` on a chunk inside RIFF: a relative seek of the RIFF chunk, which raises a bare
+/// `RuntimeError` past its end.
+priv fn inner_skip(mut r: Reader, mut c: Chunk) fails { WavError } {
+    let n = c.size - c.read + (c.size & 1)
+    let to = r.riff.read + n
+    if to > r.riff.size { fail .Seek }
+    r.pos = r.riff.offset + to
+    r.riff.read = to
+    c.read += n
+}
+
+priv fn le16(d: [u8], at: u64) -> u64 { d[at].to_u64() | (d[at + 1].to_u64() << 8) }
+
+priv fn le32(d: [u8], at: u64) -> u64 { le16(d, at) | (le16(d, at + 2) << 16) }
+
+const PCM_GUID: [u8; 16] = b"\x01\x00\x00\x00\x00\x00\x10\x00\x80\x00\x00\xaa\x00\x38\x9b\x71"
+
+/// `wave.open(f, "rb")` followed by reading every frame, as `AudioFile.__enter__` and
+/// `Recognizer.record` do. `data` holds what the data chunk yields: at most its declared size,
+/// cut short by the RIFF chunk's size and the end of the file.
+pub fn read_wav(data: [u8]) -> WavAudio fails { WavError } {
+    if data.len() < 8 { fail .NotWav }
+    if data[0..4] != b"RIFF"[..] { fail .NotWav }
+    let r = Reader { data, pos: 8, riff: Chunk { size: le32(data, 4), read: 0, offset: 8 } }
+    let (at, got) = riff_read(mut r, 4)
+    if got != 4 || data[at..(at + 4)] != b"WAVE"[..] { fail .NotWav }
+    let fmt: Option<(u64, u64, u64)> = .None
+    loop {
+        let (name_at, name_len) = riff_read(mut r, 4)
+        if name_len < 4 { break }
+        let (size_at, size_len) = riff_read(mut r, 4)
+        if size_len < 4 { break }
+        let c = Chunk { size: le32(data, size_at), read: 0, offset: r.riff.read }
+        let name = data[name_at..(name_at + 4)]
+        if name == b"fmt "[..] {
+            let (h, hn) = inner_read(mut r, mut c, 14)
+            if hn < 14 { fail .NotWav }
+            let tag = le16(data, h)
+            let channels = le16(data, h + 2)
+            let rate = le32(data, h + 4)
+            if tag != 1 && tag != 0xFFFE { fail .NotWav }
+            let (w, wn) = inner_read(mut r, mut c, 2)
+            if wn < 2 { fail .NotWav }
+            let bits = le16(data, w)
+            if tag == 0xFFFE {
+                let (_, en) = inner_read(mut r, mut c, 8)
+                if en < 8 { fail .NotWav }
+                let (g, gn) = inner_read(mut r, mut c, 16)
+                if gn < 16 { fail .NotWav }
+                if data[g..(g + 16)] != PCM_GUID[..] { fail .NotWav }
+            }
+            let width = (bits + 7) / 8
+            if width == 0 || channels == 0 { fail .NotWav }
+            fmt = .Some((channels, width, rate))
+        } else if name == b"data"[..] {
+            let .Some((channels, width, rate)) = fmt else { fail .NotWav }
+            let frames = c.size / (channels * width)
+            let out = std.bytes.Bytes.new()
+            loop {
+                let (s, n) = inner_read(mut r, mut c, 65536)
+                if n == 0 { break }
+                out.push_bytes(data[s..(s + n)])
+            }
+            return WavAudio { channels, sample_width: width, sample_rate: rate, frames, data: std.bytes.Bytes.into_vec(move out) }
+        }
+        inner_skip(mut r, mut c)?
+    }
+    fail .NotWav
+}

@@ -1,0 +1,255 @@
+/// Inference for magika's `standard_v3_3` network, in f32 with the original's weights:
+/// an embedding of the 2048 tokens (64 floats each, activated), regrouped to 512 rows of 256;
+/// a layer norm over the rows; a convolution of 512 outputs over 5 rows; the activation, whose
+/// maximum over all positions is kept; a second layer norm; a dense layer and a softmax.
+namespace markitdown.sniff
+
+priv const TOKENS: u64 = 2048
+priv const EMBED: u64 = 64
+priv const ROWS: u64 = 512
+priv const COLS: u64 = 256
+priv const HIDDEN: u64 = 512
+/// Convolution inputs: 5 rows.
+priv const WINDOW: u64 = 1280
+/// The last row a window can start at.
+priv const LAST_WINDOW: u64 = 507
+/// Convolution outputs computed together, and windows computed together.
+priv const PANEL: u64 = 16
+priv const BLOCK: u64 = 6
+priv const LABELS: u64 = 214
+priv const DENSE_COLS: u64 = 216
+/// `1 / 512`, exact in f32.
+priv const MEAN: f32 = 0.001953125
+priv const EPSILON: f32 = 0.000001
+
+/// Replaces `out` with the floats of a generated constant, as bytes: `std.simd` loads them from there.
+priv fn load_weights(text: str, floats: u64, mut out: std.bytes.Bytes) {
+    out.resize(floats * 4, 0)
+    let n = std.enc.base64_decode_into(text, .Standard, mut out.slice_mut(0, floats * 4)) catch { std.Malformed { .. } => 0 }
+    // Holds for the generated constants whatever the input was.
+    assert n == floats * 4
+}
+
+priv fn weights(text: str, floats: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    load_weights(text, floats, mut out)
+    out
+}
+
+/// The tanh approximation of GELU, as the graph spells it.
+priv fn activate(x: f32) -> f32 {
+    let cubic: f32 = x * (x * (x * 0.044715))
+    let t: f32 = (0.7978846 * (x + cubic)).to_f64().tanh().to_f32()
+    x * (0.5 * (1.0 + t))
+}
+
+/// The embedded tokens as 512 rows of 256.
+priv fn embed(tokens: [u16]) -> Vec<f32> {
+    let table = weights(EMBEDDING, 257 * EMBED)
+    let x = std.Vec.filled<f32>(TOKENS * EMBED, 0.0)
+    for i in 0..TOKENS {
+        let from = tokens[i].to_u64() * EMBED * 4
+        for j in 0..8u64 {
+            std.simd.f32x8.store_slice(std.simd.f32x8.load(table, from + j * 32), mut x, i * EMBED + j * 8)
+        }
+    }
+    x
+}
+
+/// The sum over all rows, one after the other as onnxruntime adds them: a column that is nearly
+/// constant has a variance of the size of the rounding error, so the order shows in the score.
+priv fn column_sum(x: [f32], col: u64, squared: bool) -> simd<f32, 8> {
+    let sum = std.simd.f32x8.splat(0.0)
+    for row in 0..ROWS {
+        let v = std.simd.f32x8.load_slice(x, row * COLS + col)
+        sum = sum + (if squared { v * v } else { v })
+    }
+    sum
+}
+
+/// Normalizes each column over its rows; scale and bias belong to the row.
+priv fn normalize_columns(mut x: [f32]) {
+    let scale = weights(NORM_0_SCALE, ROWS)
+    let bias = weights(NORM_0_BIAS, ROWS)
+    let one = std.simd.f32x8.splat(1.0)
+    for block in 0..COLS / 8 {
+        let col = block * 8
+        let mean = column_sum(x, col, false) * std.simd.f32x8.splat(MEAN)
+        let square = column_sum(x, col, true) * std.simd.f32x8.splat(MEAN)
+        let variance = std.simd.f32x8.max(square - mean * mean, std.simd.f32x8.splat(0.0))
+        let inverse = one / std.simd.f32x8.sqrt(variance + std.simd.f32x8.splat(EPSILON))
+        for row in 0..ROWS {
+            let at = row * COLS + col
+            let g = std.simd.f32x8.splat(float_at(scale, row))
+            let b = std.simd.f32x8.splat(float_at(bias, row))
+            std.simd.f32x8.store_slice((std.simd.f32x8.load_slice(x, at) - mean) * (inverse * g) + b, mut x, at)
+        }
+    }
+}
+
+priv fn float_at(bytes: [u8], i: u64) -> f32 {
+    std.f32.from_bits(std.bytes.load_u32_le(bytes, i * 4))
+}
+
+/// Runs 16 of the convolution's outputs over every window and leaves each output's smallest and
+/// largest value in `low` and `high`. `panel` has 16 weights for each of a window's 1280 inputs.
+@overflow(wrap)
+priv fn convolve_panel(x: [f32], panel: [u8], mut low: [f32], mut high: [f32]) {
+    let w = panel[0..WINDOW * PANEL * 4]
+    let zero = std.simd.f32x8.splat(0.0)
+    let low_0 = std.simd.f32x8.splat(std.f32.INFINITY)
+    let low_1 = low_0
+    let high_0 = std.simd.f32x8.splat(-std.f32.INFINITY)
+    let high_1 = high_0
+    let first: u64 = 0
+    while first <= LAST_WINDOW {
+        // The last block repeats windows of the one before: the extremes do not change.
+        let start = (if first + BLOCK > LAST_WINDOW + 1 { LAST_WINDOW + 1 - BLOCK } else { first }) * COLS
+        let x0 = x[start..start + WINDOW]
+        let x1 = x[start + COLS..start + COLS + WINDOW]
+        let x2 = x[start + 2 * COLS..start + 2 * COLS + WINDOW]
+        let x3 = x[start + 3 * COLS..start + 3 * COLS + WINDOW]
+        let x4 = x[start + 4 * COLS..start + 4 * COLS + WINDOW]
+        let x5 = x[start + 5 * COLS..start + 5 * COLS + WINDOW]
+        let a0 = zero
+        let b0 = zero
+        let a1 = zero
+        let b1 = zero
+        let a2 = zero
+        let b2 = zero
+        let a3 = zero
+        let b3 = zero
+        let a4 = zero
+        let b4 = zero
+        let a5 = zero
+        let b5 = zero
+        for k in 0..WINDOW {
+            let wa = std.simd.f32x8.load(w, k * 64)
+            let wb = std.simd.f32x8.load(w, k * 64 + 32)
+            let v0 = std.simd.f32x8.splat(x0[k])
+            a0 = std.simd.f32x8.fma(v0, wa, a0)
+            b0 = std.simd.f32x8.fma(v0, wb, b0)
+            let v1 = std.simd.f32x8.splat(x1[k])
+            a1 = std.simd.f32x8.fma(v1, wa, a1)
+            b1 = std.simd.f32x8.fma(v1, wb, b1)
+            let v2 = std.simd.f32x8.splat(x2[k])
+            a2 = std.simd.f32x8.fma(v2, wa, a2)
+            b2 = std.simd.f32x8.fma(v2, wb, b2)
+            let v3 = std.simd.f32x8.splat(x3[k])
+            a3 = std.simd.f32x8.fma(v3, wa, a3)
+            b3 = std.simd.f32x8.fma(v3, wb, b3)
+            let v4 = std.simd.f32x8.splat(x4[k])
+            a4 = std.simd.f32x8.fma(v4, wa, a4)
+            b4 = std.simd.f32x8.fma(v4, wb, b4)
+            let v5 = std.simd.f32x8.splat(x5[k])
+            a5 = std.simd.f32x8.fma(v5, wa, a5)
+            b5 = std.simd.f32x8.fma(v5, wb, b5)
+        }
+        low_0 = min3(min3(low_0, a0, a1), min3(a2, a3, a4), a5)
+        low_1 = min3(min3(low_1, b0, b1), min3(b2, b3, b4), b5)
+        high_0 = max3(max3(high_0, a0, a1), max3(a2, a3, a4), a5)
+        high_1 = max3(max3(high_1, b0, b1), max3(b2, b3, b4), b5)
+        first += BLOCK
+    }
+    std.simd.f32x8.store_slice(low_0, mut low, 0)
+    std.simd.f32x8.store_slice(low_1, mut low, 8)
+    std.simd.f32x8.store_slice(high_0, mut high, 0)
+    std.simd.f32x8.store_slice(high_1, mut high, 8)
+}
+
+@inline
+priv fn min3(a: simd<f32, 8>, b: simd<f32, 8>, c: simd<f32, 8>) -> simd<f32, 8> {
+    std.simd.f32x8.min(std.simd.f32x8.min(a, b), c)
+}
+
+@inline
+priv fn max3(a: simd<f32, 8>, b: simd<f32, 8>, c: simd<f32, 8>) -> simd<f32, 8> {
+    std.simd.f32x8.max(std.simd.f32x8.max(a, b), c)
+}
+
+/// The convolution, its bias, the activation and the maximum over all windows.
+priv fn convolve(x: [f32]) -> [f32; 512] {
+    let out = [0.0f32; 512]
+    let bias = weights(CONV_BIAS, HIDDEN)
+    let w = std.bytes.Bytes.new()
+    let low = [0.0f32; 16]
+    let high = [0.0f32; 16]
+    for panel in 0..HIDDEN / PANEL {
+        load_weights(conv_weights(panel), WINDOW * PANEL, mut w)
+        convolve_panel(x, w, mut low, mut high)
+        for i in 0..PANEL {
+            // The activation falls and then rises, so its maximum is at one of the extremes.
+            let b = float_at(bias, panel * PANEL + i)
+            out[panel * PANEL + i] = activate(low[i] + b).max(activate(high[i] + b))
+        }
+    }
+    out
+}
+
+priv fn conv_weights(panel: u64) -> str {
+    let i = panel % 4
+    match panel / 4 {
+        0 => CONV_0[i].clone(),
+        1 => CONV_1[i].clone(),
+        2 => CONV_2[i].clone(),
+        3 => CONV_3[i].clone(),
+        4 => CONV_4[i].clone(),
+        5 => CONV_5[i].clone(),
+        6 => CONV_6[i].clone(),
+        _ => CONV_7[i].clone(),
+    }
+}
+
+/// Normalizes the pooled features; scale and bias belong to the feature.
+priv fn normalize(mut h: [f32; 512]) {
+    let scale = weights(NORM_1_SCALE, HIDDEN)
+    let bias = weights(NORM_1_BIAS, HIDDEN)
+    let sum: f32 = 0.0
+    let squares: f32 = 0.0
+    for v in h {
+        sum += v
+        squares += v * v
+    }
+    let mean = sum * MEAN
+    let variance = (squares * MEAN - mean * mean).max(0.0)
+    let inverse: f32 = 1.0 / (variance + EPSILON).sqrt()
+    for i in 0..HIDDEN {
+        h[i] = (h[i] - mean) * (inverse * float_at(scale, i)) + float_at(bias, i)
+    }
+}
+
+/// The dense layer.
+priv fn logits(h: [f32; 512]) -> [f32; 216] {
+    let w = weights(DENSE, HIDDEN * DENSE_COLS)
+    let bias = weights(DENSE_BIAS, DENSE_COLS)
+    let out = [0.0f32; 216]
+    for block in 0..DENSE_COLS / 8 {
+        let sum = std.simd.f32x8.splat(0.0)
+        for i in 0..HIDDEN {
+            sum = std.simd.f32x8.fma(std.simd.f32x8.splat(h[i]), std.simd.f32x8.load(w, (i * DENSE_COLS + block * 8) * 4), sum)
+        }
+        std.simd.f32x8.store_slice(sum + std.simd.f32x8.load(bias, block * 32), mut out, block * 8)
+    }
+    out
+}
+
+/// The most likely label's index and its probability. `tokens` holds 2048 values up to 256.
+priv fn infer(tokens: [u16]) -> (u64, f32) {
+    let x = embed(tokens)
+    normalize_columns(mut x)
+    let h = convolve(x)
+    normalize(mut h)
+    let out = logits(h)
+    let top = -std.f32.INFINITY
+    for i in 0..LABELS { top = top.max(out[i]) }
+    let total: f32 = 0.0
+    for i in 0..LABELS {
+        out[i] = (out[i] - top).exp()
+        total += out[i]
+    }
+    let best: u64 = 0
+    for i in 1..LABELS {
+        if out[i] > out[best] { best = i }
+    }
+    (best, out[best] / total)
+}

@@ -11,12 +11,389 @@ pub enum Credential {
     Default
 }
 
-/// The header that authenticates a request for `scope`.
+/// The header that authenticates a request for `scope`. `.Default` runs [[default_token]].
 pub fn auth_header(credential: Credential, scope: str) -> (str, str) needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error } {
-    let _ = scope
     match credential {
         .Key(k) => ("Ocp-Apim-Subscription-Key", k.clone()),
         .Token(t) => ("Authorization", "Bearer $t"),
-        .Default => fail markitdown.core.failed("ClientAuthenticationError", "DefaultAzureCredential is not ported yet"),
+        .Default => ("Authorization", "Bearer ${default_token(scope)?}"),
     }
+}
+
+/// What the converters do with a missing credential: `AzureKeyCredential(AZURE_API_KEY)` when
+/// that variable is set, else `DefaultAzureCredential`.
+pub fn resolve_credential(c: Credential) -> Credential needs { std.sys.Env } {
+    match c {
+        .Default => match std.sys.Env.var("AZURE_API_KEY") {
+            .Some(k) => .Key(k),
+            .None => .Default,
+        },
+        _ => c.clone(),
+    }
+}
+
+/// How one credential of the chain ended.
+priv enum Attempt {
+    /// A token.
+    Got(str)
+    /// `CredentialUnavailableError`: the chain goes on.
+    Unavailable(str)
+    /// Any other error: the chain stops here.
+    Failed(str)
+}
+
+const IDENTITY_USER_AGENT: str = "azsdk-python-identity/1.27.1"
+
+/// The messages of the credentials that are not ported, as `azure-identity` 1.27.1 gives them on
+/// a machine without Visual Studio Code's broker, PowerShell or the Azure Developer CLI.
+const SHARED_CACHE_MSG: str = "SharedTokenCacheCredential authentication unavailable. No accounts were found in the cache."
+const VSCODE_MSG: str = "VisualStudioCodeCredential requires the 'azure-identity-broker' package to be installed. You must also ensure you have the Azure Resources extension installed and have signed in to Azure via Visual Studio Code."
+const POWERSHELL_MSG: str = "PowerShell is not installed"
+const AZD_MSG: str = "Azure Developer CLI could not be found. Please visit https://aka.ms/azure-dev for installation instructions and then,once installed, authenticate to your Azure account using 'azd auth login'."
+const BROKER_MSG: str = "InteractiveBrowserBrokerCredential unavailable. The 'azure-identity-broker' package is required to use brokered authentication."
+const ENV_UNAVAILABLE: str = "EnvironmentCredential authentication unavailable. Environment variables are not fully configured.\nVisit https://aka.ms/azsdk/python/identity/environmentcredential/troubleshoot to troubleshoot this issue."
+const IMDS_UNAVAILABLE: str = "ManagedIdentityCredential authentication unavailable, no response from the IMDS endpoint."
+
+/// `DefaultAzureCredential().get_token(scope)`, trying its credentials in the SDK's order:
+/// environment client secret, workload identity, managed identity (IMDS and App Service), the
+/// shared token cache, Visual Studio Code, the Azure CLI, Azure PowerShell, the Azure Developer
+/// CLI and the broker. The shared cache, Visual Studio Code, PowerShell, the Developer CLI and the
+/// broker are not ported and always report what they report on a machine without them; so do a
+/// certificate or username in the environment, and the Service Fabric, Arc, Azure ML and Cloud
+/// Shell managed identities. `AZURE_TOKEN_CREDENTIALS` is not read. Identity requests are not
+/// retried.
+pub fn default_token(scope: str) -> str needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error } {
+    let names: Vec<str> = []
+    let errors: Vec<str> = []
+    let attempts: Vec<str> = [
+        "EnvironmentCredential", "WorkloadIdentityCredential", "ManagedIdentityCredential",
+        "SharedTokenCacheCredential", "VisualStudioCodeCredential", "AzureCliCredential",
+        "AzurePowerShellCredential", "AzureDeveloperCliCredential", "BrokerCredential",
+    ]
+    for name in attempts {
+        let a: Attempt = match name {
+            "EnvironmentCredential" => environment_token(scope),
+            "WorkloadIdentityCredential" => workload_token(scope),
+            "ManagedIdentityCredential" => managed_identity_token(scope),
+            "SharedTokenCacheCredential" => .Unavailable(SHARED_CACHE_MSG),
+            "VisualStudioCodeCredential" => .Unavailable(VSCODE_MSG),
+            "AzureCliCredential" => cli_token(scope),
+            "AzurePowerShellCredential" => .Unavailable(POWERSHELL_MSG),
+            "AzureDeveloperCliCredential" => .Unavailable(AZD_MSG),
+            _ => .Unavailable(BROKER_MSG),
+        }
+        match a {
+            .Got(t) => return t,
+            .Unavailable(m) => { names.push(name.clone()); errors.push(m) },
+            .Failed(m) => { names.push(name.clone()); errors.push(m); break },
+        }
+    }
+    let lines: Vec<str> = []
+    for i in 0..names.len() {
+        lines.push(if errors[i].is_empty() { names[i].clone() } else { "${names[i]}: ${errors[i]}" })
+    }
+    let message = "DefaultAzureCredential failed to retrieve a token from the included credentials.\nAttempted credentials:\n\t${std.text.join(lines, "\n\t")}\nTo mitigate this issue, please refer to the troubleshooting guidelines here at https://aka.ms/azsdk/python/identity/defaultazurecredential/troubleshoot."
+    fail markitdown.core.failed("ClientAuthenticationError", message)
+}
+
+/// `_scopes_to_resource`.
+priv fn scope_resource(scope: str) -> str {
+    if scope.ends_with("/.default") { scope[..scope.len() - 9].clone() } else { scope.clone() }
+}
+
+/// A set, non-empty environment variable.
+priv fn env_set(name: str) -> Option<str> needs { std.sys.Env } {
+    match std.sys.Env.var(name) {
+        .Some(v) => if v.is_empty() { .None } else { .Some(v) },
+        .None => .None,
+    }
+}
+
+/// `normalize_authority(AZURE_AUTHORITY_HOST)`, by default `https://login.microsoftonline.com`.
+priv fn authority() -> str needs { std.sys.Env } {
+    let host: str = env_set("AZURE_AUTHORITY_HOST") ?? "login.microsoftonline.com"
+    let h: str = if host.starts_with("https://") || host.starts_with("http://") { host.clone() } else { "https://$host" }
+    let end = h.len()
+    while end > 0 && h.byte(end - 1) == '/' { end -= 1 }
+    h[..end].clone()
+}
+
+/// `urllib.parse.urlencode` of `pairs`.
+pub fn form_encode(pairs: [(str, str)]) -> str {
+    let parts: Vec<str> = []
+    for (k, v) in pairs {
+        parts.push("${std.text.replace(quote(k), "%20", "+")}=${std.text.replace(quote(v), "%20", "+")}")
+    }
+    std.text.join(parts, "&")
+}
+
+/// One identity request, sent once. `.None` is a transport failure.
+priv fn identity_request(method: http.Method, url: str, headers: [Header], body: str) -> Option<http.ClientResponse> needs { http.Client } {
+    let req = http.ClientRequest.new(method, url).with_max_response_bytes(1024 * 1024)
+    let all: Vec<Header> = []
+    for h in headers { all.push(Header { name: h.name.clone(), value: h.value.clone() }) }
+    all.push(Header { name: "User-Agent", value: IDENTITY_USER_AGENT })
+    for h in all {
+        req = req.with_header(h.name, h.value) catch { _ => return .None }
+    }
+    if !body.is_empty() { req = req.with_bytes_body(std.bytes.of_str(body)) }
+    let r = try http.Client.execute(req)
+    r.ok()
+}
+
+priv fn json_of(r: http.ClientResponse) -> PyVal {
+    body_json(r) ?? .None
+}
+
+/// `EnvironmentCredential` with a client secret, through MSAL: the tenant's OpenID
+/// configuration, then the token endpoint it names.
+priv fn environment_token(scope: str) -> Attempt needs { http.Client, std.sys.Env } {
+    let .Some(tenant) = env_set("AZURE_TENANT_ID") else { return .Unavailable(ENV_UNAVAILABLE) }
+    let .Some(client) = env_set("AZURE_CLIENT_ID") else { return .Unavailable(ENV_UNAVAILABLE) }
+    let .Some(secret) = env_set("AZURE_CLIENT_SECRET") else { return .Unavailable(ENV_UNAVAILABLE) }
+    let auth = authority()
+    let oidc = identity_request(http.Method.Get, "$auth/$tenant/v2.0/.well-known/openid-configuration", [], "")
+    let .Some(conf) = oidc else { return .Failed("Authentication failed: connection failed") }
+    let endpoint = py_value(json_of(conf), "token_endpoint")
+    if !(endpoint is .Str(_)) { return .Failed("Unexpected response from Microsoft Entra ID") }
+    let body = form_encode([
+        ("client_id", client), ("grant_type", "client_credentials"), ("client_info", "1"),
+        ("client_secret", secret), ("scope", scope.clone()),
+    ])
+    let headers: Vec<Header> = [
+        Header { name: "Accept", value: "application/json" },
+        Header { name: "Content-Type", value: "application/x-www-form-urlencoded" },
+    ]
+    let .Some(r) = identity_request(http.Method.Post, py_str(endpoint), headers, body) else {
+        return .Failed("Authentication failed: connection failed")
+    }
+    let content = json_of(r)
+    if py_attr(content, "access_token") is .Some(t) && r.status < 400 { return .Got(py_str(t)) }
+    // MSAL asks for instance discovery after an error, and ignores the answer.
+    let _ = identity_request(http.Method.Get, "$auth/common/discovery/instance?api-version=1.1&authorization_endpoint=$auth/common/oauth2/authorize", [Header { name: "Accept", value: "application/json" }], "")
+    let desc = py_value(content, "error_description")
+    if !py_truthy(desc) { desc = py_value(content, "error") }
+    if !py_truthy(desc) { return .Failed("Unexpected response from Microsoft Entra ID") }
+    .Failed("Authentication failed: ${py_str(desc)}")
+}
+
+/// `WorkloadIdentityCredential`: the federated token file as a client assertion.
+priv fn workload_token(scope: str) -> Attempt needs { http.Client, std.sys.Env, std.sys.Fs } {
+    let tenant = env_set("AZURE_TENANT_ID")
+    let client = env_set("AZURE_CLIENT_ID")
+    let file = env_set("AZURE_FEDERATED_TOKEN_FILE")
+    let missing: Vec<str> = []
+    if tenant.is_none() { missing.push("'tenant_id'") }
+    if client.is_none() { missing.push("'client_id'") }
+    if file.is_none() { missing.push("'token_file_path'") }
+    if !missing.is_empty() {
+        return .Unavailable("WorkloadIdentityCredential authentication unavailable. The workload options are not fully configured. See the troubleshooting guide for more information: https://aka.ms/azsdk/python/identity/workloadidentitycredential/troubleshoot. Missing required arguments: ${std.text.join(missing, ", ")}.")
+    }
+    let path: str = file ?? ""
+    let jwt = std.sys.Fs.read_text(path) catch { _ => return .Failed("[Errno 2] No such file or directory: '$path'") }
+    let body = form_encode([
+        ("client_assertion", jwt), ("client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"),
+        ("client_id", client ?? ""), ("grant_type", "client_credentials"), ("scope", scope.clone()),
+    ])
+    let url = "${authority()}/${tenant ?? ""}/oauth2/v2.0/token"
+    let .Some(r) = identity_request(http.Method.Post, url, [Header { name: "Content-Type", value: "application/x-www-form-urlencoded" }], body) else {
+        return .Failed("connection failed")
+    }
+    let content = json_of(r)
+    let text = body_text(r)
+    if !(content is .Dict { .. }) || !py_truthy(content) { return .Failed("No response content from Microsoft Entra ID") }
+    if py_get(content, "error") is .Some(e) {
+        let msg = if py_get(content, "error_description") is .Some(d) { "Microsoft Entra ID error '(${py_str(e)}) ${py_str(d)}'" } else { "Microsoft Entra ID error '${py_repr(scrub(content))}'" }
+        return .Failed(if text.is_empty() { msg } else { first_chars("$msg\nContent: $text", 2048) })
+    }
+    if py_attr(content, "access_token") is .Some(t) && (py_get(content, "expires_on").is_some() || py_get(content, "expires_in").is_some()) {
+        return .Got(py_str(t))
+    }
+    .Failed("Unexpected response from Microsoft Entra ID: ${py_repr(scrub(content))}")
+}
+
+priv fn scrub(v: PyVal) -> PyVal {
+    let .Dict { keys, vals } = v else { return v.clone() }
+    let vs: Vec<PyVal> = []
+    for i in 0..keys.len() {
+        vs.push(if keys[i] == "access_token" || keys[i] == "refresh_token" { .Str("***") } else { vals[i].clone() })
+    }
+    .Dict { keys: keys.clone(), vals: vs }
+}
+
+/// `ManagedIdentityCredential`: App Service when `IDENTITY_ENDPOINT` and `IDENTITY_HEADER` are
+/// set, else IMDS after a probe.
+priv fn managed_identity_token(scope: str) -> Attempt needs { http.Client, std.sys.Env } {
+    let resource = scope_resource(scope)
+    let client_part: str = match env_set("AZURE_CLIENT_ID") {
+        .Some(c) => "&client_id=$c",
+        .None => "",
+    }
+    if env_set("IDENTITY_ENDPOINT") is .Some(endpoint) {
+        let .Some(header) = env_set("IDENTITY_HEADER") else {
+            if env_set("IMDS_ENDPOINT").is_some() { return .Unavailable("ManagedIdentityCredential authentication unavailable.") }
+            return imds_token(resource, client_part)
+        }
+        if env_set("IDENTITY_SERVER_THUMBPRINT").is_some() { return .Unavailable("ManagedIdentityCredential authentication unavailable.") }
+        let headers: Vec<Header> = [
+            Header { name: "X-IDENTITY-HEADER", value: header },
+            Header { name: "Metadata", value: "true" },
+        ]
+        let r = identity_request(http.Method.Get, "$endpoint?api-version=2019-08-01&resource=$resource$client_part", headers, "")
+        return token_or_unavailable(r, "App Service managed identity configuration not found in environment.")
+    }
+    if env_set("MSI_ENDPOINT").is_some() { return .Unavailable("ManagedIdentityCredential authentication unavailable.") }
+    imds_token(resource, client_part)
+}
+
+priv fn imds_token(resource: str, client_part: str) -> Attempt needs { http.Client, std.sys.Env } {
+    let host: str = match env_set("AZURE_POD_IDENTITY_AUTHORITY_HOST") {
+        .Some(h) => {
+            let a: u64 = 0
+            let b = h.len()
+            while a < b && h.byte(a) == '/' { a += 1 }
+            while b > a && h.byte(b - 1) == '/' { b -= 1 }
+            h[a..b].clone()
+        },
+        .None => "http://169.254.169.254",
+    }
+    let url = "$host/metadata/identity/oauth2/token?api-version=2018-02-01&resource=$resource$client_part"
+    if std.sys.Env.var("AZURE_POD_IDENTITY_AUTHORITY_HOST").is_none() {
+        let .Some(probe) = identity_request(http.Method.Get, url, [], "") else { return .Unavailable(IMDS_UNAVAILABLE) }
+        if probe.status == 403 {
+            let msg = http_error_text(probe, .None)
+            if msg.contains("unreachable") { return .Unavailable("ManagedIdentityCredential authentication unavailable. Error: $msg") }
+        }
+    }
+    let r = identity_request(http.Method.Get, url, [Header { name: "Metadata", value: "true" }], "")
+    token_or_unavailable(r, IMDS_UNAVAILABLE)
+}
+
+/// MSAL's managed identity answer: a token, or `get_unavailable_message(desc)`.
+priv fn token_or_unavailable(r: Option<http.ClientResponse>, unavailable: str) -> Attempt {
+    let .Some(resp) = r else { return .Unavailable(unavailable.clone()) }
+    let content = json_of(resp)
+    if py_attr(content, "access_token") is .Some(t) && resp.status < 400 { return .Got(py_str(t)) }
+    let desc: str = if py_get(content, "error") is .Some(e) {
+        "Token request error: (${py_str(e)}) ${py_str(py_value(content, "error_description"))}"
+    } else { "" }
+    .Unavailable("$unavailable $desc")
+}
+
+const CLI_NOT_FOUND: str = "Azure CLI not found on path"
+
+/// `shutil.which("az")` over `PATH`.
+priv fn which_az() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let path = std.sys.Env.var("PATH") ?? ""
+    for dir in path.split(":") {
+        let d: str = if dir.is_empty() { "." } else { dir.clone() }
+        let p = std.path.join(d, "az")
+        if std.sys.Fs.exists(p) catch { _ => false } { return .Some(p) }
+    }
+    .None
+}
+
+/// `sanitize_output`: `re.sub(r'"accessToken": "(.*?)("|$)', "****", s)`.
+pub fn sanitize_output(s: str) -> str {
+    let key: str = "\"accessToken\": \""
+    let out: str = ""
+    let at: u64 = 0
+    let from: u64 = 0
+    loop {
+        let start = std.text.find_from(s, key, from) catch { NotFound { .. } => break }
+        let body = start + key.len()
+        let end: u64 = body
+        let found = false
+        while end < s.len() && s.byte(end) != '\n' {
+            if s.byte(end) == '"' { found = true; break }
+            end += 1
+        }
+        let cut: u64 = 0
+        if found {
+            cut = end + 1
+        } else if end == s.len() || (end + 1 == s.len()) {
+            cut = end
+        } else {
+            from = start + 1
+            continue
+        }
+        out.push(s[at..start])
+        out.push("****")
+        at = cut
+        from = if cut > start { cut } else { start + 1 }
+        if from > s.len() { break }
+    }
+    out.push(s[at..])
+    out
+}
+
+/// `AzureCliCredential`: `az account get-access-token --output json --resource <resource>`, run
+/// from `/bin` with `AZURE_CORE_NO_COLOR=true` and a 10 second budget.
+priv fn cli_token(scope: str) -> Attempt needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let .Some(az) = which_az() else { return .Unavailable(CLI_NOT_FOUND) }
+    let cmd = std.sys.command(az)
+    for a in ["account", "get-access-token", "--output", "json", "--resource"] { cmd.args.push(a.clone()) }
+    cmd.args.push(scope_resource(scope))
+    cmd.cwd = "/bin"
+    let env: Vec<str> = []
+    for e in std.sys.Env.vars_bytes() {
+        let k = std.text.from_utf8_lossy(e.key.view_of())
+        if k == "AZURE_CORE_NO_COLOR" { continue }
+        env.push("$k=${std.text.from_utf8_lossy(e.value.view_of())}")
+    }
+    env.push("AZURE_CORE_NO_COLOR=true")
+    cmd.env = .Some(env)
+    cmd.timeout_ns = 10_000_000_000
+    let out = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .TimedOut { return .Unavailable("Failed to invoke the Azure CLI") }
+            return .Unavailable("Failed to execute '$az'")
+        },
+    }
+    let ok = out.status is .Code { code: 0 }
+    if !ok {
+        let code127 = out.status is .Code { code: 127 }
+        let err: str = out.stderr.clone()
+        if code127 || err.starts_with("'az' is not recognized") { return .Unavailable(CLI_NOT_FOUND) }
+        if (err.contains("az login") || err.contains("az account set")) && !err.contains("AADSTS") {
+            return .Unavailable("Please run 'az login' to set up an account")
+        }
+        return .Unavailable(if err.is_empty() { "Failed to invoke Azure CLI" } else { sanitize_output(err) })
+    }
+    match parse_cli_token(out.stdout) {
+        .Some(t) => .Got(t),
+        .None => .Unavailable("Unexpected output from Azure CLI: '${sanitize_output(out.stdout)}'. \nTo mitigate this issue, please refer to the troubleshooting guidelines here at https://aka.ms/azsdk/python/identity/azclicredential/troubleshoot."),
+    }
+}
+
+/// `parse_token`: the access token, when the output has one and a readable expiry.
+priv fn parse_cli_token(output: str) -> Option<str> {
+    let v = std.json.Value.parse(output) catch { _ => return .None }
+    let token = py_from_json(v)
+    let .Some(access) = py_get(token, "accessToken") else { return .None }
+    if py_get(token, "expires_on") is .Some(e) {
+        if as_py_int(e) is .Int(_) { return .Some(py_str(access)) }
+        return .None
+    }
+    let .Some(.Str(when)) = py_get(token, "expiresOn") else { return .None }
+    // `%Y-%m-%d %H:%M:%S.%f`
+    let dot = std.text.find(when, ".") ?? when.len()
+    if dot + 1 >= when.len() || when.len() - dot - 1 > 6 || !is_cli_digits(when[dot + 1..]) { return .None }
+    let head: str = when[..dot].clone()
+    let sp = std.text.find(head, " ") ?? head.len()
+    if sp >= head.len() { return .None }
+    if iso_date_loose(head[..sp]) && iso_time(head[sp + 1..]) is .Some(_) { return .Some(py_str(access)) }
+    .None
+}
+
+priv fn is_cli_digits(s: str) -> bool {
+    for i in 0..s.len() {
+        if !std.text.is_ascii_digit(s.byte(i)) { return false }
+    }
+    !s.is_empty()
+}
+
+priv fn iso_date_loose(s: str) -> bool {
+    let parts = s.split("-")
+    parts.len() == 3 && parts[0].len() == 4 && is_cli_digits(parts[0]) && is_cli_digits(parts[1]) && is_cli_digits(parts[2]) && parts[1].len() <= 2 && parts[2].len() <= 2
 }

@@ -1,0 +1,115 @@
+namespace markitdown.pdf
+
+// Replays the converter's choices on what pdfplumber and pdfminer gave the original for each
+// fixture, so these tests check this package alone, whatever the layers below do.
+// `testdata/*.words` comes from `dump_words.py` (see its header for the format).
+
+priv const WORDS_DIR: str = "pkg/pdf/testdata"
+
+priv struct Fixture {
+    pages: Vec<FixturePage>
+    miner: str
+    output: str
+}
+
+priv struct FixturePage {
+    width: f64
+    words: Vec<markitdown.pdfplumb.Word>
+    text: str
+}
+
+priv fn hex_f64(s: str) -> f64 {
+    let bits: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let d: u64 = if b >= 'a' { (b - 'a' + 10).to_u64() } else { (b - '0').to_u64() }
+        bits = (bits << 4) | d
+    }
+    std.f64.from_bits(bits)
+}
+
+priv fn unescape(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '\\' && i + 1 < s.len() {
+            let n = s.byte(i + 1)
+            if n == 'n' { out.push_byte('\n') } else if n == 'r' { out.push_byte('\r') } else if n == 't' { out.push_byte('\t') } else { out.push_byte(n) }
+            i += 2
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn parse_fixture(text: str) -> Fixture {
+    let f = Fixture { pages: [], miner: "", output: "" }
+    for line in text.split("\n") {
+        if line.len() < 2 { continue }
+        let rest: str = line[2..].clone()
+        let tag = line.byte(0)
+        if tag == 'P' {
+            f.pages.push(FixturePage { width: hex_f64(rest), words: [], text: "" })
+        } else if tag == 'W' {
+            let x0 = hex_f64(rest[0..16])
+            let x1 = hex_f64(rest[17..33])
+            let top = hex_f64(rest[34..50])
+            let at = f.pages.len() - 1
+            f.pages[at].words.push(markitdown.pdfplumb.Word { text: unescape(rest[51..]), x0, x1, top, bottom: top, doctop: top, upright: true })
+        } else if tag == 'T' {
+            let at = f.pages.len() - 1
+            f.pages[at].text = unescape(rest)
+        } else if tag == 'M' {
+            f.miner = unescape(rest)
+        } else if tag == 'O' {
+            f.output = unescape(rest)
+        }
+    }
+    f
+}
+
+/// `PdfConverter._convert_pdf` with pdfplumber's pages and pdfminer's text given.
+priv fn replay(f: Fixture) -> str fails { markitdown.core.Error } {
+    let budget = markitdown.core.Budget.new()
+    let chunks = TextParts {}
+    let forms: u64 = 0
+    for page in f.pages {
+        match form_content(page.words, page.width, mut budget)? {
+            .Some(content) => {
+                forms += 1
+                if !markitdown.core.strip(content).is_empty() { chunks.append(content, mut budget)? }
+            },
+            .None => {
+                let text = markitdown.core.strip(page.text).clone()
+                if !text.is_empty() { chunks.append(text, mut budget)? }
+            },
+        }
+    }
+    let markdown = if forms == 0 { f.miner.clone() } else {
+        let joined = chunks.join(budget)?
+        markitdown.core.strip(joined).clone()
+    }
+    if markdown.is_empty() { markdown = f.miner.clone() }
+    merge_partial_numbering_lines(markdown)
+}
+
+test "every fixture's words give the original's Markdown" {
+    provide { std.sys.SystemFs } { check_fixtures()? }
+}
+
+priv fn check_fixtures() needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, markitdown.core.Error } {
+    let names = std.sys.Fs.list(WORDS_DIR)?
+    let checked: u64 = 0
+    for e in names {
+        if !e.name.ends_with(".words") { continue }
+        let f = parse_fixture(std.sys.Fs.read_text(std.path.join(WORDS_DIR, e.name))?)
+        let got = replay(f)?
+        if got != f.output { let _ = dbg(e.name.clone()) }
+        assert got == f.output
+        checked += 1
+    }
+    assert checked == 21
+}

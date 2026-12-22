@@ -1,0 +1,454 @@
+namespace markitdown.youtube
+
+// Python's string, URL and HTML helpers that the converter and youtube_transcript_api call.
+
+/// Python's `str.isprintable()` for one character, close enough for `repr`: control, format,
+/// separator (other than the space), surrogate and private-use characters are not printable.
+/// Unassigned code points count as printable here; Python escapes them.
+priv fn py_printable(c: u32) -> bool {
+    if c < 0x20 || (c >= 0x7F && c <= 0xA0) || c == 0xAD { return false }
+    if c >= 0x2000 && c <= 0x200F { return false }
+    if c >= 0x2028 && c <= 0x202F { return false }
+    if c >= 0x205F && c <= 0x2064 { return false }
+    if c >= 0x2066 && c <= 0x206F { return false }
+    if c >= 0xE000 && c <= 0xF8FF { return false }
+    if c >= 0xF0000 { return false }
+    match c {
+        0x1680 | 0x3000 | 0xFEFF | 0x061C | 0x180E | 0xFFF9 | 0xFFFA | 0xFFFB => false,
+        _ => true,
+    }
+}
+
+priv fn push_hex_escape(mut out: str, c: u32) {
+    if c < 0x100 {
+        out.push("\\x")
+        out.push(std.text.fmt_hex_u64(c.to_u64(), 2))
+    } else if c < 0x10000 {
+        out.push("\\u")
+        out.push(std.text.fmt_hex_u64(c.to_u64(), 4))
+    } else {
+        out.push("\\U")
+        out.push(std.text.fmt_hex_u64(c.to_u64(), 8))
+    }
+}
+
+/// Python's `repr(s)` for a `str`.
+pub fn py_repr_str(s: str) -> str {
+    let quote: u8 = if s.contains("'") && !s.contains("\"") { '"' } else { '\'' }
+    let out: str = std.text.with_capacity(s.len() + 2)
+    out.push_byte(quote)
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        let c = d.c
+        if c == quote.to_u32() || c == '\\' {
+            out.push("\\")
+            out.push(s[at..at + d.len])
+        } else if c == '\n' {
+            out.push("\\n")
+        } else if c == '\r' {
+            out.push("\\r")
+        } else if c == '\t' {
+            out.push("\\t")
+        } else if py_printable(c) {
+            out.push(s[at..at + d.len])
+        } else {
+            push_hex_escape(mut out, c)
+        }
+        at += d.len
+    }
+    out.push_byte(quote)
+    out
+}
+
+/// Python's `repr(list_of_str)`, such as `['en', 'de']`.
+pub fn py_repr_list(items: [str]) -> str {
+    let out: str = "["
+    for i in 0..items.len() {
+        if i > 0 { out.push(", ") }
+        out.push(py_repr_str(items[i]))
+    }
+    out.push("]")
+    out
+}
+
+/// Python's `repr(float)`: the shortest digits, in exponent form below `1e-4` and from `1e16`.
+pub fn py_float_repr(x: f64) -> str {
+    if x.is_nan() { return "nan" }
+    if !x.is_finite() { return if x < 0.0 { "-inf" } else { "inf" } }
+    let digits: str = ""
+    digits.push_f64_shortest(x)
+    let e = std.text.find(digits, "e") catch { NotFound { .. } => return digits }
+    let mant: str = digits[..e].clone()
+    let exp: str = digits[e + 1..].clone()
+    let sign = "+"
+    let num: str = exp.clone()
+    if exp.starts_with("-") {
+        sign = "-"
+        num = exp[1..].clone()
+    } else if exp.starts_with("+") {
+        num = exp[1..].clone()
+    }
+    let out: str = mant
+    out.push("e")
+    out.push(sign)
+    if num.len() < 2 { out.push("0") }
+    out.push(num)
+    out
+}
+
+/// Python's `json.dumps(s)` for a `str`, with `ensure_ascii`.
+pub fn json_dumps_str(s: str) -> str {
+    let out: str = std.text.with_capacity(s.len() + 2)
+    out.push("\"")
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        let c = d.c
+        if c == '"' {
+            out.push("\\\"")
+        } else if c == '\\' {
+            out.push("\\\\")
+        } else if c == '\n' {
+            out.push("\\n")
+        } else if c == '\r' {
+            out.push("\\r")
+        } else if c == '\t' {
+            out.push("\\t")
+        } else if c == 8 {
+            out.push("\\b")
+        } else if c == 12 {
+            out.push("\\f")
+        } else if c >= 0x20 && c < 0x7F {
+            out.push(s[at..at + d.len])
+        } else if c < 0x10000 {
+            out.push("\\u")
+            out.push(std.text.fmt_hex_u64(c.to_u64(), 4))
+        } else {
+            let v = c - 0x10000
+            out.push("\\u")
+            out.push(std.text.fmt_hex_u64((0xD800 + (v >> 10)).to_u64(), 4))
+            out.push("\\u")
+            out.push(std.text.fmt_hex_u64((0xDC00 + (v & 0x3FF)).to_u64(), 4))
+        }
+        at += d.len
+    }
+    out.push("\"")
+    out
+}
+
+priv fn is_py_float_digits(s: str, from: u64, to: u64) -> bool {
+    if from >= to { return false }
+    let prev_digit = false
+    for i in from..to {
+        let b = s.byte(i)
+        if std.text.is_ascii_digit(b) {
+            prev_digit = true
+        } else if b == '_' && prev_digit && i + 1 < to && std.text.is_ascii_digit(s.byte(i + 1)) {
+            prev_digit = false
+        } else {
+            return false
+        }
+    }
+    true
+}
+
+/// Python's `float(s)`: the value, or `ValueError` with Python's message. Digits from other
+/// scripts, which Python also reads, are refused here.
+pub fn py_float(s: str) -> f64 fails { markitdown.core.Error } {
+    let t: str = markitdown.core.strip(s).clone()
+    let bad = markitdown.core.failed("ValueError", "could not convert string to float: ${py_repr_str(s)}")
+    let n = t.len()
+    let at: u64 = 0
+    let negative = false
+    if n > 0 && (t.byte(0) == '+' || t.byte(0) == '-') {
+        negative = t.byte(0) == '-'
+        at = 1
+    }
+    let rest = std.text.lower(t[at..])
+    if rest == "inf" || rest == "infinity" {
+        return if negative { -std.f64.INFINITY } else { std.f64.INFINITY }
+    }
+    if rest == "nan" { return std.f64.NAN }
+    // digitpart ["." [digitpart]] [exponent] | "." digitpart [exponent]
+    let e_at: u64 = n
+    for i in at..n {
+        if t.byte(i) == 'e' || t.byte(i) == 'E' {
+            e_at = i
+            break
+        }
+    }
+    let dot_at: u64 = e_at
+    for i in at..e_at {
+        if t.byte(i) == '.' {
+            dot_at = i
+            break
+        }
+    }
+    let int_ok = is_py_float_digits(t, at, dot_at)
+    let frac_ok = dot_at < e_at && is_py_float_digits(t, dot_at + 1, e_at)
+    if dot_at < e_at {
+        if !int_ok && !frac_ok { fail bad }
+        if dot_at > at && !int_ok { fail bad }
+        if dot_at + 1 < e_at && !frac_ok { fail bad }
+    } else if !int_ok {
+        fail bad
+    }
+    if e_at < n {
+        let x = e_at + 1
+        if x < n && (t.byte(x) == '+' || t.byte(x) == '-') { x += 1 }
+        if !is_py_float_digits(t, x, n) { fail bad }
+    }
+    let plain = std.text.replace(t, "_", "")
+    std.num.parse_f64(plain) ?? 0.0
+}
+
+/// Python's `urllib.parse.unquote(s)`: `%XX` runs decode as UTF-8 with `errors="replace"`, and
+/// anything that is not a valid escape stays as written.
+pub fn py_unquote(s: str) -> str {
+    if !s.contains("%") { return s.clone() }
+    let out: str = std.text.with_capacity(s.len())
+    let run: Vec<u8> = []
+    let at: u64 = 0
+    let n = s.len()
+    while at < n {
+        let b = s.byte(at)
+        if b == '%' && at + 2 < n && std.text.is_ascii_hexdigit(s.byte(at + 1)) && std.text.is_ascii_hexdigit(s.byte(at + 2)) {
+            run.push(hex_val(s.byte(at + 1)) * 16 + hex_val(s.byte(at + 2)))
+            at += 3
+        } else {
+            if run.len() > 0 {
+                out.push(std.text.from_utf8_lossy(run))
+                run.clear()
+            }
+            let d = std.text.decode_char(s, at)
+            out.push(s[at..at + d.len])
+            at += d.len
+        }
+    }
+    if run.len() > 0 { out.push(std.text.from_utf8_lossy(run)) }
+    out
+}
+
+priv fn hex_val(b: u8) -> u8 {
+    if b >= '0' && b <= '9' { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else { b - 'A' + 10 }
+}
+
+/// Where `needle` first occurs in `s`.
+pub fn find_opt(s: str, needle: str) -> Option<u64> {
+    (try std.text.find(s, needle)).ok()
+}
+
+/// What `urllib.parse.urlparse` splits a URL into.
+@derive(Eq, Show)
+pub struct UrlParts {
+    pub scheme: str = ""
+    pub netloc: str = ""
+    pub path: str = ""
+    pub params: str = ""
+    pub query: str = ""
+    pub fragment: str = ""
+}
+
+priv fn is_scheme_char(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || b == '+' || b == '-' || b == '.'
+}
+
+priv const USES_PARAMS: [str; 16] = ["", "ftp", "hdl", "prospero", "http", "imap", "https", "shttp", "rtsp", "rtsps", "rtspu", "sip", "sips", "mms", "sftp", "tel"]
+
+/// Python 3.12's `urllib.parse.urlparse(url)`. Python raises `ValueError` for unbalanced
+/// brackets in the network location; this answers `.None` there.
+pub fn py_urlparse(raw: str) -> Option<UrlParts> {
+    // Leading C0 controls and spaces go; tabs and line breaks go everywhere.
+    let start: u64 = 0
+    while start < raw.len() && raw.byte(start) <= ' ' { start += 1 }
+    let url: str = ""
+    for i in start..raw.len() {
+        let b = raw.byte(i)
+        if b != '\t' && b != '\r' && b != '\n' { url.push(raw[i..i + 1]) }
+    }
+    let parts = UrlParts {}
+    if find_opt(url, ":") is .Some(i) {
+        if i > 0 && std.text.is_ascii_alpha(url.byte(0)) {
+            let all = true
+            for j in 0..i {
+                if !is_scheme_char(url.byte(j)) {
+                    all = false
+                    break
+                }
+            }
+            if all {
+                parts.scheme = std.text.ascii_lower_str(url[..i].clone())
+                url = url[i + 1..].clone()
+            }
+        }
+    }
+    if url.starts_with("//") {
+        let delim = url.len()
+        for j in 2..url.len() {
+            let b = url.byte(j)
+            if b == '/' || b == '?' || b == '#' {
+                delim = j
+                break
+            }
+        }
+        parts.netloc = url[2..delim].clone()
+        url = url[delim..].clone()
+        let open = parts.netloc.contains("[")
+        let close = parts.netloc.contains("]")
+        if open != close { return .None }
+    }
+    if find_opt(url, "#") is .Some(h) {
+        parts.fragment = url[h + 1..].clone()
+        url = url[..h].clone()
+    }
+    if find_opt(url, "?") is .Some(q) {
+        parts.query = url[q + 1..].clone()
+        url = url[..q].clone()
+    }
+    let uses = false
+    for u in USES_PARAMS {
+        if parts.scheme == u { uses = true }
+    }
+    if uses && url.contains(";") {
+        let from: u64 = std.text.rfind(url, "/") ?? 0
+        if (try std.text.find_from(url, ";", from)).ok() is .Some(semi) {
+            parts.params = url[semi + 1..].clone()
+            url = url[..semi].clone()
+        }
+    }
+    parts.path = url
+    .Some(parts)
+}
+
+/// `urllib.parse.parse_qs(query).get(key, [None])[0]`: the first non-blank value of `key`.
+pub fn py_parse_qs_first(query: str, key: str) -> Option<str> {
+    for item in query.split("&") {
+        let pair: str = item.clone()
+        if pair.is_empty() { continue }
+        let eq = std.text.find(pair, "=") catch { NotFound { .. } => continue }
+        let value: str = pair[eq + 1..].clone()
+        if value.is_empty() { continue }
+        let name = py_unquote(std.text.replace(pair[..eq].clone(), "+", " "))
+        if name == key { return .Some(py_unquote(std.text.replace(value, "+", " "))) }
+    }
+    .None
+}
+
+/// Python's `html.unescape(s)`, with HTML5's named references and its rules for numeric ones.
+pub fn html_unescape(s: str) -> str {
+    if !s.contains("&") { return s.clone() }
+    let out: str = std.text.with_capacity(s.len())
+    let n = s.len()
+    let at: u64 = 0
+    let copied: u64 = 0
+    while at < n {
+        if s.byte(at) != '&' {
+            at += 1
+            continue
+        }
+        let ref_end: u64 = 0
+        let replacement: str = ""
+        if at + 1 < n && s.byte(at + 1) == '#' {
+            let hex = at + 2 < n && (s.byte(at + 2) == 'x' || s.byte(at + 2) == 'X')
+            let d0 = if hex { at + 3 } else { at + 2 }
+            let d1 = d0
+            while d1 < n && (if hex { std.text.is_ascii_hexdigit(s.byte(d1)) } else { std.text.is_ascii_digit(s.byte(d1)) }) { d1 += 1 }
+            if d1 == d0 {
+                at += 1
+                continue
+            }
+            let num: u64 = 0
+            for i in d0..d1 {
+                let v: u64 = hex_val(s.byte(i)).to_u64()
+                if num < 0x1_0000_0000 { num = num * (if hex { 16 } else { 10 }) + v }
+            }
+            ref_end = if d1 < n && s.byte(d1) == ';' { d1 + 1 } else { d1 }
+            replacement = charref(num)
+        } else {
+            // [^\t\n\f <&#;]{1,32};?
+            let e = at + 1
+            let count: u64 = 0
+            while e < n && count < 32 {
+                let b = s.byte(e)
+                if b == '\t' || b == '\n' || b == 12 || b == ' ' || b == '<' || b == '&' || b == '#' || b == ';' { break }
+                e += std.text.decode_char(s, e).len
+                count += 1
+            }
+            if count == 0 {
+                at += 1
+                continue
+            }
+            if e < n && s.byte(e) == ';' { e += 1 }
+            ref_end = e
+            replacement = named_ref(s[at + 1..e])
+        }
+        out.push(s[copied..at])
+        out.push(replacement)
+        at = ref_end
+        copied = ref_end
+    }
+    out.push(s[copied..])
+    out
+}
+
+priv fn charref(num: u64) -> str {
+    if num <= 0xFF {
+        for i in 0..INVALID_CHARREF_CODES.len() {
+            if INVALID_CHARREF_CODES[i].to_u64() == num { return INVALID_CHARREF_VALUES[i].clone() }
+        }
+    }
+    if (num >= 0xD800 && num <= 0xDFFF) || num > 0x10FFFF { return "\u{fffd}" }
+    for c in INVALID_CODEPOINTS {
+        if c.to_u64() == num { return "" }
+    }
+    std.text.from_scalar(num.to_u32())
+}
+
+priv fn entity_index(name: view str) -> Option<u64> {
+    let lo: u64 = 0
+    let hi: u64 = ENTITY_NAMES.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        match std.text.cmp(ENTITY_NAMES[mid], name) {
+            .Less => lo = mid + 1,
+            .Greater => hi = mid,
+            .Equal => return .Some(mid),
+        }
+    }
+    .None
+}
+
+/// `html._replace_charref` for a named reference `s` (without its `&`).
+priv fn named_ref(s: view str) -> str {
+    if entity_index(s) is .Some(i) { return ENTITY_VALUES[i].clone() }
+    // The longest prefix of at least two characters that names an entity.
+    let ends: Vec<u64> = []
+    let at: u64 = 0
+    while at < s.len() {
+        at += std.text.decode_char(s, at).len
+        ends.push(at)
+    }
+    // ends[k] is the byte length of the first k + 1 characters.
+    let k = ends.len()
+    while k > 2 {
+        k -= 1
+        let cut = ends[k - 1]
+        if entity_index(s[..cut]) is .Some(i) {
+            let out = ENTITY_VALUES[i].clone()
+            out.push(s[cut..])
+            return out
+        }
+    }
+    let out: str = "&"
+    out.push(s)
+    out
+}
+
+/// `http.HTTPStatus(status).phrase`, or `""` for a status Python does not name.
+pub fn status_phrase(status: u16) -> str {
+    for i in 0..STATUS_CODES.len() {
+        if STATUS_CODES[i] == status { return STATUS_PHRASES[i].clone() }
+    }
+    ""
+}

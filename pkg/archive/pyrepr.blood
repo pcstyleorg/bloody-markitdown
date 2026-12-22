@@ -1,0 +1,211 @@
+namespace markitdown.archive
+
+// Python's text rules that `zipfile`'s messages and names depend on.
+
+/// Python's `cp437` decoding of bytes 0x80..0xFF.
+priv const CP437_HIGH: [u32; 128] = [
+    199, 252, 233, 226, 228, 224, 229, 231, 234, 235, 232, 239, 238, 236, 196, 197,
+    201, 230, 198, 244, 246, 242, 251, 249, 255, 214, 220, 162, 163, 165, 8359, 402,
+    225, 237, 243, 250, 241, 209, 170, 186, 191, 8976, 172, 189, 188, 161, 171, 187,
+    9617, 9618, 9619, 9474, 9508, 9569, 9570, 9558, 9557, 9571, 9553, 9559, 9565, 9564, 9563, 9488,
+    9492, 9524, 9516, 9500, 9472, 9532, 9566, 9567, 9562, 9556, 9577, 9574, 9568, 9552, 9580, 9575,
+    9576, 9572, 9573, 9561, 9560, 9554, 9555, 9579, 9578, 9496, 9484, 9608, 9604, 9612, 9616, 9600,
+    945, 223, 915, 960, 931, 963, 181, 964, 934, 920, 937, 948, 8734, 966, 949, 8745,
+    8801, 177, 8805, 8804, 8992, 8993, 247, 8776, 176, 8729, 183, 8730, 8319, 178, 9632, 160,
+]
+
+/// `data.decode("cp437")`, which never fails.
+priv fn decode_cp437(data: [u8]) -> str {
+    let out = ""
+    for b in data {
+        if b < 128 { out.push_scalar(b.to_u32()) } else { out.push_scalar(CP437_HIGH[(b - 128).to_u64()]) }
+    }
+    out
+}
+
+/// `data.decode("utf-8")`, failing as `UnicodeDecodeError` with Python's message.
+priv fn decode_utf8(data: [u8]) -> str fails { markitdown.core.Error } {
+    if data.is_valid_utf8() { return std.text.from_utf8_slice(data) ?? "" }
+    let i: u64 = 0
+    let n = data.len()
+    while i < n {
+        let b = data[i]
+        if b < 0x80 {
+            i += 1
+            continue
+        }
+        let need: u64 = if b >= 0xC2 && b <= 0xDF { 1 } else if b >= 0xE0 && b <= 0xEF { 2 } else if b >= 0xF0 && b <= 0xF4 { 3 } else { 0 }
+        if need == 0 { fail utf8_error(data, i, i, "invalid start byte") }
+        let lo: u8 = if b == 0xE0 { 0xA0 } else if b == 0xF0 { 0x90 } else { 0x80 }
+        let hi: u8 = if b == 0xED { 0x9F } else if b == 0xF4 { 0x8F } else { 0xBF }
+        let k: u64 = 1
+        while k <= need {
+            if i + k >= n { fail utf8_error(data, i, n - 1, "unexpected end of data") }
+            let c = data[i + k]
+            let ok = if k == 1 { c >= lo && c <= hi } else { c >= 0x80 && c <= 0xBF }
+            if !ok { fail utf8_error(data, i, i + k - 1, "invalid continuation byte") }
+            k += 1
+        }
+        i += need + 1
+    }
+    std.text.from_utf8_lossy(data)
+}
+
+priv fn utf8_error(data: [u8], start: u64, end: u64, reason: str) -> markitdown.core.Error {
+    let m = "'utf-8' codec can't decode "
+    if start == end {
+        m.push("byte 0x")
+        m.push(hex2(data[start]))
+        m.push(" in position $start: $reason")
+    } else {
+        m.push("bytes in position $start-$end: $reason")
+    }
+    markitdown.core.failed("UnicodeDecodeError", m)
+}
+
+priv fn hex_digit(v: u64) -> str {
+    let c: u32 = if v < 10 { '0' + v.to_u32() } else { 'a' + v.to_u32() - 10 }
+    std.text.from_scalar(c)
+}
+
+priv fn hex2(b: u8) -> str {
+    let s = hex_digit((b >> 4).to_u64())
+    s.push(hex_digit((b & 15).to_u64()))
+    s
+}
+
+/// `'%x' % v`.
+priv fn hex(v: u64) -> str {
+    if v == 0 { return "0" }
+    let digits: Vec<str> = []
+    let x = v
+    while x > 0 {
+        digits.push(hex_digit(x & 15))
+        x = x >> 4
+    }
+    let out = ""
+    let i = digits.len()
+    while i > 0 {
+        i -= 1
+        out.push(digits[i])
+    }
+    out
+}
+
+priv fn push_escape(mut out: str, c: u32) {
+    let s = hex(c.to_u64())
+    if c <= 0xFF {
+        out.push("\\x")
+    } else if c <= 0xFFFF {
+        out.push("\\u")
+    } else {
+        out.push("\\U")
+    }
+    let width: u64 = if c <= 0xFF { 2 } else if c <= 0xFFFF { 4 } else { 8 }
+    let pad = s.len()
+    while pad < width {
+        out.push("0")
+        pad += 1
+    }
+    out.push(s)
+}
+
+/// Whether Python's `str.isprintable` holds for one non-ASCII character. Unassigned code points
+/// are treated as printable, except the noncharacters.
+priv fn printable(c: u32) -> bool {
+    if c < 0xA1 { return false }
+    if c == 0xAD || c == 0x061C || c == 0x06DD || c == 0x070F || c == 0x180E || c == 0x1680 || c == 0x205F || c == 0x3000 || c == 0xFEFF || c == 0x110BD || c == 0xE0001 { return false }
+    if c >= 0x0600 && c <= 0x0605 { return false }
+    if c >= 0x2000 && c <= 0x200F { return false }
+    if c >= 0x2028 && c <= 0x202F { return false }
+    if c >= 0x2060 && c <= 0x206F { return false }
+    if c >= 0xD800 && c <= 0xF8FF { return false }
+    if c >= 0xFFF9 && c <= 0xFFFB { return false }
+    if c >= 0x1D173 && c <= 0x1D17A { return false }
+    if c >= 0xE0020 && c <= 0xE007F { return false }
+    if c >= 0xF0000 { return false }
+    if (c & 0xFFFE) == 0xFFFE { return false }
+    if c >= 0xFDD0 && c <= 0xFDEF { return false }
+    true
+}
+
+/// Python's `repr(s)` for a `str`.
+priv fn py_repr(s: str) -> str {
+    let quote: u32 = if s.contains("'") && !s.contains("\"") { '"' } else { '\'' }
+    let out = ""
+    out.push_scalar(quote)
+    for c in s.chars() {
+        if c == quote || c == '\\' {
+            out.push("\\")
+            out.push_scalar(c)
+        } else if c == '\t' {
+            out.push("\\t")
+        } else if c == '\n' {
+            out.push("\\n")
+        } else if c == '\r' {
+            out.push("\\r")
+        } else if c < 0x20 || c == 0x7F {
+            push_escape(mut out, c)
+        } else if c < 0x7F || printable(c) {
+            out.push_scalar(c)
+        } else {
+            push_escape(mut out, c)
+        }
+    }
+    out.push_scalar(quote)
+    out
+}
+
+/// Python's `repr(b)` for `bytes`.
+priv fn py_bytes_repr(b: [u8]) -> str {
+    let has_sq = false
+    let has_dq = false
+    for x in b {
+        if x == '\'' { has_sq = true }
+        if x == '"' { has_dq = true }
+    }
+    let quote: u8 = if has_sq && !has_dq { '"' } else { '\'' }
+    let out = "b"
+    out.push_scalar(quote.to_u32())
+    for x in b {
+        if x == quote || x == '\\' {
+            out.push("\\")
+            out.push_scalar(x.to_u32())
+        } else if x == '\t' {
+            out.push("\\t")
+        } else if x == '\n' {
+            out.push("\\n")
+        } else if x == '\r' {
+            out.push("\\r")
+        } else if x < 0x20 || x >= 0x7F {
+            out.push("\\x")
+            out.push(hex2(x))
+        } else {
+            out.push_scalar(x.to_u32())
+        }
+    }
+    out.push_scalar(quote.to_u32())
+    out
+}
+
+/// Python's `stat.filemode(mode)`.
+priv fn filemode(mode: u32) -> str {
+    let kind = mode & 0o170000
+    let out = if kind == 0o140000 { "s" } else if kind == 0o120000 { "l" } else if kind == 0o100000 { "-" } else if kind == 0o060000 { "b" } else if kind == 0o040000 { "d" } else if kind == 0o020000 { "c" } else if kind == 0o010000 { "p" } else { "?" }
+    out.push(if (mode & 0o400) != 0 { "r" } else { "-" })
+    out.push(if (mode & 0o200) != 0 { "w" } else { "-" })
+    out.push(exec_char(mode, 0o100, 0o4000, "s", "S"))
+    out.push(if (mode & 0o040) != 0 { "r" } else { "-" })
+    out.push(if (mode & 0o020) != 0 { "w" } else { "-" })
+    out.push(exec_char(mode, 0o010, 0o2000, "s", "S"))
+    out.push(if (mode & 0o004) != 0 { "r" } else { "-" })
+    out.push(if (mode & 0o002) != 0 { "w" } else { "-" })
+    out.push(exec_char(mode, 0o001, 0o1000, "t", "T"))
+    out
+}
+
+priv fn exec_char(mode: u32, x: u32, special: u32, on: str, off: str) -> str {
+    if (mode & special) != 0 {
+        if (mode & x) != 0 { on.clone() } else { off.clone() }
+    } else if (mode & x) != 0 { "x" } else { "-" }
+}

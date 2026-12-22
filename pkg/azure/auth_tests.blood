@@ -1,0 +1,141 @@
+namespace markitdown.azure
+
+// Replays `DefaultAzureCredential` exchanges recorded from `azure-identity` 1.27.1
+// (`testdata/id_*.json`): the environment it ran in, the answers it got, what a fake `az`
+// printed, and the requests, token or message that came out.
+
+/// Answers `az` with what the recorded fake printed, when it is asked the recorded question.
+priv layer FakeAz(move code: u8, move stdout: str, move stderr: str, move want_args: str): std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let args = std.text.join(cmd.args, "\n")
+        let env_ok = (cmd.env ?? []).contains("AZURE_CORE_NO_COLOR=true")
+        if args != want_args || cmd.cwd != "/bin" || !env_ok {
+            return std.sys.Output { status: std.sys.Exit.Code { code: 99 }, stdout: "", stderr: "bad call: $args" }
+        }
+        std.sys.Output { status: std.sys.Exit.Code { code }, stdout: stdout.clone(), stderr: stderr.clone() }
+    }
+    fn self_path() -> str fails { std.sys.IoError } { fail std.sys.io(std.sys.IoKind.NotFound, "") }
+    fn pid() -> u32 { 1 }
+    fn kill(pid: u64, sig: i32) fails { std.os.Errno } {
+        let _ = (pid, sig)
+        fail std.os.Errno { code: std.os.ESRCH }
+    }
+    fn ignore_sigpipe() {}
+    fn exit(code: u8) { let _ = code }
+}
+
+priv fn id_replies(v: PyVal) -> Vec<http.StubReply> {
+    let out: Vec<http.StubReply> = []
+    if py_get(v, "responses") is .Some(.List(items)) {
+        for r in items {
+            if r is .Str(_) {
+                out.push(http.StubReply.Err { kind: http.RequestError.Transport { detail: "connection refused" } })
+                continue
+            }
+            let headers = http.ClientHeaders.new()
+            headers.append("Content-Type", "application/json") ?? ()
+            let status: u16 = match py_get(r, "status") {
+                .Some(.Int(t)) => (std.num.parse_u64(t) ?? 0).to_u16(),
+                _ => 0,
+            }
+            out.push(http.StubReply.Ok { status, headers, body: std.bytes.of_str(td_str(r, "body")) })
+        }
+    }
+    out
+}
+
+/// Replays `testdata/<name>.json` and returns `""`, or the first difference.
+priv fn replay_identity(name: str) -> str needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("pkg/azure/testdata/$name.json") catch { _ => return "cannot read $name" }
+    let v = py_from_json(std.json.Value.parse(text) catch { _ => return "bad json $name" })
+    let replies = id_replies(v)
+    let env = py_value(v, "env")
+    let az = py_value(v, "az_result")
+    let code: u8 = match py_get(az, "code") {
+        .Some(.Int(t)) => (std.num.parse_u64(t) ?? 0).to_u8(),
+        _ => 0,
+    }
+    let log_lines = py_splitlines(td_str(v, "az_log"))
+    let want_args: str = if log_lines.len() >= 6 { std.text.join(log_lines.view_of()[..6].to_vec(), "\n") } else { "account\nget-access-token\n--output\njson\n--resource\nhttps://cognitiveservices.azure.com" }
+    let outcome: Result<str, markitdown.core.Error> = .Ok("")
+    let sent: Vec<http.ClientRequest> = []
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Env.Test, std.sys.MemFs(), FakeAz(code, td_str(az, "stdout"), td_str(az, "stderr"), want_args) } {
+        std.sys.Env.Test.set("HOME", "/home")
+        std.sys.Env.Test.set("PATH", "/fakebin:/usr/bin:/bin")
+        if py_truthy(az) {
+            std.sys.Fs.make_dir_all("/fakebin") ?? ()
+            std.sys.Fs.write("/fakebin/az", std.bytes.of_str("#!/bin/sh")) ?? ()
+        }
+        if env is .Dict { keys, vals } {
+            for i in 0..keys.len() {
+                let value = py_str(vals[i])
+                if value == "TOKFILE" {
+                    std.sys.Fs.make_dir_all("/tok") ?? ()
+                    std.sys.Fs.write("/tok/fedtoken", std.bytes.of_str("federated-jwt\n")) ?? ()
+                    value = "/tok/fedtoken"
+                }
+                std.sys.Env.Test.set(keys[i], value)
+            }
+        }
+        provide { ReplayClient(move replies) } {
+            outcome = try default_token(COGNITIVE_SCOPE)
+        }
+        sent = http.ClientStubCtrl.requests()
+    }
+    let want_requests: Vec<PyVal> = match py_get(v, "requests") {
+        .Some(.List(items)) => items.clone(),
+        _ => [],
+    }
+    if sent.len() != want_requests.len() {
+        return "$name: sent ${sent.len()} requests, the original ${want_requests.len()}"
+    }
+    for i in 0..sent.len() {
+        let want = want_requests[i]
+        if sent[i].url != td_str(want, "url") { return "$name #$i: url ${sent[i].url} != ${td_str(want, "url")}" }
+        if sent_headers(sent[i]) != recorded_headers(want) {
+            return "$name #$i: headers\n${sent_headers(sent[i])}\n!=\n${recorded_headers(want)}"
+        }
+        let body = std.text.from_utf8_lossy(sent_body(sent[i]))
+        if body != td_str(want, "body") { return "$name #$i: body $body != ${td_str(want, "body")}" }
+    }
+    match outcome {
+        .Ok(t) => if t != td_str(v, "token") { return "$name: token $t, the original raised ${td_str(v, "error")}" },
+        .Err(e) => {
+            let got = match e {
+                .Failed { kind, message } => "$kind: $message",
+                _ => std.text.show(e),
+            }
+            let want = "${td_str(v, "error_type")}: ${td_str(v, "error")}"
+            if got != want { return "$name: error\n$got\n!=\n$want" }
+        },
+    }
+    ""
+}
+
+test "DefaultAzureCredential tries the same credentials in the same order and fails with the same message" {
+    provide { std.sys.SystemFs } {
+        for name in [
+            "id_nothing", "id_env_secret", "id_env_secret_401", "id_env_partial", "id_workload",
+            "id_workload_400", "id_imds", "id_imds_no_identity", "id_app_service", "id_cli_ok",
+            "id_cli_login", "id_cli_fail", "id_cli_garbage", "id_cli_127", "id_cli_empty_err",
+        ] {
+            assert replay_identity(name) == ""
+        }
+    }
+}
+
+test "a key credential comes from AZURE_API_KEY only when the caller gave none" {
+    provide { std.sys.Env.Test } {
+        assert resolve_credential(.Default) == Credential.Default
+        std.sys.Env.Test.set("AZURE_API_KEY", "k1")
+        assert resolve_credential(.Default) == Credential.Key("k1")
+        assert resolve_credential(.Token("t")) == Credential.Token("t")
+    }
+}
+
+test "sanitize_output hides access tokens as the SDK's pattern does" {
+    assert sanitize_output("a \"accessToken\": \"x\" b") == "a **** b"
+    assert sanitize_output("\"accessToken\": \"open") == "****"
+    assert sanitize_output("\"accessToken\": \"open\n") == "****\n"
+    assert sanitize_output("\"accessToken\": \"open\nmore") == "\"accessToken\": \"open\nmore"
+}

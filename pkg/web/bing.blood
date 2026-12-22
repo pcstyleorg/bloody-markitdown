@@ -1,14 +1,52 @@
 namespace markitdown.web
 
-/// Whether BingSerpConverter should be tried.
+/// Whether BingSerpConverter should be tried: `re.search(r"^https://www\.bing\.com/search\?q=",
+/// url)` and an HTML extension or MIME type.
 pub fn accepts_bing(data: [u8], info: markitdown.core.StreamInfo) -> bool {
     let _ = data
+    if !(info.url ?? "").starts_with("https://www.bing.com/search?q=") { return false }
     info.matches([".html", ".htm"], ["text/html", "application/xhtml"])
 }
 
 /// `BingSerpConverter.convert`.
 pub fn convert_bing(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options) -> markitdown.core.Converted fails { markitdown.core.Error } {
-    let _ = (data.len(), opts.keep_data_uris)
-    let _ = info.url.is_some()
-    fail markitdown.core.failed("NotImplementedError", "BingSerpConverter is not ported yet")
+    let .Some(url) = info.url else { fail markitdown.core.failed("AssertionError", "") }
+    let query = query_param(url_query(url)?, "q") ?? ""
+    let dom = markitdown.html.parse_bytes(data, info.charset)
+    let root = markitdown.html.ROOT
+
+    // `tptt.string += " "`: the element's one string, with a space, becomes its only child.
+    for id in find_all_with_class(dom, root, "tptt") {
+        let .Some(s) = dom.string(id) else { continue }
+        if s.is_empty() { continue }
+        for child in dom.children(id) { dom.extract(child) }
+        s.push(" ")
+        let text = dom.new_text(s)
+        dom.append(id, text)
+    }
+    for id in find_all_with_class(dom, root, "algoSlug_icon") { dom.extract(id) }
+
+    let results: Vec<str> = []
+    for result in find_all_with_class(dom, root, "b_algo") {
+        let names: [str; 1] = ["a"]
+        for a in dom.find_all(result, names) {
+            let .Some(href) = dom.attr(a, "href") else { continue }
+            if bing_redirect_target(href)? is .Some(target) { dom.set_attr(a, "href", target) }
+        }
+        let converted = markitdown.htmlmd.convert_node(dom, result, opts)?
+        let md: str = markitdown.core.strip(converted).clone()
+        let lines: Vec<str> = []
+        for line in md.split("\n") {
+            let l = markitdown.core.strip(line)
+            if !l.is_empty() { lines.push(l.clone()) }
+        }
+        results.push(std.text.join(lines, "\n"))
+    }
+    let markdown = "## A Bing search for '$query' found the following results:\n\n"
+    markdown.push(std.text.join(results, "\n\n"))
+    let title: Option<str> = match dom.find(root, "title") {
+        .Some(t) => dom.string(t),
+        .None => .None,
+    }
+    markitdown.core.Converted { markdown, title }
 }

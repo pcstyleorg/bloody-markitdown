@@ -1,0 +1,112 @@
+namespace markitdown.xlsx
+
+// `openpyxl.styles.stylesheet`, for the one thing pandas needs from it: which cell styles make a
+// number a date.
+
+/// By cell style: whether its numbers are dates, and whether they are durations.
+@derive(Eq, Show)
+priv struct DateStyles {
+    dates: Vec<bool> = []
+    durations: Vec<bool> = []
+}
+
+priv fn is_date_style(s: DateStyles, style: Whole) -> bool { flag(s.dates, style) }
+priv fn is_duration_style(s: DateStyles, style: Whole) -> bool { flag(s.durations, style) }
+
+priv fn flag(flags: Vec<bool>, style: Whole) -> bool {
+    let .Small(n) = style else { return false }
+    n >= 0 && n.to_u64() < flags.len() && flags[n.to_u64()]
+}
+
+/// `Stylesheet.from_tree`, failing where the original raises.
+priv fn read_styles(s: Schema, d: markitdown.xmldom.Doc) -> DateStyles fails { markitdown.core.Error } {
+    let _ = check_element(s, "Stylesheet", d, d.root, .Lxml)?
+    let xfs = style_children(d, "cellXfs", "xf")
+    for xf in xfs {
+        for name in ["fontId", "fillId", "borderId", "numFmtId", "xfId"] { check_c_int(d.attr_ns(xf, "", name) ?? "0")? }
+    }
+    let custom: std.BTreeMap<i64, str> = std.BTreeMap.new()
+    for f in style_children(d, "numFmts", "numFmt") {
+        if parse_int(d.attr_ns(f, "", "numFmtId") ?? "") is .Some(.Small(id)) { custom.insert(id, d.attr_ns(f, "", "formatCode") ?? "") }
+    }
+    let out = DateStyles {}
+    for xf in xfs {
+        let id: i64 = if parse_int(d.attr_ns(xf, "", "numFmtId") ?? "0") is .Some(.Small(n)) { n } else { 0 }
+        let fmt = custom.get_cloned(id) ?? builtin_format(id)
+        out.dates.push(is_date_format(fmt))
+        out.durations.push(is_timedelta_format(fmt))
+    }
+    check_named_styles(d)?
+    out
+}
+
+/// The elements called `item` in the last `list` of the stylesheet.
+priv fn style_children(d: markitdown.xmldom.Doc, list: str, item: str) -> Vec<u64> {
+    if last_child(d, d.root, list) is .Some(id) { d.children_named(id, "", item) } else { [] }
+}
+
+/// The ids go into a C array of `int`.
+priv fn check_c_int(text: str) fails { markitdown.core.Error } {
+    match parse_int(text) {
+        .Some(.Small(n)) => {
+            if n > 2_147_483_647 { fail markitdown.core.failed("OverflowError", "signed integer is greater than maximum") }
+            if n < -2_147_483_648 { fail markitdown.core.failed("OverflowError", "signed integer is less than minimum") }
+        },
+        .Some(.Big(_)) => fail markitdown.core.failed("OverflowError", "Python int too large to convert to C long"),
+        .None => {},
+    }
+}
+
+/// `_merge_named_styles`: a named style has to point at things that exist.
+priv fn check_named_styles(d: markitdown.xmldom.Doc) fails { markitdown.core.Error } {
+    let refs: Vec<(Whole, str)> = []
+    for c in style_children(d, "cellStyles", "cellStyle") {
+        refs.push((parse_int(d.attr_ns(c, "", "xfId") ?? "") ?? Whole.Small(0), d.attr_ns(c, "", "name") ?? ""))
+    }
+    refs.sort_by { a, b => order_of(a.0).cmp(order_of(b.0)) }
+    let xfs = style_children(d, "cellStyleXfs", "xf")
+    let fonts = list_len(d, "fonts")
+    let fills = list_len(d, "fills")
+    let borders = list_len(d, "borders")
+    let names: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    let last: Option<i64> = .None
+    for r in refs {
+        let id = order_of(r.0)
+        // Sorted, so an id that repeats follows its first use. A repeated name does not count as
+        // a use of its id.
+        if last == Option<i64>.Some(id) || names.contains(r.1) { continue }
+        last = .Some(id)
+        names.insert(r.1.clone(), true)
+        let xf = xfs[python_index(r.0, xfs.len())?]
+        for (name, len) in [("fontId", fonts), ("fillId", fills), ("borderId", borders)] {
+            let _ = python_index(parse_int(d.attr_ns(xf, "", name) ?? "0") ?? Whole.Small(0), len)?
+        }
+    }
+}
+
+priv fn order_of(w: Whole) -> i64 {
+    match w {
+        .Small(n) => n,
+        .Big(digits) => if digits.starts_with("-") { std.i64.MIN } else { std.i64.MAX },
+    }
+}
+
+/// How many objects a list of the stylesheet becomes; lxml's comments count.
+priv fn list_len(d: markitdown.xmldom.Doc, name: str) -> u64 {
+    let n: u64 = 0
+    if last_child(d, d.root, name) is .Some(id) {
+        for c in d.children(id) { if !(d.nodes[c].kind is .Text) { n += 1 } }
+    }
+    n
+}
+
+/// The position `list[i]` means in Python, where negative numbers count from the end.
+priv fn python_index(i: Whole, len: u64) -> u64 fails { markitdown.core.Error } {
+    if i is .Small(n) {
+        if n >= 0 && n.to_u64() < len { return n.to_u64() }
+        if n < 0 && n > std.i64.MIN && n.abs().to_u64() <= len { return len - n.abs().to_u64() }
+    } else {
+        fail markitdown.core.failed("IndexError", "cannot fit 'int' into an index-sized integer")
+    }
+    fail markitdown.core.failed("IndexError", "list index out of range")
+}

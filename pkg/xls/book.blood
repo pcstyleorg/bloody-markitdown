@@ -1,0 +1,982 @@
+namespace markitdown.xls
+
+// A port of the parts of `xlrd/book.py`, `xlrd/biffh.py` and `xlrd/formatting.py` that
+// `open_workbook(file_contents=...)` runs with its defaults (`formatting_info=False`,
+// `on_demand=False`, `ragged_rows=False`).
+
+// Cell types, as xlrd numbers them.
+const XL_CELL_EMPTY: u8 = 0
+const XL_CELL_TEXT: u8 = 1
+const XL_CELL_NUMBER: u8 = 2
+const XL_CELL_DATE: u8 = 3
+const XL_CELL_BOOLEAN: u8 = 4
+const XL_CELL_ERROR: u8 = 5
+
+// Format types.
+const FUN: u8 = 0
+const FDT: u8 = 1
+const FNU: u8 = 2
+const FGE: u8 = 3
+const FTX: u8 = 4
+
+const XL_WORKBOOK_GLOBALS: u16 = 0x5
+const XL_WORKBOOK_GLOBALS_4W: u16 = 0x100
+const XL_WORKSHEET: u16 = 0x10
+
+const XL_ARRAY: u16 = 0x0221
+const XL_ARRAY2: u16 = 0x0021
+const XL_BLANK: u16 = 0x0201
+const XL_BLANK_B2: u16 = 0x01
+const XL_BOOLERR: u16 = 0x205
+const XL_BOOLERR_B2: u16 = 0x5
+const XL_BOUNDSHEET: u16 = 0x85
+const XL_BUILTINFMTCOUNT: u16 = 0x56
+const XL_CF: u16 = 0x01B1
+const XL_CODEPAGE: u16 = 0x42
+const XL_COLINFO: u16 = 0x7D
+const XL_COLUMNDEFAULT: u16 = 0x20
+const XL_COLWIDTH: u16 = 0x24
+const XL_CONDFMT: u16 = 0x01B0
+const XL_CONTINUE: u16 = 0x3c
+const XL_COUNTRY: u16 = 0x8C
+const XL_DATEMODE: u16 = 0x22
+const XL_DEFAULTROWHEIGHT: u16 = 0x0225
+const XL_DEFCOLWIDTH: u16 = 0x55
+const XL_DIMENSION: u16 = 0x200
+const XL_DIMENSION2: u16 = 0x0
+const XL_EFONT: u16 = 0x45
+const XL_EOF: u16 = 0x0a
+const XL_EXTERNNAME: u16 = 0x23
+const XL_EXTERNSHEET: u16 = 0x17
+const XL_FEAT11: u16 = 0x872
+const XL_FILEPASS: u16 = 0x2f
+const XL_FONT: u16 = 0x31
+const XL_FONT_B3B4: u16 = 0x231
+const XL_FORMAT: u16 = 0x41e
+const XL_FORMAT2: u16 = 0x1E
+const XL_FORMULA: u16 = 0x6
+const XL_FORMULA3: u16 = 0x206
+const XL_FORMULA4: u16 = 0x406
+const XL_GCW: u16 = 0xab
+const XL_HLINK: u16 = 0x01B8
+const XL_QUICKTIP: u16 = 0x0800
+const XL_HORIZONTALPAGEBREAKS: u16 = 0x1b
+const XL_INTEGER: u16 = 0x2
+const XL_IXFE: u16 = 0x44
+const XL_LABEL: u16 = 0x204
+const XL_LABEL_B2: u16 = 0x04
+const XL_LABELRANGES: u16 = 0x15f
+const XL_LABELSST: u16 = 0xfd
+const XL_MERGEDCELLS: u16 = 0xE5
+const XL_MSO_DRAWING: u16 = 0x00EC
+const XL_MULRK: u16 = 0xbd
+const XL_MULBLANK: u16 = 0xbe
+const XL_NAME: u16 = 0x18
+const XL_NOTE: u16 = 0x1c
+const XL_NUMBER: u16 = 0x203
+const XL_NUMBER_B2: u16 = 0x3
+const XL_OBJ: u16 = 0x5D
+const XL_PALETTE: u16 = 0x92
+const XL_PANE: u16 = 0x41
+const XL_RK: u16 = 0x27e
+const XL_ROW: u16 = 0x208
+const XL_ROW_B2: u16 = 0x08
+const XL_RSTRING: u16 = 0xd6
+const XL_SCL: u16 = 0x00A0
+const XL_SHEETHDR: u16 = 0x8F
+const XL_SHEETSOFFSET: u16 = 0x8E
+const XL_SHRFMLA: u16 = 0x04bc
+const XL_SST: u16 = 0xfc
+const XL_STANDARDWIDTH: u16 = 0x99
+const XL_STRING: u16 = 0x207
+const XL_STRING_B2: u16 = 0x7
+const XL_STYLE: u16 = 0x293
+const XL_SUPBOOK: u16 = 0x1AE
+const XL_TABLEOP: u16 = 0x236
+const XL_TABLEOP2: u16 = 0x37
+const XL_TABLEOP_B2: u16 = 0x36
+const XL_TXO: u16 = 0x1b6
+const XL_VERTICALPAGEBREAKS: u16 = 0x1a
+const XL_WINDOW2: u16 = 0x023E
+const XL_WINDOW2_B2: u16 = 0x003E
+const XL_WRITEACCESS: u16 = 0x5C
+const XL_XF: u16 = 0xe0
+const XL_XF2: u16 = 0x0043
+const XL_XF3: u16 = 0x0243
+const XL_XF4: u16 = 0x0443
+
+const SUPBOOK_INTERNAL: u8 = 1
+const SUPBOOK_EXTERNAL: u8 = 2
+const SUPBOOK_ADDIN: u8 = 3
+const SUPBOOK_DDEOLE: u8 = 4
+
+/// What `get2bytes` returns at the end of the stream: not a 16-bit number.
+const MY_EOF: u32 = 0xF00BAAA
+
+priv fn is_bof(rc: u16) -> bool { rc == 0x0809 || rc == 0x0409 || rc == 0x0209 || rc == 0x0009 }
+
+priv fn is_formula(rc: u16) -> bool { rc == XL_FORMULA || rc == XL_FORMULA3 || rc == XL_FORMULA4 }
+
+/// One record: its code, the length its header declares, and the bytes that were there.
+priv struct Record {
+    code: u16
+    length: u64
+    data: Vec<u8>
+}
+
+/// One raw cell value, before pandas sees it.
+@derive(Show)
+priv enum Raw {
+    Text(str)
+    Num(f64)
+    Code(u8)
+}
+
+/// A worksheet as `xlrd.sheet.Sheet` holds it.
+priv struct XSheet {
+    name: str
+    number: u64
+    nrows: u64
+    ncols: u64
+    types: Vec<Vec<u8>>
+    /// Each cell's value, as an index into `pool`; 0 is xlrd's `''` for an empty cell.
+    values: Vec<Vec<u32>>
+    pool: Vec<Raw>
+    first_full_rowx: i64
+    utter_max_rows: u64
+    ixfe: Option<u64>
+    cell_attr_to_xfx: Map<u32, u64>
+    /// The ranges of the hyperlinks so far, for QUICKTIP records.
+    hyperlinks: Vec<u64> = []
+    /// `saved_obj_id` in `Sheet.read`: 0 while unbound, 1 when None, 2 when `obj_id` is set.
+    obj_state: u8 = 0
+    obj_id: u64 = 0
+}
+
+/// `xlrd.book.Book`, as far as the cell values depend on it.
+priv struct Book {
+    mem: Vec<u8>
+    base: u64
+    pos: i64
+    biff_version: u32
+    codepage: Option<u32>
+    encoding: Option<str>
+    datemode: u16
+    countries: u32
+    raw_user_name: bool
+    user_name: Vec<u8>
+    sst: Vec<str>
+    /// `format_map`: format key to format type.
+    format_map: Map<u64, u8>
+    actualfmtcount: u64
+    xfcount: u64
+    /// The format key of each XF record, `xf_list`.
+    xf_format_keys: Vec<u64>
+    /// `_xf_index_to_xl_type_map`.
+    xf_types: Map<u64, u8>
+    xf_epilogue_done: bool
+    sheet_names: Vec<str>
+    sh_abs_posn: Vec<i64>
+    /// `_sheet_list`: loaded sheets, by index.
+    sheets: Vec<Option<XSheet>>
+    sheethdr_count: u64
+    sheetsoffset: Option<i64>
+    supbook_types: Vec<u8>
+}
+
+priv fn new_book(move mem: Vec<u8>, base: u64) -> Book {
+    let b = Book {
+        mem, base, pos: base.to_i64(), biff_version: 0, codepage: .None, encoding: .None,
+        datemode: 0, countries: 0, raw_user_name: false, user_name: [], sst: [],
+        format_map: Map.new(), actualfmtcount: 0, xfcount: 0, xf_format_keys: [],
+        xf_types: Map.new(), xf_epilogue_done: false, sheet_names: [], sh_abs_posn: [],
+        sheets: [], sheethdr_count: 0, sheetsoffset: .None, supbook_types: [],
+    }
+    initialise_format_info(mut b)
+    b
+}
+
+/// `Book.initialise_format_info`.
+priv fn initialise_format_info(mut b: Book) {
+    b.format_map = Map.new()
+    b.xfcount = 0
+    b.actualfmtcount = 0
+    b.xf_types = Map.new()
+    b.xf_types.insert(0, XL_CELL_NUMBER)
+    b.xf_epilogue_done = false
+    b.xf_format_keys = []
+}
+
+/// `open_workbook(file_contents=data)`: every sheet, loaded.
+priv fn open_workbook(data: [u8]) -> Book fails { markitdown.core.Error } {
+    // `inspect_format`: an empty buffer counts as no content, and xlrd then opens a path of None.
+    if data.is_empty() { fail markitdown.core.failed("TypeError", "expected str, bytes or os.PathLike object, not NoneType") }
+    if data.len() >= 4 && data[..4] == b"PK\x03\x04" {
+        fail xlrd_error(zip_format(data)?)
+    }
+    let b = if data.len() >= 8 && data[..8] == SIGNATURE {
+        let cd = compdoc_open(data)?
+        let found = locate_named_stream(mut cd, data, "Workbook")?
+        let usable = match found { .Some(l) => !l.mem.is_empty(), .None => false }
+        let loc = if usable { found } else { locate_named_stream(mut cd, data, "Book")? }
+        match move loc {
+            .Some(l) => new_book(move l.mem, l.base),
+            .None => fail xlrd_error("Can't find workbook in OLE2 compound document"),
+        }
+    } else {
+        new_book(data.to_vec(), 0)
+    }
+    let biff_version = getbof(mut b, XL_WORKBOOK_GLOBALS)?
+    if biff_version == 0 { fail xlrd_error("Can't determine file's BIFF version") }
+    b.biff_version = biff_version
+    if biff_version <= 40 {
+        // No workbook globals, only one worksheet.
+        b.sheet_names = ["Sheet 1"]
+        b.sh_abs_posn = [0]
+        b.sheets.push(.None)
+        get_sheet(mut b, 0, true)?
+    } else if biff_version == 45 {
+        parse_globals(mut b)?
+    } else {
+        parse_globals(mut b)?
+        for _ in 0..b.sheet_names.len() { b.sheets.push(.None) }
+        for i in 0..b.sheet_names.len() { get_sheet(mut b, i, true)? }
+    }
+    b
+}
+
+/// `Book.get2bytes`.
+priv fn get2bytes(mut b: Book) -> u32 {
+    let piece = pyslice(b.mem, b.pos, b.pos + 2)
+    b.pos += piece.len().to_i64()
+    if piece.len() < 2 { return MY_EOF }
+    u16_at(piece, 0).to_u32()
+}
+
+/// `Book.get_record_parts`.
+priv fn get_record(mut b: Book) -> Record fails { markitdown.core.Error } {
+    let head = pyslice(b.mem, b.pos, b.pos + 4)
+    need_exact(head, 4)?
+    let code = u16_at(head, 0)
+    let length = u16_at(head, 2).to_u64()
+    let at = b.pos + 4
+    let data = pyslice(b.mem, at, at + length.to_i64())
+    b.pos = at + length.to_i64()
+    Record { code, length, data }
+}
+
+/// `Book.get_record_parts_conditional`: `.None` when the next record is not `code`.
+priv fn get_record_if(mut b: Book, code: u16) -> Option<Record> fails { markitdown.core.Error } {
+    let head = pyslice(b.mem, b.pos, b.pos + 4)
+    need_exact(head, 4)?
+    if u16_at(head, 0) != code { return .None }
+    .Some(get_record(mut b)?)
+}
+
+/// `Book.getbof`.
+priv fn getbof(mut b: Book, rqd_stream: u16) -> u32 fails { markitdown.core.Error } {
+    let savpos = b.pos
+    let opcode = get2bytes(mut b)
+    if opcode == MY_EOF { fail bof_error("Expected BOF record; met end of file") }
+    if !is_bof(opcode.to_u16()) {
+        fail bof_error("Expected BOF record; found ${bytes_repr(pyslice(b.mem, savpos, savpos + 8))}")
+    }
+    let length = get2bytes(mut b)
+    if length == MY_EOF { fail bof_error("Incomplete BOF record[1]; met end of file") }
+    if !(4 <= length && length <= 20) {
+        fail bof_error("Invalid length ($length) for BOF record type ${hex(opcode.to_u64(), 4)}")
+    }
+    let boflen: u32 = match opcode { 0x0809 => 8, 0x0409 => 6, 0x0209 => 6, _ => 4 }
+    let data = pyslice(b.mem, b.pos, b.pos + length.to_i64())
+    b.pos += data.len().to_i64()
+    if data.len() < length.to_u64() { fail bof_error("Incomplete BOF record[2]; met end of file") }
+    while data.len() < boflen.to_u64() { data.push(0) }
+    let version1 = opcode >> 8
+    let version2 = u16_at(data, 0)
+    let streamtype = u16_at(data, 2)
+    let version: u32 = 0
+    let build: u16 = 0
+    let year: u16 = 0
+    if version1 == 0x08 {
+        build = u16_at(data, 4)
+        year = u16_at(data, 6)
+        if version2 == 0x0600 {
+            version = 80
+        } else if version2 == 0x0500 {
+            version = if year < 1994 || build == 2412 || build == 3218 || build == 3321 { 50 } else { 70 }
+        } else {
+            version = match version2 { 0x0000 => 21, 0x0007 => 21, 0x0200 => 21, 0x0300 => 30, 0x0400 => 40, _ => 0 }
+        }
+    } else if version1 == 0x04 {
+        version = 40
+    } else if version1 == 0x02 {
+        version = 30
+    } else if version1 == 0x00 {
+        version = 21
+    }
+    if version == 40 && streamtype == XL_WORKBOOK_GLOBALS_4W { version = 45 }
+    let got_globals = streamtype == XL_WORKBOOK_GLOBALS || (version == 45 && streamtype == XL_WORKBOOK_GLOBALS_4W)
+    if (rqd_stream == XL_WORKBOOK_GLOBALS && got_globals) || streamtype == rqd_stream { return version }
+    if version < 50 && streamtype == XL_WORKSHEET { return version }
+    if version >= 50 && streamtype == 0x0100 { fail bof_error("Workspace file -- no spreadsheet data") }
+    fail bof_error("BOF not workbook/worksheet: op=${hex(opcode.to_u64(), 4)} vers=${hex(version2.to_u64(), 4)} strm=${hex(streamtype.to_u64(), 4)} build=$build year=$year -> BIFF$version")
+}
+
+priv fn bof_error(message: str) -> markitdown.core.Error {
+    xlrd_error("Unsupported format, or corrupt file: $message")
+}
+
+/// `Book.derive_encoding` (no `encoding_override`).
+priv fn derive_encoding(mut b: Book) -> Option<str> fails { markitdown.core.Error } {
+    match b.codepage {
+        .None => {
+            if b.biff_version < 80 {
+                b.encoding = .Some("iso-8859-1")
+            } else {
+                b.codepage = .Some(1200)
+            }
+        },
+        .Some(cp) => {
+            let encoding = match cp {
+                1200 => "utf_16_le",
+                10000 => "mac_roman",
+                10006 => "mac_greek",
+                10007 => "mac_cyrillic",
+                10029 => "mac_latin2",
+                10079 => "mac_iceland",
+                10081 => "mac_turkish",
+                32768 => "mac_roman",
+                32769 => "cp1252",
+                _ => {
+                    if cp >= 300 && cp <= 1999 {
+                        "cp$cp"
+                    } else if b.biff_version >= 80 {
+                        b.codepage = .Some(1200)
+                        "utf_16_le"
+                    } else {
+                        "unknown_codepage_$cp"
+                    }
+                },
+            }
+            b.encoding = .Some(encoding)
+        },
+    }
+    if b.codepage != .Some(1200) {
+        // A codec that cannot decode ASCII stops the load at once.
+        let enc = b.encoding.clone() ?? ""
+        let _ = decode(b"trial", enc)?
+    }
+    if b.raw_user_name {
+        let raw = b.user_name.clone()
+        let _ = unpack_string(raw, 0, b.encoding.clone() ?? "", 1)?
+        b.raw_user_name = false
+    }
+    b.encoding.clone()
+}
+
+/// `bk.encoding or bk.derive_encoding()`.
+priv fn encoding(mut b: Book) -> str fails { markitdown.core.Error } {
+    if b.encoding is .Some(e) { return e.clone() }
+    derive_encoding(mut b)? ?? ""
+}
+
+/// `unpack_string(data, pos, encoding, lenlen)`.
+priv fn unpack_string(data: [u8], pos: i64, encoding: str, lenlen: u64) -> str fails { markitdown.core.Error } {
+    let nchars = unpack_len(data, pos, lenlen)?
+    let at = pos + lenlen.to_i64()
+    decode(pyslice(data, at, at + nchars), encoding)?
+}
+
+/// `unpack_string_update_pos(data, pos, encoding, lenlen)`.
+priv fn unpack_string_pos(data: [u8], pos: i64, encoding: str, lenlen: u64, mut newpos: i64) -> str fails { markitdown.core.Error } {
+    let nchars = unpack_len(data, pos, lenlen)?
+    let at = pos + lenlen.to_i64()
+    newpos = at + nchars
+    decode(pyslice(data, at, at + nchars), encoding)?
+}
+
+/// `unpack_unicode(data, pos, lenlen)`.
+priv fn unpack_unicode(data: [u8], pos: i64, lenlen: u64) -> str fails { markitdown.core.Error } {
+    let nchars = unpack_len(data, pos, lenlen)?
+    if nchars == 0 { return "" }
+    let at = pos + lenlen.to_i64()
+    let options = pyindex(data, at)?
+    at += 1
+    if options & 0x08 != 0 { at += 2 }
+    if options & 0x04 != 0 { at += 4 }
+    if options & 0x01 != 0 {
+        utf16le(pyslice(data, at, at + 2 * nchars))?
+    } else {
+        latin1(pyslice(data, at, at + nchars))
+    }
+}
+
+/// `unpack_unicode_update_pos(data, pos, lenlen, known_len)`; `known_len` is used when
+/// `lenlen` is 0. The position after the string goes to `newpos`.
+priv fn unpack_unicode_pos(data: [u8], pos: i64, lenlen: u64, known_len: i64, mut newpos: i64) -> str fails { markitdown.core.Error } {
+    let nchars = known_len
+    let at = pos
+    if lenlen > 0 {
+        nchars = unpack_len(data, pos, lenlen)?
+        at += lenlen.to_i64()
+    }
+    if nchars == 0 && pyslice(data, at, data.len().to_i64()).is_empty() {
+        newpos = at
+        return ""
+    }
+    let options = pyindex(data, at)?
+    at += 1
+    let phonetic = options & 0x04 != 0
+    let richtext = options & 0x08 != 0
+    let rt: i64 = 0
+    let sz: i64 = 0
+    if richtext {
+        rt = unpack_u16(data, at)?.to_i64()
+        at += 2
+    }
+    if phonetic {
+        sz = unpack_i32(data, at)?.to_i64()
+        at += 4
+    }
+    let strg = if options & 0x01 != 0 {
+        let s = utf16le(pyslice(data, at, at + 2 * nchars))?
+        at += 2 * nchars
+        s
+    } else {
+        let s = latin1(pyslice(data, at, at + nchars))
+        at += nchars
+        s
+    }
+    if richtext { at += 4 * rt }
+    if phonetic { at += sz }
+    newpos = at
+    strg
+}
+
+/// `Book.parse_globals`.
+priv fn parse_globals(mut b: Book) fails { markitdown.core.Error } {
+    loop {
+        let r = get_record(mut b)?
+        let rc = r.code
+        let data = r.data
+        if rc == XL_SST {
+            handle_sst(mut b, data)?
+        } else if rc == XL_FONT || rc == XL_FONT_B3B4 {
+            // Read only with formatting_info.
+        } else if rc == XL_FORMAT {
+            handle_format(mut b, data, XL_FORMAT)?
+        } else if rc == XL_XF {
+            handle_xf(mut b, data)?
+        } else if rc == XL_BOUNDSHEET {
+            handle_boundsheet(mut b, data)?
+        } else if rc == XL_DATEMODE {
+            handle_datemode(mut b, data)?
+        } else if rc == XL_CODEPAGE {
+            need(data, 0, 2)?
+            b.codepage = .Some(u16_at(data, 0).to_u32())
+            let _ = derive_encoding(mut b)?
+        } else if rc == XL_COUNTRY {
+            handle_country(mut b, data)?
+        } else if rc == XL_EXTERNNAME {
+            handle_externname(mut b, data)?
+        } else if rc == XL_EXTERNSHEET {
+            handle_externsheet(mut b, data)?
+        } else if rc == XL_FILEPASS {
+            fail xlrd_error("Workbook is encrypted")
+        } else if rc == XL_WRITEACCESS {
+            handle_writeaccess(mut b, data)?
+        } else if rc == XL_SHEETSOFFSET {
+            need_exact(data, 4)?
+            b.sheetsoffset = .Some(i32_at(data, 0).to_i64())
+        } else if rc == XL_SHEETHDR {
+            handle_sheethdr(mut b, data)?
+        } else if rc == XL_SUPBOOK {
+            handle_supbook(mut b, data)?
+        } else if rc == XL_NAME {
+            handle_name(mut b, data)?
+        } else if rc == XL_PALETTE || rc == XL_STYLE {
+            // Read only with formatting_info.
+        } else if rc == XL_EOF {
+            xf_epilogue(mut b)
+            if b.encoding.is_none() { let _ = derive_encoding(mut b)? }
+            return
+        }
+    }
+}
+
+/// `Book.handle_sst` and `unpack_SST_table`.
+priv fn handle_sst(mut b: Book, first: Vec<u8>) fails { markitdown.core.Error } {
+    need(first, 4, 4)?
+    let nstrings = i32_at(first, 4).to_i64()
+    let datatab: Vec<Vec<u8>> = [first.clone()]
+    while get_record_if(mut b, XL_CONTINUE)? is .Some(r) { datatab.push(r.data) }
+    let strings: Vec<str> = []
+    let datainx: u64 = 0
+    let datalen = datatab[0].len().to_i64()
+    let pos: i64 = 8
+    let i: i64 = 0
+    while i < nstrings {
+        let nchars = unpack_u16(datatab[datainx], pos)?.to_i64()
+        pos += 2
+        let options = pyindex(datatab[datainx], pos)?
+        pos += 1
+        let rtcount: i64 = 0
+        let phosz: i64 = 0
+        if options & 0x08 != 0 {
+            rtcount = unpack_u16(datatab[datainx], pos)?.to_i64()
+            pos += 2
+        }
+        if options & 0x04 != 0 {
+            phosz = unpack_i32(datatab[datainx], pos)?.to_i64()
+            pos += 4
+        }
+        let acc = std.bytes.Bytes.new()
+        let charsgot: i64 = 0
+        loop {
+            let charsneed = nchars - charsgot
+            let charsavail: i64 = 0
+            if options & 0x01 != 0 {
+                charsavail = std.num.min((datalen - pos) >> 1, charsneed)
+                acc.push_str(utf16le(pyslice(datatab[datainx], pos, pos + 2 * charsavail))?)
+                pos += 2 * charsavail
+            } else {
+                charsavail = std.num.min(datalen - pos, charsneed)
+                acc.push_str(latin1(pyslice(datatab[datainx], pos, pos + charsavail)))
+                pos += charsavail
+            }
+            charsgot += charsavail
+            if charsgot == nchars { break }
+            datainx += 1
+            if datainx >= datatab.len() { fail list_index() }
+            datalen = datatab[datainx].len().to_i64()
+            options = pyindex(datatab[datainx], 0)?
+            pos = 1
+        }
+        if rtcount != 0 {
+            for _ in 0..rtcount.to_u64() {
+                if pos == datalen {
+                    pos = 0
+                    datainx += 1
+                    if datainx >= datatab.len() { fail list_index() }
+                    datalen = datatab[datainx].len().to_i64()
+                }
+                need(datatab[datainx], pos, 4)?
+                pos += 4
+            }
+        }
+        pos += phosz
+        if pos >= datalen {
+            pos = pos - datalen
+            datainx += 1
+            if datainx < datatab.len() {
+                datalen = datatab[datainx].len().to_i64()
+            } else if i != nstrings - 1 {
+                fail assertion()
+            } else {
+                datainx -= 1
+            }
+        }
+        strings.push(acc.to_str() ?? "")
+        i += 1
+    }
+    b.sst = strings
+}
+
+/// `Book.handle_datemode`.
+priv fn handle_datemode(mut b: Book, data: [u8]) fails { markitdown.core.Error } {
+    need(data, 0, 2)?
+    let datemode = u16_at(data, 0)
+    if datemode > 1 { fail assertion() }
+    b.datemode = datemode
+}
+
+/// `Book.handle_country`.
+priv fn handle_country(mut b: Book, data: [u8]) fails { markitdown.core.Error } {
+    need(data, 0, 4)?
+    let countries = u32_at(data, 0)
+    if b.countries != 0 && b.countries != countries { fail assertion() }
+    b.countries = countries
+}
+
+/// `Book.handle_boundsheet`.
+priv fn handle_boundsheet(mut b: Book, data: [u8]) fails { markitdown.core.Error } {
+    let bv = b.biff_version
+    let _ = derive_encoding(mut b)?
+    let sheet_name = ""
+    let sheet_type: u8 = 0
+    let abs_posn: i64 = -1
+    if bv == 45 {
+        sheet_name = unpack_string(data, 0, b.encoding.clone() ?? "", 1)?
+        if b.sh_abs_posn.is_empty() {
+            let offset = b.sheetsoffset ?? { fail markitdown.core.failed("AttributeError", "'Book' object has no attribute '_sheetsoffset'") }
+            abs_posn = offset + b.base.to_i64()
+        }
+    } else {
+        need(data, 0, 6)?
+        abs_posn = i32_at(data, 0).to_i64() + b.base.to_i64()
+        sheet_type = data[5]
+        sheet_name = if bv < 80 { unpack_string(data, 6, b.encoding.clone() ?? "", 1)? } else { unpack_unicode(data, 6, 1)? }
+    }
+    if sheet_type == 0 {
+        b.sheet_names.push(sheet_name)
+        b.sh_abs_posn.push(abs_posn)
+    }
+}
+
+/// `Book.handle_externname`: it only fails or records add-in names.
+priv fn handle_externname(mut b: Book, data: [u8]) fails { markitdown.core.Error } {
+    if b.biff_version >= 80 {
+        need(data, 0, 6)?
+        let end: i64 = 0
+        let _ = unpack_unicode_pos(data, 6, 1, 0, mut end)?
+        if b.supbook_types.is_empty() { fail list_index() }
+    }
+}
+
+/// `Book.handle_externsheet`: it consumes CONTINUE records and checks the names it reads.
+priv fn handle_externsheet(mut b: Book, first: Vec<u8>) fails { markitdown.core.Error } {
+    let _ = derive_encoding(mut b)?
+    let data = first.clone()
+    if b.biff_version >= 80 {
+        need(data, 0, 2)?
+        let num_refs = u16_at(data, 0).to_u64()
+        let bytes_reqd = num_refs * 6 + 2
+        while data.len() < bytes_reqd {
+            let r = get_record(mut b)?
+            if r.code != XL_CONTINUE { fail xlrd_error("Missing CONTINUE after EXTERNSHEET record") }
+            push_bytes(mut data, r.data)
+        }
+    } else {
+        need(data, 0, 2)?
+        let nc = data[0].to_i64()
+        let ty = data[1]
+        if ty == 3 {
+            let _ = decode(pyslice(data, 2, nc + 2), b.encoding.clone() ?? "")?
+        }
+    }
+}
+
+/// `Book.handle_writeaccess`.
+priv fn handle_writeaccess(mut b: Book, data: Vec<u8>) fails { markitdown.core.Error } {
+    if b.biff_version < 80 {
+        if b.encoding.is_none() {
+            b.raw_user_name = true
+            b.user_name = data.clone()
+            return
+        }
+        let _ = unpack_string(data, 0, b.encoding.clone() ?? "", 1)?
+    } else {
+        let first = try unpack_unicode(data, 0, 2)
+        if first is .Err(e) {
+            if e is .Failed { kind, .. } && kind == "UnicodeDecodeError" {
+                let _ = unpack_unicode(py_strip_bytes(data), 0, 2)?
+            } else {
+                fail e
+            }
+        }
+    }
+}
+
+/// Python's `bytes.strip()`: ASCII whitespace from both ends.
+priv fn py_strip_bytes(d: [u8]) -> Vec<u8> {
+    let lo: u64 = 0
+    let hi = d.len()
+    while lo < hi && is_ascii_space(d[lo]) { lo += 1 }
+    while hi > lo && is_ascii_space(d[hi - 1]) { hi -= 1 }
+    d[lo..hi].to_vec()
+}
+
+priv fn is_ascii_space(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13) }
+
+/// `Book.handle_supbook`.
+priv fn handle_supbook(mut b: Book, data: [u8]) fails { markitdown.core.Error } {
+    need(data, 0, 2)?
+    let num_sheets = u16_at(data, 0)
+    if pyslice(data, 2, 4) == b"\x01\x04".to_vec() {
+        b.supbook_types.push(SUPBOOK_INTERNAL)
+        return
+    }
+    if pyslice(data, 0, 4) == b"\x01\x00\x01\x3A".to_vec() {
+        b.supbook_types.push(SUPBOOK_ADDIN)
+        return
+    }
+    b.supbook_types.push(0)
+    let pos: i64 = 0
+    let _ = unpack_unicode_pos(data, 2, 2, 0, mut pos)?
+    let last = b.supbook_types.len() - 1
+    if num_sheets == 0 {
+        b.supbook_types[last] = SUPBOOK_DDEOLE
+        return
+    }
+    b.supbook_types[last] = SUPBOOK_EXTERNAL
+    for _ in 0..num_sheets.to_u64() {
+        // A short sheet name ends the list (xlrd catches struct.error); other failures do not.
+        let r = try unpack_unicode_pos(data, pos, 2, 0, mut pos)
+        if r is .Err(e) {
+            if e is .Failed { kind, .. } && kind == "error" { break }
+            fail e
+        }
+    }
+}
+
+/// `Book.handle_name`, up to the formula: names do not reach the cells pandas reads.
+///
+/// Differs from xlrd: name formulas are not evaluated, so a damaged NAME formula that makes
+/// xlrd's `evaluate_name_formula` raise loads here.
+priv fn handle_name(mut b: Book, data: [u8]) fails { markitdown.core.Error } {
+    let bv = b.biff_version
+    if bv < 50 { return }
+    let _ = derive_encoding(mut b)?
+    need(data, 0, 14)?
+    let name_len = data[3].to_i64()
+    let pos: i64 = 0
+    if bv < 80 {
+        let _ = decode(pyslice(data, 14, 14 + name_len), b.encoding.clone() ?? "")?
+    } else {
+        let _ = unpack_unicode_pos(data, 14, 0, name_len, mut pos)?
+    }
+}
+
+/// `Book.handle_sheethdr` (BIFF 4W): the sheet follows at once.
+priv fn handle_sheethdr(mut b: Book, data: [u8]) fails { markitdown.core.Error } {
+    let _ = derive_encoding(mut b)?
+    need(data, 0, 4)?
+    let sheet_len = i32_at(data, 0).to_i64()
+    let sheet_name = unpack_string(data, 4, b.encoding.clone() ?? "", 1)?
+    let sheetno = b.sheethdr_count
+    if sheetno >= b.sheet_names.len() { fail list_index() }
+    if sheet_name != b.sheet_names[sheetno] { fail assertion() }
+    b.sheethdr_count += 1
+    let bof_posn = b.pos
+    initialise_format_info(mut b)
+    b.sheets.push(.None)
+    get_sheet(mut b, sheetno, false)?
+    b.pos = bof_posn + sheet_len
+}
+
+/// `Book.get_sheet`.
+priv fn get_sheet(mut b: Book, n: u64, update_pos: bool) fails { markitdown.core.Error } {
+    if update_pos { b.pos = b.sh_abs_posn[n] }
+    let _ = getbof(mut b, XL_WORKSHEET)?
+    let sh = XSheet {
+        name: b.sheet_names[n].clone(), number: n, nrows: 0, ncols: 0, types: [], values: [], pool: [.Text("")],
+        first_full_rowx: -1,
+        utter_max_rows: if b.biff_version >= 80 { 65536 } else { 16384 },
+        ixfe: .None, cell_attr_to_xfx: Map.new(),
+    }
+    read_sheet(mut b, mut sh)?
+    if n >= b.sheets.len() { fail list_index() }
+    b.sheets[n] = .Some(sh)
+}
+
+// ---- formatting.py ----
+
+/// `std_format_code_types`: the type of a built-in format code, or `.None`.
+priv fn std_format_type(x: u64) -> Option<u8> {
+    if x == 0 { return .Some(FGE) }
+    if x >= 1 && x <= 13 { return .Some(FNU) }
+    if x >= 14 && x <= 22 { return .Some(FDT) }
+    if x >= 27 && x <= 36 { return .Some(FDT) }
+    if x >= 37 && x <= 44 { return .Some(FNU) }
+    if x >= 45 && x <= 47 { return .Some(FDT) }
+    if x == 48 { return .Some(FNU) }
+    if x == 49 { return .Some(FTX) }
+    if x >= 50 && x <= 58 { return .Some(FDT) }
+    if x >= 59 && x <= 62 { return .Some(FNU) }
+    if x >= 67 && x <= 70 { return .Some(FNU) }
+    if x >= 71 && x <= 81 { return .Some(FDT) }
+    .None
+}
+
+priv fn cellty_from_fmtty(ty: u8) -> u8 { if ty == FDT { XL_CELL_DATE } else { XL_CELL_NUMBER } }
+
+/// `fill_in_standard_formats`.
+priv fn fill_in_standard_formats(mut b: Book) {
+    for x in 0u64..82 {
+        if std_format_type(x) is .Some(ty) {
+            if !b.format_map.contains(x) { b.format_map.insert(x, ty) }
+        }
+    }
+}
+
+/// `is_date_format_string`.
+priv fn is_date_format_string(fmt: str) -> bool {
+    let state: u8 = 0
+    let s = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < fmt.len() {
+        let d = std.text.decode_char(fmt, at)
+        let c = d.c
+        if state == 0 {
+            if c == '"' {
+                state = 1
+            } else if c == '\\' || c == '_' || c == '*' {
+                state = 2
+            } else if c == '$' || c == '-' || c == '+' || c == '/' || c == '(' || c == ')' || c == ':' || c == ' ' {
+            } else {
+                s.push_bytes(std.bytes.of_str(fmt)[at..at + d.len])
+            }
+        } else if state == 1 {
+            if c == '"' { state = 0 }
+        } else {
+            state = 0
+        }
+        at += d.len
+    }
+    // `re.sub(r'\[[^]]*\]', '', s)`.
+    let raw = s.view_of()
+    let reduced = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < raw.len() {
+        if raw[i] == '[' {
+            let j = i + 1
+            while j < raw.len() && raw[j] != ']' { j += 1 }
+            if j < raw.len() {
+                i = j + 1
+                continue
+            }
+        }
+        reduced.push_byte(raw[i])
+        i += 1
+    }
+    let r = reduced.to_str() ?? ""
+    if r == "0.00E+00" || r == "##0.0E+0" || r == "General" || r == "GENERAL" || r == "general" || r == "@" { return false }
+    let date_count: u64 = 0
+    let num_count: u64 = 0
+    for c in std.bytes.of_str(r) {
+        if c == 'y' || c == 'm' || c == 'd' || c == 'h' || c == 's' || c == 'Y' || c == 'M' || c == 'D' || c == 'H' || c == 'S' {
+            date_count += 5
+        } else if c == '0' || c == '#' || c == '?' {
+            num_count += 5
+        }
+    }
+    if date_count != 0 && num_count == 0 { return true }
+    if num_count != 0 && date_count == 0 { return false }
+    date_count > num_count
+}
+
+/// `handle_format`.
+priv fn handle_format(mut b: Book, data: [u8], rectype: u16) fails { markitdown.core.Error } {
+    let bv = b.biff_version
+    if rectype == XL_FORMAT2 { bv = std.num.min(bv, 30) }
+    if b.encoding.is_none() { let _ = derive_encoding(mut b)? }
+    let strpos: i64 = 2
+    let fmtkey: u64 = 0
+    if bv >= 50 {
+        need(data, 0, 2)?
+        fmtkey = u16_at(data, 0).to_u64()
+    } else {
+        fmtkey = b.actualfmtcount
+        if bv <= 30 { strpos = 0 }
+    }
+    b.actualfmtcount += 1
+    let unistrg = if bv >= 80 { unpack_unicode(data, 2, 2)? } else { unpack_string(data, strpos, b.encoding.clone() ?? "", 1)? }
+    let ty = if is_date_format_string(unistrg) { FDT } else { FGE }
+    b.format_map.insert(fmtkey, ty)
+}
+
+/// `handle_xf`, for the format key: the only part the cell types depend on.
+priv fn handle_xf(mut b: Book, data: [u8]) fails { markitdown.core.Error } {
+    let bv = b.biff_version
+    if bv >= 50 && b.xfcount == 0 { fill_in_standard_formats(mut b) }
+    let format_key: u64 = 0
+    if bv >= 80 {
+        need(data, 0, 20)?
+        format_key = u16_at(data, 2).to_u64()
+    } else if bv >= 50 {
+        need(data, 0, 16)?
+        format_key = u16_at(data, 2).to_u64()
+    } else if bv >= 40 || bv == 30 {
+        need(data, 0, 12)?
+        format_key = data[1].to_u64()
+    } else if bv == 21 {
+        need_exact(data, 4)?
+        format_key = (data[2] & 0x3F).to_u64()
+    } else {
+        fail xlrd_error("programmer stuff-up: bv=$bv")
+    }
+    let xf_index = b.xf_format_keys.len()
+    b.xfcount += 1
+    let cellty = match b.format_map.lookup(format_key) {
+        .Some(ty) => cellty_from_fmtty(ty),
+        .None => XL_CELL_NUMBER,
+    }
+    b.xf_types.insert(xf_index, cellty)
+    if !b.format_map.contains(format_key) { format_key = 0 }
+    b.xf_format_keys.push(format_key)
+}
+
+/// `xf_epilogue`.
+priv fn xf_epilogue(mut b: Book) {
+    b.xf_epilogue_done = true
+    for xfx in 0..b.xf_format_keys.len() {
+        let key = b.xf_format_keys[xfx]
+        let cellty = match b.format_map.lookup(key) {
+            .Some(ty) => cellty_from_fmtty(ty),
+            .None => XL_CELL_TEXT,
+        }
+        b.xf_types.insert(xfx, cellty)
+    }
+}
+
+/// `inspect_format` for a ZIP: the message of the `XLRDError` it leads to.
+///
+/// Differs from xlrd: the member names come from the central directory read here, so a ZIP that
+/// Python's `zipfile` rejects with an unusual `BadZipFile` message may report another one.
+priv fn zip_format(data: [u8]) -> str fails { markitdown.core.Error } {
+    let names = zip_names(data)?
+    let has_workbook = false
+    let has_bin = false
+    let has_content = false
+    for n in names {
+        let key = std.text.lower(n.replace("\\", "/"))
+        if key == "xl/workbook.xml" { has_workbook = true }
+        if key == "xl/workbook.bin" { has_bin = true }
+        if key == "content.xml" { has_content = true }
+    }
+    if has_workbook { return "Excel xlsx file; not supported" }
+    if has_bin { return "Excel 2007 xlsb file; not supported" }
+    if has_content { return "Openoffice.org ODS file; not supported" }
+    "Unknown ZIP file; not supported"
+}
+
+/// The member names in a ZIP's central directory, as `zipfile.ZipFile(...).namelist()`.
+priv fn zip_names(data: [u8]) -> Vec<str> fails { markitdown.core.Error } {
+    let bad = markitdown.core.failed("BadZipFile", "File is not a zip file")
+    if data.len() < 22 { fail bad }
+    // The end of central directory record is within the last 64 KiB + 22 bytes.
+    let lowest = if data.len() > 65557 { data.len() - 65557 } else { 0 }
+    let at = data.len() - 22
+    let found = false
+    loop {
+        if data[at..at + 4] == b"PK\x05\x06" {
+            found = true
+            break
+        }
+        if at == lowest { break }
+        at -= 1
+    }
+    if !found { fail bad }
+    let count = u16_at(data, at + 10).to_u64()
+    let size = u32_at(data, at + 12).to_u64()
+    let offset = u32_at(data, at + 16).to_u64()
+    if size + offset > at { fail markitdown.core.failed("BadZipFile", "Bad magic number for central directory") }
+    let concat = at - size - offset
+    let p = offset + concat
+    let names: Vec<str> = []
+    let end = at
+    while p < offset + concat + size {
+        if p + 46 > end || data[p..p + 4] != b"PK\x01\x02" { fail markitdown.core.failed("BadZipFile", "Bad magic number for central directory") }
+        let flags = u16_at(data, p + 8)
+        let nlen = u16_at(data, p + 28).to_u64()
+        let elen = u16_at(data, p + 30).to_u64()
+        let clen = u16_at(data, p + 32).to_u64()
+        if p + 46 + nlen > end { fail markitdown.core.failed("BadZipFile", "Bad magic number for central directory") }
+        let raw = data[p + 46..p + 46 + nlen]
+        let name = if flags & 0x800 != 0 { std.text.from_utf8_lossy(raw) } else { markitdown.charset.decode_lossy(raw, "cp437") }
+        names.push(name)
+        p += 46 + nlen + elen + clen
+    }
+    let _ = count
+    names
+}

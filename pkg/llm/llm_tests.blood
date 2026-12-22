@@ -1,0 +1,98 @@
+namespace markitdown.llm
+
+priv fn config() -> Config {
+    Config { base_url: "https://llm.test/v1", api_key: "sk-test", model: "gpt-4o" }
+}
+
+priv fn picture() -> markitdown.core.CaptionRequest {
+    markitdown.core.CaptionRequest { image: b"\x00\x01\x02\xfa\xfb", mimetype: "image/png", prompt: "p \u{e9}\"\n\t\u{1}\u{2028}/" }
+}
+
+priv fn reply(status: u16, body: str) -> http.StubReply {
+    http.StubReply.Ok { status, body: std.bytes.of_str(body) }
+}
+
+priv fn reply_with(status: u16, name: str, value: str) -> http.StubReply {
+    let h = http.ClientHeaders.new()
+    h.append(name, value) ?? ()
+    http.StubReply.Ok { status, headers: h, body: std.bytes.of_str("{\"error\":{\"message\":\"slow down\"}}") }
+}
+
+/// Runs one caption against `answer` and reports the result and how many requests went out.
+priv fn caption_with(move answer: http.StubReply) -> (str, u64) {
+    let cfg = http.ClientStubConfig.empty().with_default_reply(answer)
+    provide { http.Client.Stub(move cfg), std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let r = try {
+            match chat_caption(config(), picture())? {
+                .Some(text) => "Some($text)",
+                .None => "None",
+            }
+        } catch {
+            markitdown.core.Error.Failed { kind, message } => "$kind: $message",
+            e => std.text.show(e),
+        }
+        (r, http.ClientStubCtrl.request_count())
+    }
+}
+
+test "a caption request carries what the openai client sends" {
+    let cfg = http.ClientStubConfig.empty().with_default_reply(reply(200, "{\"choices\":[{\"message\":{\"content\":\"a cat\"}}]}"))
+    provide { http.Client.Stub(move cfg), std.sys.Clock.Fixed, std.sys.Random.Fixed, Live(config()) } {
+        assert markitdown.core.Llm.configured()
+        assert markitdown.core.Llm.caption(picture())? == .Some("a cat")
+        let q = http.ClientStubCtrl.requests()[0].clone()
+        assert q.method == http.Method.Post
+        assert q.url == "https://llm.test/v1/chat/completions"
+        assert q.headers.get("Authorization") == .Some("Bearer sk-test")
+        assert q.headers.get("Content-Type") == .Some("application/json")
+        assert q.headers.get("User-Agent") == .Some("OpenAI/Python 3.75.0")
+        assert q.headers.get("x-stainless-retry-count") == .Some("0")
+        let body = match q.body { http.ClientBody.Json { data } => data.clone(), _ => "" }
+        assert body == "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"p \u{e9}\\\"\\n\\t\\u0001\u{2028}/\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AAEC+vs=\"}}]}]}"
+    }
+    assert completions_url("http://h/v1/") == "http://h/v1/chat/completions"
+}
+
+test "the answer is choices[0].message.content" {
+    assert caption_with(reply(200, "{\"choices\":[{\"message\":{\"content\":null}}]}")) == ("None", 1)
+    assert caption_with(reply(201, "{\"choices\":[{\"message\":{}}]}")) == ("None", 1)
+    assert caption_with(reply(200, "{\"choices\":[]}")) == ("IndexError: list index out of range", 1)
+    assert caption_with(reply(200, "{}")) == ("TypeError: 'NoneType' object is not subscriptable", 1)
+    assert caption_with(reply(200, "{\"choices\":{}}")) == ("KeyError: 0", 1)
+    assert caption_with(reply(200, "{\"choices\":\"ab\"}")) == ("AttributeError: 'str' object has no attribute 'message'", 1)
+    assert caption_with(reply(200, "{\"choices\":[{}]}")) == ("AttributeError: 'NoneType' object has no attribute 'content'", 1)
+    assert caption_with(reply(200, "[1]")) == ("AttributeError: 'list' object has no attribute 'choices'", 1)
+    assert caption_with(reply(200, "")) == ("JSONDecodeError: Expecting value: line 1 column 1 (char 0)", 1)
+    assert caption_with(reply(200, "{\"choices\":[{\"message\":{\"content\":5}}]}")) == ("AttributeError: 'int' object has no attribute 'strip'", 1)
+}
+
+test "HTTP failures raise the openai exception for their status, retrying as the client does" {
+    assert caption_with(reply(400, "{\"error\":{\"message\":\"bad thing\",\"type\":\"x\"}}")) == ("BadRequestError: Error code: 400 - bad thing", 1)
+    assert caption_with(reply(401, "{\"message\":\"top level\"}")) == ("AuthenticationError: Error code: 401 - top level", 1)
+    assert caption_with(reply(418, "oops")) == ("APIStatusError: Error code: 418", 1)
+    assert caption_with(reply(302, "{}")) == ("APIStatusError: Error code: 302", 1)
+    assert caption_with(reply(409, "{}")) == ("ConflictError: Error code: 409", 3)
+    assert caption_with(reply(502, "<html>bad</html>")) == ("InternalServerError: Error code: 502", 3)
+    assert caption_with(reply_with(429, "retry-after-ms", "10")) == ("RateLimitError: Error code: 429 - slow down", 3)
+    assert caption_with(reply_with(429, "retry-after", "200")) == ("RateLimitError: Error code: 429 - slow down", 1)
+    assert caption_with(reply_with(500, "x-should-retry", "false")) == ("InternalServerError: Error code: 500 - slow down", 1)
+    assert caption_with(reply_with(400, "x-should-retry", "true")) == ("BadRequestError: Error code: 400 - slow down", 3)
+}
+
+test "transport failures are retried, then raise APIConnectionError or APITimeoutError" {
+    let refused = http.StubReply.Err { kind: http.RequestError.Connect { detail: "refused" } }
+    assert caption_with(refused) == ("APIConnectionError: Connection error.", 3)
+    let slow = http.StubReply.Err { kind: http.RequestError.Timeout { phase: http.TimeoutPhase.Header } }
+    assert caption_with(slow) == ("APITimeoutError: Request timed out.", 3)
+}
+
+test "every retry counts itself in x-stainless-retry-count" {
+    let cfg = http.ClientStubConfig.empty().with_default_reply(reply(500, "{}"))
+    provide { http.Client.Stub(move cfg), std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let _ = try chat_caption(config(), picture())
+        let reqs = http.ClientStubCtrl.requests()
+        assert reqs.len() == 3
+        assert reqs[1].headers.get("x-stainless-retry-count") == .Some("1")
+        assert reqs[2].headers.get("x-stainless-retry-count") == .Some("2")
+    }
+}

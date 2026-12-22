@@ -1,8 +1,247 @@
 namespace markitdown.pdflayout
 
+/// pdfminer's `INF`: the box of an empty line, box or group reaches from `INF` down to `-INF`.
+const INF: f64 = 2147483647.0
+
+priv fn empty_bbox() -> markitdown.pdfinterp.Box {
+    markitdown.pdfinterp.Box { x0: INF, y0: INF, x1: -INF, y1: -INF }
+}
+
+/// A character of the page and its place in `page.items`.
+@derive(Copy)
+priv struct Glyph { bbox: markitdown.pdfinterp.Box, item: u64 }
+
+/// `LTTextLineHorizontal`: the characters `from..to`, which always follow each other on the page.
+@derive(Copy)
+priv struct Line { from: u64, to: u64, bbox: markitdown.pdfinterp.Box }
+
+/// `LTTextBoxHorizontal`: lines, as indexes.
+priv struct TextBox { bbox: markitdown.pdfinterp.Box, lines: Vec<u32> }
+
+/// How deep groups of text boxes may nest. pdfminer analyzes them in nested calls; from the
+/// original's command line, one more than this ends in a `RecursionError`.
+pub const MAX_GROUP_DEPTH: u64 = 492
+
 /// What `pdfminer.high_level.extract_text` writes for one page with the default `LAParams`,
 /// including the form feed that ends the page.
-pub fn page_text(page: markitdown.pdfinterp.Page) -> str {
-    let _ = page.number
-    ""
+///
+/// With these parameters pdfminer never makes vertical lines and leaves the text of figures
+/// as it was drawn. Two differences remain. Where the order of the text boxes hangs on which of
+/// two equal distances comes first, the original's output varies from run to run, and this is
+/// one of its variants (see `read_boxes`). And this answers the text of pages for which the
+/// original raises `RecursionError`, which `page_text_checked` does not.
+pub fn page_text(page: markitdown.pdfinterp.Page) -> str { lay_out(page).text }
+
+/// `page_text`, but fails where the original's command line does: on pages with about 500 text
+/// boxes and more, if the groups they form nest deeper than `MAX_GROUP_DEPTH`.
+pub fn page_text_checked(page: markitdown.pdfinterp.Page) -> str fails { markitdown.core.Error } {
+    let r = lay_out(page)
+    if r.depth > MAX_GROUP_DEPTH { fail markitdown.core.failed("RecursionError", "maximum recursion depth exceeded") }
+    r.text
+}
+
+priv struct Rendered {
+    text: str
+    /// How deep the groups of text boxes nest.
+    depth: u64
+}
+
+/// `LTPage.analyze` and `TextConverter.receive_layout`.
+priv fn lay_out(page: markitdown.pdfinterp.Page) -> Rendered {
+    let glyphs: Vec<Glyph> = []
+    for i in 0..page.items.len() {
+        if page.items[i] is .Char(c) { glyphs.push(Glyph { bbox: c.bbox, item: i }) }
+    }
+    let lines: Vec<Line> = []
+    let empties: Vec<Line> = []
+    for line in group_objects(glyphs) {
+        if is_empty(page, glyphs, line) { empties.push(line) } else { lines.push(line) }
+    }
+    let boxes = group_textlines(page.bbox, lines)
+    let bboxes = [b.bbox for b in boxes]
+    let reading = read_boxes(page.bbox, bboxes)
+    let out = std.text.Builder.new()
+    for b in reading.order {
+        let order = boxes[b].lines.clone()
+        order.sort_by { i, j => descending(lines[i].bbox.y1, lines[j].bbox.y1) }
+        for i in order { push_line(mut out, page, glyphs, lines[i]) }
+        out.push_byte('\n')
+    }
+    for item in page.items {
+        if item is .Figure(f) { push_figure(mut out, f) }
+    }
+    for line in empties { push_line(mut out, page, glyphs, line) }
+    out.push_byte('\u{c}')
+    Rendered { text: out.finish(), depth: reading.depth }
+}
+
+priv fn descending(a: f64, b: f64) -> Ordering { if a > b { .Less } else if a < b { .Greater } else { .Equal } }
+
+/// A figure's characters in drawing order, without line ends.
+priv fn push_figure(mut out: std.text.Builder, figure: markitdown.pdfinterp.Figure) {
+    for item in figure.items {
+        match item {
+            .Char(c) => out.push_str(c.text),
+            .Figure(f) => push_figure(mut out, f),
+            _ => {},
+        }
+    }
+}
+
+/// Whether two characters drawn one after the other are on one line: `halign` in
+/// `group_objects`, with a `line_overlap` of 0.5 and a `char_margin` of 2.0.
+priv fn same_line(a: markitdown.pdfinterp.Box, b: markitdown.pdfinterp.Box) -> bool {
+    if !(b.y0 <= a.y1 && a.y0 <= b.y1) { return false }
+    let overlap = py_min((a.y0 - b.y1).abs(), (a.y1 - b.y0).abs())
+    if !(py_min(a.y1 - a.y0, b.y1 - b.y0) * 0.5 < overlap) { return false }
+    let distance = if b.x0 <= a.x1 && a.x0 <= b.x1 { 0.0 } else { py_min((a.x0 - b.x1).abs(), (a.x1 - b.x0).abs()) }
+    distance < py_max(a.x1 - a.x0, b.x1 - b.x0) * 2.0
+}
+
+/// `group_objects`: cuts the characters into lines wherever two in a row are not on one line.
+priv fn group_objects(glyphs: [Glyph]) -> Vec<Line> {
+    let lines: Vec<Line> = []
+    if glyphs.len() == 0 { return lines }
+    let from: u64 = 0
+    for i in 1..glyphs.len() {
+        if same_line(glyphs[i - 1].bbox, glyphs[i].bbox) { continue }
+        lines.push(new_line(glyphs, from, i))
+        from = i
+    }
+    lines.push(new_line(glyphs, from, glyphs.len()))
+    lines
+}
+
+priv fn new_line(glyphs: [Glyph], from: u64, to: u64) -> Line {
+    let bbox = empty_bbox()
+    for i in from..to { bbox = union(bbox, glyphs[i].bbox) }
+    Line { from, to, bbox }
+}
+
+/// Whether `LTTextLineHorizontal.add` puts a space before a character. `end` is the right side
+/// of the one before it, or `INF`. The `word_margin` is 0.1.
+priv fn space_before(end: f64, b: markitdown.pdfinterp.Box) -> bool {
+    end < b.x0 - 0.1 * py_max(b.x1 - b.x0, b.y1 - b.y0)
+}
+
+priv fn glyph_text(page: markitdown.pdfinterp.Page, g: Glyph) -> view str {
+    match page.items[g.item] {
+        .Char(c) => c.text,
+        _ => "",
+    }
+}
+
+/// The line's text and the line end that `LTTextLine.analyze` adds.
+priv fn push_line(mut out: std.text.Builder, page: markitdown.pdfinterp.Page, glyphs: [Glyph], line: Line) {
+    let end = INF
+    for i in line.from..line.to {
+        if space_before(end, glyphs[i].bbox) { out.push_byte(' ') }
+        out.push_str(glyph_text(page, glyphs[i]))
+        end = glyphs[i].bbox.x1
+    }
+    out.push_byte('\n')
+}
+
+/// `LTTextLine.is_empty`: no width, no height, or nothing but whitespace. A line whose text is
+/// `""` is not empty, as `"".isspace()` is false.
+priv fn is_empty(page: markitdown.pdfinterp.Page, glyphs: [Glyph], line: Line) -> bool {
+    let b = line.bbox
+    if b.x1 - b.x0 <= 0.0 || b.y1 - b.y0 <= 0.0 { return true }
+    let end = INF
+    let spaces = false
+    for i in line.from..line.to {
+        for c in glyph_text(page, glyphs[i]).chars() {
+            if !markitdown.core.is_py_space(c) { return false }
+            spaces = true
+        }
+        spaces = spaces || space_before(end, glyphs[i].bbox)
+        end = glyphs[i].bbox.x1
+    }
+    spaces
+}
+
+/// A line found near another, with the place where `Plane.find` meets it first.
+@derive(Copy)
+priv struct Hit { y: u64, x: u64, line: u32 }
+
+/// `LTTextLineHorizontal.find_neighbors` with a `line_margin` of 0.5: the lines around
+/// `me` of the same height that are aligned with it, `me` included, in the order in which
+/// `Plane.find` yields them. It walks the cells row by row, and each cell in the order of
+/// insertion.
+priv fn find_neighbors(page: markitdown.pdfinterp.Box, grid: Grid, lines: [Line], me: markitdown.pdfinterp.Box, mut hits: Vec<Hit>) {
+    hits.clear()
+    let height = me.y1 - me.y0
+    let d = 0.5 * height
+    let q = markitdown.pdfinterp.Box { x0: me.x0, y0: me.y0 - d, x1: me.x1, y1: me.y1 + d }
+    if !on_page(page, q) { return }
+    let s = span(grid, q)
+    for y in s.y0..=s.y1 {
+        for x in s.x0..=s.x1 {
+            for id in grid.buckets[y * grid.nx + x] {
+                let b = lines[id].bbox
+                if !overlaps(q, b) { continue }
+                // A line in several buckets counts in the first.
+                let t = span(grid, b)
+                if y != std.num.max(s.y0, t.y0) || x != std.num.max(s.x0, t.x0) { continue }
+                if !((b.y1 - b.y0 - height).abs() <= d) { continue }
+                let aligned = (b.x0 - me.x0).abs() <= d
+                    || (b.x1 - me.x1).abs() <= d
+                    || ((b.x0 + b.x1) / 2.0 - (me.x0 + me.x1) / 2.0).abs() <= d
+                if aligned { hits.push(Hit { y: first_cell(q.y0, b.y0), x: first_cell(q.x0, b.x0), line: id }) }
+            }
+        }
+    }
+    hits.sort_by { a, b => a.y.cmp(b.y).then(a.x.cmp(b.x)).then(a.line.cmp(b.line)) }
+}
+
+const NONE: u32 = 0xFFFF_FFFF
+
+/// `group_textlines`: joins neighboring lines into boxes. The order of the lines within a box
+/// matters where two of them have the same upper edge.
+priv fn group_textlines(page: markitdown.pdfinterp.Box, lines: [Line]) -> Vec<TextBox> {
+    let bboxes = [l.bbox for l in lines]
+    let grid = new_grid(page, bboxes)
+    for i in 0..lines.len() {
+        if on_page(page, bboxes[i]) { insert(mut grid, i.to_u32(), bboxes[i]) }
+    }
+    let boxes: Vec<TextBox> = []
+    // The box each line is in, and the last line whose new box took it.
+    let box_of: Vec<u32> = Vec.filled(lines.len(), NONE)
+    let taken: Vec<u32> = Vec.filled(lines.len(), NONE)
+    let hits: Vec<Hit> = []
+    for i in 0..lines.len() {
+        let me = i.to_u32()
+        find_neighbors(page, grid, lines, bboxes[i], mut hits)
+        let members: Vec<u32> = [me]
+        taken[i] = me
+        for hit in hits {
+            if taken[hit.line] != me {
+                taken[hit.line] = me
+                members.push(hit.line)
+            }
+            let old = box_of[hit.line]
+            if old == NONE { continue }
+            // Emptied, so that another neighbor from the same box does not go through it again.
+            for m in std.mem.take(mut boxes[old].lines) {
+                if taken[m] != me {
+                    taken[m] = me
+                    members.push(m)
+                }
+            }
+        }
+        let bbox = empty_bbox()
+        for m in members {
+            bbox = union(bbox, bboxes[m])
+            box_of[m] = boxes.len().to_u32()
+        }
+        boxes.push(TextBox { bbox, lines: members })
+    }
+    // In the order of their first lines.
+    let found: Vec<TextBox> = []
+    for i in 0..lines.len() {
+        let at = box_of[i]
+        if boxes[at].lines.len() == 0 { continue }
+        found.push(TextBox { bbox: boxes[at].bbox, lines: std.mem.take(mut boxes[at].lines) })
+    }
+    found
 }

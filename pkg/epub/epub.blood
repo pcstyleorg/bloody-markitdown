@@ -6,10 +6,205 @@ pub fn accepts(data: [u8], info: markitdown.core.StreamInfo) -> bool {
     info.matches([".epub"], ["application/epub", "application/epub+zip", "application/x-epub+zip"])
 }
 
-/// `EpubConverter.convert`.
+/// `EpubConverter.convert`. Chapters go through `markitdown.htmlmd.convert` with a `StreamInfo`
+/// that sets no charset, as in the original. A malformed `container.xml` or OPF fails as
+/// `ExpatError` with `markitdown.xmldom`'s message, not expat's, and defusedxml's
+/// `EntitiesForbidden` is reported the same way.
 pub fn convert(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options, mut budget: markitdown.core.Budget) -> markitdown.core.Converted fails { markitdown.core.Error } {
+    let _ = info
     budget.check()?
-    let _ = (data.len(), opts.keep_data_uris)
-    let _ = info.url.is_some()
-    fail markitdown.core.failed("NotImplementedError", "EpubConverter is not ported yet")
+    let r = markitdown.archive.open(data, mut budget)?
+    let res = try convert_open(r, opts, mut budget)
+    markitdown.archive.close(mut budget)
+    match move res {
+        .Ok(c) => c,
+        .Err(e) => fail e,
+    }
+}
+
+priv const METADATA_KEYS: [str; 7] = ["title", "authors", "language", "publisher", "date", "description", "identifier"]
+priv const METADATA_TAGS: [str; 7] = ["dc:title", "dc:creator", "dc:language", "dc:publisher", "dc:date", "dc:description", "dc:identifier"]
+
+priv fn convert_open(r: markitdown.archive.Reader, opts: markitdown.core.Options, mut budget: markitdown.core.Budget) -> markitdown.core.Converted fails { markitdown.core.Error } {
+    let container = parse_xml(r.read("META-INF/container.xml", mut budget)?)?
+    let rootfiles = elements_by_tag_name(container, "rootfile")
+    if rootfiles.is_empty() { fail markitdown.core.failed("IndexError", "list index out of range") }
+    let opf_path = container.attr(rootfiles[0], "full-path") ?? ""
+    let opf = parse_xml(r.read(opf_path, mut budget)?)?
+
+    // `metadata`: authors joined, the others the first non-empty text.
+    let values: Vec<str> = []
+    let title: Option<str> = .None
+    for i in 0..METADATA_TAGS.len() {
+        let texts = all_texts(opf, METADATA_TAGS[i])
+        if i == 0 && !texts.is_empty() { title = .Some(texts[0].clone()) }
+        if i == 1 {
+            values.push(std.text.join(texts, ", "))
+        } else if texts.is_empty() {
+            values.push("")
+        } else {
+            values.push(texts[0].clone())
+        }
+    }
+
+    // A later manifest item with the same id replaces an earlier one, as in a dict.
+    let manifest: Map<str, str> = Map.new()
+    for item in elements_by_tag_name(opf, "item") {
+        manifest.insert(opf.attr(item, "id") ?? "", opf.attr(item, "href") ?? "")
+    }
+
+    let base_path = parent_of(opf_path)
+    let names: Set<str> = Set.new()
+    for m in r.members { let _ = names.insert(m.name.clone()) }
+    let parts: Vec<str> = []
+    for itemref in elements_by_tag_name(opf, "itemref") {
+        let idref = opf.attr(itemref, "idref") ?? ""
+        let .Some(href) = manifest.get_view(idref) else { continue }
+        let file = resolve_manifest_href(href, base_path, names)
+        if !names.contains(file) { continue }
+        let bytes = r.read(file, mut budget)?
+        let filename = markitdown.core.basename(file).clone()
+        let extension = std.text.lower(markitdown.core.splitext(filename))
+        let mimetype: Option<str> = if extension == ".html" { .Some("text/html") } else if extension == ".xhtml" { .Some("application/xhtml+xml") } else { .None }
+        let chapter = markitdown.core.StreamInfo { mimetype, extension: .Some(extension), filename: .Some(filename) }
+        let converted = markitdown.htmlmd.convert(bytes, chapter, opts)?
+        parts.push(markitdown.core.strip(converted.markdown).clone())
+    }
+
+    let lines: Vec<str> = []
+    for i in 0..METADATA_KEYS.len() {
+        if values[i] != "" { lines.push("**${capitalize(METADATA_KEYS[i])}:** ${values[i]}") }
+    }
+    let out = std.text.join(lines, "\n")
+    for p in parts {
+        out.push("\n\n")
+        out.push(p)
+    }
+    markitdown.core.Converted { markdown: out, title }
+}
+
+priv fn parse_xml(data: [u8]) -> markitdown.xmldom.Doc fails { markitdown.core.Error } {
+    markitdown.xmldom.parse(data) catch { e => fail markitdown.core.failed("ExpatError", e.message) }
+}
+
+/// `str.capitalize` for the ASCII keys of the metadata block.
+priv fn capitalize(s: str) -> str {
+    if s.is_empty() { return "" }
+    let out = std.text.upper(s[..1])
+    out.push(s[1..])
+    out
+}
+
+/// `"/".join(path.split("/")[:-1])`.
+priv fn parent_of(path: str) -> str {
+    let at = std.text.rfind(path, "/") catch { NotFound { .. } => return "" }
+    path[..at]
+}
+
+/// minidom's `getElementsByTagName(name)` on a document: every element, the document element
+/// included, whose name as written (prefix and all) is `name`, in document order.
+pub fn elements_by_tag_name(doc: markitdown.xmldom.Doc, name: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at: Option<u64> = .Some(doc.root)
+    while at is .Some(n) {
+        if doc.nodes[n].kind is .Element && doc.nodes[n].qname == name { out.push(n) }
+        at = doc.next_in(n, doc.root)
+    }
+    out
+}
+
+/// `_get_all_texts_from_nodes`: the stripped text of each element named `name`, empty ones left
+/// out. Comments and processing instructions add nothing; CDATA does.
+pub fn all_texts(doc: markitdown.xmldom.Doc, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in elements_by_tag_name(doc, name) {
+        let text = markitdown.core.strip(doc.text(n)).clone()
+        if text != "" { out.push(text) }
+    }
+    out
+}
+
+/// `_resolve_manifest_href`: the decoded href joined to the OPF's directory, or the raw one when
+/// only that is in the archive. Neither in the archive answers the decoded one.
+pub fn resolve_manifest_href(href: str, base_path: str, names: Set<str>) -> str {
+    let decoded = resolve_one(unquote(href), base_path)
+    if names.contains(decoded) { return decoded }
+    let raw = resolve_one(href, base_path)
+    if names.contains(raw) { return raw }
+    decoded
+}
+
+priv fn resolve_one(candidate: str, base_path: str) -> str {
+    if base_path == "" { normpath(candidate) } else { normpath(join(base_path, candidate)) }
+}
+
+/// `posixpath.join(a, b)` for two parts.
+pub fn join(a: str, b: str) -> str {
+    if b.starts_with("/") { return b.clone() }
+    let out = a.clone()
+    if out != "" && !out.ends_with("/") { out.push("/") }
+    out.push(b)
+    out
+}
+
+/// `posixpath.normpath`.
+pub fn normpath(path: str) -> str {
+    if path == "" { return "." }
+    let slashes: u64 = if path.starts_with("//") && !path.starts_with("///") { 2 } else if path.starts_with("/") { 1 } else { 0 }
+    let comps: Vec<str> = []
+    for comp in path.split("/") {
+        if comp == "" || comp == "." { continue }
+        if comp != ".." || (slashes == 0 && comps.is_empty()) || (!comps.is_empty() && comps[comps.len() - 1] == "..") {
+            comps.push(comp.clone())
+        } else if !comps.is_empty() {
+            comps.truncate(comps.len() - 1)
+        }
+    }
+    let out = ""
+    for _ in 0..slashes { out.push("/") }
+    out.push(std.text.join(comps, "/"))
+    if out == "" { "." } else { out }
+}
+
+/// `urllib.parse.unquote`: `%xx` escapes in each run of ASCII characters become bytes, decoded as
+/// UTF-8 with U+FFFD for bad sequences. A `%` without two hex digits stays as it is.
+pub fn unquote(s: str) -> str {
+    if !s.contains("%") { return s.clone() }
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let j = i
+        let ascii = s.byte(i) < 0x80
+        while j < s.len() && (s.byte(j) < 0x80) == ascii { j += 1 }
+        if ascii { out.push(unquote_ascii(s[i..j])) } else { out.push(s[i..j]) }
+        i = j
+    }
+    out
+}
+
+priv fn unquote_ascii(s: str) -> str {
+    let raw: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '%' && i + 2 < s.len() {
+            if hex_value(s.byte(i + 1)) is .Some(hi) {
+                if hex_value(s.byte(i + 2)) is .Some(lo) {
+                    raw.push(hi * 16 + lo)
+                    i += 3
+                    continue
+                }
+            }
+        }
+        raw.push(b)
+        i += 1
+    }
+    std.text.from_utf8_lossy(raw)
+}
+
+priv fn hex_value(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10) }
+    if b >= 'A' && b <= 'F' { return .Some(b - 'A' + 10) }
+    .None
 }

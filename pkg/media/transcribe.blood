@@ -1,0 +1,326 @@
+namespace markitdown.media
+
+/// `speech_recognition.AudioData`: mono frames with their rate and sample width.
+@derive(Eq, Show)
+pub struct AudioData {
+    pub frame_data: Vec<u8>
+    pub sample_rate: u64
+    pub sample_width: u64
+}
+
+/// The endpoint `transcribe_audio` passes to `recognize_google`.
+pub const GOOGLE_ENDPOINT: str = "https://www.google.com/speech-api/v2/recognize"
+
+/// The key `speech_recognition` uses when the caller gives none.
+priv const GOOGLE_KEY: str = "AIzaSyBOti4mM-6x9WDnZIjIeyEU21OpBXqWBgw"
+
+priv const NOT_AUDIO: str = "Audio file could not be read as PCM WAV, AIFF/AIFF-C, or Native FLAC; check if file is corrupted or in another format"
+
+/// `transcribe_audio(file_stream, audio_format=..., language=...)`: decodes the audio, asks
+/// Google's speech API for the words, and returns them stripped, or `[No speech detected]`.
+pub fn transcribe_audio(data: [u8], audio_format: str, language: str) -> str needs { http.Client, std.sys.Process, std.sys.Fs, std.sys.Env } fails { markitdown.core.Error } {
+    let audio = if audio_format == "wav" || audio_format == "aiff" || audio_format == "flac" {
+        audio_from_file(data)?
+    } else if audio_format == "mp3" || audio_format == "mp4" {
+        let seg = pydub_from_file(data, audio_format)?
+        audio_from_channels(seg.channels, seg.sample_width, seg.frame_rate, seg.data)?
+    } else {
+        fail markitdown.core.failed("ValueError", "Unsupported audio format: $audio_format")
+    }
+    let transcript = recognize_google(audio, language)?
+    let text = markitdown.core.strip(transcript).clone()
+    if text == "" { "[No speech detected]" } else { text }
+}
+
+/// `sr.AudioFile(f)` entered and `Recognizer().record(source)`. Only PCM WAV is read: after
+/// `wave.open` fails, `AudioFile` hands the rest of the stream, not its start, to `aifc` and
+/// then to the `flac` program, so an AIFF or FLAC file never decodes in the original either and
+/// ends in the same `ValueError`. A file whose bytes past the failed WAV header happen to start
+/// a valid AIFF or FLAC stream would decode there and does not here.
+pub fn audio_from_file(data: [u8]) -> AudioData fails { markitdown.core.Error } {
+    let wav = read_wav(data) catch {
+        WavError.NotWav => fail markitdown.core.failed("ValueError", NOT_AUDIO),
+        WavError.Seek => fail markitdown.core.failed("RuntimeError", ""),
+    }
+    audio_from_channels(wav.channels, wav.sample_width, wav.sample_rate, wav.data)?
+}
+
+/// The checks `AudioFile.__enter__`, `AudioFileStream.read` and `AudioData` make on frames read
+/// from a WAV header, and the stereo downmix, which runs even on no data. A last stereo frame
+/// cut short is dropped.
+pub fn audio_from_channels(channels: u64, width: u64, rate: u64, data: [u8]) -> AudioData fails { markitdown.core.Error } {
+    if channels < 1 || channels > 2 { fail markitdown.core.failed("AssertionError", "Audio must be mono or stereo") }
+    if rate == 0 { fail markitdown.core.failed("ZeroDivisionError", "float division by zero") }
+    let frames: Vec<u8> = if channels == 2 {
+        tomono(data, width) catch { AudioopError { message } => fail markitdown.core.failed("error", message) }
+    } else {
+        data.to_vec()
+    }
+    if width < 1 || width > 4 { fail markitdown.core.failed("AssertionError", "Sample width must be between 1 and 4 inclusive") }
+    AudioData { frame_data: frames, sample_rate: rate, sample_width: width }
+}
+
+/// `AudioData.get_flac_data(convert_rate=None if rate >= 8000 else 8000, convert_width=2)`: the
+/// 16-bit mono FLAC stream `recognize_google` posts. Blood's encoder writes it instead of the
+/// `flac --best` program, so the bytes differ while the samples are the same. Where that
+/// program fails and the original posts nothing (no samples, or a rate outside the FLAC subset),
+/// the body is empty too. Where it stops at an odd trailing byte, after writing only its
+/// header, the body is a lone STREAMINFO block with the same sample count; the program's
+/// comment block and padding are left out.
+pub fn flac_body(audio: AudioData) -> Vec<u8> fails { markitdown.core.Error } {
+    let raw: Vec<u8> = audio.frame_data.clone()
+    let width = audio.sample_width
+    if width == 1 { raw = bias8(raw, -128) }
+    let rate = if audio.sample_rate < 8000 { 8000 } else { audio.sample_rate }
+    if audio.sample_rate < 8000 {
+        raw = ratecv(raw, width, audio.sample_rate, 8000) catch { AudioopError { message } => fail markitdown.core.failed("error", message) }
+    }
+    if width != 2 {
+        raw = lin2lin(raw, width, 2) catch { AudioopError { message } => fail markitdown.core.failed("error", message) }
+    }
+    if !(rate <= 65535 || rate % 10 == 0 && rate <= 655350) || raw.len() == 0 { return [] }
+    if raw.len() % 2 == 1 { return header_only_flac(rate, raw.len() / 2) }
+    let format = flac.Format { sample_rate: rate.to_u32(), channels: 1, bits_per_sample: 16 }
+    flac.encode(format, raw) ?? []
+}
+
+/// A FLAC stream with no frames: the marker and a lone STREAMINFO block for `total` 16-bit
+/// mono samples at `rate`, with no MD5.
+priv fn header_only_flac(rate: u64, total: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(b"fLaC\x80\x00\x00\x22\x10\x00\x10\x00\x00\x00\x00\x00\x00\x00")
+    out.push_byte((rate >> 12).to_u8())
+    out.push_byte((rate >> 4).to_u8())
+    out.push_byte(((rate & 15) << 4).to_u8())
+    out.push_byte((0xF0 | ((total >> 32) & 15)).to_u8())
+    out.push_byte((total >> 24).to_u8())
+    out.push_byte((total >> 16).to_u8())
+    out.push_byte((total >> 8).to_u8())
+    out.push_byte(total.to_u8())
+    for _ in 0..16 { out.push_byte(0) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// `urlencode` of the query `RequestBuilder.build_url` sends.
+pub fn google_url(language: str, key: str) -> str {
+    "$GOOGLE_ENDPOINT?client=chromium&lang=${quote_plus(language)}&key=${quote_plus(key)}&pFilter=0"
+}
+
+/// `urllib.parse.quote_plus`.
+priv fn quote_plus(s: str) -> str {
+    let digits: [u8; 16] = b"0123456789ABCDEF"
+    let out = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(s) {
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '.' || b == '-' || b == '~' {
+            out.push_byte(b)
+        } else if b == ' ' {
+            out.push_byte('+')
+        } else {
+            out.push_byte('%')
+            out.push_byte(digits[(b >> 4).to_u64()])
+            out.push_byte(digits[(b & 15).to_u64()])
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// `Recognizer.recognize_google(audio, language=..., endpoint=GOOGLE_ENDPOINT)`: one POST of the
+/// FLAC body through `urlopen`, which follows `301`, `302` and `303` with a `GET`, then the
+/// answer `OutputParser` picks.
+pub fn recognize_google(audio: AudioData, language: str) -> str needs { http.Client } fails { markitdown.core.Error } {
+    let body = flac_body(audio)?
+    let url = google_url(language, GOOGLE_KEY)
+    let req = http.ClientRequest.post(url)
+        .with_header("Content-Type", "audio/x-flac; rate=${audio.sample_rate}") catch { _ => fail request_error("recognition request failed: bad header") }
+    req = req.with_header("User-Agent", "Python-urllib/3.12") catch { _ => fail request_error("recognition request failed: bad header") }
+    req = req.with_bytes_body(body).with_timeout(http.ClientTimeout { connect_ms: 0, headers_ms: 0, total_ms: 0, idle_ms: 0 })
+    let redirects: u64 = 0
+    loop {
+        let resp = http.Client.execute(req) catch {
+            http.ClientError.Request { kind, .. } => fail request_error("recognition connection failed: ${connection_reason(kind)}"),
+            http.ClientError.Response { .. } => fail request_error("recognition connection failed: response too large"),
+        }
+        let status = resp.status
+        if status >= 200 && status < 300 {
+            let text = py_decode_utf8(resp.body)?
+            return parse_google(text)?
+        }
+        let location = resp.header("location") ?? resp.header("uri") ?? ""
+        if (status == 301 || status == 302 || status == 303) && location != "" {
+            if redirects >= 10 {
+                fail request_error("recognition request failed: The HTTP server returned a redirect error that would lead to an infinite loop.\nThe last 30x error message was:\n${reason_phrase(status)}")
+            }
+            redirects += 1
+            req = http.ClientRequest.get(join_url(req.url, location))
+            req = req.with_header("User-Agent", "Python-urllib/3.12") catch { _ => fail request_error("recognition request failed: bad header") }
+            continue
+        }
+        fail request_error("recognition request failed: ${reason_phrase(status)}")
+    }
+}
+
+priv fn request_error(message: str) -> markitdown.core.Error {
+    markitdown.core.failed("RequestError", message)
+}
+
+/// The `reason` of the `URLError` urllib raises for a connection that failed. Python's text
+/// comes from the OS; these are the Linux texts for the usual causes.
+priv fn connection_reason(kind: http.RequestError) -> str {
+    match kind {
+        .Dns { .. } => "[Errno -2] Name or service not known",
+        .Connect { .. } => "[Errno 111] Connection refused",
+        .Tls { .. } => "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate (_ssl.c:1010)",
+        .Timeout { .. } => "timed out",
+        .InvalidUrl { detail } => "unknown url type: ${detail}",
+        .Transport { detail } => detail.clone(),
+        .BodyRead { detail } => detail.clone(),
+        _ => "[Errno 104] Connection reset by peer",
+    }
+}
+
+/// The reason phrase a server sends with `status`, which urllib reports as the `HTTPError`'s
+/// reason. These are the standard phrases; a server may send others.
+pub fn reason_phrase(status: u16) -> str {
+    match status {
+        300 => "Multiple Choices",
+        301 => "Moved Permanently",
+        302 => "Found",
+        303 => "See Other",
+        304 => "Not Modified",
+        307 => "Temporary Redirect",
+        308 => "Permanent Redirect",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        408 => "Request Timeout",
+        411 => "Length Required",
+        413 => "Request Entity Too Large",
+        415 => "Unsupported Media Type",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        _ => "",
+    }
+}
+
+/// `urljoin(base, location)` for the two forms servers send: an absolute URL, or a path that
+/// starts with `/`.
+priv fn join_url(base: str, location: str) -> str {
+    if location.contains("://") || !location.starts_with("/") { return location.clone() }
+    let scheme_end = (base.find("://") ?? 0) + 3
+    let host_end = base.find_from("/", scheme_end) ?? base.len()
+    "${base[..host_end]}$location"
+}
+
+/// `OutputParser(show_all=False, with_confidence=False).parse(text)`: the first line whose
+/// `result` is not empty, its first result's `alternative` list, and the transcript of the
+/// first alternative, with the exceptions Python raises for answers of other shapes.
+pub fn parse_google(text: str) -> str fails { markitdown.core.Error } {
+    let unknown = markitdown.core.failed("UnknownValueError", "")
+    for line in text.split("\n") {
+        if line == "" { continue }
+        let doc = py_json_loads(line)?
+        let result = subscript_str(doc, "result")?
+        let n = py_len(result)?
+        if n == 0 { continue }
+        let first = subscript_index0(result)?
+        let .Object { .. } = first else {
+            fail markitdown.core.failed("AttributeError", "'${py_type_name(first)}' object has no attribute 'get'")
+        }
+        let alternatives = first.get_view("alternative") ?? std.json.Value.List { items: std.buf.new() }
+        if py_len(alternatives)? == 0 { fail unknown }
+        let best = best_hypothesis(alternatives)?
+        if !py_contains(best, "transcript")? { fail unknown }
+        let transcript = subscript_str(best, "transcript")?
+        let .Str { value } = transcript else {
+            fail markitdown.core.failed("AttributeError", "'${py_type_name(transcript)}' object has no attribute 'strip'")
+        }
+        return value.clone()
+    }
+    fail unknown
+}
+
+/// `find_best_hypothesis`: `"confidence" in alternatives` asks whether the list holds that
+/// string, so the branch that ranks by confidence only runs when it does, and then fails on
+/// that string; otherwise the first alternative.
+priv fn best_hypothesis(alternatives: std.json.Value) -> std.json.Value fails { markitdown.core.Error } {
+    if py_contains(alternatives, "confidence")? {
+        match alternatives {
+            .List { items } => {
+                for i in 0..items.len() { let _ = subscript_str(items.get(i), "confidence")? }
+            },
+            .Object { keys, .. } => {
+                for i in 0..keys.len() { let _ = subscript_str(std.json.Value.Str { value: keys.get(i).clone() }, "confidence")? }
+            },
+            _ => {},
+        }
+    }
+    subscript_index0(alternatives)?
+}
+
+/// `v[key]` with Python's exceptions.
+priv fn subscript_str(v: std.json.Value, key: str) -> std.json.Value fails { markitdown.core.Error } {
+    match v {
+        .Object { .. } => (v.get_view(key) ?? fail markitdown.core.failed("KeyError", py_repr_str(key))).to_owned(),
+        .List { .. } => fail markitdown.core.failed("TypeError", "list indices must be integers or slices, not str"),
+        .Str { .. } => fail markitdown.core.failed("TypeError", "string indices must be integers, not 'str'"),
+        _ => fail markitdown.core.failed("TypeError", "'${py_type_name(v)}' object is not subscriptable"),
+    }
+}
+
+/// `v[0]` with Python's exceptions.
+priv fn subscript_index0(v: std.json.Value) -> std.json.Value fails { markitdown.core.Error } {
+    match v {
+        .List { items } => if items.len() == 0 {
+            fail markitdown.core.failed("IndexError", "list index out of range")
+        } else {
+            items.get(0).clone()
+        },
+        .Object { .. } => fail markitdown.core.failed("KeyError", "0"),
+        .Str { value } => if value.len() == 0 {
+            fail markitdown.core.failed("IndexError", "string index out of range")
+        } else {
+            std.json.Value.Str { value: value[..std.text.decode_char(value, 0).len].clone() }
+        },
+        _ => fail markitdown.core.failed("TypeError", "'${py_type_name(v)}' object is not subscriptable"),
+    }
+}
+
+/// `len(v)` with Python's exceptions.
+priv fn py_len(v: std.json.Value) -> u64 fails { markitdown.core.Error } {
+    match v {
+        .List { items } => items.len(),
+        .Object { keys, .. } => {
+            let n: u64 = 0
+            for i in 0..keys.len() {
+                let first = true
+                for j in 0..i {
+                    if keys.get(j) == keys.get(i) { first = false }
+                }
+                if first { n += 1 }
+            }
+            n
+        },
+        .Str { value } => markitdown.core.char_len(value),
+        _ => fail markitdown.core.failed("TypeError", "object of type '${py_type_name(v)}' has no len()"),
+    }
+}
+
+/// `key in v` with Python's exceptions.
+priv fn py_contains(v: std.json.Value, key: str) -> bool fails { markitdown.core.Error } {
+    match v {
+        .Object { .. } => v.get_view(key) is .Some(_),
+        .List { items } => {
+            for i in 0..items.len() {
+                if items.get(i) is .Str { value } && value == key { return true }
+            }
+            false
+        },
+        .Str { value } => value.contains(key),
+        _ => fail markitdown.core.failed("TypeError", "argument of type '${py_type_name(v)}' is not iterable"),
+    }
+}

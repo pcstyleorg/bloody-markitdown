@@ -1,0 +1,221 @@
+namespace markitdown.sheet
+
+/// Python's `f"{x:.6f}"`.
+priv fn fixed6(x: f64) -> str {
+    if x.is_nan() { "nan" } else { std.text.fmt_f64_fixed_ties_even(x, 6) }
+}
+
+/// Python's `f"{x:.6e}"`. `std.text.fmt_f64_sci` rounds an exact tie away from zero, and Python
+/// rounds it to the even digit: `10000005.0` is `1.000000e+07`.
+priv fn sci6(x: f64) -> str {
+    let up = std.text.fmt_f64_sci(x, 6)
+    if !x.is_finite() || x == 0.0 { return up }
+    let long = std.text.fmt_f64_sci(x.abs(), 7)
+    // `long` is `d.ddddddde+XX`, so the digit in question is at 8 and its neighbour at 7.
+    if long.byte(8) != '5' || (long.byte(7) - '0') % 2 == 1 { return up }
+    let digits = std.num.parse_u64("${long[..1]}${long[2..9]}") ?? 0
+    let exp = std.num.parse_i64(long[10..]) ?? 0
+    if !is_exactly(x.abs(), digits, exp - 7) { return up }
+    let sign = if x < 0.0 { "-" } else { "" }
+    "$sign${long[..8]}${long[9..]}"
+}
+
+/// Whether `x` is `digits * 10^exp` with nothing lost, for `digits` of at most eight places.
+priv fn is_exactly(x: f64, digits: u64, exp: i64) -> bool {
+    if exp < -11 || exp > 12 || digits >= 100_000_000 { return false }
+    let fives: u64 = 1
+    let tens: f64 = 1.0
+    for _ in 0..exp.abs().to_u64() {
+        fives *= 5
+        tens *= 10.0
+    }
+    if exp < 0 { return digits % fives == 0 && x == digits.to_f64() / tens }
+    let odd = digits * fives
+    odd >> odd.trailing_zeros() < 9_007_199_254_740_992 && x == digits.to_f64() * tens
+}
+
+/// Python's `repr` of a float.
+pub fn float_repr(x: f64) -> str {
+    if x.is_nan() { return "nan" }
+    let text = ""
+    text.push_f64_shortest(x.abs())
+    let sign = if x.to_bits() >> 63 == 1 { "-" } else { "" }
+    if x.is_infinite() { return "${sign}inf" }
+    // Digits without the point, and where the point stands among them.
+    let digits = ""
+    let point: i64 = 0
+    let seen_point = false
+    let i: u64 = 0
+    while i < text.len() && text.byte(i) != 'e' {
+        let c = text.byte(i)
+        if c == '.' {
+            seen_point = true
+        } else if c >= '0' && c <= '9' {
+            digits.push_byte(c)
+            if !seen_point { point += 1 }
+        }
+        i += 1
+    }
+    if i < text.len() { point += std.num.parse_i64(text[i + 1..]) ?? 0 }
+    let lead: u64 = 0
+    while lead + 1 < digits.len() && digits.byte(lead) == '0' { lead += 1 }
+    let tail = digits.len()
+    while tail > lead + 1 && digits.byte(tail - 1) == '0' { tail -= 1 }
+    digits = digits[lead..tail].clone()
+    point -= lead.to_i64()
+    if digits == "0" { return "${sign}0.0" }
+    let n = digits.len().to_i64()
+    if point > 16 || point < -3 {
+        let frac = if n > 1 { ".${digits[1..]}" } else { "" }
+        let e = point - 1
+        let mark = if e < 0 { "-" } else { "+" }
+        let size = e.abs()
+        let pad = if size < 10 { "0" } else { "" }
+        return "$sign${digits[..1]}${frac}e$mark$pad$size"
+    }
+    if point <= 0 { return "${sign}0.${"0".repeat((0 - point).to_u64())}$digits" }
+    if point >= n { return "$sign$digits${"0".repeat((point - n).to_u64())}.0" }
+    let at = point.to_u64()
+    "$sign${digits[..at]}.${digits[at..]}"
+}
+
+/// What pandas' number parser made of a string.
+@derive(Copy)
+priv struct Parsed {
+    value: f64
+    /// Written without a point or an exponent, so Python's `int` is tried on it too.
+    whole: bool
+}
+
+priv fn is_c_space(b: u8) -> bool { b == ' ' || (b >= 9 && b <= 13) }
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// The byte at `i`, or 0 past the end, as C reads a terminated string.
+priv fn at(b: [u8], i: u64) -> u8 { if i < b.len { b[i] } else { 0 } }
+
+/// `floatify` in pandas' `pd_parser.c`: a number with ASCII space around it, or an infinity
+/// without. `.None` when the string is not a number.
+priv fn parse_number(text: str) -> Option<Parsed> {
+    let b: [u8] = text
+    let from: u64 = 0
+    while is_c_space(at(b, from)) { from += 1 }
+    let q = if at(b, from) == '-' || at(b, from) == '+' { from + 1 } else { from }
+    if !is_digit(at(b, q)) && !(at(b, q) == '.' && is_digit(at(b, q + 1))) { return parse_infinity(text) }
+    if at(b, from) == '+' { return parse_plus_number(b, q) }
+    let i = q
+    let whole = true
+    while is_digit(at(b, i)) { i += 1 }
+    if at(b, i) == '.' {
+        whole = false
+        i += 1
+        while is_digit(at(b, i)) { i += 1 }
+    }
+    let mantissa_end = i
+    if at(b, i) == 'e' || at(b, i) == 'E' {
+        let d = if at(b, i + 1) == '-' || at(b, i + 1) == '+' { i + 2 } else { i + 1 }
+        if is_digit(at(b, d)) {
+            whole = false
+            while is_digit(at(b, d)) { d += 1 }
+            i = d
+        }
+    }
+    let end = i
+    while is_c_space(at(b, i)) { i += 1 }
+    if i != b.len { return .None }
+    let value = decimal_value(text[from..mantissa_end], text[mantissa_end..end])
+    .Some(Parsed { value, whole })
+}
+
+/// The nearest float to `mantissa` (sign, digits, point) with `exponent` (`e-7`, or `""`).
+priv fn decimal_value(mantissa: str, exponent: str) -> f64 {
+    // A bare leading or trailing point is filled in: `.5` and `5.` are fine here.
+    let text = if mantissa.starts_with("-") { "-0" } else { "0" }
+    text.push(if mantissa.starts_with("-") { mantissa[1..] } else { mantissa })
+    if text.ends_with(".") { text.push("0") }
+    text.push(exponent)
+    std.num.parse_f64(text) ?? 0.0
+}
+
+priv fn parse_infinity(text: str) -> Option<Parsed> {
+    let neg = text.starts_with("-")
+    let name: view str = if neg || text.starts_with("+") { text[1..] } else { text }
+    if !std.text.eq_ignore_ascii_case(name, "inf") && !std.text.eq_ignore_ascii_case(name, "infinity") { return .None }
+    .Some(Parsed { value: if neg { std.f64.NEG_INFINITY } else { std.f64.INFINITY }, whole: false })
+}
+
+/// `precise_xstrtod`'s fallback, which reads numbers with a leading `+`. It keeps 17 digits and
+/// scales them with one or two roundings, so its last bit can differ from the nearest float.
+priv fn parse_plus_number(b: [u8], from: u64) -> Option<Parsed> {
+    let p = from
+    let whole = true
+    let exponent: i64 = 0
+    let kept: u64 = 0
+    let decimals: i64 = 0
+    let mantissa: u64 = 0
+    while at(b, p) == '0' { p += 1 }
+    while is_digit(at(b, p)) {
+        if kept < 17 {
+            mantissa = mantissa * 10 + (at(b, p) - '0').to_u64()
+            kept += 1
+        } else {
+            exponent += 1
+        }
+        p += 1
+    }
+    if at(b, p) == '.' {
+        whole = false
+        p += 1
+        if kept == 0 {
+            while at(b, p) == '0' {
+                p += 1
+                decimals += 1
+            }
+        }
+        while kept < 17 && is_digit(at(b, p)) {
+            mantissa = mantissa * 10 + (at(b, p) - '0').to_u64()
+            p += 1
+            kept += 1
+            decimals += 1
+        }
+        while is_digit(at(b, p)) { p += 1 }
+        exponent -= decimals
+    }
+    if at(b, p) == 'e' || at(b, p) == 'E' {
+        whole = false
+        let (n, end) = parse_c_long(b, p + 1)
+        if end == p + 1 { return .None }
+        exponent += n
+        p = end
+    }
+    while is_c_space(at(b, p)) { p += 1 }
+    if p != b.len { return .None }
+    .Some(Parsed { value: scale(mantissa.to_f64(), exponent), whole })
+}
+
+/// C's `strtol`, held to a range that is already far outside a float's exponents. Answers where
+/// it stopped, which is `from` when there was no number.
+priv fn parse_c_long(b: [u8], from: u64) -> (i64, u64) {
+    let i = from
+    while is_c_space(at(b, i)) { i += 1 }
+    let neg = at(b, i) == '-'
+    if neg || at(b, i) == '+' { i += 1 }
+    if !is_digit(at(b, i)) { return (0, from) }
+    let n: i64 = 0
+    while is_digit(at(b, i)) {
+        if n < 1_000_000_000_000 { n = n * 10 + (at(b, i) - '0').to_i64() }
+        i += 1
+    }
+    (if neg { 0 - n } else { n }, i)
+}
+
+priv fn scale(x: f64, exponent: i64) -> f64 {
+    if exponent > 308 { return if x == 0.0 { 0.0 } else { std.f64.INFINITY } }
+    if exponent < -616 { return 0.0 }
+    if exponent > 0 { return x * power_of_ten(exponent) }
+    if exponent < -308 { return x / power_of_ten(-308 - exponent) / 1e308 }
+    x / power_of_ten(0 - exponent)
+}
+
+/// The float nearest to `10^n`, for `n` in 0..=308.
+priv fn power_of_ten(n: i64) -> f64 { std.num.parse_f64("1e$n") ?? 1.0 }

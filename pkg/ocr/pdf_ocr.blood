@@ -1,0 +1,375 @@
+namespace markitdown.ocr
+
+// `_pdf_converter_with_ocr.py`: page text interleaved with the text a vision model reads in each
+// picture, top to bottom.
+
+/// `PdfConverterWithOCR.accepts`.
+priv fn pdf_accepts(data: [u8], info: markitdown.core.StreamInfo) -> bool {
+    let ext = info.ext_lower()
+    let mime = info.mime_lower()
+    if ext == ".pdf" || mime.starts_with("application/pdf") || mime.starts_with("application/x-pdf") {
+        return !markitdown.pdf.has_zip_header(data)
+    }
+    false
+}
+
+/// A picture found on a page, ready for the model.
+priv struct Picture {
+    data: Vec<u8>
+    mimetype: str
+    y_pos: f64
+}
+
+/// One line of text or one recognized picture, placed by its distance from the top of the page.
+priv struct Placed {
+    y_pos: f64
+    text: str
+    is_image: bool
+}
+
+/// Python's `<` order on floats, as `sort` uses it.
+priv fn fcmp(a: f64, b: f64) -> Ordering {
+    if a < b { .Less } else if b < a { .Greater } else { .Equal }
+}
+
+/// `PdfConverterWithOCR.convert`.
+priv fn convert_pdf(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options, limits: Limits, mut budget: markitdown.core.Budget) -> markitdown.core.Converted needs { markitdown.core.Llm } fails { markitdown.core.Error } {
+    let _ = info.url.is_some()
+    budget.check()?
+    match (try convert_bounded(data, opts, limits, mut budget)) {
+        .Ok(markdown) => markitdown.core.Converted { markdown },
+        .Err(e) => fail markitdown.pdf.terminal(e, budget),
+    }
+}
+
+/// `_convert_pdf` after `read_pdf`.
+priv fn convert_bounded(data: [u8], opts: markitdown.core.Options, limits: Limits, mut budget: markitdown.core.Budget) -> str needs { markitdown.core.Llm } fails { markitdown.core.Error } {
+    markitdown.pdf.read_pdf(data, mut budget)?
+    let ocr_on = markitdown.core.Llm.configured()
+    let prompt = prompt_for(opts)
+    let markdown = match (try pages_markdown(data, ocr_on, prompt, limits, mut budget)) {
+        .Ok(m) => m,
+        .Err(e) => {
+            if e is markitdown.core.Error.Limit(_) { fail e }
+            budget.check()?
+            match (try markitdown.pdf.extract_text(data, mut budget)) {
+                .Ok(m) => m,
+                .Err(e2) => {
+                    if e2 is markitdown.core.Error.Limit(_) { fail e2 }
+                    budget.check()?
+                    ""
+                },
+            }
+        },
+    }
+    let result = if ocr_on && markitdown.core.strip(markdown) == "" {
+        ocr_full_pages(data, prompt, limits, mut budget)?
+    } else {
+        markdown
+    }
+    markitdown.pdf.output_size(mut budget, markitdown.core.char_len(result))?
+    result
+}
+
+/// The `open_pdf` block of `_convert_pdf`, with the pdfminer fallback when it comes out empty.
+priv fn pages_markdown(data: [u8], ocr_on: bool, prompt: str, limits: Limits, mut budget: markitdown.core.Budget) -> str needs { markitdown.core.Llm } fails { markitdown.core.Error } {
+    let pages = markitdown.pdf.open_pdf(data)?
+    let encrypted = pages.doc.encrypted()
+    let parts = markitdown.pdf.TextParts {}
+    for i in 0..pages.refs.len() {
+        let number = i + 1
+        parts.append("\n## Page $number\n", mut budget)?
+        let page = markitdown.pdfinterp.run_page(mut pages.doc, pages.refs[i], number, mut budget)?
+        let plumb = markitdown.pdfplumb.page_at(page, pages.geometries[i], pages.doctops[i])
+        let pictures: Vec<Picture> = if ocr_on { page_pictures(mut pages.doc, page, plumb, encrypted, limits, mut budget)? } else { [] }
+        if pictures.is_empty() {
+            let text = markitdown.core.strip(plumb.extract_text()).clone()
+            if text != "" { parts.append(text, mut budget)? }
+            continue
+        }
+        let items = text_lines(plumb)
+        let ocr_characters: u64 = 0
+        for pic in pictures {
+            let result = extract_text(pic.data, .Some(pic.mimetype.clone()), prompt, limits)?
+            ocr_characters += markitdown.core.char_len(result.text)
+            markitdown.pdf.output_size(mut budget, ocr_characters)?
+            if markitdown.core.strip(result.text) != "" {
+                items.push(Placed { y_pos: pic.y_pos, text: result.text.clone(), is_image: true })
+            }
+        }
+        items.sort_by { a, b => fcmp(a.y_pos, b.y_pos) }
+        for item in items {
+            if item.is_image {
+                parts.check_addition(markitdown.core.char_len(item.text) + 24, mut budget)?
+                parts.append("\n\n*[Image OCR]\n${item.text}\n[End OCR]*\n", mut budget)?
+            } else {
+                parts.append(item.text, mut budget)?
+            }
+        }
+    }
+    let markdown = markitdown.core.strip(parts.join(budget)?).clone()
+    if markdown != "" { return markdown }
+    markitdown.pdf.extract_text(data, mut budget)?
+}
+
+/// The page's text as lines placed by their top: characters sorted by `(top, x0)` and split where
+/// the top moves by more than 2 points, or `extract_text()` lines 10 points apart when the page has
+/// no characters. Blank lines are left out.
+priv fn text_lines(plumb: markitdown.pdfplumb.Page) -> Vec<Placed> {
+    let out: Vec<Placed> = []
+    if plumb.chars.is_empty() {
+        let text = plumb.extract_text()
+        let i: u64 = 0
+        for line in text.split("\n") {
+            if line != "" { out.push(Placed { y_pos: (i * 10).to_f64(), text: line.clone(), is_image: false }) }
+            i += 1
+        }
+        return out
+    }
+    let order: Vec<u64> = []
+    for i in 0..plumb.chars.len() { order.push(i) }
+    order.sort_by { a, b =>
+        let ca = plumb.chars[a]
+        let cb = plumb.chars[b]
+        let t = fcmp(ca.top, cb.top)
+        if t is .Equal { fcmp(ca.x0, cb.x0) } else { t }
+    }
+    let line = std.text.Builder.new()
+    let current_y: f64 = plumb.chars[order[0]].top
+    for k in order {
+        let c = plumb.chars[k]
+        if std.f64.abs(c.top - current_y) > 2.0 {
+            let text = markitdown.core.strip(line.finish()).clone()
+            if text != "" { out.push(Placed { y_pos: current_y, text, is_image: false }) }
+            line = std.text.Builder.new()
+            current_y = c.top
+        }
+        line.push_str(c.text)
+    }
+    let text = markitdown.core.strip(line.finish()).clone()
+    if text != "" { out.push(Placed { y_pos: current_y, text, is_image: false }) }
+    out
+}
+
+/// `_extract_page_images` and `_extract_images_from_page`: the pictures on a page, sorted top to
+/// bottom.
+///
+/// The original reopens the PDF to read them, which charges the page's characters to the budget a
+/// second time; the port charges the same count without interpreting the page again. Where the
+/// original renders the picture's area of the page with PDFium, the port sends the picture itself
+/// (see `picture_bytes`): text or drawings over the picture are not in it, and a picture whose
+/// encoding the port cannot turn into PNG is left out, as the original leaves out a picture it
+/// fails to render.
+priv fn page_pictures(
+    mut doc: markitdown.pdfdoc.Document,
+    page: markitdown.pdfinterp.Page,
+    plumb: markitdown.pdfplumb.Page,
+    encrypted: bool,
+    limits: Limits,
+    mut budget: markitdown.core.Budget,
+) -> Vec<Picture> fails { markitdown.core.Error } {
+    let chars = plumb.chars.len()
+    if chars > 0 && budget.pdf_chars.saturating_add(chars) > budget.pdf.max_total_chars {
+        fail budget.exceeded("PDF total character limit exceeded")
+    }
+    budget.pdf_chars += chars
+    let out: Vec<Picture> = []
+    for img in plumb.images {
+        let .Some(item) = markitdown.pdfplumb.image_item(page, img) else { continue }
+        let .Image(m) = item else { continue }
+        match (try page_picture(mut doc, m.stream, img, plumb, encrypted, limits)) {
+            .Ok(found) => if found is .Some(p) { out.push(p.clone()) },
+            .Err(e) => if e is markitdown.core.Error.Limit(msg) { fail budget.exceeded(msg) },
+        }
+    }
+    out.sort_by { a, b => fcmp(a.y_pos, b.y_pos) }
+    out
+}
+
+/// One picture of `_extract_images_from_page`, or `.None` when it lies outside the page.
+priv fn page_picture(
+    mut doc: markitdown.pdfdoc.Document,
+    stream: markitdown.pdfdoc.Stream,
+    img: markitdown.pdfplumb.Image,
+    plumb: markitdown.pdfplumb.Page,
+    encrypted: bool,
+    limits: Limits,
+) -> Option<Picture> fails { markitdown.core.Error } {
+    let jpeg: Option<JpegInfo> = if encrypted { .None } else { inspect_jpeg(mut doc, stream, limits)? }
+    let (sw, sh) = img.srcsize
+    let (Option.Some(w), Option.Some(h)) = (sw, sh) else { fail markitdown.core.failed("ValueError", "Invalid OCR image dimensions") }
+    limits.check_pixels(w, h, 1.0)?
+    let page_box = plumb.bbox
+    let x0 = std.num.max<f64>(img.x0, page_box.x0)
+    let y0 = std.num.max<f64>(img.top, page_box.top)
+    let x1 = std.num.min<f64>(img.x1, page_box.x1)
+    let y1 = std.num.min<f64>(img.bottom, page_box.bottom)
+    if x1 <= x0 || y1 <= y0 { return .None }
+    let whole = x0 == img.x0 && y0 == img.top && x1 == img.x1 && y1 == img.bottom
+    if whole && jpeg is .Some(j) {
+        if native_jpeg(mut doc, stream, j) {
+            return .Some(Picture { data: j.data.clone(), mimetype: "image/jpeg", y_pos: y0 })
+        }
+    }
+    // `page.within_bbox` and `_render_page_to_png` at 150 dpi check the crop and the page's boxes.
+    let crop = markitdown.pdfplumb.BBox { x0, top: y0, x1, bottom: y1 }
+    plumb.check_crop(crop)?
+    check_render(plumb, crop, 150.0, limits)?
+    let (bytes, mimetype) = picture_bytes(mut doc, stream, limits, false)?
+    .Some(Picture { data: bytes, mimetype, y_pos: y0 })
+}
+
+/// The box checks `_render_page_to_png` makes at `dpi` before PDFium renders anything.
+priv fn check_render(plumb: markitdown.pdfplumb.Page, crop: markitdown.pdfplumb.BBox, dpi: f64, limits: Limits) fails { markitdown.core.Error } {
+    let scale = dpi / 72.0
+    let boxes = [plumb.mediabox, plumb.cropbox, crop]
+    for b in boxes {
+        limits.check_pixels(b.x1 - b.x0, b.bottom - b.top, scale)?
+    }
+}
+
+/// `_JPEGInfo`.
+priv struct JpegInfo {
+    data: Vec<u8>
+    w: i64
+    h: i64
+    layers: u8
+}
+
+/// `_inspect_jpeg`: the header of a stream whose only filter is `DCTDecode`, checked against the
+/// limits. Other streams answer `.None`.
+priv fn inspect_jpeg(mut doc: markitdown.pdfdoc.Document, s: markitdown.pdfdoc.Stream, limits: Limits) -> Option<JpegInfo> fails { markitdown.core.Error } {
+    let filters = filter_names(mut doc, s.dict)
+    if filters.len() != 1 || !(filters[0] == "DCTDecode" || filters[0] == "DCT") { return .None }
+    limits.check_bytes(s.raw.len())?
+    let .Found { w, h, layers, .. } = open_jpeg(s.raw) else {
+        fail markitdown.core.Error.Limit("OCR image pixel limit cannot be verified: unreadable JPEG dimensions")
+    }
+    if w <= 0 || h <= 0 {
+        fail markitdown.core.Error.Limit("OCR image pixel limit cannot be verified: unreadable JPEG dimensions")
+    }
+    if w.to_u64() * h.to_u64() > PILLOW_MAX_PIXELS { fail markitdown.core.Error.Limit("Pillow image decompression limit exceeded") }
+    limits.check_pixels(w.to_f64(), h.to_f64(), 1.0)?
+    .Some(JpegInfo { data: s.raw.clone(), w, h, layers })
+}
+
+/// `_try_native_jpeg`: whether the JPEG can be sent as it is, without anything the PDF changes
+/// about how it looks.
+priv fn native_jpeg(mut doc: markitdown.pdfdoc.Document, s: markitdown.pdfdoc.Stream, j: JpegInfo) -> bool {
+    let banned = ["Decode", "D", "DecodeParms", "DP", "Mask", "SMask", "ImageMask", "IM", "Alternates", "F", "FFilter", "FDecodeParms"]
+    for k in banned {
+        if s.dict.has(k) { return false }
+    }
+    let layers: u8 = match doc.lookup(s.dict, "ColorSpace") {
+        .Name(n) => if n == "DeviceRGB" { 3 } else if n == "DeviceGray" { 1 } else { 0 },
+        _ => 0,
+    }
+    if layers == 0 { return false }
+    if !(doc.lookup(s.dict, "BitsPerComponent") == markitdown.pdfdoc.Obj.Int(8)) { return false }
+    if j.layers != layers { return false }
+    let w = doc.lookup(s.dict, "Width")
+    let h = doc.lookup(s.dict, "Height")
+    w == markitdown.pdfdoc.Obj.Int(j.w) && h == markitdown.pdfdoc.Obj.Int(j.h)
+}
+
+/// The stream's filter names, resolved, in order.
+priv fn filter_names(mut doc: markitdown.pdfdoc.Document, dict: markitdown.pdfdoc.Dict) -> Vec<str> {
+    let out: Vec<str> = []
+    match doc.lookup(dict, "Filter") {
+        .Name(n) => out.push(n.clone()),
+        .Array(items) => for f in items {
+            match doc.resolve(f) {
+                .Name(n) => out.push(n.clone()),
+                _ => out.push(""),
+            }
+        },
+        .Null => {},
+        _ => out.push(""),
+    }
+    out
+}
+
+/// `PdfConverterWithOCR._ocr_full_pages`: for PDFs with no text at all, each page sent whole.
+///
+/// The original renders every page at 300 dpi with PDFium. Blood has no PDF renderer, so the port
+/// handles a scanned page: one picture covering at least half the page is sent by itself
+/// (see `picture_bytes`). Any other page fails with a `markitdown.core.Error`, which lands in the
+/// output as the original's `*[Error processing page N: …]*` line. When the document cannot be
+/// opened the original tries PyMuPDF, which it does not install; the port answers what the
+/// original then answers.
+priv fn ocr_full_pages(data: [u8], prompt: str, limits: Limits, mut budget: markitdown.core.Budget) -> str needs { markitdown.core.Llm } fails { markitdown.core.Error } {
+    let pages = match (try markitdown.pdf.open_pdf(data)) {
+        .Ok(v) => v,
+        .Err(e) => {
+            if e is markitdown.core.Error.Limit(_) { fail e }
+            budget.check()?
+            return "*[Error: Could not process scanned PDF]*"
+        },
+    }
+    let encrypted = pages.doc.encrypted()
+    let parts = markitdown.pdf.TextParts {}
+    for i in 0..pages.refs.len() {
+        let number = i + 1
+        parts.append("\n## Page $number\n", mut budget)?
+        match (try full_page(mut pages, i, encrypted, prompt, limits, mut budget)) {
+            .Ok(result) => {
+                parts.check_addition(markitdown.core.char_len(result.text) + 24, mut budget)?
+                let text = markitdown.core.strip(result.text).clone()
+                if text != "" {
+                    parts.append("*[Image OCR]\n$text\n[End OCR]*", mut budget)?
+                } else {
+                    parts.append("*[No text could be extracted from this page]*", mut budget)?
+                }
+            },
+            .Err(e) => {
+                if e is markitdown.core.Error.Limit(m) { fail budget.exceeded(m) }
+                budget.check()?
+                parts.append("*[Error processing page $number: ${error_text(e)}]*", mut budget)?
+            },
+        }
+    }
+    markitdown.core.strip(parts.join(budget)?).clone()
+}
+
+/// Python's `str(e)` for a failure.
+priv fn error_text(e: markitdown.core.Error) -> str {
+    match e {
+        .Failed { message, .. } => message.clone(),
+        .Limit(m) => m.clone(),
+        .Unsupported(m) => m.clone(),
+        .AllFailed(m) => m.clone(),
+    }
+}
+
+/// One page of `_ocr_full_pages`: its covering picture, read by the model.
+priv fn full_page(mut pages: markitdown.pdf.Pages, i: u64, encrypted: bool, prompt: str, limits: Limits, mut budget: markitdown.core.Budget) -> OcrResult needs { markitdown.core.Llm } fails { markitdown.core.Error } {
+    let page = markitdown.pdfinterp.run_page(mut pages.doc, pages.refs[i], i + 1, mut budget)?
+    let plumb = markitdown.pdfplumb.page_at(page, pages.geometries[i], pages.doctops[i])
+    check_render(plumb, plumb.bbox, 300.0, limits)?
+    // PDFium renders the whole page, so every JPEG on it is checked.
+    if !encrypted {
+        for img in plumb.images {
+            if markitdown.pdfplumb.image_item(page, img) is .Some(.Image(m)) {
+                let _ = inspect_jpeg(mut pages.doc, m.stream, limits)?
+            }
+        }
+    }
+    let b = plumb.bbox
+    let page_area = (b.x1 - b.x0) * (b.bottom - b.top)
+    let covering = plumb.images.len() == 1 && page_area > 0.0 && covered(plumb.images[0], b) * 2.0 >= page_area
+    if !covering {
+        fail markitdown.core.failed("NotImplementedError", "page ${i + 1} is not one scanned picture, and Blood cannot render PDF pages")
+    }
+    let .Some(.Image(m)) = markitdown.pdfplumb.image_item(page, plumb.images[0]) else {
+        fail markitdown.core.failed("NotImplementedError", "page ${i + 1} is not one scanned picture, and Blood cannot render PDF pages")
+    }
+    let (bytes, mimetype) = picture_bytes(mut pages.doc, m.stream, limits, true)?
+    extract_text(bytes, .Some(mimetype), prompt, limits)?
+}
+
+/// The area of the picture inside the page box.
+priv fn covered(img: markitdown.pdfplumb.Image, page: markitdown.pdfplumb.BBox) -> f64 {
+    let w = std.num.min<f64>(img.x1, page.x1) - std.num.max<f64>(img.x0, page.x0)
+    let h = std.num.min<f64>(img.bottom, page.bottom) - std.num.max<f64>(img.top, page.top)
+    if w <= 0.0 || h <= 0.0 { 0.0 } else { w * h }
+}

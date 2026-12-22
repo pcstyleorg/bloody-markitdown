@@ -1,0 +1,115 @@
+namespace markitdown.pdflayout
+
+priv fn page_of(bbox: markitdown.pdfinterp.Box, move items: Vec<markitdown.pdfinterp.Item>) -> markitdown.pdfinterp.Page {
+    markitdown.pdfinterp.Page { number: 1, bbox, rotate: 0, mediabox: bbox, cropbox: bbox, items: move items }
+}
+
+priv fn char_at(bbox: markitdown.pdfinterp.Box, text: str) -> markitdown.pdfinterp.Item {
+    let matrix = markitdown.pdfinterp.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: bbox.x0, f: bbox.y0 }
+    .Char(markitdown.pdfinterp.Char { bbox, text: text.clone(), fontname: "F", size: bbox.y1 - bbox.y0, adv: bbox.x1 - bbox.x0, upright: true, matrix })
+}
+
+/// A square character on a page of 200 by 200 points.
+priv fn square(x: f64, y: f64, size: f64, text: str) -> markitdown.pdfinterp.Item {
+    char_at(markitdown.pdfinterp.Box { x0: x, y0: y, x1: x + size, y1: y + size }, text)
+}
+
+const PAGE: markitdown.pdfinterp.Box = markitdown.pdfinterp.Box { x0: 0.0, y0: 0.0, x1: 200.0, y1: 200.0 }
+
+priv fn box_of(fields: Vec<str>) -> markitdown.pdfinterp.Box fails { std.Malformed } {
+    markitdown.pdfinterp.Box {
+        x0: std.num.parse_f64(fields[1])?
+        y0: std.num.parse_f64(fields[2])?
+        x1: std.num.parse_f64(fields[3])?
+        y1: std.num.parse_f64(fields[4])?
+    }
+}
+
+priv fn unhex(s: str) -> str fails { std.Malformed } {
+    let out: Vec<u8> = []
+    for i in 0..s.len() / 2 {
+        out.push((std.enc.hex_nibble(s.byte(2 * i)) ?? 0) * 16 + (std.enc.hex_nibble(s.byte(2 * i + 1)) ?? 0))
+    }
+    std.text.from_utf8(out)?
+}
+
+/// The items up to the end of the figure or page. `testdata/generate.py` describes the format.
+priv fn read_items(lines: Vec<str>, mut at: u64) -> Vec<markitdown.pdfinterp.Item> fails { std.Malformed } {
+    let items: Vec<markitdown.pdfinterp.Item> = []
+    while at < lines.len() && !lines[at].starts_with("P") {
+        let f = lines[at].split(" ")
+        at += 1
+        if f[0] == "E" { break }
+        if f[0] == "C" { items.push(char_at(box_of(f)?, unhex(f[5])?)) }
+        if f[0] == "F" {
+            let bbox = box_of(f)?
+            let matrix = markitdown.pdfinterp.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 }
+            items.push(.Figure(markitdown.pdfinterp.Figure { bbox, name: "f", matrix, items: read_items(lines, mut at)? }))
+        }
+        if f[0] == "O" {
+            items.push(.Line(markitdown.pdfinterp.Path { bbox: PAGE, pts: [], linewidth: 1.0, stroke: true, fill: false, evenodd: false }))
+        }
+    }
+    items
+}
+
+/// The first page of `name` whose text is not pdfminer's, or `""`.
+priv fn difference(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let lines = std.sys.Fs.read_text("pkg/pdflayout/testdata/$name.items")?.split("\n")
+    let want = std.sys.Fs.read_text("pkg/pdflayout/testdata/$name.txt")?.split("\u{c}")
+    let at: u64 = 0
+    let number: u64 = 0
+    while at < lines.len() && lines[at].starts_with("P") {
+        let bbox = box_of(lines[at].split(" "))?
+        at += 1
+        let got = page_text(page_of(bbox, read_items(lines, mut at)?))
+        if got != "${want[number]}\u{c}" { return "page ${number + 1} of $name: $got" }
+        number += 1
+    }
+    if number + 1 == want.len() { "" } else { "$number pages in $name" }
+}
+
+test "pages from PDFs read as pdfminer reads them" {
+    provide { std.sys.SystemFs } { assert difference("pages")? == "" }
+}
+
+test "random boxes read as pdfminer reads them" {
+    provide { std.sys.SystemFs } { assert difference("synthetic")? == "" }
+}
+
+test "of two pairs equally far apart the one made first is merged first" {
+    // pdfminer gives this or "c, a, b", depending on the run.
+    let page = page_of(PAGE, [square(60.0, 40.0, 10.0, "a"), square(0.0, 60.0, 10.0, "b"), square(80.0, 100.0, 10.0, "c")])
+    assert page_text(page) == "c\n\nb\n\na\n\n\u{c}"
+}
+
+/// `count` boxes below each other with ever wider gaps, so that each joins the group of all
+/// boxes above it.
+priv fn chain(count: u64) -> markitdown.pdfinterp.Page {
+    let items: Vec<markitdown.pdfinterp.Item> = []
+    let y: f64 = 5000.0
+    for i in 0..count {
+        items.push(square(20.0, y, 1.0, "a"))
+        y -= 1.7 + 0.004 * i.to_f64()
+    }
+    page_of(markitdown.pdfinterp.Box { x0: 0.0, y0: 0.0, x1: 100.0, y1: 5100.0 }, move items)
+}
+
+test "groups nested too deep for the original fail only when asked to" {
+    assert page_text_checked(chain(493))? == page_text(chain(493))
+    assert (try page_text_checked(chain(494))) is .Err(.Failed { kind: "RecursionError", .. })
+    assert page_text(chain(494)) == "${std.text.repeat("a\n\n", 494)}\u{c}"
+}
+
+test "absurd coordinates end neither the program nor the test" {
+    let huge = markitdown.pdfinterp.Box { x0: 0.0, y0: 0.0, x1: 1e300, y1: 1e300 }
+    assert page_text(page_of(huge, [char_at(huge, "a"), char_at(huge, "b")])) == "ab\n\n\u{c}"
+    let inf = std.f64.INFINITY
+    let nan = inf - inf
+    for v in [inf, -inf, nan, 1e19, -1e19] {
+        let odd = markitdown.pdfinterp.Box { x0: v, y0: 0.0, x1: 10.0, y1: v }
+        let items: Vec<markitdown.pdfinterp.Item> = [char_at(odd, "a"), square(0.0, 0.0, v, "b"), square(v, v, 5.0, "c"), square(9.0, 9.0, 5.0, "d")]
+        assert page_text(page_of(PAGE, items.clone())).contains("d")
+        assert page_text(page_of(odd, items)).contains("d")
+    }
+}

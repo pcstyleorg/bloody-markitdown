@@ -1,0 +1,500 @@
+namespace markitdown.youtube
+
+// The parts of `requests.Session` that youtube_transcript_api relies on: default headers,
+// the cookie jar, redirects, content decoding, and `Response.text` / `Response.json()`.
+
+/// `requests.utils.default_user_agent()` for the requests the original runs on.
+pub const USER_AGENT: str = "python-requests/2.34.2"
+
+/// `requests.Session.max_redirects`.
+priv const MAX_REDIRECTS: u64 = 30
+
+/// The most body bytes one response may bring, before or after decoding. Python has no limit.
+pub const MAX_BODY_BYTES: u64 = 67_108_864
+
+/// A `requests.Session` with youtube_transcript_api's `Accept-Language: en-US` header. Cookies
+/// expire against `now_secs`, Unix seconds that the caller supplies.
+pub struct Session {
+    pub jar: http.CookieJar
+    pub now_secs: i64 = 0
+}
+
+/// A session with no cookies. The jar's hash key is fixed: the jar is bounded and short-lived.
+pub fn Session.new(now_secs: i64) -> Session {
+    let key = std.crypto.SipKey.from_bytes([0x6d, 0x61, 0x72, 0x6b, 0x69, 0x74, 0x64, 0x6f, 0x77, 0x6e, 0x2d, 0x79, 0x74, 0x2d, 0x6a, 0x61])
+    Session { jar: http.CookieJar.with_key(key), now_secs }
+}
+
+/// What a request answered, after redirects and content decoding.
+pub struct Response {
+    pub status: u16
+    pub headers: http.ClientHeaders = http.ClientHeaders.new()
+    pub content: Vec<u8> = []
+    /// The URL of the last request, as `Response.url`.
+    pub url: str = ""
+}
+
+/// The scheme, host and path of a prepared URL, for the cookie jar.
+priv struct Target { https: bool, host: str, path: str }
+
+priv fn target_of(url: str) -> Target {
+    let parts = py_urlparse(url) ?? UrlParts {}
+    let host = parts.netloc.clone()
+    if find_opt(host, "@") is .Some(at) { host = host[at + 1..].clone() }
+    if !host.starts_with("[") {
+        if find_opt(host, ":") is .Some(colon) { host = host[..colon].clone() }
+    }
+    let path = if parts.path.is_empty() { "/" } else { parts.path.clone() }
+    Target { https: parts.scheme == "https", host, path }
+}
+
+/// `requests.Session.request(method, url, json=...)`: prepares the URL, sends the session's
+/// headers and cookies, keeps the cookies each response sets, and follows redirects the way
+/// `Session.resolve_redirects` does. Transport failures become `ConnectionError`, with a
+/// message shaped like urllib3's but naming Blood's cause.
+pub fn Session.request(mut s: Session, method: http.Method, url: str, json: Option<str>) -> Response needs { http.Client } fails { markitdown.core.Error } {
+    let current = prepare_url(url)?
+    let verb = method
+    let body = json.clone()
+    let hops: u64 = 0
+    loop {
+        let req = build_request(s, verb, current, body)?
+        let resp = http.Client.execute(req) catch {
+            e => fail client_failure(current, e),
+        }
+        let t = target_of(current)
+        for line in resp.headers.get_all("Set-Cookie") {
+            let _ = s.jar.store_set_cookie(t.host, t.path, t.https, line, s.now_secs)
+        }
+        let location = resp.headers.get("Location")
+        let redirect = resp.status == 301 || resp.status == 302 || resp.status == 303 || resp.status == 307 || resp.status == 308
+        if redirect && location is .Some(loc) {
+            if hops >= MAX_REDIRECTS { fail markitdown.core.failed("TooManyRedirects", "Exceeded 30 redirects.") }
+            hops += 1
+            current = redirect_target(current, loc)
+            if (resp.status == 303 || resp.status == 302) && !(verb is .Head) { verb = .Get }
+            if resp.status == 301 && verb is .Post { verb = .Get }
+            if resp.status != 307 && resp.status != 308 { body = .None }
+            continue
+        }
+        let content = decode_content(resp.headers, resp.body)?
+        break Response { status: resp.status, headers: resp.headers.clone(), content, url: current.clone() }
+    }
+}
+
+priv fn build_request(s: Session, method: http.Method, url: str, body: Option<str>) -> http.ClientRequest fails { markitdown.core.Error } {
+    let req = http.ClientRequest.new(method, url).with_max_response_bytes(MAX_BODY_BYTES)
+    let t = target_of(url)
+    let cookie = s.jar.cookie_header(t.host, t.path, t.https, s.now_secs)
+    let built = try {
+        let r = req.with_header("User-Agent", USER_AGENT)?
+        let r = r.with_header("Accept-Encoding", "gzip, deflate")?
+        let r = r.with_header("Accept", "*/*")?
+        let r = r.with_header("Connection", "keep-alive")?
+        let r = r.with_header("Accept-Language", "en-US")?
+        let r = match cookie {
+            .Some(c) => r.with_header("Cookie", c)?,
+            .None => r,
+        }
+        match body {
+            .Some(data) => r.with_header("Content-Type", "application/json")?.with_json_body(data),
+            .None => r,
+        }
+    } catch {
+        e => fail markitdown.core.failed("InvalidHeader", "$e"),
+    }
+    built
+}
+
+/// The exception requests raises when the transport fails.
+priv fn client_failure(url: str, e: http.ClientError) -> markitdown.core.Error {
+    match e {
+        .Response { kind, .. } => match kind {
+            .BodyTooLarge { .. } => markitdown.core.Error.Limit("a YouTube response is larger than $MAX_BODY_BYTES bytes"),
+            _ => markitdown.core.failed("ConnectionError", e.describe()),
+        },
+        .Request { kind, .. } => match kind {
+            .InvalidUrl { detail } => markitdown.core.failed("InvalidURL", "Invalid URL ${py_repr_str(url)}: $detail"),
+            _ => {
+                let t = target_of(url)
+                let port = if t.https { "443" } else { "80" }
+                let pool = if t.https { "HTTPSConnectionPool" } else { "HTTPConnectionPool" }
+                let parts = py_urlparse(url) ?? UrlParts {}
+                let path = if parts.path.is_empty() { "/" } else { parts.path.clone() }
+                if !parts.query.is_empty() {
+                    path.push("?")
+                    path.push(parts.query)
+                }
+                markitdown.core.failed("ConnectionError", "$pool(host=${py_repr_str(t.host)}, port=$port): Max retries exceeded with url: $path (Caused by ${e.describe()})")
+            },
+        },
+    }
+}
+
+/// Where a redirect goes: `Location` made absolute against the URL that answered, then requoted.
+priv fn redirect_target(base: str, location: str) -> str {
+    let loc = location.clone()
+    if loc.starts_with("//") {
+        let scheme = (py_urlparse(base) ?? UrlParts {}).scheme
+        loc = "$scheme:$loc"
+    }
+    let parts = py_urlparse(loc) ?? UrlParts {}
+    if parts.netloc.is_empty() { return requote_uri(urljoin(base, requote_uri(loc))) }
+    requote_uri(loc)
+}
+
+/// `urllib.parse.urljoin(base, url)` for a `url` without a network location.
+priv fn urljoin(base: str, url: str) -> str {
+    let b = py_urlparse(base) ?? UrlParts {}
+    let u = py_urlparse(url) ?? UrlParts {}
+    if !u.scheme.is_empty() && u.scheme != b.scheme { return url.clone() }
+    let path: str = ""
+    let query = u.query.clone()
+    let params = u.params.clone()
+    if u.path.is_empty() && u.params.is_empty() {
+        path = b.path.clone()
+        params = b.params.clone()
+        if u.query.is_empty() { query = b.query.clone() }
+    } else if u.path.starts_with("/") {
+        path = remove_dot_segments(u.path)
+    } else {
+        let dir: str = match (try std.text.rfind(b.path, "/")).ok() {
+            .Some(i) => b.path[..i + 1].clone(),
+            .None => "/",
+        }
+        dir.push(u.path)
+        path = remove_dot_segments(dir)
+    }
+    let out = "${b.scheme}://${b.netloc}$path"
+    if !params.is_empty() {
+        out.push(";")
+        out.push(params)
+    }
+    if !query.is_empty() {
+        out.push("?")
+        out.push(query)
+    }
+    if !u.fragment.is_empty() {
+        out.push("#")
+        out.push(u.fragment)
+    }
+    out
+}
+
+/// RFC 3986 §5.2.4, as urllib3 and `urljoin` apply it.
+priv fn remove_dot_segments(path: str) -> str {
+    let segs = path.split("/")
+    let out: Vec<str> = []
+    let n = segs.len()
+    for i in 0..n {
+        let seg = segs[i].clone()
+        if seg == ".." {
+            if out.len() > 1 { out.truncate(out.len() - 1) }
+            if i == n - 1 { out.push("") }
+        } else if seg == "." {
+            if i == n - 1 { out.push("") }
+        } else {
+            out.push(seg)
+        }
+    }
+    let joined = std.text.join(out, "/")
+    if path.starts_with("/") && !joined.starts_with("/") { "/$joined" } else { joined }
+}
+
+priv fn is_unreserved(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || b == '-' || b == '.' || b == '_' || b == '~'
+}
+
+priv fn is_sub_delim(b: u8) -> bool {
+    b == '!' || b == '$' || b == '&' || b == '\'' || b == '(' || b == ')' || b == '*' || b == '+' || b == ',' || b == ';' || b == '='
+}
+
+/// urllib3's `_encode_invalid_chars`: escapes what `allowed` refuses, and every `%` unless all
+/// of them already start valid escapes (whose hex it uppercases).
+priv fn encode_invalid(component: str, path: bool) -> str {
+    let n = component.len()
+    let valid: u64 = 0
+    let percents: u64 = 0
+    for i in 0..n {
+        if component.byte(i) == '%' {
+            percents += 1
+            if i + 2 < n && std.text.is_ascii_hexdigit(component.byte(i + 1)) && std.text.is_ascii_hexdigit(component.byte(i + 2)) { valid += 1 }
+        }
+    }
+    let encoded = valid == percents
+    let out: str = std.text.with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        let b = component.byte(i)
+        let escape = b == '%' && i + 2 < n && std.text.is_ascii_hexdigit(component.byte(i + 1)) && std.text.is_ascii_hexdigit(component.byte(i + 2))
+        if escape {
+            out.push(if encoded { "%" } else { "%25" })
+            out.push(std.text.ascii_upper_str(component[i + 1..i + 3].clone()))
+            i += 3
+            continue
+        }
+        let ok = b != '%' && (is_unreserved(b) || is_sub_delim(b) || b == ':' || b == '@' || b == '/' || (!path && b == '?'))
+        if b < 128 && ok {
+            out.push_byte(b)
+        } else {
+            out.push("%")
+            out.push(std.text.fmt_hex_u64_upper(b.to_u64(), 2))
+        }
+        i += 1
+    }
+    out
+}
+
+/// `requests.utils.requote_uri`: unreserved characters come out of their escapes, and anything
+/// left outside the safe set is escaped. A `%` that does not start a valid escape becomes `%25`.
+pub fn requote_uri(uri: str) -> str {
+    let n = uri.len()
+    let invalid = false
+    for i in 0..n {
+        if uri.byte(i) == '%' {
+            if i + 2 >= n || !std.text.is_ascii_alnum(uri.byte(i + 1)) || !std.text.is_ascii_alnum(uri.byte(i + 2)) { continue }
+            if !std.text.is_ascii_hexdigit(uri.byte(i + 1)) || !std.text.is_ascii_hexdigit(uri.byte(i + 2)) { invalid = true }
+        }
+    }
+    let out: str = std.text.with_capacity(n)
+    let bytes: [u8] = uri
+    let i: u64 = 0
+    while i < n {
+        let b = bytes[i]
+        if b == '%' && !invalid && i + 2 < n && std.text.is_ascii_hexdigit(bytes[i + 1]) && std.text.is_ascii_hexdigit(bytes[i + 2]) {
+            let c = hex_val(bytes[i + 1]) * 16 + hex_val(bytes[i + 2])
+            if c < 128 && is_unreserved(c) {
+                out.push_byte(c)
+            } else {
+                out.push(uri[i..i + 3].clone())
+            }
+            i += 3
+            continue
+        }
+        let safe = (is_unreserved(b) || is_sub_delim(b) || b == '#' || b == '/' || b == ':' || b == '?' || b == '@' || b == '[' || b == ']' || (b == '%' && !invalid))
+        if b < 128 && safe {
+            out.push_byte(b)
+        } else {
+            out.push("%")
+            out.push(std.text.fmt_hex_u64_upper(b.to_u64(), 2))
+        }
+        i += 1
+    }
+    out
+}
+
+/// `PreparedRequest.prepare_url(url)` for the `http(s)` URLs this package sends. Hosts are
+/// lowercased but not IDNA-encoded.
+pub fn prepare_url(raw: str) -> str fails { markitdown.core.Error } {
+    let url = markitdown.core.strip(raw).clone()
+    if url.contains(":") && !std.text.ascii_lower_str(url).starts_with("http") { return url }
+    let scheme_end = find_opt(url, "://")
+    let .Some(se) = scheme_end else {
+        fail markitdown.core.failed("MissingSchema", "Invalid URL ${py_repr_str(url)}: No scheme supplied. Perhaps you meant https://$url?")
+    }
+    let scheme = std.text.ascii_lower_str(url[..se].clone())
+    let rest = url[se + 3..].clone()
+    let auth_end = rest.len()
+    for i in 0..rest.len() {
+        let b = rest.byte(i)
+        if b == '/' || b == '?' || b == '#' {
+            auth_end = i
+            break
+        }
+    }
+    let authority = rest[..auth_end].clone()
+    let tail = rest[auth_end..].clone()
+    let userinfo: str = ""
+    let hostport = authority.clone()
+    if (try std.text.rfind(authority, "@")).ok() is .Some(at) {
+        userinfo = authority[..at + 1].clone()
+        hostport = authority[at + 1..].clone()
+    }
+    if hostport.is_empty() || hostport.starts_with(":") {
+        fail markitdown.core.failed("InvalidURL", "Invalid URL ${py_repr_str(url)}: No host supplied")
+    }
+    let fragment: Option<str> = .None
+    if find_opt(tail, "#") is .Some(h) {
+        fragment = .Some(tail[h + 1..].clone())
+        tail = tail[..h].clone()
+    }
+    let query: Option<str> = .None
+    if find_opt(tail, "?") is .Some(q) {
+        query = .Some(tail[q + 1..].clone())
+        tail = tail[..q].clone()
+    }
+    let path = if tail.is_empty() { "/" } else { remove_dot_segments(encode_invalid(tail, true)) }
+    let out = "$scheme://$userinfo${std.text.lower(hostport)}$path"
+    if query is .Some(q) {
+        out.push("?")
+        out.push(encode_invalid(q, false))
+    }
+    if fragment is .Some(f) {
+        out.push("#")
+        out.push(encode_invalid(f, false))
+    }
+    requote_uri(out)
+}
+
+/// urllib3's content decoding for `Accept-Encoding: gzip, deflate`: `gzip`, `x-gzip` and
+/// `deflate`, the last coding first. Other codings pass through.
+priv fn decode_content(headers: http.ClientHeaders, body: Vec<u8>) -> Vec<u8> fails { markitdown.core.Error } {
+    let coding = std.text.lower(headers.get("Content-Encoding") ?? "")
+    let codings: Vec<str> = []
+    if coding.contains(",") {
+        for part in coding.split(",") {
+            let c = std.text.trim(part)
+            if c == "gzip" || c == "x-gzip" || c == "deflate" { codings.push(c) }
+        }
+    } else if coding == "gzip" || coding == "x-gzip" || coding == "deflate" {
+        codings.push(coding.clone())
+    }
+    let data = body.clone()
+    let i = codings.len()
+    while i > 0 {
+        i -= 1
+        let c = codings[i].clone()
+        let decoded = try {
+            if c == "deflate" { inflate_any(data)? } else { std.compress.gzip.decompress(data, MAX_BODY_BYTES)? }
+        } catch {
+            _ => fail markitdown.core.failed("ContentDecodingError", "('Received response with content-encoding: $coding, but failed to decode it.')"),
+        }
+        data = decoded
+    }
+    data
+}
+
+/// urllib3's `DeflateDecoder`: zlib-wrapped first, raw DEFLATE when the zlib header is wrong.
+priv fn inflate_any(data: [u8]) -> Vec<u8> fails { std.compress.deflate.Error } {
+    let opts = std.compress.deflate.Options { max_out: MAX_BODY_BYTES }
+    let zlib = data.len() >= 2 && (data[0] & 0x0F) == 8 && ((data[0].to_u32() << 8) | data[1].to_u32()) % 31 == 0
+    if zlib { return std.compress.deflate.inflate(data[2..], opts)? }
+    std.compress.deflate.inflate(data, opts)?
+}
+
+/// `requests.utils.get_encoding_from_headers`.
+priv fn header_encoding(headers: http.ClientHeaders) -> Option<str> {
+    let .Some(ct) = headers.get("Content-Type") else { return .None }
+    let parts = ct.split(";")
+    if parts.is_empty() { return .None }
+    let kind = std.text.trim(parts[0])
+    for i in 1..parts.len() {
+        let p = std.text.trim(parts[i])
+        if p.is_empty() { continue }
+        let eq = find_opt(p, "=") ?? p.len()
+        let key = std.text.lower(std.text.trim_matches(p[..eq].clone(), " \"'"))
+        if key == "charset" {
+            let value = if eq < p.len() { std.text.trim_matches(p[eq + 1..].clone(), " \"'") } else { "" }
+            return .Some(std.text.trim_matches(value, "\"'"))
+        }
+    }
+    if kind.contains("text") { return .Some("ISO-8859-1") }
+    if kind.contains("application/json") { return .Some("utf-8") }
+    .None
+}
+
+/// `Response.text`: the header's charset, else ISO-8859-1 for `text/*`, else what
+/// charset-normalizer guesses, decoded with `errors="replace"`.
+pub fn Response.text(r: Response) -> str {
+    if r.content.is_empty() { return "" }
+    let label: Option<str> = match header_encoding(r.headers) {
+        .Some(e) => .Some(e),
+        .None => match markitdown.charset.detect(r.content) {
+            .Some(d) => .Some(d.charset.clone()),
+            .None => .None,
+        },
+    }
+    match label {
+        .Some(l) => match markitdown.charset.lookup(l) {
+            .Some(name) => markitdown.charset.decode_lossy(r.content, name),
+            .None => std.text.from_utf8_lossy(r.content),
+        },
+        .None => std.text.from_utf8_lossy(r.content),
+    }
+}
+
+/// `Response.json()`. Python's decoder messages are approximated from `std.json`'s errors, and
+/// documents nested more than 256 deep are refused (Python allows about 1000).
+pub fn Response.json(r: Response) -> std.json.Value fails { markitdown.core.Error } {
+    let text = if header_encoding(r.headers).is_none() && r.content.len() > 3 && std.bytes.is_valid_utf8(r.content) {
+        std.text.from_utf8_lossy(r.content)
+    } else {
+        r.text()
+    }
+    py_json_loads(text)?
+}
+
+/// `json.loads(text)`, failing as `JSONDecodeError` with Python's message and position. Python
+/// also reads `NaN`, `Infinity` and `-Infinity`, which fail here.
+pub fn py_json_loads(text: str) -> std.json.Value fails { markitdown.core.Error } {
+    std.json.decode_value_bytes(text, 256) catch {
+        e => {
+            let at = std.num.min<u64>(e.at, text.len())
+            let msg = if e.expected == "end of input" {
+                "Extra data"
+            } else if e.expected == "`:`" {
+                "Expecting ':' delimiter"
+            } else if e.expected.starts_with("`,`") {
+                "Expecting ',' delimiter"
+            } else if e.expected == "str" && !(at < text.len() && text.byte(at) == '"') {
+                "Expecting property name enclosed in double quotes"
+            } else {
+                "Expecting value"
+            }
+            if at < text.len() && text.byte(at) == '"' {
+                if string_error(text, at) is .Some((m, pos)) {
+                    msg = m
+                    at = pos
+                }
+            }
+            let before = text[..std.text.floor_char_boundary(text, at)].clone()
+            let pos = markitdown.core.char_len(before)
+            let line = std.text.count(before, "\n") + 1
+            let col = match (try std.text.rfind(before, "\n")).ok() {
+                .Some(nl) => markitdown.core.char_len(before[nl + 1..].clone()) + 1,
+                .None => pos + 1,
+            }
+            fail markitdown.core.failed("JSONDecodeError", "$msg: line $line column $col (char $pos)")
+        },
+    }
+}
+
+/// What Python's string scanner says about the string starting at `quote`, and where, or
+/// `.None` when the string itself is well formed.
+priv fn string_error(text: str, quote: u64) -> Option<(str, u64)> {
+    let n = text.len()
+    let i = quote + 1
+    loop {
+        if i >= n { return .Some(("Unterminated string starting at", quote)) }
+        let c = text.byte(i)
+        if c == '"' { return .None }
+        if c < 0x20 { return .Some(("Invalid control character at", i)) }
+        if c != '\\' {
+            i += 1
+            continue
+        }
+        if i + 1 >= n { return .Some(("Unterminated string starting at", quote)) }
+        let e = text.byte(i + 1)
+        if e == 'u' {
+            if !hex4_at(text, i + 2) { return .Some(("Invalid \\uXXXX escape", i + 1)) }
+            let high = hex_val(text.byte(i + 2)) == 0xD && hex_val(text.byte(i + 3)) >= 8 && hex_val(text.byte(i + 3)) <= 0xB
+            i += 6
+            if high && i + 1 < n && text.byte(i) == '\\' && text.byte(i + 1) == 'u' {
+                if !hex4_at(text, i + 2) { return .Some(("Invalid \\uXXXX escape", i + 1)) }
+                i += 6
+            }
+        } else if e == '"' || e == '\\' || e == '/' || e == 'b' || e == 'f' || e == 'n' || e == 'r' || e == 't' {
+            i += 2
+        } else {
+            return .Some(("Invalid \\escape", i))
+        }
+    }
+}
+
+priv fn hex4_at(text: str, at: u64) -> bool {
+    if at + 4 > text.len() { return false }
+    for k in at..at + 4 {
+        if !std.text.is_ascii_hexdigit(text.byte(k)) { return false }
+    }
+    true
+}

@@ -1,0 +1,59 @@
+namespace markitdown.media
+
+priv layer CaptionLlm: markitdown.core.Llm {
+    fn configured() -> bool { true }
+    fn caption(req: markitdown.core.CaptionRequest) -> Option<str> fails { markitdown.core.Error } {
+        if req.mimetype != "image/jpeg" || req.prompt != "Write a detailed caption for this image." || req.image.len() != 3 {
+            fail markitdown.core.failed("AssertionError", "unexpected request")
+        }
+        .Some("  Image caption.  ")
+    }
+}
+
+priv layer FailingLlm: markitdown.core.Llm {
+    fn configured() -> bool { true }
+    fn caption(req: markitdown.core.CaptionRequest) -> Option<str> fails { markitdown.core.Error } {
+        let _ = req.prompt
+        fail markitdown.core.failed("RuntimeError", "Caption request failed after client retries")
+    }
+}
+
+priv layer SilentLlm: markitdown.core.Llm {
+    fn configured() -> bool { true }
+    fn caption(req: markitdown.core.CaptionRequest) -> Option<str> fails { markitdown.core.Error } {
+        let _ = req.prompt
+        .None
+    }
+}
+
+priv fn jpeg_info() -> markitdown.core.StreamInfo {
+    markitdown.core.StreamInfo { extension: .Some(".jpg"), mimetype: .Some("image/jpeg") }
+}
+
+priv fn no_exiftool() -> markitdown.core.Options { markitdown.core.Options { exiftool_path: .Some("") } }
+
+test "a caption follows the metadata, stripped, under a Description heading" {
+    provide { CaptionLlm, std.sys.Process.Test, std.sys.Fs.Empty, std.sys.Env.Test } {
+        assert convert_image(b"abc", jpeg_info(), no_exiftool())?.markdown == "\n# Description:\nImage caption.\n"
+    }
+    provide { SilentLlm, std.sys.Process.Test, std.sys.Fs.Empty, std.sys.Env.Test } {
+        assert convert_image(b"abc", jpeg_info(), no_exiftool())?.markdown == ""
+    }
+    provide { markitdown.core.Llm.None, std.sys.Process.Test, std.sys.Fs.Empty, std.sys.Env.Test } {
+        assert convert_image(b"abc", jpeg_info(), no_exiftool())?.markdown == ""
+    }
+}
+
+test "a failed caption request fails the conversion" {
+    provide { FailingLlm, std.sys.Process.Test, std.sys.Fs.Empty, std.sys.Env.Test } {
+        assert (try convert_image(b"abc", jpeg_info(), no_exiftool())) == .Err(markitdown.core.failed("RuntimeError", "Caption request failed after client retries"))
+    }
+}
+
+test "the data URI's type is the stream's, else a guess from the extension" {
+    assert caption_mimetype(markitdown.core.StreamInfo { mimetype: .Some("image/x-custom") }) == "image/x-custom"
+    assert caption_mimetype(markitdown.core.StreamInfo { mimetype: .Some(""), extension: .Some(".JPG") }) == "image/jpeg"
+    assert caption_mimetype(markitdown.core.StreamInfo { extension: .Some(".png") }) == "image/png"
+    assert caption_mimetype(markitdown.core.StreamInfo { extension: .Some("png") }) == "application/octet-stream"
+    assert caption_mimetype(markitdown.core.StreamInfo {}) == "application/octet-stream"
+}

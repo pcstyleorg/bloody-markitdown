@@ -1,0 +1,161 @@
+namespace markitdown.docxread
+
+/// The tree in the text form `testdata/docxread/dump.py` prints from mammoth. The fixtures in
+/// `testdata/docxread/docx` come from `testdata/docxread/gen.py` run with `SLIM=1`.
+priv fn dump_text(parts: Vec<Part>) -> str {
+    let out = ""
+    let doc = read(parts) catch {
+        markitdown.core.Error.Failed { kind, message } => return "ERROR $kind ${q(.Some(message))}\n",
+        e => return "ERROR ${show(e)}\n",
+    }
+    out.push("Document\n")
+    for c in doc.children { dump_el(c, 1, mut out) }
+    out.push("Notes\n")
+    for n in doc.notes {
+        let kind = if n.key.kind is .Footnote { "footnote" } else { "endnote" }
+        out.push("  Note $kind ${q(.Some(n.key.id.clone()))}\n")
+        for c in n.body { dump_el(c, 2, mut out) }
+    }
+    out.push("Comments\n")
+    for c in doc.comments {
+        out.push("  Comment ${q(.Some(c.id.clone()))} author=${q(c.author_name)} initials=${q(c.author_initials)}\n")
+        for e in c.body { dump_el(e, 2, mut out) }
+    }
+    let map = read_embedded_style_map(parts) catch {
+        markitdown.core.Error.Failed { kind, message } => {
+            out.push("StyleMap ERROR $kind ${q(.Some(message))}\n")
+            return out
+        },
+        e => return "ERROR ${show(e)}\n",
+    }
+    out.push("StyleMap ${q(map)}\n")
+    out
+}
+
+priv fn show(e: markitdown.core.Error) -> str { std.text.show(e) }
+
+priv fn q(s: Option<str>) -> str {
+    let .Some(v) = s else { return "None" }
+    let out = "\""
+    for c: u32 in v.chars() {
+        if c == '\\' {
+            out.push("\\\\")
+        } else if c == '"' {
+            out.push("\\\"")
+        } else if c == '\n' {
+            out.push("\\n")
+        } else if c < 0x20 || c == 0x7F {
+            out.push("\\x${hex(c.to_u64(), 2)}")
+        } else {
+            out.push(char_str(c))
+        }
+    }
+    out.push("\"")
+    out
+}
+
+priv fn b(v: bool) -> str { if v { "1" } else { "0" } }
+
+priv fn fnv(data: Vec<u8>) -> str {
+    let h: u64 = 0x811C9DC5
+    for x in data {
+        h = h ^ x.to_u64()
+        h = (h * 0x01000193) & 0xFFFFFFFF
+    }
+    hex(h, 8)
+}
+
+priv fn dump_kids(children: Vec<Element>, depth: u64, mut out: str) {
+    for c in children { dump_el(c, depth + 1, mut out) }
+}
+
+priv fn dump_el(e: Element, depth: u64, mut out: str) {
+    for _ in 0..depth { out.push("  ") }
+    match e {
+        .Paragraph(p) => {
+            let num = match p.numbering {
+                .Some(n) => "(${q(.Some(n.level_index.clone()))},${b(n.is_ordered)})",
+                .None => "None",
+            }
+            out.push("Paragraph style_id=${q(p.style_id)} style_name=${q(p.style_name)} numbering=$num alignment=${q(p.alignment)}\n")
+            dump_kids(p.children, depth, mut out)
+        },
+        .Run(r) => {
+            let va = match r.vertical_alignment {
+                .Superscript => "superscript",
+                .Subscript => "subscript",
+                .Baseline => "baseline",
+            }
+            out.push("Run style_id=${q(r.style_id)} style_name=${q(r.style_name)} b=${b(r.is_bold)} i=${b(r.is_italic)} u=${b(r.is_underline)} s=${b(r.is_strikethrough)} caps=${b(r.is_all_caps)} smallcaps=${b(r.is_small_caps)} va=$va font=${q(r.font)} highlight=${q(r.highlight)}\n")
+            dump_kids(r.children, depth, mut out)
+        },
+        .Text(t) => out.push("Text ${q(.Some(t.clone()))}\n"),
+        .Tab => out.push("Tab\n"),
+        .Hyperlink(h) => {
+            out.push("Hyperlink href=${q(h.href)} anchor=${q(h.anchor)} target_frame=${q(h.target_frame)}\n")
+            dump_kids(h.children, depth, mut out)
+        },
+        .Checkbox(c) => out.push("Checkbox ${b(c)}\n"),
+        .Table(t) => {
+            out.push("Table style_id=${q(t.style_id)} style_name=${q(t.style_name)}\n")
+            dump_kids(t.children, depth, mut out)
+        },
+        .Row(r) => {
+            out.push("Row header=${b(r.is_header)}\n")
+            dump_kids(r.children, depth, mut out)
+        },
+        .Cell(c) => {
+            out.push("Cell colspan=${c.colspan} rowspan=${c.rowspan}\n")
+            dump_kids(c.children, depth, mut out)
+        },
+        .Break(k) => {
+            let kind = match k {
+                .Line => "line",
+                .Page => "page",
+                .Column => "column",
+            }
+            out.push("Break $kind\n")
+        },
+        .Image(i) => {
+            let got = match i.missing {
+                .Some(m) => "missing=${i.missing_error} ${q(.Some(m.clone()))}",
+                .None => "len=${i.data.len()} fnv=${fnv(i.data)}",
+            }
+            out.push("Image alt=${q(i.alt_text)} content_type=${q(i.content_type)} $got\n")
+        },
+        .Bookmark(name) => out.push("Bookmark ${q(.Some(name.clone()))}\n"),
+        .NoteReference(k) => {
+            let kind = if k.kind is .Footnote { "footnote" } else { "endnote" }
+            out.push("NoteReference $kind ${q(.Some(k.id.clone()))}\n")
+        },
+        .CommentReference(id) => out.push("CommentReference ${q(.Some(id.clone()))}\n"),
+    }
+}
+
+/// The parts of a .docx, in archive order.
+priv fn unzip(data: Vec<u8>) -> Vec<Part> fails { markitdown.core.Error } {
+    let budget = markitdown.core.Budget.new()
+    let r = markitdown.archive.open(data, mut budget)?
+    let parts: Vec<Part> = []
+    for i in 0..r.members.len() {
+        parts.push(Part { name: r.members[i].name.clone(), data: r.read_at(i, mut budget)? })
+    }
+    parts
+}
+
+test "every fixture reads to the tree mammoth reads" {
+    provide { std.sys.Host } {
+        let list = std.sys.Fs.read_text("testdata/docxread/list.txt")?
+        let count: u64 = 0
+        for path in list.lines() {
+            if path == "" { continue }
+            let (_, file) = split_path(path)
+            let stem: str = file[..file.len() - 5]
+            let want = std.sys.Fs.read_text("testdata/docxread/expected/$stem.txt")?
+            let got = dump_text(unzip(std.sys.Fs.read(path)?)?)
+            assert got == want
+            count += 1
+        }
+        assert count == 49
+    }
+}

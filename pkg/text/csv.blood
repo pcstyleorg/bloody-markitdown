@@ -1,14 +1,206 @@
 namespace markitdown.text
 
+const CSV_EXTENSIONS: [str; 1] = [".csv"]
+const CSV_MIME_PREFIXES: [str; 2] = ["text/csv", "application/csv"]
+
+/// `csv.field_size_limit()`: the most characters one field may hold.
+const CSV_FIELD_LIMIT: u64 = 131072
+
 /// Whether CsvConverter should be tried.
 pub fn accepts_csv(data: [u8], info: markitdown.core.StreamInfo) -> bool {
     let _ = data
-    info.matches([".csv"], ["text/csv", "application/csv"])
+    info.matches(CSV_EXTENSIONS, CSV_MIME_PREFIXES)
 }
 
-/// `CsvConverter.convert`.
+/// `CsvConverter.convert`: a Markdown table, as wide as the widest row. Blank rows at either end
+/// and right after the header go; a pipe is escaped with its backslashes doubled; a line break in
+/// a cell becomes a space. A field over the size limit fails as csv's `Error`.
 pub fn convert_csv(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options) -> markitdown.core.Converted fails { markitdown.core.Error } {
-    let _ = (data.len(), opts.keep_data_uris)
-    let _ = info.url.is_some()
-    fail markitdown.core.failed("NotImplementedError", "CsvConverter is not ported yet")
+    let _ = opts
+    let text = read_text(data, info)?
+    let rows = csv_rows(strip_boms(text))?
+    // `_trim_outer_blank_rows`: the header, then rows[start..end].
+    let header = 0
+    while header < rows.len() && rows[header].is_empty() { header += 1 }
+    if header == rows.len() { return markitdown.core.Converted { markdown: "" } }
+    let start = header + 1
+    while start < rows.len() && rows[start].is_empty() { start += 1 }
+    let end = rows.len()
+    while end > start && rows[end - 1].is_empty() { end -= 1 }
+    let columns = rows[header].len()
+    for i in start..end {
+        if rows[i].len() > columns { columns = rows[i].len() }
+    }
+    let out = std.bytes.Bytes.new()
+    push_table_row(mut out, rows[header], columns)
+    out.push_str("\n|")
+    for _ in 0..columns { out.push_str(" --- |") }
+    for i in start..end {
+        out.push_byte('\n')
+        push_table_row(mut out, rows[i], columns)
+    }
+    markitdown.core.Converted { markdown: std.text.from_utf8_lossy(out.view_of()) }
+}
+
+/// One table row: `| a | b |`, padded with empty cells to `columns`.
+priv fn push_table_row(mut out: std.bytes.Bytes, row: Vec<str>, columns: u64) {
+    out.push_str("| ")
+    for i in 0..columns {
+        if i > 0 { out.push_str(" | ") }
+        if i < row.len() { push_cell(mut out, row[i]) }
+    }
+    out.push_str(" |")
+}
+
+/// `_escape_table_cell`: each pipe gets the run of backslashes before it doubled and one more
+/// backslash; `\r\n`, `\n` and `\r` each become a space.
+priv fn push_cell(mut out: std.bytes.Bytes, cell: str) {
+    let s: [u8] = cell
+    let run: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s[i]
+        if c == '|' {
+            for _ in 0..run { out.push_byte('\\') }
+            out.push_str("\\|")
+        } else if c == '\r' || c == '\n' {
+            out.push_byte(' ')
+            if c == '\r' && i + 1 < s.len() && s[i + 1] == '\n' { i += 1 }
+        } else {
+            out.push_byte(c)
+        }
+        run = if c == '\\' { run + 1 } else { 0 }
+        i += 1
+    }
+}
+
+/// The parser states of CPython's `_csv.c`, for the `excel` dialect.
+@derive(Copy, Eq)
+priv enum CsvState { StartRecord, StartField, InField, InQuotedField, QuoteInQuotedField, EatCrnl }
+
+/// `list(csv.reader(io.StringIO(text, newline="")))`: lines end at `\r\n`, `\r` or `\n`; the
+/// reader is `excel`'s, not strict, so a stray quote is kept and a quoted field open at the end
+/// is closed there.
+priv fn csv_rows(text: str) -> Vec<Vec<str>> fails { markitdown.core.Error } {
+    let s: [u8] = text
+    let n = s.len()
+    let rows: Vec<Vec<str>> = []
+    let pos: u64 = 0
+    let field = std.bytes.Bytes.new()
+    let chars: u64 = 0
+    loop {
+        let fields: Vec<str> = []
+        let state: CsvState = .StartRecord
+        field.clear()
+        chars = 0
+        loop {
+            if pos >= n {
+                if chars != 0 || state is .InQuotedField {
+                    fields.push(csv_take(mut field))
+                    break
+                }
+                return rows
+            }
+            let line_end = pos
+            while line_end < n && s[line_end] != '\n' && s[line_end] != '\r' { line_end += 1 }
+            if line_end < n {
+                if s[line_end] == '\r' && line_end + 1 < n && s[line_end + 1] == '\n' { line_end += 1 }
+                line_end += 1
+            }
+            // 256 stands for the end of the line.
+            for i in pos..line_end + 1 {
+                let c: u32 = if i < line_end { s[i].to_u32() } else { 256 }
+                let eol = c == 256
+                let newline = c == '\n' || c == '\r'
+                if state is .StartRecord {
+                    if eol { continue }
+                    if newline {
+                        state = .EatCrnl
+                        continue
+                    }
+                    state = .StartField
+                }
+                match state {
+                    .StartField => {
+                        if newline || eol {
+                            fields.push(csv_take(mut field))
+                            chars = 0
+                            state = if eol { .StartRecord } else { .EatCrnl }
+                        } else if c == '"' {
+                            state = .InQuotedField
+                        } else if c == ',' {
+                            fields.push(csv_take(mut field))
+                            chars = 0
+                        } else {
+                            csv_add(mut field, mut chars, c)?
+                            state = .InField
+                        }
+                    },
+                    .InField => {
+                        if newline || eol {
+                            fields.push(csv_take(mut field))
+                            chars = 0
+                            state = if eol { .StartRecord } else { .EatCrnl }
+                        } else if c == ',' {
+                            fields.push(csv_take(mut field))
+                            chars = 0
+                            state = .StartField
+                        } else {
+                            csv_add(mut field, mut chars, c)?
+                        }
+                    },
+                    .InQuotedField => {
+                        if eol {
+                        } else if c == '"' {
+                            state = .QuoteInQuotedField
+                        } else {
+                            csv_add(mut field, mut chars, c)?
+                        }
+                    },
+                    .QuoteInQuotedField => {
+                        if c == '"' {
+                            csv_add(mut field, mut chars, c)?
+                            state = .InQuotedField
+                        } else if c == ',' {
+                            fields.push(csv_take(mut field))
+                            chars = 0
+                            state = .StartField
+                        } else if newline || eol {
+                            fields.push(csv_take(mut field))
+                            chars = 0
+                            state = if eol { .StartRecord } else { .EatCrnl }
+                        } else {
+                            csv_add(mut field, mut chars, c)?
+                            state = .InField
+                        }
+                    },
+                    .EatCrnl => {
+                        // A line ends at its first line break, so only `\n` of `\r\n` and the
+                        // end of the line can follow one.
+                        if eol { state = .StartRecord }
+                    },
+                    .StartRecord => {},
+                }
+            }
+            pos = line_end
+            if state is .StartRecord { break }
+        }
+        rows.push(fields)
+    }
+}
+
+/// `parse_add_char`: the limit counts characters, so only a byte that starts one is counted.
+priv fn csv_add(mut field: std.bytes.Bytes, mut chars: u64, c: u32) fails { markitdown.core.Error } {
+    let b = c.to_u8()
+    if b & 0xC0 != 0x80 {
+        if chars >= CSV_FIELD_LIMIT { fail markitdown.core.failed("Error", "field larger than field limit ($CSV_FIELD_LIMIT)") }
+        chars += 1
+    }
+    field.push_byte(b)
+}
+
+priv fn csv_take(mut field: std.bytes.Bytes) -> str {
+    let s = std.text.from_utf8_lossy(field.view_of())
+    field.clear()
+    s
 }

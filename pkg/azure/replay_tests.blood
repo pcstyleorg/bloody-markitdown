@@ -1,0 +1,263 @@
+namespace markitdown.azure
+
+// Replays the exchanges recorded from the Python converters (`testdata/*.json`, written by
+// running them against a scripted transport) and checks that the port sends the same requests,
+// sleeps as long between them, and returns the same Markdown or error.
+
+/// Answers each request with the next recorded response.
+priv layer ReplayClient(move replies: Vec<http.StubReply>): http.Client needs { http.Client, http.ClientStubCtrl } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        let n = http.ClientStubCtrl.request_count()
+        http.ClientStubCtrl.set_default_reply(replies.get_cloned(n))
+        http.Client.open(req)?
+    }
+    fn read_body(mut handle: http.BodyHandle, max_bytes: u64) -> http.ClientBodyChunk fails { http.ClientError } {
+        http.Client.read_body(mut handle, max_bytes)?
+    }
+    fn close_body(move handle: http.BodyHandle) fails { http.ClientError } {
+        http.Client.close_body(move handle)?
+    }
+    fn execute_all(reqs: [http.ClientRequest], max_in_flight: u64) -> Vec<Result<http.ClientResponse, http.ClientError>> {
+        http.Client.execute_all(reqs, max_in_flight)
+    }
+}
+
+priv fn td_str(v: PyVal, key: str) -> str {
+    match py_get(v, key) {
+        .Some(.Str(s)) => s.clone(),
+        _ => "",
+    }
+}
+
+priv fn td_opt(v: PyVal, key: str) -> Option<str> {
+    match py_get(v, key) {
+        .Some(.Str(s)) => .Some(s.clone()),
+        _ => .None,
+    }
+}
+
+priv fn td_list(v: PyVal, key: str) -> Option<Vec<str>> {
+    match py_get(v, key) {
+        .Some(.List(items)) => {
+            let out: Vec<str> = []
+            for i in items { out.push(py_str(i)) }
+            .Some(out)
+        },
+        _ => .None,
+    }
+}
+
+priv fn td_bytes(v: PyVal, key: str) -> Vec<u8> {
+    let s = td_str(v, key)
+    std.enc.base64_decode_vec(std.bytes.of_str(s), std.enc.Base64.Standard) ?? []
+}
+
+priv fn td_credential(ctor: PyVal) -> Credential {
+    match td_opt(ctor, "credential") {
+        .Some(c) => if c == "token" { .Token("tok-abc") } else { .Key(c) },
+        .None => .Default,
+    }
+}
+
+priv fn td_info(v: PyVal) -> markitdown.core.StreamInfo {
+    let info = py_value(v, "info")
+    markitdown.core.StreamInfo { mimetype: td_opt(info, "mimetype"), extension: td_opt(info, "extension") }
+}
+
+priv fn td_replies(v: PyVal) -> Vec<http.StubReply> {
+    let out: Vec<http.StubReply> = []
+    if py_get(v, "responses") is .Some(.List(items)) {
+        for r in items {
+            let headers = http.ClientHeaders.new()
+            if py_get(r, "headers") is .Some(.Dict { keys, vals }) {
+                for i in 0..keys.len() { headers.append(keys[i], py_str(vals[i])) ?? () }
+            }
+            let status: u16 = match py_get(r, "status") {
+                .Some(.Int(t)) => (std.num.parse_u64(t) ?? 0).to_u16(),
+                _ => 0,
+            }
+            out.push(http.StubReply.Ok { status, headers, body: td_bytes(r, "body_b64") })
+        }
+    }
+    out
+}
+
+/// The headers that matter, lowercased and sorted, one `name: value` per line.
+priv fn sent_headers(req: http.ClientRequest) -> str {
+    let lines: Vec<str> = []
+    for h in req.headers.entries() {
+        let name = std.text.ascii_lower_str(h.name)
+        if name == "x-ms-client-request-id" || name == "user-agent" || name == "content-length" { continue }
+        lines.push("$name: ${std.text.from_utf8_lossy(h.value)}")
+    }
+    lines.sort()
+    std.text.join(lines, "\n")
+}
+
+priv fn recorded_headers(r: PyVal) -> str {
+    let lines: Vec<str> = []
+    if py_get(r, "headers") is .Some(.Dict { keys, vals }) {
+        for i in 0..keys.len() { lines.push("${keys[i]}: ${py_str(vals[i])}") }
+    }
+    lines.sort()
+    std.text.join(lines, "\n")
+}
+
+priv fn sent_body(req: http.ClientRequest) -> Vec<u8> {
+    match req.body {
+        .Empty => [],
+        .Bytes { data } => data.clone(),
+        .Text { data } => std.bytes.of_str(data),
+        .Json { data } => std.bytes.of_str(data),
+    }
+}
+
+/// The recorded sleeps in nanoseconds, summed the way `std.sys.Clock.Test` adds them.
+priv fn recorded_sleep_ns(v: PyVal) -> u64 {
+    let total: u64 = 0
+    if py_get(v, "sleeps") is .Some(.List(items)) {
+        for s in items {
+            let secs: f64 = match s {
+                .Float(x) => x,
+                .Int(t) => parse_float(t) ?? 0.0,
+                _ => 0.0,
+            }
+            total += (secs * 1000000000.0).to_u64()
+        }
+    }
+    total
+}
+
+/// Replays `testdata/<name>.json` and returns `""`, or the first difference.
+priv fn replay(name: str) -> str needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("pkg/azure/testdata/$name.json") catch { _ => return "cannot read $name" }
+    let v = py_from_json(std.json.Value.parse(text) catch { _ => return "bad json $name" })
+    let ctor = py_value(v, "ctor")
+    let data = td_bytes(v, "data_b64")
+    let info = td_info(v)
+    let replies = td_replies(v)
+    let outcome: Result<markitdown.core.Converted, markitdown.core.Error> = .Ok(markitdown.core.Converted { markdown: "" })
+    let sent: Vec<http.ClientRequest> = []
+    let slept: u64 = 0
+    let accepted = false
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.sys.Env.Empty, std.sys.Fs.Empty, std.sys.Process.Test } {
+        provide { ReplayClient(move replies) } {
+            if td_str(v, "kind") == "docintel" {
+                let c = DocIntel {
+                    endpoint: td_str(ctor, "endpoint")
+                    credential: td_credential(ctor)
+                    api_version: td_opt(ctor, "api_version") ?? DOCINTEL_API_VERSION
+                    model_id: td_opt(ctor, "model_id") ?? "prebuilt-layout"
+                    features: td_list(ctor, "features") ?? []
+                    query_fields: td_list(ctor, "query_fields") ?? []
+                }
+                accepted = c.accepts(data, info)
+                outcome = try c.convert(data, info, markitdown.core.Options {})
+            } else {
+                let c = Understanding {
+                    endpoint: td_str(ctor, "endpoint")
+                    credential: td_credential(ctor)
+                    analyzer_id: td_opt(ctor, "analyzer_id")
+                    file_types: td_list(ctor, "file_types")
+                }
+                accepted = c.accepts(data, info)
+                outcome = try c.convert(data, info, markitdown.core.Options {})
+            }
+        }
+        sent = http.ClientStubCtrl.requests()
+        slept = std.sys.Clock.TestControl.reading()
+    }
+    let want_requests: Vec<PyVal> = match py_get(v, "requests") {
+        .Some(.List(items)) => items.clone(),
+        _ => [],
+    }
+    if sent.len() != want_requests.len() {
+        return "$name: sent ${sent.len()} requests, the original ${want_requests.len()}"
+    }
+    for i in 0..sent.len() {
+        let want = want_requests[i]
+        let method: str = match sent[i].method {
+            .Get => "GET",
+            .Post => "POST",
+            _ => "OTHER",
+        }
+        if method != td_str(want, "method") { return "$name #$i: method $method != ${td_str(want, "method")}" }
+        if sent[i].url != td_str(want, "url") { return "$name #$i: url ${sent[i].url} != ${td_str(want, "url")}" }
+        if sent_headers(sent[i]) != recorded_headers(want) {
+            return "$name #$i: headers\n${sent_headers(sent[i])}\n!=\n${recorded_headers(want)}"
+        }
+        if sent_body(sent[i]) != td_bytes(want, "body_b64") {
+            return "$name #$i: body ${std.text.from_utf8_lossy(sent_body(sent[i]))} != ${std.text.from_utf8_lossy(td_bytes(want, "body_b64"))}"
+        }
+    }
+    if slept != recorded_sleep_ns(v) { return "$name: slept $slept ns, the original ${recorded_sleep_ns(v)}" }
+    let want_accepts = py_get(v, "accepts") is .Some(.Bool(true))
+    if py_get(v, "accepts") is .Some(_) && accepted != want_accepts { return "$name: accepts $accepted" }
+    match outcome {
+        .Ok(r) => {
+            if py_get(v, "markdown") is .Some(.Str(want)) {
+                if r.markdown != want { return "$name: markdown\n${r.markdown}\n!=\n$want" }
+            } else {
+                return "$name: converted, but the original raised ${td_str(v, "error_type")}: ${td_str(v, "error")}"
+            }
+        },
+        .Err(e) => {
+            let got = match e {
+                .Failed { kind, message } => "$kind: $message",
+                _ => std.text.show(e),
+            }
+            let want = "${td_str(v, "error_type")}: ${td_str(v, "error")}"
+            if got != want { return "$name: error\n$got\n!=\n$want" }
+        },
+    }
+    ""
+}
+
+test "Document Intelligence sends the requests the SDK sends and reads the same answers" {
+    provide { std.sys.SystemFs } {
+        for name in [
+            "di_pdf_key", "di_docx_token_features", "di_pdf_features_query", "di_features_empty_list",
+            "di_retry_after_polling", "di_failed_operation", "di_canceled_operation", "di_initial_400",
+            "di_initial_401", "di_initial_404_text", "di_initial_429_retry", "di_poll_503_exhausted",
+            "di_poll_no_status", "di_poll_400", "di_no_operation_location", "di_resource_location",
+            "di_jpeg_mime_only_multi_docs", "di_selection_group", "di_weird_chars",
+        ] {
+            assert replay(name) == ""
+        }
+    }
+}
+
+test "Content Understanding sends the requests the SDK sends and formats the same answers" {
+    provide { std.sys.SystemFs } {
+        for name in [
+            "cu_pdf_key", "cu_mp4_token", "cu_wav_alias_mime", "cu_empty_result", "cu_retry_after_polling",
+            "cu_failed_operation", "cu_initial_400", "cu_custom_analyzer_doc", "cu_custom_analyzer_audio_pdf",
+            "cu_custom_analyzer_missing", "cu_known_prebuilt", "cu_heic_ext_mime", "cu_restricted_types",
+            "cu_weird_analyzer",
+        ] {
+            assert replay(name) == ""
+        }
+    }
+}
+
+/// Formats `testdata/<name>.json`'s `result` and returns `""`, or the difference.
+priv fn llm_case(name: str) -> str needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("pkg/azure/testdata/$name.json") catch { _ => return "cannot read $name" }
+    let v = py_from_json(std.json.Value.parse(text) catch { _ => return "bad json $name" })
+    let got = to_llm_input(py_value(v, "result")) catch { e => return "$name: ${std.text.show(e)}" }
+    let want = td_str(v, "markdown")
+    if got != want { return "$name:\n$got\n!=\n$want" }
+    ""
+}
+
+test "to_llm_input formats every recorded result as the SDK does" {
+    provide { std.sys.SystemFs } {
+        for name in [
+            "llm_page_spans", "llm_page_spans_none", "llm_existing_marker", "llm_classification",
+            "llm_av_segments", "llm_av_single", "llm_scalars", "llm_pages_list", "llm_warnings_unknown_kind",
+            "llm_empty_contents", "llm_no_contents", "llm_parent_only",
+        ] {
+            assert llm_case(name) == ""
+        }
+    }
+}

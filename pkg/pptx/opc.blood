@@ -1,0 +1,361 @@
+namespace markitdown.pptx
+
+// The Open Packaging Convention layer of python-pptx 1.0.2 (`pptx.opc.package`): the package is
+// read by walking relationships from `/_rels/.rels`, every reachable part gets a content type,
+// and the XML parts python-pptx gives a class of their own are parsed as they load.
+
+priv const NS_P: str = "http://schemas.openxmlformats.org/presentationml/2006/main"
+priv const NS_A: str = "http://schemas.openxmlformats.org/drawingml/2006/main"
+priv const NS_R: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+priv const NS_C: str = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+priv const NS_ASVG: str = "http://schemas.microsoft.com/office/drawing/2016/SVG/main"
+priv const NS_PR: str = "http://schemas.openxmlformats.org/package/2006/relationships"
+priv const NS_CT: str = "http://schemas.openxmlformats.org/package/2006/content-types"
+
+priv const RT_BASE: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+
+priv const CT_PRS_MAIN: str = "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"
+priv const CT_PRS_MACRO: str = "application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml"
+
+/// One relationship. `target` indexes `Package.parts` and means nothing for an external one.
+priv struct Rel {
+    id: str
+    reltype: str
+    external: bool
+    target: u64
+}
+
+/// One loaded part. `doc` holds the parsed XML of the parts python-pptx parses on load.
+priv struct Part {
+    name: str
+    content_type: str
+    member: u64
+    /// Indexes `Package.docs`.
+    doc: Option<u64> = .None
+    rels: Vec<Rel> = []
+}
+
+priv struct Package {
+    reader: markitdown.archive.Reader
+    parts: Vec<Part>
+    docs: Vec<markitdown.xmldom.Doc>
+    rels: Vec<Rel>
+}
+
+/// A relationship as written, before its target is resolved.
+priv struct RawRel {
+    id: str
+    reltype: str
+    target_ref: str
+    external: bool
+}
+
+/// The rels of one partname reached by the walk.
+priv struct RelsEntry {
+    name: str
+    rels: Vec<RawRel>
+}
+
+/// The python-pptx class a content type loads as, which decides what a part can do.
+priv fn part_class(content_type: str) -> str {
+    match content_type {
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml" => "PresentationPart",
+        "application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml" => "PresentationPart",
+        "application/vnd.openxmlformats-officedocument.presentationml.template.main+xml" => "PresentationPart",
+        "application/vnd.openxmlformats-officedocument.presentationml.slideshow.main+xml" => "PresentationPart",
+        "application/vnd.openxmlformats-package.core-properties+xml" => "CorePropertiesPart",
+        "application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml" => "NotesMasterPart",
+        "application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml" => "NotesSlidePart",
+        "application/vnd.openxmlformats-officedocument.presentationml.slide+xml" => "SlidePart",
+        "application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml" => "SlideLayoutPart",
+        "application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml" => "SlideMasterPart",
+        "application/vnd.openxmlformats-officedocument.drawingml.chart+xml" => "ChartPart",
+        "image/bmp" | "image/gif" | "image/jpeg" | "image/vnd.ms-photo" | "image/png" | "image/tiff" | "image/x-emf" | "image/x-wmf" | "image/jpg" => "ImagePart",
+        "video/x-ms-asf" | "video/avi" | "video/quicktime" | "video/mp4" | "video/mpeg" | "video/msvideo" | "application/x-shockwave-flash" | "video/unknown" | "video/x-ms-wmv" | "video/x-msvideo" => "MediaPart",
+        _ => "Part",
+    }
+}
+
+priv fn is_xml_class(class: str) -> bool {
+    class != "Part" && class != "ImagePart" && class != "MediaPart"
+}
+
+/// A Python exception, as `markitdown.core` records it.
+priv fn py(kind: str, message: str) -> markitdown.core.Error { markitdown.core.failed(kind, message) }
+
+/// Python's `str(KeyError(message))`.
+priv fn key_error(message: str) -> markitdown.core.Error { py("KeyError", py_repr(message)) }
+
+priv fn no_attribute(class: str, name: str) -> markitdown.core.Error {
+    py("AttributeError", "'$class' object has no attribute '$name'")
+}
+
+/// `posixpath.normpath` for an absolute path.
+priv fn normpath(path: str) -> str {
+    let initial: u64 = 0
+    if path.starts_with("/") {
+        initial = if path.starts_with("//") && !path.starts_with("///") { 2 } else { 1 }
+    }
+    let comps: Vec<str> = []
+    for comp in path.split("/") {
+        if comp == "" || comp == "." { continue }
+        let last_is_up = if comps.len() > 0 { comps[comps.len() - 1] == ".." } else { false }
+        if comp != ".." || (initial == 0 && comps.is_empty()) || last_is_up {
+            comps.push(comp.clone())
+        } else if comps.len() > 0 {
+            comps.truncate(comps.len() - 1)
+        }
+    }
+    let out = ""
+    for _ in 0..initial { out.push("/") }
+    out.push(std.text.join(comps, "/"))
+    if out == "" { "." } else { out }
+}
+
+/// `PackURI.from_rel_ref`: `posixpath.abspath(posixpath.join(base, ref))`.
+priv fn from_rel_ref(base: str, target: str) -> str {
+    let joined = if target.starts_with("/") {
+        target.clone()
+    } else if base == "" || base.ends_with("/") {
+        "$base$target"
+    } else {
+        "$base/$target"
+    }
+    normpath(joined)
+}
+
+/// `PackURI.baseURI`: `posixpath.split(partname)[0]`.
+priv fn base_uri(partname: str) -> str {
+    let at = (std.text.rfind(partname, "/") catch { NotFound { .. } => return "" }) + 1
+    let head: str = partname[..at]
+    let all_slashes = true
+    for i in 0..head.len() {
+        if head.byte(i) != '/' { all_slashes = false }
+    }
+    if all_slashes { return head }
+    let end = head.len()
+    while end > 0 && head.byte(end - 1) == '/' { end -= 1 }
+    head[..end].clone()
+}
+
+/// `PackURI.rels_uri`.
+priv fn rels_uri(partname: str) -> str {
+    let base = base_uri(partname)
+    let filename = markitdown.core.basename(partname)
+    let dir = if base == "" || base.ends_with("/") { "${base}_rels" } else { "$base/_rels" }
+    "$dir/$filename.rels"
+}
+
+/// `PackURI.ext`: the extension without its dot.
+priv fn partname_ext(partname: str) -> str {
+    let e = markitdown.core.splitext(partname)
+    if e.starts_with(".") { e[1..].clone() } else { e }
+}
+
+/// Parses one XML part or rels item the way `pptx.oxml.parse_xml` does.
+priv fn parse_xml(data: [u8]) -> markitdown.xmldom.Doc fails { markitdown.core.Error } {
+    markitdown.xmldom.parse(data) catch { e => fail py("XMLSyntaxError", e.message) }
+}
+
+/// The member index for each partname, the last of duplicate names winning as in a Python dict.
+priv fn member_index(members: Vec<markitdown.archive.Member>) -> Map<str, u64> {
+    let index: Map<str, u64> = Map.new()
+    for i in 0..members.len() {
+        index.insert("/${members[i].name}", i)
+    }
+    index
+}
+
+priv fn read_member(pkg_reader: markitdown.archive.Reader, index: Map<str, u64>, partname: str, mut budget: markitdown.core.Budget) -> Vec<u8> fails { markitdown.core.Error } {
+    let .Some(i) = index.lookup(partname) else { fail key_error("no member '$partname' in package") }
+    pkg_reader.read_at(i, mut budget)?
+}
+
+priv fn raw_rels(doc: markitdown.xmldom.Doc) -> Vec<RawRel> fails { markitdown.core.Error } {
+    let out: Vec<RawRel> = []
+    for e in doc.children_named(doc.root, NS_PR, "Relationship") {
+        let tag = "{$NS_PR}Relationship"
+        let .Some(id) = doc.attr_ns(e, "", "Id") else { fail py("InvalidXmlError", "required 'Id' attribute not present on element $tag") }
+        let .Some(reltype) = doc.attr_ns(e, "", "Type") else { fail py("InvalidXmlError", "required 'Type' attribute not present on element $tag") }
+        let .Some(target_ref) = doc.attr_ns(e, "", "Target") else { fail py("InvalidXmlError", "required 'Target' attribute not present on element $tag") }
+        let mode = doc.attr_ns(e, "", "TargetMode") ?? "Internal"
+        out.push(RawRel { id, reltype, target_ref, external: mode == "External" })
+    }
+    out
+}
+
+priv fn rels_for(pkg_reader: markitdown.archive.Reader, index: Map<str, u64>, partname: str, mut budget: markitdown.core.Budget) -> Vec<RawRel> fails { markitdown.core.Error } {
+    let uri = rels_uri(partname)
+    if !index.contains(uri) { return [] }
+    let data = read_member(pkg_reader, index, uri, mut budget)?
+    raw_rels(parse_xml(data)?)?
+}
+
+/// `_ContentTypeMap`: overrides by lowercased partname, then defaults by lowercased extension.
+priv struct ContentTypes {
+    overrides: Map<str, str>
+    defaults: Map<str, str>
+}
+
+priv fn content_types(doc: markitdown.xmldom.Doc) -> ContentTypes fails { markitdown.core.Error } {
+    let types = ContentTypes { overrides: Map.new(), defaults: Map.new() }
+    for e in doc.children_named(doc.root, NS_CT, "Override") {
+        let tag = "{$NS_CT}Override"
+        let .Some(name) = doc.attr_ns(e, "", "PartName") else { fail py("InvalidXmlError", "required 'PartName' attribute not present on element $tag") }
+        let .Some(ct) = doc.attr_ns(e, "", "ContentType") else { fail py("InvalidXmlError", "required 'ContentType' attribute not present on element $tag") }
+        types.overrides.insert(std.text.lower(name), ct)
+    }
+    for e in doc.children_named(doc.root, NS_CT, "Default") {
+        let tag = "{$NS_CT}Default"
+        let .Some(ext) = doc.attr_ns(e, "", "Extension") else { fail py("InvalidXmlError", "required 'Extension' attribute not present on element $tag") }
+        let .Some(ct) = doc.attr_ns(e, "", "ContentType") else { fail py("InvalidXmlError", "required 'ContentType' attribute not present on element $tag") }
+        types.defaults.insert(std.text.lower(ext), ct)
+    }
+    types
+}
+
+priv fn ContentTypes.lookup(t: ContentTypes, partname: str) -> str fails { markitdown.core.Error } {
+    if t.overrides.get_view(std.text.lower(partname)) is .Some(ct) { return ct.to_owned() }
+    if t.defaults.get_view(std.text.lower(partname_ext(partname))) is .Some(ct) { return ct.to_owned() }
+    fail key_error("no content-type for partname '$partname' in [Content_Types].xml")
+}
+
+/// `_PackageLoader._xml_rels`: the rels of the package and of every partname it reaches,
+/// depth first, in the order Python's recursion visits them.
+priv fn walk_rels(pkg_reader: markitdown.archive.Reader, index: Map<str, u64>, mut budget: markitdown.core.Budget) -> Vec<RelsEntry> fails { markitdown.core.Error } {
+    let entries: Vec<RelsEntry> = [RelsEntry { name: "/", rels: rels_for(pkg_reader, index, "/", mut budget)? }]
+    let visited: Set<str> = Set.new()
+    let _ = visited.insert("/")
+    // Each frame is an entry and the next of its rels to follow.
+    let stack: Vec<(u64, u64)> = [(0, 0)]
+    while stack.len() > 0 {
+        let top = stack.len() - 1
+        let (entry, next) = stack[top]
+        if next >= entries[entry].rels.len() {
+            stack.truncate(top)
+            continue
+        }
+        stack[top] = (entry, next + 1)
+        let rel = entries[entry].rels.get_view(next)
+        let .Some(r) = rel else { continue }
+        if r.external { continue }
+        let target = from_rel_ref(base_uri(entries[entry].name), r.target_ref)
+        if visited.contains(target) { continue }
+        let _ = visited.insert(target.clone())
+        let rels = rels_for(pkg_reader, index, target, mut budget)?
+        entries.push(RelsEntry { name: target, rels })
+        stack.push((entries.len() - 1, 0))
+    }
+    entries
+}
+
+/// Resolves raw rels against the loaded parts, dropping internal ones whose target is missing
+/// and letting a repeated `Id` replace the earlier one in place, as the rels dict does.
+priv fn resolve_rels(base: str, raw: Vec<RawRel>, by_name: Map<str, u64>) -> Vec<Rel> {
+    let out: Vec<Rel> = []
+    for r in raw {
+        let target: u64 = 0
+        if !r.external {
+            let .Some(t) = by_name.lookup(from_rel_ref(base, r.target_ref)) else { continue }
+            target = t
+        }
+        let rel = Rel { id: r.id.clone(), reltype: r.reltype.clone(), external: r.external, target }
+        let found: Option<u64> = .None
+        for i in 0..out.len() {
+            if out[i].id == r.id { found = .Some(i) }
+        }
+        if found is .Some(i) { out[i] = rel } else { out.push(rel) }
+    }
+    out
+}
+
+/// `OpcPackage.open`: loads every part reachable by relationships from an opened archive.
+///
+/// Python reads every member when it opens the archive, so a damaged member that no
+/// relationship reaches fails there and not here.
+priv fn open_package(move pkg_reader: markitdown.archive.Reader, mut budget: markitdown.core.Budget) -> Package fails { markitdown.core.Error } {
+    let index = member_index(pkg_reader.members)
+    let types = content_types(parse_xml(read_member(pkg_reader, index, "/[Content_Types].xml", mut budget)?)?)?
+    let entries = walk_rels(pkg_reader, index, mut budget)?
+    let parts: Vec<Part> = []
+    let by_name: Map<str, u64> = Map.new()
+    let part_entries: Vec<u64> = []
+    let docs: Vec<markitdown.xmldom.Doc> = []
+    for i in 1..entries.len() {
+        let name = entries[i].name.clone()
+        let .Some(member) = index.lookup(name) else { continue }
+        let ct = types.lookup(name)?
+        let doc: Option<u64> = .None
+        if is_xml_class(part_class(ct)) {
+            docs.push(parse_xml(pkg_reader.read_at(member, mut budget)?)?)
+            doc = .Some(docs.len() - 1)
+        }
+        by_name.insert(name.clone(), parts.len())
+        parts.push(Part { name, content_type: ct, member, doc })
+        part_entries.push(i)
+    }
+    for p in 0..parts.len() {
+        let base = base_uri(parts[p].name)
+        parts[p].rels = resolve_rels(base, entries[part_entries[p]].rels, by_name)
+    }
+    let rels = resolve_rels("/", entries[0].rels, by_name)
+    Package { reader: pkg_reader, parts, docs, rels }
+}
+
+/// `_Relationships.part_with_reltype`.
+priv fn related_by(rels: Vec<Rel>, reltype: str) -> u64 fails { markitdown.core.Error } {
+    let full = "$RT_BASE$reltype"
+    let found: Vec<u64> = []
+    for r in rels {
+        if r.reltype == full { found.push(r.target) }
+    }
+    if found.is_empty() { fail key_error("no relationship of type '$full' in collection") }
+    if found.len() > 1 { fail py("ValueError", "multiple relationships of type '$full' in collection") }
+    found[0]
+}
+
+/// Whether `part_with_reltype` finds exactly one, without failing when it finds none.
+priv fn count_related(rels: Vec<Rel>, reltype: str) -> u64 {
+    let full = "$RT_BASE$reltype"
+    let n: u64 = 0
+    for r in rels {
+        if r.reltype == full { n += 1 }
+    }
+    n
+}
+
+/// `Part.related_part(rId)`.
+priv fn related_part(rels: Vec<Rel>, id: str) -> u64 fails { markitdown.core.Error } {
+    for r in rels {
+        if r.id == id {
+            if r.external { fail py("ValueError", "`.target_part` property on _Relationship is undefined when target-mode is external") }
+            return r.target
+        }
+    }
+    fail key_error("no relationship with key '$id'")
+}
+
+/// The part reached by `related_by`, required to load as `class` because the original then
+/// asks it for `attribute`.
+priv fn related_as(pkg: Package, from: u64, reltype: str, class: str, attribute: str) -> u64 fails { markitdown.core.Error } {
+    let p = related_by(pkg.parts[from].rels, reltype)?
+    require_class(pkg, p, class, attribute)?
+    p
+}
+
+priv fn require_class(pkg: Package, p: u64, class: str, attribute: str) fails { markitdown.core.Error } {
+    let actual = part_class(pkg.parts[p].content_type)
+    if actual != class {
+        fail no_attribute(actual, attribute)
+    }
+}
+
+/// The parsed XML of a part whose class parses it.
+priv fn doc_of(pkg: Package, p: u64) -> u64 {
+    pkg.parts[p].doc ?? 0
+}
+
+/// The bytes of a part.
+priv fn part_blob(pkg: Package, p: u64, mut budget: markitdown.core.Budget) -> Vec<u8> fails { markitdown.core.Error } {
+    pkg.reader.read_at(pkg.parts[p].member, mut budget)?
+}

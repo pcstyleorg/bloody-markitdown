@@ -3,15 +3,19 @@ namespace markitdown.xlsx
 /// Whether XlsxConverter should be tried.
 pub fn accepts(data: [u8], info: markitdown.core.StreamInfo) -> bool {
     let _ = data
-    info.matches([".xlsx"], ["application/vnd.openxmlformats-officedocument.spreadsheetml"])
+    info.matches([".xlsx"], ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"])
 }
 
-/// `XlsxConverter.convert`.
+/// `XlsxConverter.convert`: a heading and a table for every worksheet, hidden ones included.
+///
+/// Known differences from the original: charts on chartsheets are not checked, a part whose
+/// XML declares entities is always refused, and a sheet that spans more than 20,000,000 cells
+/// fails with `MemoryError`.
 pub fn convert(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options, mut budget: markitdown.core.Budget) -> markitdown.core.Converted fails { markitdown.core.Error } {
-    budget.check()?
-    let _ = (data.len(), opts.keep_data_uris)
-    let _ = info.url.is_some()
-    fail markitdown.core.failed("NotImplementedError", "XlsxConverter is not ported yet")
+    let book = read_tables(data, info, mut budget)?
+    let out = ""
+    for t in book.tables { push_table(mut out, t, opts)? }
+    markitdown.core.Converted { markdown: markitdown.core.strip(out).clone() }
 }
 
 /// `convert` with `XlsxConverter._image_to_html` overridden: `image` answers the HTML fragment
@@ -23,6 +27,71 @@ pub fn convert_with_images<E>(
     mut budget: markitdown.core.Budget,
     image: ([u8], markitdown.core.StreamInfo) -> Option<str> fails E,
 ) -> markitdown.core.Converted fails { markitdown.core.Error, E } {
-    let _ = image(data, info)?
-    convert(data, info, opts, mut budget)?
+    let book = read_tables(data, info, mut budget)?
+    let pictures = if book.repaired is .Some(fixed) { read_pictures(fixed, mut budget)? } else { read_pictures(data, mut budget)? }
+    let out = ""
+    for t in book.tables {
+        push_table(mut out, t, opts)?
+        let section = ""
+        for i in pictures.by_sheet.get_cloned(t.name) ?? [] {
+            let html = image(pictures.list[i].data, pictures.list[i].info)?
+            if image_fragment(html)? is .Some(fragment) { section.push("<div>$fragment</div>") }
+        }
+        if section != "" { push_html(mut out, "<h3>Images in this sheet:</h3>$section", opts)? }
+    }
+    markitdown.core.Converted { markdown: markitdown.core.strip(out).clone() }
+}
+
+/// A worksheet's name and its table as HTML.
+priv struct Table { name: str, html: str }
+
+priv struct Tables {
+    tables: Vec<Table>
+    /// The archive that was read in the end, if the one given had to be repaired.
+    repaired: Option<Vec<u8>> = .None
+}
+
+/// `_read_xlsx_sheets`.
+priv fn read_tables(data: [u8], info: markitdown.core.StreamInfo, mut budget: markitdown.core.Budget) -> Tables fails { markitdown.core.Error } {
+    budget.check()?
+    let filename = info.local_path.clone() ?? "None"
+    let first = try read_excel(data, filename, mut budget)
+    if first is .Err(e) {
+        if e is markitdown.core.Error.Failed { kind, message } {
+            if kind == "TypeError" && message.contains("showZeroes") {
+                let fixed = repair_show_zeroes(data, mut budget)?
+                let tables = read_excel(fixed, "None", mut budget)?
+                return Tables { tables, repaired: .Some(fixed) }
+            }
+        }
+    }
+    Tables { tables: first? }
+}
+
+/// `pd.read_excel(data, sheet_name=None, engine="openpyxl")`, and `to_html` on each frame.
+priv fn read_excel(data: [u8], filename: str, mut budget: markitdown.core.Budget) -> Vec<Table> fails { markitdown.core.Error } {
+    let book = open_workbook(data, filename, mut budget)?
+    let out: Vec<Table> = []
+    let seen: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    for part in book.sheets {
+        let .Worksheet { name, path } = part else { continue }
+        // Of sheets with the same name, pandas reads the first.
+        if seen.contains(name) { continue }
+        seen.insert(name.clone(), true)
+        let rows = read_rows(book.context, read_part(book.package, path, mut budget)?)?
+        let sheet = markitdown.sheet.Sheet { name: name.clone(), rows }
+        out.push(Table { name: name.clone(), html: sheet.try_to_html()? })
+    }
+    if out.is_empty() { fail value_error("Sheet name is an empty list") }
+    out
+}
+
+priv fn push_table(mut out: str, t: Table, opts: markitdown.core.Options) fails { markitdown.core.Error } {
+    out.push("## ${t.name}\n")
+    push_html(mut out, t.html, opts)?
+}
+
+priv fn push_html(mut out: str, html: str, opts: markitdown.core.Options) fails { markitdown.core.Error } {
+    out.push(markitdown.core.strip(markitdown.htmlmd.convert_string(html, opts)?.markdown))
+    out.push("\n\n")
 }

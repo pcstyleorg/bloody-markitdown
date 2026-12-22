@@ -1,0 +1,58 @@
+namespace markitdown.ocr
+
+/// Answers with the MIME type it was sent and a fixed text that needs escaping.
+layer markitdown.core.Llm.OcrEcho: markitdown.core.Llm {
+    fn configured() -> bool { true }
+    fn caption(req: markitdown.core.CaptionRequest) -> Option<str> fails { markitdown.core.Error } {
+        if req.prompt == "fail" { fail markitdown.core.failed("APIError", "boom") }
+        if req.prompt == "limit" { fail markitdown.core.Error.Limit("stop") }
+        if req.prompt == "blank" { return .Some(" \n ") }
+        .Some("  ${req.mimetype} ${req.image.len()}\r\nb <&>\"'\r c  ")
+    }
+}
+
+priv fn red_png() -> Vec<u8> {
+    image.png_encode(image.Image { w: 2, h: 1, pixels: [255, 0, 0, 255, 255, 0, 0, 255] }) ?? []
+}
+
+test "image_fragment wraps the escaped text and remembers each picture" {
+    provide { markitdown.core.Llm.OcrEcho } {
+        let png = red_png()
+        let cache = FragmentCache {}
+        let info = markitdown.core.StreamInfo {}
+        let got = image_fragment(png, info, DEFAULT_PROMPT, Limits {}, mut cache) ?? .None
+        let want = "<p><em>[Image OCR]<br>image/png ${png.len()}<br>b &lt;&amp;&gt;&quot;&#x27;<br> c<br>[End OCR]</em></p>"
+        assert got == .Some(want.clone())
+        let declared = markitdown.core.StreamInfo { mimetype: .Some("image/x-declared") }
+        let hit = image_fragment(png, declared, DEFAULT_PROMPT, Limits {}, mut cache) ?? .None
+        assert hit == .Some(want)
+        let fresh = FragmentCache {}
+        let again = image_fragment(png, declared, DEFAULT_PROMPT, Limits {}, mut fresh) ?? .None
+        assert again == .Some("<p><em>[Image OCR]<br>image/x-declared ${png.len()}<br>b &lt;&amp;&gt;&quot;&#x27;<br> c<br>[End OCR]</em></p>")
+    }
+}
+
+test "image_fragment keeps the picture when the model fails or reads nothing" {
+    provide { markitdown.core.Llm.OcrEcho } {
+        let png = red_png()
+        let info = markitdown.core.StreamInfo {}
+        let c1 = FragmentCache {}
+        assert (try image_fragment(png, info, "fail", Limits {}, mut c1)).ok() == .Some(.None)
+        let c2 = FragmentCache {}
+        assert (try image_fragment(png, info, "blank", Limits {}, mut c2)).ok() == .Some(.None)
+        let c3 = FragmentCache {}
+        assert (try image_fragment(png, info, "limit", Limits {}, mut c3)).err() == .Some(markitdown.core.Error.Limit("stop"))
+        let c4 = FragmentCache {}
+        let small = Limits { max_image_bytes: 10 }
+        assert (try image_fragment(png, info, "x", small, mut c4)).err() == .Some(markitdown.core.Error.Limit("OCR image byte limit exceeded"))
+        let c5 = FragmentCache {}
+        let junk: Vec<u8> = b"not a picture"
+        assert (try image_fragment(junk, info, "x", Limits {}, mut c5)).err() == .Some(markitdown.core.Error.Limit("OCR image pixel limit cannot be verified: unrecognized image format or invalid SVG"))
+    }
+}
+
+test "prompt_for uses llm_prompt unless it is empty" {
+    assert prompt_for(markitdown.core.Options {}) == DEFAULT_PROMPT
+    assert prompt_for(markitdown.core.Options { llm_prompt: .Some("") }) == DEFAULT_PROMPT
+    assert prompt_for(markitdown.core.Options { llm_prompt: .Some("Read it") }) == "Read it"
+}

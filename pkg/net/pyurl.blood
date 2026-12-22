@@ -1,0 +1,469 @@
+namespace markitdown.net
+
+// Python's `urllib.parse`, `os.path` and `repr` rules, as far as the input side needs them.
+
+/// The five parts `urllib.parse.urlsplit` answers, with the path's `;params` split off when the
+/// scheme uses them, as `urlparse` does.
+@derive(Eq, Show)
+pub struct PyUrl {
+    pub scheme: str = ""
+    pub netloc: str = ""
+    pub path: str = ""
+    pub params: str = ""
+    pub query: str = ""
+    pub fragment: str = ""
+}
+
+priv fn is_c0_or_space(b: u8) -> bool { b <= 0x20 }
+
+priv fn is_ascii_alpha(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+
+priv fn is_ascii_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+priv fn is_scheme_char(b: u8) -> bool {
+    is_ascii_alpha(b) || is_ascii_digit(b) || b == '+' || b == '-' || b == '.'
+}
+
+/// Whether `scheme` is one of Python's `uses_params`.
+priv fn uses_params(scheme: str) -> bool {
+    match scheme {
+        "" | "ftp" | "hdl" | "prospero" | "http" | "imap" | "https" | "shttp" | "rtsp" | "rtsps" | "rtspu" | "sip" | "sips" | "mms" | "sftp" | "tel" => true,
+        _ => false,
+    }
+}
+
+/// Whether `scheme` is one of Python's `uses_netloc`.
+priv fn uses_netloc(scheme: str) -> bool {
+    match scheme {
+        "" | "ftp" | "http" | "gopher" | "nntp" | "telnet" | "imap" | "wais" | "file" | "mms" | "https" | "shttp" | "snews" | "prospero" | "rtsp" | "rtsps" | "rtspu" | "rsync" | "svn" | "svn+ssh" | "sftp" | "nfs" | "git" | "git+ssh" | "ws" | "wss" | "itms-services" => true,
+        _ => false,
+    }
+}
+
+/// Whether `scheme` is one of Python's `uses_relative`.
+priv fn uses_relative(scheme: str) -> bool {
+    match scheme {
+        "" | "ftp" | "http" | "gopher" | "nntp" | "imap" | "wais" | "file" | "https" | "shttp" | "mms" | "prospero" | "rtsp" | "rtsps" | "rtspu" | "sftp" | "svn" | "svn+ssh" | "ws" | "wss" => true,
+        _ => false,
+    }
+}
+
+/// The first byte offset of `needle` at or after `from`.
+priv fn find_at(s: str, needle: str, from: u64) -> Option<u64> {
+    if from > s.len() { return .None }
+    let at = std.text.find_from(s, needle, from) catch { NotFound { .. } => return .None }
+    .Some(at)
+}
+
+/// The last byte offset of `needle`.
+priv fn rfind_in(s: str, needle: str) -> Option<u64> {
+    let at = std.text.rfind(s, needle) catch { NotFound { .. } => return .None }
+    .Some(at)
+}
+
+/// `s` without tabs, carriage returns and line feeds, which `urlsplit` drops anywhere.
+priv fn drop_unsafe(s: str) -> str {
+    if !s.contains("\t") && !s.contains("\r") && !s.contains("\n") { return s.clone() }
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for b in std.bytes.of_str(s) {
+        if b != '\t' && b != '\r' && b != '\n' { out.push_byte(b) }
+    }
+    out.to_str() ?? s.clone()
+}
+
+/// Python's `urlsplit(url).scheme` and the rest of the URL after it: the scheme lowercased, or
+/// `""` when the text before the first `:` is not a scheme.
+priv fn split_scheme(url: str) -> (str, str) {
+    let colon = find_at(url, ":", 0) ?? return ("", url.clone())
+    if colon == 0 || !is_ascii_alpha(url.byte(0)) { return ("", url.clone()) }
+    for i in 0..colon {
+        if !is_scheme_char(url.byte(i)) { return ("", url.clone()) }
+    }
+    let head: str = url[..colon].clone()
+    (std.text.ascii_lower_str(head), url[colon + 1..].clone())
+}
+
+/// Python's `urlparse(url).scheme`: what `convert` and `convert_uri` dispatch on.
+pub fn py_scheme(url: str) -> str {
+    let (scheme, _) = split_scheme(lstrip_c0(drop_unsafe(url)))
+    scheme
+}
+
+priv fn lstrip_c0(s: str) -> str {
+    let at: u64 = 0
+    while at < s.len() && is_c0_or_space(s.byte(at)) { at += 1 }
+    s[at..].clone()
+}
+
+/// Python's `urllib.parse.urlparse`, including its `ValueError`s for unbalanced brackets and bad
+/// bracketed hosts. The NFKC check on non-ASCII network locations is not ported.
+pub fn py_urlparse(url: str) -> PyUrl fails { Error } {
+    let (scheme, rest) = split_scheme(lstrip_c0(drop_unsafe(url)))
+    let netloc = ""
+    if rest.starts_with("//") {
+        let delim = rest.len()
+        for c in ["/", "?", "#"] {
+            if find_at(rest, c, 2) is .Some(at) {
+                if at < delim { delim = at }
+            }
+        }
+        netloc = rest[2..delim].clone()
+        rest = rest[delim..].clone()
+        let open = netloc.contains("[")
+        let close = netloc.contains("]")
+        if open != close { fail Error.BadUri("Invalid IPv6 URL") }
+        if open && close { check_bracketed_netloc(netloc)? }
+    }
+    let fragment = ""
+    if find_at(rest, "#", 0) is .Some(at) {
+        fragment = rest[at + 1..].clone()
+        rest = rest[..at].clone()
+    }
+    let query = ""
+    if find_at(rest, "?", 0) is .Some(at) {
+        query = rest[at + 1..].clone()
+        rest = rest[..at].clone()
+    }
+    let params = ""
+    if uses_params(scheme) && rest.contains(";") {
+        let at = if rest.contains("/") {
+            find_at(rest, ";", rfind_in(rest, "/") ?? 0)
+        } else {
+            find_at(rest, ";", 0)
+        }
+        if at is .Some(i) {
+            params = rest[i + 1..].clone()
+            rest = rest[..i].clone()
+        }
+    }
+    PyUrl { scheme, netloc, path: rest, params, query, fragment }
+}
+
+priv fn check_bracketed_netloc(netloc: str) fails { Error } {
+    let host_port: str = match rfind_in(netloc, "@") {
+        .Some(at) => netloc[at + 1..].clone(),
+        .None => netloc.clone(),
+    }
+    let host = ""
+    if find_at(host_port, "[", 0) is .Some(open) {
+        if open > 0 { fail Error.BadUri("Invalid IPv6 URL") }
+        let inner: str = host_port[open + 1..].clone()
+        let close = find_at(inner, "]", 0) ?? inner.len()
+        host = inner[..close].clone()
+        let port: str = if close < inner.len() { inner[close + 1..].clone() } else { "" }
+        if port.len() > 0 && !port.starts_with(":") { fail Error.BadUri("Invalid IPv6 URL") }
+    } else {
+        host = match find_at(host_port, ":", 0) {
+            .Some(at) => host_port[..at].clone(),
+            .None => host_port.clone(),
+        }
+    }
+    if host.starts_with("v") {
+        if !is_ipvfuture(host) { fail Error.BadUri("IPvFuture address is invalid") }
+        return
+    }
+    if is_ipv4(host) { fail Error.BadUri("An IPv4 address cannot be in brackets") }
+    if !is_ipv6(host) { fail Error.BadUri("${py_repr(host)} does not appear to be an IPv4 or IPv6 address") }
+}
+
+/// `re.match(r"\Av[a-fA-F0-9]+\..+\Z", host)`.
+priv fn is_ipvfuture(host: str) -> bool {
+    let i: u64 = 1
+    while i < host.len() && is_hex(host.byte(i)) { i += 1 }
+    if i == 1 || i >= host.len() || host.byte(i) != '.' { return false }
+    i + 1 < host.len() && !host[i + 1..].contains("\n")
+}
+
+priv fn is_hex(b: u8) -> bool { is_ascii_digit(b) || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F') }
+
+priv fn hex_value(b: u8) -> u8 {
+    if is_ascii_digit(b) { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else { b - 'A' + 10 }
+}
+
+/// `ipaddress.IPv4Address` accepts four decimal octets up to 255, without leading zeros.
+priv fn is_ipv4(s: str) -> bool {
+    let parts = s.split(".")
+    if parts.len() != 4 { return false }
+    for p in parts {
+        if p.len() == 0 || p.len() > 3 { return false }
+        for b in std.bytes.of_str(p) {
+            if !is_ascii_digit(b) { return false }
+        }
+        if p.len() > 1 && p.byte(0) == '0' { return false }
+        let n = std.num.parse_u64(p) ?? 256
+        if n > 255 { return false }
+    }
+    true
+}
+
+/// `ipaddress.IPv6Address`, with its optional `%scope` suffix and dotted IPv4 tail.
+priv fn is_ipv6(s: str) -> bool {
+    let addr: str = match find_at(s, "%", 0) {
+        .Some(at) => {
+            if at + 1 >= s.len() { return false }
+            s[..at].clone()
+        },
+        .None => s.clone(),
+    }
+    if std.text.count(addr, "::") > 1 { return false }
+    let groups: Vec<str> = []
+    let double = false
+    if find_at(addr, "::", 0) is .Some(at) {
+        double = true
+        let left: str = addr[..at].clone()
+        let right: str = addr[at + 2..].clone()
+        if left.len() > 0 { for g in left.split(":") { groups.push(g.clone()) } }
+        if right.len() > 0 { for g in right.split(":") { groups.push(g.clone()) } }
+    } else {
+        for g in addr.split(":") { groups.push(g.clone()) }
+    }
+    let count: u64 = 0
+    for i in 0..groups.len() {
+        let g = groups[i]
+        if i == groups.len() - 1 && g.contains(".") {
+            if !is_ipv4(g) { return false }
+            count += 2
+            continue
+        }
+        if g.len() == 0 || g.len() > 4 { return false }
+        for b in std.bytes.of_str(g) {
+            if !is_hex(b) { return false }
+        }
+        count += 1
+    }
+    if double { count <= 7 } else { count == 8 }
+}
+
+/// Python's `urlunsplit` and `urlunparse`.
+pub fn py_urlunparse(u: PyUrl) -> str {
+    let path = u.path.clone()
+    if u.params.len() > 0 { path = "${path};${u.params}" }
+    let url = path
+    if u.netloc.len() > 0 {
+        if url.len() > 0 && !url.starts_with("/") { url = "/$url" }
+        url = "//${u.netloc}$url"
+    } else if url.starts_with("//") {
+        url = "//$url"
+    } else if u.scheme.len() > 0 && uses_netloc(u.scheme) && (url.len() == 0 || url.starts_with("/")) {
+        url = "//$url"
+    }
+    if u.scheme.len() > 0 { url = "${u.scheme}:$url" }
+    if u.query.len() > 0 { url = "$url?${u.query}" }
+    if u.fragment.len() > 0 { url = "$url#${u.fragment}" }
+    url
+}
+
+/// Python's `urljoin(base, url)`.
+pub fn py_urljoin(base: str, url: str) -> str fails { Error } {
+    if base.len() == 0 { return url.clone() }
+    if url.len() == 0 { return base.clone() }
+    let b = py_urlparse(base)?
+    let (own_scheme, _) = split_scheme(lstrip_c0(drop_unsafe(url)))
+    let u = py_urlparse(url)?
+    if own_scheme.len() == 0 { u.scheme = b.scheme.clone() }
+    if u.scheme != b.scheme || !uses_relative(u.scheme) { return url.clone() }
+    if uses_netloc(u.scheme) {
+        if u.netloc.len() > 0 { return py_urlunparse(u) }
+        u.netloc = b.netloc.clone()
+    }
+    if u.path.len() == 0 && u.params.len() == 0 {
+        u.path = b.path.clone()
+        u.params = b.params.clone()
+        if u.query.len() == 0 { u.query = b.query.clone() }
+        return py_urlunparse(u)
+    }
+    let base_parts = b.path.split("/")
+    if base_parts.len() > 0 && base_parts[base_parts.len() - 1] != "" { base_parts.truncate(base_parts.len() - 1) }
+    let segments: Vec<str> = []
+    if u.path.starts_with("/") {
+        segments = u.path.split("/")
+    } else {
+        let all: Vec<str> = []
+        for p in base_parts { all.push(p.clone()) }
+        for p in u.path.split("/") { all.push(p.clone()) }
+        // Drop empty segments other than the first and the last.
+        for i in 0..all.len() {
+            if i == 0 || i == all.len() - 1 || all[i].len() > 0 { segments.push(all[i].clone()) }
+        }
+    }
+    let resolved: Vec<str> = []
+    for seg in segments {
+        if seg == ".." {
+            if !resolved.is_empty() { resolved.truncate(resolved.len() - 1) }
+        } else if seg != "." {
+            resolved.push(seg.clone())
+        }
+    }
+    if segments.len() > 0 {
+        let last = segments[segments.len() - 1]
+        if last == "." || last == ".." { resolved.push("") }
+    }
+    let joined = std.text.join(resolved, "/")
+    u.path = if joined.len() == 0 { "/" } else { joined }
+    py_urlunparse(u)
+}
+
+/// Python's `unquote_to_bytes`: `%XX` escapes become bytes and anything else is kept, as UTF-8.
+pub fn unquote_to_bytes(s: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    unquote_into(s, mut out)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn unquote_into(s: [u8], mut out: std.bytes.Bytes) {
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s[i]
+        if b == '%' && i + 2 < s.len() + 0 && is_hex(s[i + 1]) && is_hex(s[i + 2]) {
+            out.push_byte(hex_value(s[i + 1]) * 16 + hex_value(s[i + 2]))
+            i += 3
+            continue
+        }
+        out.push_byte(b)
+        i += 1
+    }
+}
+
+/// Python's `unquote(s)`: escapes decoded as UTF-8, invalid sequences replaced.
+pub fn unquote(s: str) -> str {
+    if !s.contains("%") { return s.clone() }
+    std.text.from_utf8_lossy(unquote_to_bytes(s))
+}
+
+/// Python's `unquote(s, encoding="latin-1")`: every escaped byte becomes the character with that
+/// code, and other characters are kept.
+pub fn unquote_latin1(s: str) -> str {
+    if !s.contains("%") { return s.clone() }
+    latin1_to_str(unquote_to_bytes_ascii_only(s))
+}
+
+/// Like `unquote_to_bytes`, but marks bytes that came from non-ASCII characters so the Latin-1
+/// decode keeps those characters: escapes are decoded only within ASCII runs, as Python does.
+priv fn unquote_to_bytes_ascii_only(s: str) -> Vec<std.text.Char> {
+    let out: Vec<std.text.Char> = []
+    let bs: [u8] = s
+    let i: u64 = 0
+    while i < bs.len() {
+        let b = bs[i]
+        if b >= 0x80 {
+            let d = std.text.decode_char(s, i)
+            out.push(d.c)
+            i += d.len
+            continue
+        }
+        if b == '%' && i + 2 < bs.len() + 0 && is_hex(bs[i + 1]) && is_hex(bs[i + 2]) {
+            out.push(std.text.Char((hex_value(bs[i + 1]) * 16 + hex_value(bs[i + 2])).to_u32()))
+            i += 3
+            continue
+        }
+        out.push(std.text.Char(b.to_u32()))
+        i += 1
+    }
+    out
+}
+
+priv fn latin1_to_str(cs: Vec<std.text.Char>) -> str {
+    let out = ""
+    for c in cs { std.text.push_char(mut out, c) }
+    out
+}
+
+/// Decodes bytes as Latin-1, as `http.client` decodes header lines.
+pub fn latin1(bytes: [u8]) -> str {
+    let out = ""
+    for b in bytes { std.text.push_char(mut out, std.text.Char(b.to_u32())) }
+    out
+}
+
+/// Python's `quote(s, safe)`: UTF-8 bytes outside the unreserved set and `safe` become `%XX`.
+pub fn quote(s: str, safe: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for b in std.bytes.of_str(s) {
+        let keep = is_ascii_alpha(b) || is_ascii_digit(b) || b == '_' || b == '.' || b == '-' || b == '~'
+            || (b < 0x80 && safe.contains(std.text.from_utf8_lossy([b])))
+        if keep { out.push_byte(b) } else { push_pct(mut out, b) }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn push_pct(mut out: std.bytes.Bytes, b: u8) {
+    let digits = "0123456789ABCDEF"
+    out.push_byte('%')
+    out.push_byte(digits.byte((b >> 4).to_u64()))
+    out.push_byte(digits.byte((b & 15).to_u64()))
+}
+
+/// Python's `repr(s)` for a `str`.
+pub fn py_repr(s: str) -> str {
+    let quote_char: u8 = if s.contains("'") && !s.contains("\"") { '"' } else { '\'' }
+    let out = std.text.Builder.with_capacity(s.len() + 2)
+    out.push_byte(quote_char)
+    let i: u64 = 0
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        let c = d.c
+        if c == quote_char.to_u32() || c == '\\' {
+            out.push_str(if c == '\\' { "\\\\" } else if quote_char == '"' { "\\\"" } else { "\\'" })
+        } else if c == '\t' {
+            out.push_str("\\t")
+        } else if c == '\n' {
+            out.push_str("\\n")
+        } else if c == '\r' {
+            out.push_str("\\r")
+        } else if c < 0x20 || c == 0x7F || (c >= 0x80 && c <= 0xA0) || c == 0xAD {
+            out.push_str("\\x")
+            push_hex(mut out, c, 2)
+        } else {
+            out.push_str(s[i..i + d.len])
+        }
+        i += d.len
+    }
+    out.push_byte(quote_char)
+    out.finish()
+}
+
+/// The escape Python's `UnicodeEncodeError` prints for one character: `'\xe9'`, `'€'`.
+priv fn py_char_escape(c: u32) -> str {
+    let out = std.text.Builder.with_capacity(12)
+    out.push_byte('\'')
+    if c < 0x100 {
+        out.push_str("\\x")
+        push_hex(mut out, c, 2)
+    } else if c < 0x10000 {
+        out.push_str("\\u")
+        push_hex(mut out, c, 4)
+    } else {
+        out.push_str("\\U")
+        push_hex(mut out, c, 8)
+    }
+    out.push_byte('\'')
+    out.finish()
+}
+
+priv fn push_hex(mut out: std.text.Builder, c: u32, width: u32) {
+    let digits = "0123456789abcdef"
+    let shift: u32 = width * 4
+    while shift > 0 {
+        shift -= 4
+        out.push_byte(digits.byte(((c >> shift) & 15).to_u64()))
+    }
+}
+
+/// Python's `os.path.normpath` on POSIX.
+pub fn py_normpath(path: str) -> str {
+    if path.len() == 0 { return "." }
+    let initial: u64 = if path.starts_with("//") && !path.starts_with("///") { 2 } else if path.starts_with("/") { 1 } else { 0 }
+    let comps: Vec<str> = []
+    for comp in path.split("/") {
+        if comp == "" || comp == "." { continue }
+        if comp != ".." || (initial == 0 && comps.is_empty()) || (!comps.is_empty() && comps[comps.len() - 1] == "..") {
+            comps.push(comp.clone())
+        } else if !comps.is_empty() {
+            comps.truncate(comps.len() - 1)
+        }
+    }
+    let out = ""
+    for _ in 0..initial { out.push("/") }
+    out.push(std.text.join(comps, "/"))
+    if out.len() == 0 { "." } else { out }
+}

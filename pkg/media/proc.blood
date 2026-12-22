@@ -1,0 +1,91 @@
+namespace markitdown.media
+
+/// What a child wrote and how it ended, byte for byte.
+pub struct ProcOut {
+    pub exit: std.sys.Exit
+    pub stdout: Vec<u8>
+    pub stderr: Vec<u8>
+}
+
+/// Python's `returncode`: the exit code, or minus the signal that ended the child.
+pub fn returncode(e: std.sys.Exit) -> i64 {
+    match e {
+        .Code { code } => code.to_i64(),
+        .Signal { number } => 0 - number.to_i64(),
+        .Unknown => -1,
+    }
+}
+
+/// `subprocess.run(argv, input=stdin, capture_output=True)`: writes `stdin`, closes it, and
+/// collects both streams until the child exits. A child that stops reading early is not an
+/// error, as `communicate` ignores `BrokenPipeError`.
+pub fn run_piped(argv: [str], stdin: [u8]) -> ProcOut needs { std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.command(argv[0])
+    for i in 1..argv.len() { c.args.push(argv[i].clone()) }
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions.piped())?
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    let step: Option<std.sys.IoError> = try {
+        if stdin.len() > 0 {
+            child.write_all(stdin) catch {
+                std.sys.IoError { kind, path } => if kind is .BrokenPipe { () } else { fail std.sys.IoError { kind, path } },
+            }
+        }
+        child.close_stdin()
+        while child.read_stdout_some(mut out)? > 0 {}
+        while child.read_stderr_some(mut err)? > 0 {}
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    if step is .Some(e) {
+        std.sys.IoChild.abort(move child)
+        fail e
+    }
+    let exit = std.sys.IoChild.close_exit(move child)?
+    ProcOut { exit, stdout: std.bytes.Bytes.into_vec(move out), stderr: std.bytes.Bytes.into_vec(move err) }
+}
+
+/// Python's `os.path.normpath` on POSIX.
+pub fn normpath(path: str) -> str {
+    if path == "" { return "." }
+    let initial: u64 = if path.starts_with("//") && !path.starts_with("///") { 2 } else if path.starts_with("/") { 1 } else { 0 }
+    let parts: Vec<str> = []
+    for comp in path.split("/") {
+        if comp == "" || comp == "." { continue }
+        if comp == ".." && (initial == 0 && parts.len() == 0 || parts.len() > 0 && parts[parts.len() - 1] == "..") {
+            parts.push(comp.clone())
+        } else if comp == ".." {
+            if parts.len() > 0 { parts.truncate(parts.len() - 1) }
+        } else {
+            parts.push(comp.clone())
+        }
+    }
+    let out = ""
+    for _ in 0..initial { out.push("/") }
+    out.push(std.text.join(parts, "/"))
+    if out == "" { "." } else { out }
+}
+
+/// Python's `os.path.dirname` on POSIX.
+pub fn dirname(path: str) -> str {
+    let at = (std.text.rfind(path, "/") catch { NotFound { .. } => return "" }) + 1
+    let head: str = path[..at].clone()
+    let all_slashes = true
+    for b in std.bytes.of_str(head) {
+        if b != '/' { all_slashes = false }
+    }
+    if all_slashes { return head }
+    let end = head.len()
+    while end > 0 && head.byte(end - 1) == '/' { end -= 1 }
+    head[..end].clone()
+}
+
+/// Whether `path` names something that is not a directory and has an execute bit, following
+/// symbolic links: `os.path.exists`, `os.access(X_OK)` and `not os.path.isdir` together. The
+/// access check reads the mode bits rather than asking the kernel about this process.
+pub fn is_executable_file(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return false }
+    if st.kind is .Dir { return false }
+    st.mode & 0o111 != 0
+}

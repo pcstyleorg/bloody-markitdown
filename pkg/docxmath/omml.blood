@@ -1,0 +1,404 @@
+namespace markitdown.docxmath
+
+// `converter_utils/docx/math/omml.py`: `oMath2Latex` over an `xmldom` tree. The original walks an
+// ElementTree element; only child elements in the math namespace take part, and comments are
+// invisible, so `xmldom`'s comment nodes are skipped here.
+
+/// The math namespace, `OMML_NS` without its braces.
+pub const OMML_URI: str = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+
+/// How deep the original's Python stack may get, counted in frames from the `process_children`
+/// call that converts the `m:oMath` element. The original has no limit of its own but stops with
+/// `RecursionError` at CPython's limit of 1,000 frames; measured through `markitdown file.docx`
+/// with CPython 3.12, the frames below that call leave 984 for the conversion. Each step down
+/// costs what the original's call chain costs there, so the port fails at the same depth
+/// for every element it has measured.
+const FRAME_LIMIT: u64 = 984
+
+/// `Pr`: the properties element of an object. `text` is a line break for each `m:brk` child.
+@derive(Show)
+priv struct Pr {
+    text: str = ""
+    chr: Option<str> = .None
+    pos: Option<str> = .None
+    beg_chr: Option<str> = .None
+    end_chr: Option<str> = .None
+    kind: Option<str> = .None
+}
+
+/// What one child turned into: text, or a `Pr` object, which is not text in the original.
+@derive(Show)
+priv enum Val {
+    S(str)
+    P(Pr)
+}
+
+@derive(Show)
+priv struct Item { tag: str, val: Val }
+
+/// `oMath2Latex(element).latex`.
+pub fn latex(doc: markitdown.xmldom.Doc, id: u64) -> str fails { markitdown.core.Error } {
+    children_text(doc, id, [], 0)?
+}
+
+/// `depth` is the frame of a `process_children_list` generator; the methods it calls sit above it.
+priv fn deep(depth: u64) fails { markitdown.core.Error } {
+    if depth > FRAME_LIMIT { fail markitdown.core.failed("RecursionError", "maximum recursion depth exceeded") }
+}
+
+priv fn key_error(name: str) -> markitdown.core.Error { markitdown.core.failed("KeyError", "'$name'") }
+
+priv fn type_error(message: str) -> markitdown.core.Error { markitdown.core.failed("TypeError", message) }
+
+/// `str(t)` for a value the original joins or formats.
+priv fn val_text(v: Val) -> str {
+    match v {
+        .S(s) => s.clone(),
+        .P(p) => p.text.clone(),
+    }
+}
+
+/// Python's `"{}".format(x)` where `x` may be `None`.
+priv fn py(v: Option<str>) -> str {
+    match v {
+        .Some(s) => s.clone(),
+        .None => "None",
+    }
+}
+
+/// `process_children_list`: the math children that convert to something, with their local names.
+priv fn children_list(doc: markitdown.xmldom.Doc, id: u64, include: [str], depth: u64) -> Vec<Item> fails { markitdown.core.Error } {
+    deep(depth)?
+    let out: Vec<Item> = []
+    for c in doc.elements(id) {
+        let n = doc.nodes[c]
+        if n.uri != OMML_URI { continue }
+        if include.len() > 0 && !listed(include, n.local) { continue }
+        if convert(doc, c, depth)? is .Some(v) {
+            out.push(Item { tag: n.local.clone(), val: v })
+        }
+    }
+    out
+}
+
+priv fn listed(names: [str], name: str) -> bool {
+    for n in names {
+        if n == name { return true }
+    }
+    false
+}
+
+/// `process_children`: the converted children joined.
+priv fn children_text(doc: markitdown.xmldom.Doc, id: u64, include: [str], depth: u64) -> str fails { markitdown.core.Error } {
+    let out = ""
+    for it in children_list(doc, id, include, depth)? { out.push(val_text(it.val)) }
+    out
+}
+
+/// `process_children_dict(...)[name]`, or `.None`: the last child with that name wins.
+priv fn lookup(items: Vec<Item>, name: str) -> Option<view Val> {
+    let i = items.len()
+    while i > 0 {
+        i -= 1
+        if items[i].tag == name { return .Some(items[i].val) }
+    }
+    .None
+}
+
+/// `c_dict.get(name)` for a value used as text.
+priv fn get_text(items: Vec<Item>, name: str) -> Option<str> {
+    match lookup(items, name) {
+        .Some(v) => .Some(val_text(v)),
+        .None => .None,
+    }
+}
+
+/// `c_dict[name]` for a value used as text: a missing one is a `KeyError`.
+priv fn need_text(items: Vec<Item>, name: str) -> str fails { markitdown.core.Error } {
+    get_text(items, name) ?? fail key_error(name)
+}
+
+/// `c_dict[name]` for a properties element.
+priv fn need_pr(items: Vec<Item>, name: str) -> Pr fails { markitdown.core.Error } {
+    match lookup(items, name) {
+        .Some(v) => match v {
+            .P(p) => p.clone(),
+            .S(_) => fail markitdown.core.failed("AttributeError", "'str' object has no attribute"),
+        },
+        .None => fail key_error(name),
+    }
+}
+
+/// `call_method`, then `process_unknow` when that answers `None`.
+priv fn convert(doc: markitdown.xmldom.Doc, id: u64, frame: u64) -> Option<Val> fails { markitdown.core.Error } {
+    let tag = doc.nodes[id].local.clone()
+    // The frame of the next `process_children_list`: `call_method`, the method, then
+    // `process_children` and its generator expression, or `process_children_dict`, or nothing
+    // when the method iterates itself. A direct tag goes through `process_unknow` instead.
+    let depth = match tag {
+        "sub" | "sup" | "lim" => frame + 5,
+        "eqArr" | "mr" | "m" | "nary" | "fName" => frame + 3,
+        _ => frame + 4,
+    }
+    let s = match tag {
+        "acc" => do_acc(doc, id, depth)?,
+        "r" => {
+            // `call_method`, `do_r`, then ElementPath's `findtext` and its selectors.
+            deep(frame + 6)?
+            do_r(doc, id)
+        },
+        "bar" => do_bar(doc, id, depth)?,
+        "sub" => "_{${children_text(doc, id, [], depth)?}}",
+        "sup" => "^{${children_text(doc, id, [], depth)?}}",
+        "f" => do_f(doc, id, depth)?,
+        "func" => do_func(doc, id, depth)?,
+        "fName" => do_fname(doc, id, depth)?,
+        "groupChr" => do_groupchr(doc, id, depth)?,
+        "d" => do_d(doc, id, depth)?,
+        "rad" => do_rad(doc, id, depth)?,
+        "eqArr" => "\\begin{array}{c}${join_items(children_list(doc, id, ["e"], depth)?, BRK)?}\\end{array}",
+        "limLow" => do_limlow(doc, id, depth)?,
+        "limUpp" => {
+            let items = children_list(doc, id, ["e", "lim"], depth)?
+            "\\overset{${py(get_text(items, "lim"))}}{${py(get_text(items, "e"))}}"
+        },
+        "lim" => std.text.replace(children_text(doc, id, [], depth)?, "\\rightarrow", "\\to"),
+        "m" => do_m(doc, id, depth)?,
+        "mr" => join_items(children_list(doc, id, ["e"], depth)?, "&")?,
+        "nary" => do_nary(doc, id, depth)?,
+        "box" | "sSub" | "sSup" | "sSubSup" | "num" | "den" | "deg" | "e" => children_text(doc, id, [], depth)?,
+        _ => {
+            if tag.ends_with("Pr") { return .Some(.P(read_pr(doc, id, frame)?)) }
+            deep(frame + if tag == "sPre" { 2 } else { 1 })?
+            return .None
+        },
+    }
+    .Some(.S(s))
+}
+
+/// `BLANK.join` or `ALN.join` over converted children: a `Pr` among them is a `TypeError`.
+priv fn join_items(items: Vec<Item>, sep: str) -> str fails { markitdown.core.Error } {
+    let out = ""
+    for i in 0..items.len() {
+        if i > 0 { out.push(sep) }
+        match items[i].val {
+            .S(s) => out.push(s),
+            .P(_) => fail type_error("sequence item: expected str instance, Pr found"),
+        }
+    }
+    out
+}
+
+/// `Pr.__init__`.
+/// `process_unknow`, `Pr.__init__`, `process_children` and its generator expression put the
+/// generator five frames up; `call_method` and the method of a child add two more.
+priv fn read_pr(doc: markitdown.xmldom.Doc, id: u64, frame: u64) -> Pr fails { markitdown.core.Error } {
+    let pr = Pr {}
+    deep(frame + 5)?
+    for c in doc.elements(id) {
+        let n = doc.nodes[c]
+        if n.uri != OMML_URI { continue }
+        let val = doc.attr_ns(c, OMML_URI, "val")
+        let known = n.local == "brk" || n.local == "chr" || n.local == "pos" || n.local == "begChr" || n.local == "endChr" || n.local == "type"
+        deep(frame + if known { 7 } else { 6 })?
+        match n.local {
+            "brk" => pr.text.push(BRK),
+            "chr" => pr.chr = val,
+            "pos" => pr.pos = val,
+            "begChr" => pr.beg_chr = val,
+            "endChr" => pr.end_chr = val,
+            "type" => pr.kind = val,
+            _ => {},
+        }
+    }
+    pr
+}
+
+priv fn do_acc(doc: markitdown.xmldom.Doc, id: u64, depth: u64) -> str fails { markitdown.core.Error } {
+    let items = children_list(doc, id, [], depth)?
+    let pr = need_pr(items, "accPr")?
+    let command = match pr.chr {
+        .Some(c) => chr_command(c) ?? "\\hat",
+        .None => "\\hat",
+    }
+    wrap(command, need_text(items, "e")?)
+}
+
+priv fn do_bar(doc: markitdown.xmldom.Doc, id: u64, depth: u64) -> str fails { markitdown.core.Error } {
+    let items = children_list(doc, id, [], depth)?
+    let pr = need_pr(items, "barPr")?
+    let command = match pr.pos {
+        .Some(p) => match p {
+            "bot" => "\\underline",
+            _ => "\\overline",
+        },
+        .None => "\\overline",
+    }
+    "${pr.text}${wrap(command, need_text(items, "e")?)}"
+}
+
+priv fn do_d(doc: markitdown.xmldom.Doc, id: u64, depth: u64) -> str fails { markitdown.core.Error } {
+    let items = children_list(doc, id, [], depth)?
+    let pr = need_pr(items, "dPr")?
+    let s_val = match pr.beg_chr {
+        .Some(c) => t_get(c),
+        .None => "(",
+    }
+    let e_val = match pr.end_chr {
+        .Some(c) => t_get(c),
+        .None => ")",
+    }
+    let left = if s_val == "" { "." } else { escape_latex(s_val) }
+    let text = need_text(items, "e")?
+    let right = if e_val == "" { "." } else { escape_latex(e_val) }
+    "${pr.text}\\left$left$text\\right$right"
+}
+
+priv fn do_f(doc: markitdown.xmldom.Doc, id: u64, depth: u64) -> str fails { markitdown.core.Error } {
+    let items = children_list(doc, id, [], depth)?
+    let pr = need_pr(items, "fPr")?
+    let num = py(get_text(items, "num"))
+    let den = py(get_text(items, "den"))
+    let kind = pr.kind ?? ""
+    let body = match kind {
+        "skw" => "^{$num}/_{$den}",
+        "noBar" => "\\genfrac{}{}{0pt}{}{$num}{$den}",
+        "lin" => "{$num}/{$den}",
+        _ => "\\frac{$num}{$den}",
+    }
+    "${pr.text}$body"
+}
+
+priv fn do_func(doc: markitdown.xmldom.Doc, id: u64, depth: u64) -> str fails { markitdown.core.Error } {
+    let items = children_list(doc, id, [], depth)?
+    let .Some(name) = get_text(items, "fName") else { fail markitdown.core.failed("AttributeError", "'NoneType' object has no attribute 'replace'") }
+    let .Some(e) = get_text(items, "e") else { fail type_error("replace() argument 2 must be str, not None") }
+    std.text.replace(name, FUNC_PLACE, e)
+}
+
+priv fn do_fname(doc: markitdown.xmldom.Doc, id: u64, depth: u64) -> str fails { markitdown.core.Error } {
+    let out = ""
+    let name = ""
+    let naming = false
+    for it in children_list(doc, id, [], depth)? {
+        if it.tag == "r" {
+            name.push(val_text(it.val))
+            naming = true
+            continue
+        }
+        if naming { out.push(func_name(name)) }
+        name = ""
+        naming = false
+        match it.val {
+            .S(s) => out.push(s),
+            .P(_) => fail type_error("sequence item: expected str instance, Pr found"),
+        }
+    }
+    if naming { out.push(func_name(name)) }
+    if out.contains(FUNC_PLACE) { out } else { "$out$FUNC_PLACE" }
+}
+
+priv fn func_name(name: str) -> str { func_template(name) ?? "\\operatorname{$name}({fe})" }
+
+priv fn do_groupchr(doc: markitdown.xmldom.Doc, id: u64, depth: u64) -> str fails { markitdown.core.Error } {
+    let items = children_list(doc, id, [], depth)?
+    let pr = need_pr(items, "groupChrPr")?
+    let command = match pr.chr {
+        .Some(c) => chr_command(c) ?? "\\underbrace",
+        .None => "\\underbrace",
+    }
+    "${pr.text}${wrap(command, need_text(items, "e")?)}"
+}
+
+priv fn do_rad(doc: markitdown.xmldom.Doc, id: u64, depth: u64) -> str fails { markitdown.core.Error } {
+    let items = children_list(doc, id, [], depth)?
+    let text = py(get_text(items, "e"))
+    let deg = get_text(items, "deg") ?? ""
+    if deg != "" { "\\sqrt[$deg]{$text}" } else { "\\sqrt{$text}" }
+}
+
+priv fn do_limlow(doc: markitdown.xmldom.Doc, id: u64, depth: u64) -> str fails { markitdown.core.Error } {
+    let items = children_list(doc, id, ["e", "lim"], depth)?
+    let e = need_text(items, "e")?
+    let lim = py(get_text(items, "lim"))
+    match e {
+        "lim" | "max" | "min" => "\\${e}_{$lim}",
+        _ => fail markitdown.core.failed("NotImplementedError", "Not support lim $e"),
+    }
+}
+
+priv fn do_m(doc: markitdown.xmldom.Doc, id: u64, depth: u64) -> str fails { markitdown.core.Error } {
+    let rows = ""
+    let first = true
+    for it in children_list(doc, id, [], depth)? {
+        if it.tag != "mr" { continue }
+        if !first { rows.push(BRK) }
+        first = false
+        rows.push(val_text(it.val))
+    }
+    "\\begin{matrix}$rows\\end{matrix}"
+}
+
+priv fn do_nary(doc: markitdown.xmldom.Doc, id: u64, depth: u64) -> str fails { markitdown.core.Error } {
+    let bo: Option<str> = .Some("")
+    let res: Vec<Item> = []
+    for it in move children_list(doc, id, [], depth)? {
+        if it.tag == "naryPr" {
+            bo = match it.val {
+                .P(p) => match p.chr {
+                    .Some(c) => .Some(chr_bo(c) ?? c.clone()),
+                    .None => .None,
+                },
+                .S(_) => fail markitdown.core.failed("AttributeError", "'str' object has no attribute 'chr'"),
+            }
+        } else {
+            res.push(move it)
+        }
+    }
+    let body = join_items(res, "")?
+    let .Some(b) = bo else { fail type_error("unsupported operand type(s) for +: 'NoneType' and 'str'") }
+    "$b$body"
+}
+
+/// `do_r`: the text of the first `m:t` child, each character through `T`, then escaped.
+priv fn do_r(doc: markitdown.xmldom.Doc, id: u64) -> str {
+    let out = ""
+    let .Some(t) = doc.child(id, OMML_URI, "t") else { return "" }
+    let text = ""
+    for c in doc.children(t) {
+        let n = doc.nodes[c]
+        if n.kind is .Element { break }
+        if n.kind is .Text { text.push(n.text) }
+    }
+    let at: u64 = 0
+    while at < text.len() {
+        let d = std.text.decode_char(text, at)
+        let step = if d.len == 0 { 1 } else { d.len }
+        match t_char(d.c) {
+            .Some(v) => out.push(v),
+            .None => out.push(text[at..at + step]),
+        }
+        at += step
+    }
+    escape_latex(out)
+}
+
+/// `escape_latex`.
+priv fn escape_latex(s: str) -> str {
+    let src = std.text.replace(s, "\\\\", "\\")
+    let out = ""
+    let last: u8 = 0
+    let start: u64 = 0
+    for i in 0..src.len() {
+        let c = src.byte(i)
+        let special = c == '{' || c == '}' || c == '_' || c == '^' || c == '#' || c == '&' || c == '$' || c == '%' || c == '~'
+        if special && last != '\\' {
+            out.push(src[start..i])
+            out.push("\\")
+            start = i
+        }
+        last = c
+    }
+    out.push(src[start..])
+    out
+}

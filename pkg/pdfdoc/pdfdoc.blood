@@ -1,11 +1,15 @@
 namespace markitdown.pdfdoc
 
 /// A PDF object. A stream keeps its raw bytes until `Document.stream_data` decodes them.
+///
+/// pdfminer's arrays and dictionaries can also hold stray keywords. They are `Null` here. A
+/// dictionary drops a key whose value is `null`, so a `Null` in one was such a keyword.
 @derive(Eq, Show)
 pub enum Obj {
     Null
     Bool(bool)
     Int(i64)
+    /// Also an integer that does not fit an `i64`.
     Real(f64)
     /// A string after escapes are resolved and it is decrypted.
     Str(Vec<u8>)
@@ -14,6 +18,7 @@ pub enum Obj {
     Array(Vec<Obj>)
     Dict(Dict)
     Stream(Stream)
+    /// The numbers as written; a negative one keeps its two's complement bits.
     Ref { num: u64, generation: u64 }
 }
 
@@ -22,7 +27,16 @@ pub enum Obj {
 pub struct Dict { pub entries: Vec<(str, Obj)> }
 
 @derive(Eq, Show)
-pub struct Stream { pub dict: Dict, pub raw: Vec<u8> }
+pub struct Stream {
+    pub dict: Dict
+    /// The bytes as they are in the file, still encrypted.
+    pub raw: Vec<u8>
+    /// The object that this stream is, for decryption.
+    pub num: Option<u64> = .None
+    pub generation: u64 = 0
+    /// Whether `Document.stream_data` has to decrypt `raw`: pdfminer's `decipher is not None`.
+    pub encrypted: bool = false
+}
 
 /// One page, with the attributes it inherits filled in.
 @derive(Show)
@@ -31,15 +45,47 @@ pub struct PageRef {
     pub resources: Dict
     pub mediabox: (f64, f64, f64, f64)
     pub cropbox: (f64, f64, f64, f64)
-    /// 0, 90, 180 or 270.
+    /// 0, 90, 180 or 270, or whatever else a damaged file says, from 0 to 359.
     pub rotate: i64
+    /// The page's object number, pdfminer's `pageid`.
+    pub num: u64 = 0
 }
 
 /// An open document. It owns a copy of the bytes and caches parsed objects.
 pub struct Document {
+    /// The trailer that named the catalog.
     pub trailer: Dict
+    /// The document catalog.
+    pub catalog: Dict = Dict { entries: [] }
+    /// The `/Info` dictionaries, newest first.
+    pub info: Vec<Dict> = []
     priv data: Vec<u8>
+    priv parser: StackParser = StackParser.new()
+    /// Whether stream lengths are ignored, as pdfminer does once it had to scan the file.
+    priv fallback: bool = false
+    priv xrefs: Vec<XRef> = []
+    priv security: Option<Security> = .None
+    priv objs: Vec<Obj> = []
+    /// Object number to index in `objs`.
+    priv slots: std.BTreeMap<i64, u64> = std.BTreeMap.new()
+    /// The objects of the object streams read so far.
+    priv unpacked: std.BTreeMap<i64, Vec<Obj>> = std.BTreeMap.new()
+    /// Objects known not to exist.
+    priv missing: std.BTreeSet<i64> = std.BTreeSet.new()
+    priv opened: bool = false
+    priv depth: u64 = 0
+    priv failure: Option<markitdown.core.Error> = .None
 }
+
+/// How deep objects may need each other: the length of a stream, the stream that holds an object.
+/// pdfminer stops with a `RecursionError` somewhere between 100 and 1000.
+priv const MAX_LOAD_DEPTH: u64 = 100
+
+/// Python's recursion limit, less the frames that are in use by then.
+priv const MAX_PYTHON_DEPTH: u64 = 950
+
+/// How many object numbers the search for pages looks at.
+priv const MAX_OBJECTS: u64 = 2_000_000
 
 /// The value under `key` exactly as stored, or `Null`.
 pub fn Dict.get(d: Dict, key: str) -> Obj {
@@ -47,6 +93,14 @@ pub fn Dict.get(d: Dict, key: str) -> Obj {
         if e.0 == key { return e.1.clone() }
     }
     .Null
+}
+
+/// The value under `key`, without a copy.
+pub fn Dict.get_view(d: Dict, key: str) -> Option<view Obj> {
+    for i in 0..d.entries.len() {
+        if d.entries[i].0 == key { return .Some(d.entries[i].1) }
+    }
+    .None
 }
 
 pub fn Dict.has(d: Dict, key: str) -> bool {
@@ -69,28 +123,452 @@ pub fn Obj.number(o: Obj) -> Option<f64> {
 /// whole-file scan when they are damaged. An encrypted file opens with the empty password or
 /// fails as `PDFPasswordIncorrect`.
 pub fn open(data: [u8]) -> Document fails { markitdown.core.Error } {
-    let _ = data.len()
-    fail markitdown.core.failed("NotImplementedError", "pdfdoc is not ported yet")
+    let bytes: Vec<u8> = Vec.with_capacity(data.len())
+    bytes.push_bytes(data)
+    let d = Document { trailer: Dict { entries: [] }, data: move bytes }
+    try {
+        let start = find_xref(d.data)?
+        read_xref_from(mut d, start, 0)?
+    } catch {
+        e => {
+            if !is_kind(e, "PDFNoValidXRef") { fail e }
+            d.fallback = true
+            let x = scan_file(mut d)?
+            d.xrefs.push(move x)
+        },
+    }
+    d.read_trailers()?
+    d.opened = true
+    d
 }
 
-/// Follows references until the value is not one. A dangling reference is `Null`.
+/// The part of `PDFDocument.__init__` that follows the xrefs.
+priv fn Document.read_trailers(mut d: Document) fails { markitdown.core.Error } {
+    for i in 0..d.xrefs.len() {
+        let trailer = d.xrefs[i].trailer.clone()
+        if trailer.has("Encrypt") {
+            // Without an `/ID` the original uses two empty strings.
+            let ids: Vec<Obj> = if trailer.has("ID") { d.list_value(trailer.get("ID"))? } else { [.Str([]), .Str([])] }
+            let param = d.dict_value(trailer.get("Encrypt"))?
+            d.security = .Some(open_security(mut d, ids, param)?)
+            d.fallback = false
+        }
+        if trailer.has("Info") { d.info.push(d.dict_value(trailer.get("Info"))?) }
+        if trailer.has("Root") {
+            d.catalog = d.dict_value(trailer.get("Root"))?
+            d.trailer = move trailer
+            return
+        }
+    }
+    fail syntax_error("No /Root object! - Is this really a PDF?")
+}
+
+/// Whether the file is encrypted. The empty password opened it.
+pub fn Document.encrypted(d: Document) -> bool { d.security.is_some() }
+
+/// The number of every object that the xrefs list, once each and in order.
+pub fn Document.numbers(d: Document) -> Vec<u64> fails { markitdown.core.Error } {
+    let all: Vec<i64> = []
+    for x in d.xrefs { all.append_copy(object_numbers(x, MAX_OBJECTS)?) }
+    all.sort()
+    all.dedup()
+    [n.to_u64() for n in all]
+}
+
+/// Follows references until the value is not one. A dangling reference is `Null`. So is one whose
+/// object makes pdfminer raise; `Document.check` then fails with that exception.
 pub fn Document.resolve(mut d: Document, o: Obj) -> Obj {
-    let _ = d.data.len()
-    o.clone()
+    d.try_resolve(o) catch {
+        e => {
+            d.record(e)
+            .Null
+        },
+    }
 }
 
 /// `resolve(dict.get(key))`.
-pub fn Document.lookup(mut d: Document, dict: Dict, key: str) -> Obj { d.resolve(dict.get(key)) }
-
-/// The stream's bytes after decryption and every filter. Image filters such as `DCTDecode` end
-/// the chain: their data comes back still encoded, as pdfminer leaves it.
-pub fn Document.stream_data(mut d: Document, s: Stream) -> Vec<u8> fails { markitdown.core.Error } {
-    let _ = d.data.len()
-    s.raw.clone()
+pub fn Document.lookup(mut d: Document, dict: Dict, key: str) -> Obj {
+    match dict.get_view(key) {
+        .Some(o) => d.resolve(o),
+        .None => .Null,
+    }
 }
 
-/// `PDFPage.create_pages`: every page in order.
-pub fn Document.pages(mut d: Document) -> Vec<PageRef> fails { markitdown.core.Error } {
-    let _ = d.data.len()
-    []
+/// Fails with the first exception that `resolve` or `lookup` had to swallow, if any. In pdfminer
+/// it would have ended the conversion.
+pub fn Document.check(d: Document) fails { markitdown.core.Error } {
+    if d.failure is .Some(e) { fail e.clone() }
 }
+
+priv fn Document.record(mut d: Document, e: markitdown.core.Error) {
+    if d.failure.is_none() { d.failure = .Some(e.clone()) }
+}
+
+/// `resolve1`: like `resolve`, but it fails where pdfminer raises.
+pub fn Document.try_resolve(mut d: Document, o: Obj) -> Obj fails { markitdown.core.Error } {
+    let .Ref { num, .. } = o else { return o.clone() }
+    match d.target(num)? {
+        .Some(slot) => d.objs[slot].clone(),
+        .None => .Null,
+    }
+}
+
+/// The object a chain of references ends at, without a copy, or `.None` where `resolve` gives
+/// `Null` for a reference: `if doc.follow(num)? is .Some(.Dict(font)) { .. }`.
+pub fn Document.follow(mut d: Document, num: u64) -> Option<view Obj> from { d } fails { markitdown.core.Error } {
+    match d.target(num)? {
+        .Some(slot) => .Some(d.objs[slot]),
+        .None => .None,
+    }
+}
+
+/// The index in `objs` of what a reference leads to.
+priv fn Document.target(mut d: Document, num: u64) -> Option<u64> fails { markitdown.core.Error } {
+    let at = num
+    for _ in 0..MAX_PYTHON_DEPTH {
+        let slot = load(mut d, at.to_i64()) catch {
+            e => {
+                if is_kind(e, "PDFObjectNotFound") { return .None }
+                fail e
+            },
+        }
+        let .Ref { num: next, .. } = d.objs[slot] else { return .Some(slot) }
+        at = next
+    }
+    // pdfminer never returns from a circle of references.
+    fail recursion_error()
+}
+
+priv fn recursion_error() -> markitdown.core.Error { py_error("RecursionError", "maximum recursion depth exceeded") }
+
+/// `getobj`: the index in `objs` of object `num`.
+priv fn load(mut d: Document, num: i64) -> u64 fails { markitdown.core.Error } {
+    if d.xrefs.is_empty() { fail py_error("PDFException", "PDFDocument is not initialized") }
+    if d.slots.get_cloned(num) is .Some(slot) { return slot }
+    if d.missing.contains(num) { fail py_error("PDFObjectNotFound", "$num") }
+    if d.depth >= MAX_LOAD_DEPTH { fail recursion_error() }
+    d.depth += 1
+    let found = d.load_new(num) catch {
+        e => {
+            d.depth -= 1
+            fail e
+        },
+    }
+    d.depth -= 1
+    let .Some(o) = found else {
+        if d.opened { let _ = d.missing.insert(num) }
+        fail py_error("PDFObjectNotFound", "$num")
+    }
+    d.objs.push(move o)
+    let slot = d.objs.len() - 1
+    d.slots.insert(num, slot)
+    slot
+}
+
+/// Reads object `num` from the first xref that has it where it says.
+priv fn Document.load_new(mut d: Document, num: i64) -> Option<Obj> fails { markitdown.core.Error } {
+    for i in 0..d.xrefs.len() {
+        let .Some(place) = find_place(d.xrefs[i], num) else { continue }
+        let o = d.load_from(place, num) catch {
+            e => {
+                if is_kind(e, "PSEOF") || is_kind(e, "PDFSyntaxError") || is_kind(e, "PDFNoValidXRef") { continue }
+                fail e
+            },
+        }
+        if o is .Stream(_) { return .Some(numbered(move o, num, place.generation)) }
+        return .Some(move o)
+    }
+    .None
+}
+
+/// `set_objid`.
+priv fn numbered(move o: Obj, num: i64, generation: i64) -> Obj {
+    match move o {
+        .Stream(s) => {
+            s.num = .Some(num.to_u64())
+            s.generation = generation.to_u64()
+            .Stream(move s)
+        },
+        other => move other,
+    }
+}
+
+priv fn Document.load_from(mut d: Document, place: Place, num: i64) -> Obj fails { markitdown.core.Error } {
+    if place.container is .Some(container) { return d.unpack(container, place.at)? }
+    let o = d.parse_at(place.at, num)?
+    if d.security is .Some(s) { return decipher_all(s, num, place.generation, move o)? }
+    o
+}
+
+/// `_getobj_objstm`.
+priv fn Document.unpack(mut d: Document, container: i64, index: i64) -> Obj fails { markitdown.core.Error } {
+    let slot = load(mut d, container)?
+    let .Stream(s) = d.objs[slot] else { fail py_error("AssertionError", "") }
+    let count: i64 = match s.dict.get_view("N") {
+        .Some(n) => count_of(n)?,
+        .None => 0,
+    }
+    if !d.unpacked.contains(container) {
+        let stream = s.clone()
+        let objs = parse_object_stream(d.stream_data(stream)?)?
+        d.unpacked.insert(container, move objs)
+    }
+    let .Some(objs) = d.unpacked.get_view(container) else { fail syntax_error("index too big") }
+    let len = objs.len().to_i64()
+    let i = count.saturating_mul(2).saturating_add(index)
+    // Python counts a negative index from the end.
+    if i < 0 { i += len }
+    if i < 0 || i >= len { fail syntax_error("index too big: $index") }
+    objs[i.to_u64()].clone()
+}
+
+/// `/N` as the factor in `n * 2 + index`.
+priv fn count_of(o: Obj) -> i64 fails { markitdown.core.Error } {
+    if whole(o) is .Some(n) { return n }
+    match o {
+        .Real(_) => fail py_error("TypeError", "list indices must be integers or slices, not float"),
+        _ => fail py_error("TypeError", "unsupported operand type(s) for *: '${py_type(o)}' and 'int'"),
+    }
+}
+
+/// `decipher_all`: the strings in an object, but not those in the dictionary of a stream.
+priv fn decipher_all(s: Security, num: i64, generation: i64, move o: Obj) -> Obj fails { markitdown.core.Error } {
+    match move o {
+        .Str(b) => .Str(if b.is_empty() { move b } else { decrypt(s, num, generation, b, .None)? }),
+        .Array(v) => {
+            for i in 0..v.len() { v[i] = decipher_all(s, num, generation, std.mem.replace(mut v[i], .Null))? }
+            .Array(move v)
+        },
+        .Dict(d) => {
+            for i in 0..d.entries.len() {
+                d.entries[i].1 = decipher_all(s, num, generation, std.mem.replace(mut d.entries[i].1, .Null))?
+            }
+            .Dict(move d)
+        },
+        other => move other,
+    }
+}
+
+priv fn overflow_error() -> markitdown.core.Error { py_error("OverflowError", "Python int too large to convert to C ssize_t") }
+
+/// `seek` on Python's file object, which refuses a negative position and one past 64 bits.
+priv fn seek_to(mut d: Document, pos: i64) fails { markitdown.core.Error } {
+    if pos == std.i64.MAX || pos == -std.i64.MAX { fail overflow_error() }
+    if pos < 0 { fail py_error("ValueError", "negative seek value $pos") }
+    d.parser.seek(pos.to_u64())
+}
+
+priv fn read_token(mut d: Document) -> Token fails { markitdown.core.Error } {
+    let t = d.parser.lex.next(d.data)?
+    match move t {
+        .Some(t) => t,
+        .None => fail eof_error(),
+    }
+}
+
+/// `token == num` in Python.
+priv fn token_is(t: Token, num: i64) -> bool {
+    match t {
+        .Int(n) => n == num,
+        .Real(x) => x == num.to_f64(),
+        .Bool(b) => num == (if b { 1 } else { 0 }),
+        _ => false,
+    }
+}
+
+/// `_getobj_parse`: the object at `pos`, which has to start with its number. When another token is
+/// there, pdfminer reads on to the next `obj` and compares the generation before it.
+priv fn Document.parse_at(mut d: Document, pos: i64, num: i64) -> Obj fails { markitdown.core.Error } {
+    seek_to(mut d, pos)?
+    let first = read_token(mut d)?
+    let _ = read_token(mut d)?
+    let word = read_token(mut d)?
+    if !token_is(first, num) {
+        let before: Option<Token> = .None
+        let last = word.clone()
+        let read: u64 = 0
+        while !(last is .Keyword("obj")) {
+            let t = read_token(mut d)?
+            before = .Some(std.mem.replace(mut last, move t))
+            read += 1
+        }
+        let same = if read < 2 { false } else if before is .Some(t) { token_is(t, num) } else { false }
+        if !same { fail syntax_error("objid mismatch") }
+    }
+    if !(word is .Keyword("obj")) { fail syntax_error("Invalid object spec: offset=$pos") }
+    read_object(mut d)?
+}
+
+/// `PDFParser.nextobject`: reads until `endobj`, `xref` or `startxref`, and answers the first of the
+/// values that this keyword takes from the stack.
+priv fn read_object(mut d: Document) -> Obj fails { markitdown.core.Error } {
+    loop {
+        let .Some(kw) = d.parser.next_keyword(d.data)? else { fail eof_error() }
+        let count: u64 = match kw {
+            "endobj" => 4,
+            "xref" | "startxref" => 1,
+            "null" => {
+                d.parser.push(.Obj(.Null))
+                continue
+            },
+            "R" => {
+                if d.parser.depth() >= 2 {
+                    if reference(d.parser.pop(2)) is .Some(r) { d.parser.push(.Obj(move r)) }
+                }
+                continue
+            },
+            "stream" => {
+                d.read_stream()?
+                continue
+            },
+            _ => {
+                d.parser.push(.Keyword(move kw))
+                continue
+            },
+        }
+        let items = d.parser.pop(count)
+        for item in move items { return into_obj(move item.val) }
+    }
+}
+
+/// `PDFObjRef` from the two values before `R`, or `.None` if the first is not a number.
+priv fn reference(items: Vec<Item>) -> Option<Obj> {
+    let .Obj(first) = items[0].val else { return .None }
+    let .Some(num) = safe_int(first) else { return .None }
+    let generation: i64 = if items[1].val is .Obj(second) { safe_int(second) ?? 0 } else { 0 }
+    .Some(.Ref { num: num.to_u64(), generation: generation.to_u64() })
+}
+
+/// The `stream` keyword of `PDFParser.do_keyword`. `Length` says where the data ends, however wrong
+/// it is, and parsing goes on at the next `endstream`. After a scan of the whole file the data ends
+/// at `endstream` instead.
+priv fn Document.read_stream(mut d: Document) fails { markitdown.core.Error } {
+    let pos = d.parser.lex.token_pos
+    let popped = d.parser.pop(1)
+    let .Some(item) = popped.try_pop() else { fail syntax_error("Invalid stream dictionary: []") }
+    let dict = d.dict_value(into_obj(move item.val))?
+    let length: i64 = 0
+    if !d.fallback && dict.has("Length") { length = d.int_value(dict.get("Length"))? }
+    d.parser.seek(pos)
+    let .Some(line) = d.parser.lex.next_line(d.data) else { return }
+    let size = d.data.len()
+    let from = std.num.min<u64>(line.1, size)
+    if length > std.i64.MAX - from.to_i64() { fail overflow_error() }
+    // Python reads everything for a negative length, but still goes back by it.
+    let rest = (size - from).to_i64()
+    let take = if length < 0 || length > rest { rest } else { length }
+    let end = from + take.to_u64()
+    let at = if length > rest { size.to_i64() } else { from.to_i64() + length }
+    seek_to(mut d, at)?
+    while d.parser.lex.next_line(d.data) is .Some(line) {
+        let found = std.bytes.find(d.data, line.0, line.1, b"endstream")
+        if found < line.1 {
+            at = found.to_i64()
+            break
+        }
+        at = line.1.to_i64()
+    }
+    if d.fallback { end = at.to_u64() }
+    d.parser.seek(at.to_u64())
+    let raw: Vec<u8> = Vec.with_capacity(end - from)
+    raw.push_bytes(d.data.view_of()[from..end])
+    d.parser.items.push(Item { pos: line.1, val: .Obj(.Stream(Stream { dict, raw, encrypted: d.security.is_some() })) })
+}
+
+/// The objects in an object stream, `PDFStreamParser`. A keyword counts as an object there.
+priv fn parse_object_stream(data: [u8]) -> Vec<Obj> fails { markitdown.core.Error } {
+    let p = StackParser.new()
+    while p.next_keyword(data)? is .Some(kw) {
+        if kw == "R" {
+            // Outside a container every value has already left the stack.
+            let have = if p.nested() { p.depth() } else { 0 }
+            if have < 2 { fail py_error("ValueError", "not enough values to unpack (expected 2, got $have)") }
+            if reference(p.pop(2)) is .Some(r) { p.push(.Obj(move r)) }
+        } else if kw != "obj" && kw != "endobj" {
+            p.push(.Keyword(move kw))
+        }
+    }
+    if p.nested() { p.items.truncate(p.frames[0].base) }
+    into_objs(std.mem.take(mut p.items))
+}
+
+/// Python's `bool(x)`. pdfminer's own objects are always true.
+priv fn is_truthy(o: Obj) -> bool {
+    match o {
+        .Null => false,
+        .Bool(b) => b,
+        .Int(n) => n != 0,
+        .Real(x) => x != 0.0,
+        .Str(b) => !b.is_empty(),
+        .Array(v) => !v.is_empty(),
+        .Dict(d) => !d.entries.is_empty(),
+        _ => true,
+    }
+}
+
+/// The object number a value stands for as a dictionary key, where `5.0 == 5`.
+priv fn safe_number(o: Obj) -> Option<i64> {
+    match o {
+        .Int(n) => .Some(n),
+        .Bool(b) => .Some(if b { 1 } else { 0 }),
+        .Real(x) => if x.to_i64().to_f64() == x { .Some(x.to_i64()) } else { .None },
+        _ => .None,
+    }
+}
+
+/// A Python `int`: booleans are, and so is a `Real` too large for an `i64`, which is held at the
+/// limit because it was written as an integer.
+priv fn whole(o: Obj) -> Option<i64> {
+    match o {
+        .Int(n) => .Some(n),
+        .Bool(b) => .Some(if b { 1 } else { 0 }),
+        .Real(x) => if x >= 9223372036854775808.0 { .Some(std.i64.MAX) } else if x <= -9223372036854775808.0 { .Some(-std.i64.MAX) } else { .None },
+        _ => .None,
+    }
+}
+
+/// `int_value`: 0 for anything that is not an integer.
+pub fn Document.int_value(mut d: Document, o: Obj) -> i64 fails { markitdown.core.Error } {
+    if o is .Ref { num, .. } {
+        return match d.follow(num)? {
+            .Some(target) => whole(target) ?? 0,
+            .None => 0,
+        }
+    }
+    whole(o) ?? 0
+}
+
+/// `list_value`: empty for anything that is not an array.
+pub fn Document.list_value(mut d: Document, o: Obj) -> Vec<Obj> fails { markitdown.core.Error } {
+    let r = d.try_resolve(o)?
+    match move r {
+        .Array(v) => v,
+        _ => [],
+    }
+}
+
+/// `dict_value`: empty for anything that is not a dictionary, a stream included.
+pub fn Document.dict_value(mut d: Document, o: Obj) -> Dict fails { markitdown.core.Error } {
+    let r = d.try_resolve(o)?
+    match move r {
+        .Dict(x) => x,
+        _ => Dict { entries: [] },
+    }
+}
+
+priv fn int_of(mut d: Document, dict: Dict, key: str, default: i64) -> i64 fails { markitdown.core.Error } {
+    match dict.get_view(key) {
+        .Some(o) => d.int_value(o)?,
+        .None => default,
+    }
+}
+
+priv fn bytes_of(mut d: Document, dict: Dict, key: str) -> Vec<u8> fails { markitdown.core.Error } {
+    let o = d.try_resolve(dict.get(key))?
+    match move o {
+        .Str(b) => b,
+        _ => [],
+    }
+}
+
+priv fn dict_of(mut d: Document, dict: Dict, key: str) -> Dict fails { markitdown.core.Error } { d.dict_value(dict.get(key))? }

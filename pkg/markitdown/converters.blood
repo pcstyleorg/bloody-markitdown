@@ -1,0 +1,151 @@
+namespace markitdown
+
+/// The converters. Blood has no trait objects, so the three functions below match on this.
+@derive(Copy, Eq, Show)
+priv enum Converter {
+    Text
+    Zip
+    Html
+    Rss
+    Wikipedia
+    YouTube
+    Bing
+    Docx
+    Xlsx
+    Xls
+    Pptx
+    Audio
+    Image
+    Ipynb
+    Pdf
+    Msg
+    Epub
+    Csv
+    DocIntel
+    Understanding
+    Rtf
+    Ocr(markitdown.ocr.Format)
+}
+
+/// Every enabled converter in the order it is tried: by priority, and within one priority the
+/// last one the original registers first.
+priv fn registered(md: MarkItDown) -> Vec<Converter> {
+    let out: Vec<Converter> = []
+    // Priority -1.
+    if md.enable_plugins {
+        for format in [markitdown.ocr.Format.Xlsx, markitdown.ocr.Format.Pptx, markitdown.ocr.Format.Docx, markitdown.ocr.Format.Pdf] {
+            out.push(.Ocr(format))
+        }
+    }
+    // Priority 0: specific formats and pages.
+    if md.enable_plugins { out.push(.Rtf) }
+    if !md.enable_builtins { return out }
+    if md.understanding is .Some(_) { out.push(.Understanding) }
+    if md.docintel is .Some(_) { out.push(.DocIntel) }
+    let specific: [Converter; 15] = [.Csv, .Epub, .Msg, .Pdf, .Ipynb, .Image, .Audio, .Pptx, .Xls, .Xlsx, .Docx, .Bing, .YouTube, .Wikipedia, .Rss]
+    for c in specific { out.push(c) }
+    // Priority 10: formats that nearly anything can be read as.
+    let generic: [Converter; 3] = [.Html, .Zip, .Text]
+    for c in generic { out.push(c) }
+    out
+}
+
+/// The original's class name, which error reports show.
+priv fn converter_name(c: Converter) -> str {
+    match c {
+        .Text => "PlainTextConverter",
+        .Zip => "ZipConverter",
+        .Html => "HtmlConverter",
+        .Rss => "RssConverter",
+        .Wikipedia => "WikipediaConverter",
+        .YouTube => "YouTubeConverter",
+        .Bing => "BingSerpConverter",
+        .Docx => "DocxConverter",
+        .Xlsx => "XlsxConverter",
+        .Xls => "XlsConverter",
+        .Pptx => "PptxConverter",
+        .Audio => "AudioConverter",
+        .Image => "ImageConverter",
+        .Ipynb => "IpynbConverter",
+        .Pdf => "PdfConverter",
+        .Msg => "OutlookMsgConverter",
+        .Epub => "EpubConverter",
+        .Csv => "CsvConverter",
+        .DocIntel => "DocumentIntelligenceConverter",
+        .Understanding => "ContentUnderstandingConverter",
+        .Rtf => "RtfConverter",
+        .Ocr(format) => match format {
+            .Pdf => "PdfConverterWithOCR",
+            .Docx => "DocxConverterWithOCR",
+            .Pptx => "PptxConverterWithOCR",
+            .Xlsx => "XlsxConverterWithOCR",
+        },
+    }
+}
+
+priv fn accepts(c: Converter, md: MarkItDown, data: [u8], info: markitdown.core.StreamInfo) -> bool {
+    match c {
+        .Text => markitdown.text.accepts_text(data, info),
+        .Zip => info.matches([".zip"], ["application/zip"]),
+        .Html => markitdown.htmlmd.accepts(data, info),
+        .Rss => markitdown.feed.accepts(data, info),
+        .Wikipedia => markitdown.web.accepts_wikipedia(data, info),
+        .YouTube => markitdown.youtube.accepts(data, info),
+        .Bing => markitdown.web.accepts_bing(data, info),
+        .Docx => markitdown.docx.accepts(data, info),
+        .Xlsx => markitdown.xlsx.accepts(data, info),
+        .Xls => markitdown.xls.accepts(data, info),
+        .Pptx => markitdown.pptx.accepts(data, info),
+        .Audio => markitdown.media.accepts_audio(data, info),
+        .Image => markitdown.media.accepts_image(data, info),
+        .Ipynb => markitdown.text.accepts_ipynb(data, info),
+        .Pdf => markitdown.pdf.accepts(data, info),
+        .Msg => markitdown.msg.accepts(data, info),
+        .Epub => markitdown.epub.accepts(data, info),
+        .Csv => markitdown.text.accepts_csv(data, info),
+        .DocIntel => if md.docintel is .Some(service) { service.accepts(data, info) } else { false },
+        .Understanding => if md.understanding is .Some(service) { service.accepts(data, info) } else { false },
+        .Rtf => markitdown.rtf.accepts(data, info),
+        .Ocr(format) => markitdown.ocr.accepts(format, data, info),
+    }
+}
+
+priv fn run_converter(
+    c: Converter,
+    md: MarkItDown,
+    data: [u8],
+    info: markitdown.core.StreamInfo,
+    opts: markitdown.core.Options,
+    mut budget: markitdown.core.Budget,
+) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error } {
+    match c {
+        .Text => markitdown.text.convert_text(data, info, opts)?,
+        .Zip => convert_zip(md, data, info, opts, mut budget)?,
+        .Html => markitdown.htmlmd.convert(data, info, opts)?,
+        .Rss => markitdown.feed.convert(data, info, opts)?,
+        .Wikipedia => markitdown.web.convert_wikipedia(data, info, opts)?,
+        .YouTube => markitdown.youtube.convert(data, info, opts)?,
+        .Bing => markitdown.web.convert_bing(data, info, opts)?,
+        .Docx => markitdown.docx.convert(data, info, opts, mut budget)?,
+        .Xlsx => markitdown.xlsx.convert(data, info, opts, mut budget)?,
+        .Xls => markitdown.xls.convert(data, info, opts)?,
+        .Pptx => markitdown.pptx.convert(data, info, opts, mut budget)?,
+        .Audio => markitdown.media.convert_audio(data, info, opts)?,
+        .Image => markitdown.media.convert_image(data, info, opts)?,
+        .Ipynb => markitdown.text.convert_ipynb(data, info, opts)?,
+        .Pdf => markitdown.pdf.convert(data, info, opts, mut budget)?,
+        .Msg => markitdown.msg.convert(data, info, opts)?,
+        .Epub => markitdown.epub.convert(data, info, opts, mut budget)?,
+        .Csv => markitdown.text.convert_csv(data, info, opts)?,
+        .DocIntel => {
+            let .Some(service) = md.docintel else { fail markitdown.core.Error.Unsupported("") }
+            service.convert(data, info, opts)?
+        },
+        .Understanding => {
+            let .Some(service) = md.understanding else { fail markitdown.core.Error.Unsupported("") }
+            service.convert(data, info, opts)?
+        },
+        .Rtf => markitdown.rtf.convert(data, info, opts)?,
+        .Ocr(format) => markitdown.ocr.convert(format, data, info, opts, md.ocr_limits, mut budget)?,
+    }
+}

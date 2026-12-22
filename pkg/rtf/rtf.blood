@@ -6,8 +6,700 @@ pub fn accepts(data: [u8], info: markitdown.core.StreamInfo) -> bool {
     info.matches([".rtf"], ["text/rtf", "application/rtf"])
 }
 
-/// `RtfConverter.convert`.
+/// `RtfConverter.convert` from the sample plugin. Without a charset the original decodes with
+/// `locale.getpreferredencoding()`; the port assumes a UTF-8 locale.
 pub fn convert(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options) -> markitdown.core.Converted fails { markitdown.core.Error } {
-    let _ = (data.len(), info.url.is_some(), opts.strict)
-    fail markitdown.core.failed("NotImplementedError", "RtfConverter is not ported yet")
+    let _ = opts.strict
+    let charset = info.charset.clone() ?? ""
+    let text = markitdown.charset.decode(data, if charset == "" { "utf-8" } else { charset })?
+    markitdown.core.Converted { markdown: rtf_to_text(text)? }
 }
+
+/// `striprtf.rtf_to_text(text)` (striprtf 0.0.35) with its defaults: `cp1252` until the document
+/// names a code page, and strict decoding. Python keeps a `\u` escape for a surrogate as a lone
+/// surrogate, which no UTF-8 text can hold: here a high surrogate followed directly by a low one
+/// becomes the character they encode, and any other surrogate becomes U+FFFD.
+pub fn rtf_to_text(source: str) -> str fails { markitdown.core.Error } {
+    let text = hyperlinks(remove_pict_groups(source)?)
+    let fonttbl = font_table(font_table_group(text))
+    let destinations: Set<str> = Set.new()
+    for d in DESTINATIONS { let _ = destinations.insert(d.clone()) }
+    let st = State { encoding: "cp1252" }
+    let at: u64 = 0
+    while at < text.len() {
+        let t = next_token(text, at)
+        at = t.end
+        if !st.hexes.is_empty() && !(t.kind is .Hex) {
+            let enc = font_encoding(fonttbl, st.current_font, st.encoding)
+            let decoded = markitdown.charset.decode(st.hexes, enc)?
+            st.emit(decoded)
+            st.hexes.clear()
+        }
+        match t.kind {
+            .Brace => {
+                st.curskip = 0
+                if text.byte(t.start) == '{' {
+                    st.depth += 1
+                    st.in_document = true
+                    st.stack.push(Saved { ucskip: st.ucskip, ignorable: st.ignorable, suppress_output: st.suppress_output, current_font: st.current_font.clone() })
+                } else {
+                    st.depth -= 1
+                    if (try st.stack.pop()).ok() is .Some(s) {
+                        st.ucskip = s.ucskip
+                        st.ignorable = s.ignorable
+                        st.suppress_output = s.suppress_output
+                        st.current_font = s.current_font.clone()
+                    } else {
+                        st.ucskip = 0
+                        st.ignorable = true
+                    }
+                    if st.in_document && st.depth <= 0 { break }
+                }
+            },
+            .Symbol => {
+                st.curskip = 0
+                let c: view str = text[t.start + 1..t.end]
+                if special_char(c) is .Some(s) {
+                    if !st.ignorable { st.emit(s) }
+                } else if c == "*" {
+                    st.ignorable = true
+                }
+            },
+            .Word => {
+                st.curskip = 0
+                let word: view str = text[t.start + 1..t.word_end]
+                let arg: Option<str> = if t.arg_end > t.word_end { .Some(text[t.word_end..t.arg_end].clone()) } else { .None }
+                if destinations.contains(word) {
+                    st.ignorable = true
+                } else if word == "ansicpg" {
+                    st.encoding = "cp${arg.clone() ?? "None"}"
+                    if markitdown.charset.lookup(st.encoding) is .None { st.encoding = "utf8" }
+                }
+                if st.ignorable || st.suppress_output {
+                    {}
+                } else if special_word(word) is .Some(s) {
+                    st.emit(s)
+                } else if word == "uc" {
+                    let .Some(a) = arg else { fail markitdown.core.failed("TypeError", "int() argument must be a string, a bytes-like object or a real number, not 'NoneType'") }
+                    st.ucskip = parse_int(a)
+                } else if word == "u" {
+                    if arg is .Some(a) {
+                        let c = parse_int(a)
+                        if c < 0 { c += 0x10000 }
+                        if c < 0 || c > 0x10FFFF { fail markitdown.core.failed("ValueError", "chr() arg not in range(0x110000)") }
+                        st.emit_code(c.to_u32())
+                    }
+                    st.curskip = st.ucskip
+                } else if word == "f" {
+                    st.current_font = arg
+                } else if word == "deff" {
+                    st.default_font = arg
+                } else if word == "fonttbl" || word == "colortbl" {
+                    st.suppress_output = true
+                }
+            },
+            .Hex => {
+                if st.curskip > 0 {
+                    st.curskip -= 1
+                } else if !st.ignorable {
+                    st.hexes.push(hex_digit(text.byte(t.start + 2)) * 16 + hex_digit(text.byte(t.start + 3)))
+                }
+            },
+            .Newlines => {},
+            .Text => {
+                if st.curskip > 0 {
+                    st.curskip -= 1
+                } else if !st.ignorable && !st.suppress_output {
+                    st.emit(text[t.start..t.end])
+                }
+            },
+        }
+    }
+    st.flush_surrogate()
+    st.out
+}
+
+priv struct Saved {
+    ucskip: i64
+    ignorable: bool
+    suppress_output: bool
+    current_font: Option<str>
+}
+
+priv struct State {
+    encoding: str
+    stack: Vec<Saved> = []
+    default_font: Option<str> = .None
+    current_font: Option<str> = .None
+    ignorable: bool = false
+    suppress_output: bool = false
+    ucskip: i64 = 1
+    curskip: i64 = 0
+    hexes: Vec<u8> = []
+    out: str = ""
+    depth: i64 = 0
+    in_document: bool = false
+    /// A high surrogate from `\u` waiting for its low half.
+    pending: u32 = 0
+}
+
+priv fn State.flush_surrogate(mut st: State) {
+    if st.pending != 0 {
+        st.out.push("\u{FFFD}")
+        st.pending = 0
+    }
+}
+
+priv fn State.emit(mut st: State, s: str) {
+    st.flush_surrogate()
+    st.out.push(s)
+}
+
+priv fn State.emit_code(mut st: State, c: u32) {
+    if c >= 0xD800 && c <= 0xDBFF {
+        st.flush_surrogate()
+        st.pending = c
+        return
+    }
+    let code = c
+    if c >= 0xDC00 && c <= 0xDFFF {
+        if st.pending == 0 {
+            code = 0xFFFD
+        } else {
+            code = 0x10000 + ((st.pending - 0xD800) << 10) + (c - 0xDC00)
+            st.pending = 0
+        }
+    }
+    st.flush_surrogate()
+    if std.text.Char.check(code) is .Some(ch) { std.text.push_char(mut st.out, ch) }
+}
+
+/// The encoding for `\'xx` bytes: the current font's, else the document's.
+priv fn font_encoding(fonttbl: Map<str, str>, font: Option<str>, encoding: str) -> str {
+    if font is .Some(f) {
+        if fonttbl.get_view(f) is .Some(e) { return e.to_owned() }
+    }
+    encoding.clone()
+}
+
+priv fn hex_digit(b: u8) -> u8 {
+    if b >= '0' && b <= '9' { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else { b - 'A' + 10 }
+}
+
+/// Python's `int(s)` for what `-?\d{1,10}` matched, Unicode digits included.
+priv fn parse_int(s: str) -> i64 {
+    let neg = s.starts_with("-")
+    let v: i64 = 0
+    let at: u64 = if neg { 1 } else { 0 }
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        v = v * 10 + (decimal_value(d.c) ?? 0).to_i64()
+        at += d.len
+    }
+    if neg { 0 - v } else { v }
+}
+
+// Tokens of `PATTERN`.
+
+@derive(Copy, Eq)
+priv enum Kind { Word, Hex, Symbol, Brace, Newlines, Text }
+
+/// One match of `PATTERN`. For a word, the name is `start + 1..word_end` and the argument
+/// `word_end..arg_end`.
+@derive(Copy)
+priv struct Token {
+    kind: Kind
+    start: u64
+    end: u64
+    word_end: u64 = 0
+    arg_end: u64 = 0
+}
+
+/// `PATTERN.match(text, at)`: `\\([a-z]{1,32})(-?\d{1,10})?[ ]?|\\'([0-9a-f]{2})|\\([^a-z])|([{}])|[\r\n]+|(.)`
+/// with `re.IGNORECASE`, which also lets `[a-z]` match U+0130, U+0131, U+017F and U+212A.
+priv fn next_token(s: str, at: u64) -> Token {
+    let b = s.byte(at)
+    if b == '\\' && at + 1 < s.len() {
+        let p = at + 1
+        let letters: u64 = 0
+        while p < s.len() && letters < 32 {
+            let d = std.text.decode_char(s, p)
+            if !is_letter(d.c) { break }
+            p += d.len
+            letters += 1
+        }
+        if letters > 0 {
+            let word_end = p
+            let q = p
+            if q < s.len() && s.byte(q) == '-' { q += 1 }
+            let digits: u64 = 0
+            while q < s.len() && digits < 10 {
+                let d = std.text.decode_char(s, q)
+                if decimal_value(d.c) is .None { break }
+                q += d.len
+                digits += 1
+            }
+            let arg_end = if digits > 0 { q } else { word_end }
+            let end = if arg_end < s.len() && s.byte(arg_end) == ' ' { arg_end + 1 } else { arg_end }
+            return Token { kind: .Word, start: at, end, word_end, arg_end }
+        }
+        if s.byte(p) == '\'' && p + 2 < s.len() && is_hex(s.byte(p + 1)) && is_hex(s.byte(p + 2)) {
+            return Token { kind: .Hex, start: at, end: p + 3 }
+        }
+        return Token { kind: .Symbol, start: at, end: p + std.text.decode_char(s, p).len }
+    }
+    if b == '{' || b == '}' { return Token { kind: .Brace, start: at, end: at + 1 } }
+    if b == '\r' || b == '\n' {
+        let e = at
+        while e < s.len() && (s.byte(e) == '\r' || s.byte(e) == '\n') { e += 1 }
+        return Token { kind: .Newlines, start: at, end: e }
+    }
+    Token { kind: .Text, start: at, end: at + std.text.decode_char(s, at).len }
+}
+
+priv fn is_hex(b: u8) -> bool { (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F') }
+
+priv fn is_letter(c: u32) -> bool {
+    let f = fold(c)
+    f >= 'a' && f <= 'z'
+}
+
+/// The case folding Python's `re.IGNORECASE` applies to the letters these patterns use.
+priv fn fold(c: u32) -> u32 {
+    if c >= 'A' && c <= 'Z' { return c + 32 }
+    match c {
+        0x130 | 0x131 => 'i',
+        0x17F => 's',
+        0x212A => 'k',
+        _ => c,
+    }
+}
+
+/// The first code point of each run of ten decimal digits (`\d`, Unicode 15.0).
+priv const DIGIT_ZEROS: [u32; 68] = [
+    0x30, 0x660, 0x6f0, 0x7c0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66, 0xde6,
+    0xe50, 0xed0, 0xf20, 0x1040, 0x1090, 0x17e0, 0x1810, 0x1946, 0x19d0, 0x1a80, 0x1a90, 0x1b50,
+    0x1bb0, 0x1c40, 0x1c50, 0xa620, 0xa8d0, 0xa900, 0xa9d0, 0xa9f0, 0xaa50, 0xabf0, 0xff10, 0x104a0,
+    0x10d30, 0x11066, 0x110f0, 0x11136, 0x111d0, 0x112f0, 0x11450, 0x114d0, 0x11650, 0x116c0,
+    0x11730, 0x118e0, 0x11950, 0x11c50, 0x11d50, 0x11da0, 0x11f50, 0x16a60, 0x16ac0, 0x16b50,
+    0x1d7ce, 0x1d7d8, 0x1d7e2, 0x1d7ec, 0x1d7f6, 0x1e140, 0x1e2f0, 0x1e4f0, 0x1e950, 0x1fbf0,
+]
+
+/// The value of a decimal digit, as `\d` and `int()` see it.
+priv fn decimal_value(c: u32) -> Option<u32> {
+    if c < 0x80 { return if c >= '0' && c <= '9' { .Some(c - '0') } else { .None } }
+    for z in DIGIT_ZEROS {
+        if c >= z && c < z + 10 { return .Some(c - z) }
+    }
+    .None
+}
+
+/// Ranges of characters for which `str.isdigit()` holds but `str.isdecimal()` does not.
+priv const DIGIT_ONLY: [u32; 40] = [
+    0xb2, 0xb3, 0xb9, 0xb9, 0x1369, 0x1371, 0x19da, 0x19da, 0x2070, 0x2070, 0x2074, 0x2079,
+    0x2080, 0x2089, 0x2460, 0x2468, 0x2474, 0x247c, 0x2488, 0x2490, 0x24ea, 0x24ea, 0x24f5, 0x24fd,
+    0x24ff, 0x24ff, 0x2776, 0x277e, 0x2780, 0x2788, 0x278a, 0x2792, 0x10a40, 0x10a43, 0x10e60,
+    0x10e68, 0x11052, 0x1105a, 0x1f100, 0x1f10a,
+]
+
+/// Python's `str.isdigit()` for one character.
+priv fn is_py_digit(c: u32) -> bool {
+    if decimal_value(c) is .Some(_) { return true }
+    let i: u64 = 0
+    while i < DIGIT_ONLY.len() {
+        if c >= DIGIT_ONLY[i] && c <= DIGIT_ONLY[i + 1] { return true }
+        i += 2
+    }
+    false
+}
+
+priv fn special_word(w: str) -> Option<str> {
+    match w {
+        "par" | "line" | "row" => .Some("\n"),
+        "sect" | "page" => .Some("\n\n"),
+        "tab" => .Some("\t"),
+        "emdash" => .Some("\u{2014}"),
+        "endash" => .Some("\u{2013}"),
+        "emspace" => .Some("\u{2003}"),
+        "enspace" => .Some("\u{2002}"),
+        "qmspace" => .Some("\u{2005}"),
+        "bullet" => .Some("\u{2022}"),
+        "lquote" => .Some("\u{2018}"),
+        "rquote" => .Some("\u{2019}"),
+        "ldblquote" => .Some("\u{201C}"),
+        "rdblquote" => .Some("\u{201D}"),
+        "cell" | "nestcell" => .Some("|"),
+        _ => .None,
+    }
+}
+
+priv fn special_char(c: str) -> Option<str> {
+    match c {
+        "~" => .Some("\u{A0}"),
+        "\n" => .Some("\n"),
+        "\r" => .Some("\r"),
+        "{" => .Some("{"),
+        "}" => .Some("}"),
+        "\\" => .Some("\\"),
+        "-" => .Some("\u{AD}"),
+        "_" => .Some("\u{2011}"),
+        _ => .None,
+    }
+}
+
+/// `remove_pict_groups`: drops `\pict` groups up to the next `}`, skipping `\binN` data, when the
+/// text has both `\pict` and `\bin`.
+priv fn remove_pict_groups(text: str) -> str fails { markitdown.core.Error } {
+    if !text.contains("\\pict") || !text.contains("\\bin") { return text.clone() }
+    let out = std.text.Builder.with_capacity(text.len())
+    let n = text.len()
+    let i: u64 = 0
+    let in_pict = false
+    while i < n {
+        if !in_pict && starts_at(text, i, "\\pict") {
+            in_pict = true
+            i += 5
+            continue
+        }
+        if in_pict {
+            if starts_at(text, i, "\\bin") {
+                i += 4
+                let digits_from = i
+                while i < n {
+                    let d = std.text.decode_char(text, i)
+                    if !is_py_digit(d.c) { break }
+                    i += d.len
+                }
+                let length = int_of_digits(text[digits_from..i])?
+                let skipped: u64 = 0
+                while skipped < length && i < n {
+                    i += std.text.decode_char(text, i).len
+                    skipped += 1
+                }
+                continue
+            } else if text.byte(i) == '}' {
+                in_pict = false
+                i += 1
+                continue
+            }
+        }
+        let len = std.text.decode_char(text, i).len
+        if !in_pict { out.push_str(text[i..i + len]) }
+        i += len
+    }
+    out.finish()
+}
+
+priv fn starts_at(s: str, at: u64, prefix: str) -> bool {
+    at + prefix.len() <= s.len() && s.is_char_boundary(at) && s[at..at + prefix.len()] == prefix
+}
+
+/// `int(s)` for a run of `isdigit` characters, saturating where Python's integers would grow.
+priv fn int_of_digits(s: str) -> u64 fails { markitdown.core.Error } {
+    let v: u64 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        let .Some(x) = decimal_value(d.c) else { fail markitdown.core.failed("ValueError", "invalid literal for int() with base 10: '$s'") }
+        v = v.checked_mul(10) ?? std.u64.MAX
+        v = v.checked_add(x.to_u64()) ?? std.u64.MAX
+        at += d.len
+    }
+    if s.is_empty() { fail markitdown.core.failed("ValueError", "invalid literal for int() with base 10: ''") }
+    v
+}
+
+// The regular expressions that backtrack: `HYPERLINKS`, `FONTTABLE_START` and `FONTTABLE`.
+
+@derive(Copy, Eq)
+priv enum Atom { Ch(u32), Fold(u32), Space, Dot, Digit, NotSemi, NotBrace, Open(u64), Close(u64) }
+
+@derive(Copy)
+priv struct Node {
+    atom: Atom
+    min: u64 = 1
+    max: u64 = 1
+    lazy: bool = false
+}
+
+priv const MANY: u64 = 18_446_744_073_709_551_615
+
+priv fn lit(mut p: Vec<Node>, s: str, ignore_case: bool) {
+    for b in std.bytes.of_str(s) {
+        let c = b.to_u32()
+        p.push(Node { atom: if ignore_case { .Fold(fold(c)) } else { .Ch(c) } })
+    }
+}
+
+priv fn rep(mut p: Vec<Node>, atom: Atom, min: u64, max: u64, lazy: bool) {
+    p.push(Node { atom, min, max, lazy })
+}
+
+/// `(\{\\field\{\s*\\\*\\fldinst\{.*HYPERLINK\s(\".*\")\}{2}\s*\{.*?\s+(.*?)\}{2,3})`, ignoring case.
+priv fn hyperlink_pattern() -> Vec<Node> {
+    let p: Vec<Node> = []
+    lit(mut p, "{\\field{", true)
+    rep(mut p, .Space, 0, MANY, false)
+    lit(mut p, "\\*\\fldinst{", true)
+    rep(mut p, .Dot, 0, MANY, false)
+    lit(mut p, "hyperlink", true)
+    rep(mut p, .Space, 1, 1, false)
+    p.push(Node { atom: .Open(1) })
+    lit(mut p, "\"", true)
+    rep(mut p, .Dot, 0, MANY, false)
+    lit(mut p, "\"", true)
+    p.push(Node { atom: .Close(1) })
+    lit(mut p, "}}", true)
+    rep(mut p, .Space, 0, MANY, false)
+    lit(mut p, "{", true)
+    rep(mut p, .Dot, 0, MANY, true)
+    rep(mut p, .Space, 1, MANY, false)
+    p.push(Node { atom: .Open(2) })
+    rep(mut p, .Dot, 0, MANY, true)
+    p.push(Node { atom: .Close(2) })
+    rep(mut p, .Ch('}'), 2, 3, false)
+    p
+}
+
+/// `re.sub(HYPERLINKS, "\\1(\\2)", text)`: `link_text(http://link_dest)`.
+priv fn hyperlinks(text: str) -> str {
+    if !text.contains("{\\") { return text.clone() }
+    let p = hyperlink_pattern()
+    let m = Matcher { caps: [0, 0, 0, 0, 0, 0] }
+    let out = ""
+    let last: u64 = 0
+    let at: u64 = 0
+    while m.search(p, text, at) is .Some(span) {
+        out.push(text[last..span.end])
+        out.push("(")
+        out.push(text[m.caps[2]..m.caps[3]])
+        out.push(")")
+        last = span.end
+        at = span.end
+    }
+    out.push(text[last..])
+    out
+}
+
+/// `font_table_group`: the `{\fonttbl ...}` group, `""` when there is none, or the rest of the
+/// text when its braces do not close.
+priv fn font_table_group(text: str) -> str {
+    if !text.contains("\\fonttbl") { return "" }
+    let p: Vec<Node> = []
+    lit(mut p, "{", false)
+    rep(mut p, .NotBrace, 0, MANY, false)
+    lit(mut p, "\\fonttbl", false)
+    let m = Matcher {}
+    let .Some(span) = m.search(p, text, 0) else { return "" }
+    let depth: u64 = 1
+    for i in span.end..text.len() {
+        let b = text.byte(i)
+        if b == '{' {
+            depth += 1
+        } else if b == '}' {
+            depth -= 1
+            if depth == 0 { return text[span.start..i + 1].clone() }
+        }
+    }
+    text[span.start..].clone()
+}
+
+/// `FONTTABLE.findall` over the font table, `\\f(\d+).*?\\fcharset(\d+).*?([^;]+);`: each font
+/// number and the encoding its `\fcharset` maps to, `cp1252` for one `charset_map` lacks.
+priv fn font_table(group: str) -> Map<str, str> {
+    let fonts: Map<str, str> = Map.new()
+    if group.is_empty() { return fonts }
+    let p: Vec<Node> = []
+    lit(mut p, "\\f", false)
+    p.push(Node { atom: .Open(0) })
+    rep(mut p, .Digit, 1, MANY, false)
+    p.push(Node { atom: .Close(0) })
+    rep(mut p, .Dot, 0, MANY, true)
+    lit(mut p, "\\fcharset", false)
+    p.push(Node { atom: .Open(1) })
+    rep(mut p, .Digit, 1, MANY, false)
+    p.push(Node { atom: .Close(1) })
+    rep(mut p, .Dot, 0, MANY, true)
+    rep(mut p, .NotSemi, 1, MANY, false)
+    lit(mut p, ";", false)
+    let m = Matcher { caps: [0, 0, 0, 0] }
+    let at: u64 = 0
+    while m.search(p, group, at) is .Some(span) {
+        let id = group[m.caps[0]..m.caps[1]].clone()
+        let charset = int_of_digits(group[m.caps[2]..m.caps[3]]) ?? std.u64.MAX
+        fonts.insert(id, charset_encoding(charset))
+        at = span.end
+    }
+    fonts
+}
+
+priv fn charset_encoding(n: u64) -> str {
+    match n {
+        77 => "mac_roman",
+        78 => "mac_japanese",
+        79 => "mac_chinesetrad",
+        80 => "mac_korean",
+        81 => "mac_arabic",
+        82 => "mac_hebrew",
+        83 => "mac_greek",
+        84 => "mac_cyrillic",
+        85 => "mac_chinesesimp",
+        86 => "mac_rumanian",
+        87 => "mac_ukrainian",
+        88 => "mac_thai",
+        89 => "mac_ce",
+        128 => "cp932",
+        129 => "cp949",
+        130 => "cp1361",
+        134 => "cp936",
+        136 => "cp950",
+        161 => "cp1253",
+        162 => "cp1254",
+        163 => "cp1258",
+        177 => "cp1255",
+        178 => "cp1256",
+        186 => "cp1257",
+        204 => "cp1251",
+        222 => "cp874",
+        238 => "cp1250",
+        254 => "cp437",
+        255 => "cp850",
+        _ => "cp1252",
+    }
+}
+
+@derive(Copy)
+priv struct Span { start: u64, end: u64 }
+
+/// A backtracking matcher for a flat sequence of single-character atoms with greedy or lazy
+/// counts, tried in the order Python's `re` tries them. Whether node `i` can match at `pos` does
+/// not depend on how it was reached, so a failure is remembered and never retried; that keeps
+/// the search polynomial without changing which match is found.
+priv struct Matcher {
+    caps: Vec<u64> = []
+    failed: Set<u64> = Set.new()
+}
+
+/// `pattern.search(text, from)` for the next match at or after `from`.
+priv fn Matcher.search(mut m: Matcher, p: [Node], s: str, from: u64) -> Option<Span> {
+    let at = from
+    while at < s.len() {
+        if atom_len(p[0].atom, s, at) > 0 {
+            if m.run(p, 0, at, s) is .Some(end) { return .Some(Span { start: at, end }) }
+        }
+        at += std.text.decode_char(s, at).len
+    }
+    .None
+}
+
+/// The length of the character at `pos` if `atom` matches it, else 0.
+priv fn atom_len(atom: Atom, s: str, pos: u64) -> u64 {
+    if pos >= s.len() { return 0 }
+    let d = std.text.decode_char(s, pos)
+    let c = d.c
+    let ok = match atom {
+        .Ch(x) => c == x,
+        .Fold(x) => fold(c) == x,
+        .Space => markitdown.core.is_py_space(c),
+        .Dot => c != '\n',
+        .Digit => decimal_value(c) is .Some(_),
+        .NotSemi => c != ';',
+        .NotBrace => c != '{' && c != '}',
+        .Open(_) | .Close(_) => false,
+    }
+    if ok { d.len } else { 0 }
+}
+
+/// Matches `p[i..]` at `pos` and answers where the match ends. Recursion is one level per node.
+priv fn Matcher.run(mut m: Matcher, p: [Node], i: u64, pos: u64, s: str) -> Option<u64> {
+    if i == p.len() { return .Some(pos) }
+    let key = i * (s.len() + 1) + pos
+    if m.failed.contains(key) { return .None }
+    let n = p[i]
+    if n.atom is .Open(k) {
+        if m.run(p, i + 1, pos, s) is .Some(end) {
+            m.caps[2 * k] = pos
+            return .Some(end)
+        }
+    } else if n.atom is .Close(k) {
+        if m.run(p, i + 1, pos, s) is .Some(end) {
+            m.caps[2 * k + 1] = pos
+            return .Some(end)
+        }
+    } else if n.lazy {
+        let count: u64 = 0
+        let at = pos
+        loop {
+            if count >= n.min {
+                if m.run(p, i + 1, at, s) is .Some(end) { return .Some(end) }
+            }
+            if count >= n.max { break }
+            let len = atom_len(n.atom, s, at)
+            if len == 0 { break }
+            at += len
+            count += 1
+        }
+    } else {
+        let count: u64 = 0
+        let at = pos
+        while count < n.max {
+            let len = atom_len(n.atom, s, at)
+            if len == 0 { break }
+            at += len
+            count += 1
+        }
+        loop {
+            if count < n.min { break }
+            if m.run(p, i + 1, at, s) is .Some(end) { return .Some(end) }
+            if count == 0 { break }
+            at = std.text.char_start_before(s, at)
+            count -= 1
+        }
+    }
+    let _ = m.failed.insert(key)
+    .None
+}
+
+/// Control words that start a destination, whose text is not output.
+priv const DESTINATIONS: [str; 291] = [
+    "aftncn", "aftnsep", "aftnsepc", "annotation", "atnauthor", "atndate", "atnicn", "atnid",
+    "atnparent", "atnref", "atntime", "atrfend", "atrfstart", "author", "background",
+    "bkmkend", "bkmkstart", "blipuid", "buptim", "category", "colorschememapping",
+    "colortbl", "comment", "company", "creatim", "datafield", "datastore", "defchp", "defpap",
+    "do", "doccomm", "docvar", "dptxbxtext", "ebcend", "ebcstart", "factoidname", "falt",
+    "fchars", "ffdeftext", "ffentrymcr", "ffexitmcr", "ffformat", "ffhelptext", "ffl",
+    "ffname", "ffstattext", "file", "filetbl", "fldinst", "fldtype", "fonttbl",
+    "fname", "fontemb", "fontfile", "footer", "footerf", "footerl", "footerr",
+    "footnote", "formfield", "ftncn", "ftnsep", "ftnsepc", "g", "generator", "gridtbl",
+    "header", "headerf", "headerl", "headerr", "hl", "hlfr", "hlinkbase", "hlloc", "hlsrc",
+    "hsv", "htmltag", "info", "keycode", "keywords", "latentstyles", "lchars", "levelnumbers",
+    "leveltext", "lfolevel", "linkval", "list", "listlevel", "listname", "listoverride",
+    "listoverridetable", "listpicture", "liststylename", "listtable",
+    "lsdlockedexcept", "macc", "maccPr", "mailmerge", "maln", "malnScr", "manager", "margPr",
+    "mbar", "mbarPr", "mbaseJc", "mbegChr", "mborderBox", "mborderBoxPr", "mbox", "mboxPr",
+    "mchr", "mcount", "mctrlPr", "md", "mdeg", "mdegHide", "mden", "mdiff", "mdPr", "me",
+    "mendChr", "meqArr", "meqArrPr", "mf", "mfName", "mfPr", "mfunc", "mfuncPr", "mgroupChr",
+    "mgroupChrPr", "mgrow", "mhideBot", "mhideLeft", "mhideRight", "mhideTop", "mhtmltag",
+    "mlim", "mlimloc", "mlimlow", "mlimlowPr", "mlimupp", "mlimuppPr", "mm", "mmaddfieldname",
+    "mmath", "mmathPict", "mmathPr", "mmaxdist", "mmc", "mmcJc", "mmconnectstr",
+    "mmconnectstrdata", "mmcPr", "mmcs", "mmdatasource", "mmheadersource", "mmmailsubject",
+    "mmodso", "mmodsofilter", "mmodsofldmpdata", "mmodsomappedname", "mmodsoname",
+    "mmodsorecipdata", "mmodsosort", "mmodsosrc", "mmodsotable", "mmodsoudl",
+    "mmodsoudldata", "mmodsouniquetag", "mmPr", "mmquery", "mmr", "mnary", "mnaryPr",
+    "mnoBreak", "mnum", "mobjDist", "moMath", "moMathPara", "moMathParaPr", "mopEmu",
+    "mphant", "mphantPr", "mplcHide", "mpos", "mr", "mrad", "mradPr", "mrPr", "msepChr",
+    "mshow", "mshp", "msPre", "msPrePr", "msSub", "msSubPr", "msSubSup", "msSubSupPr", "msSup",
+    "msSupPr", "mstrikeBLTR", "mstrikeH", "mstrikeTLBR", "mstrikeV", "msub", "msubHide",
+    "msup", "msupHide", "mtransp", "mtype", "mvertJc", "mvfmf", "mvfml", "mvtof", "mvtol",
+    "mzeroAsc", "mzeroDesc", "mzeroWid", "nesttableprops", "nextfile", "nonesttables",
+    "objalias", "objclass", "objdata", "object", "objname", "objsect", "objtime", "oldcprops",
+    "oldpprops", "oldsprops", "oldtprops", "oleclsid", "operator", "panose", "password",
+    "passwordhash", "pgp", "pgptbl", "picprop", "pict", "pn", "pnseclvl", "pntext", "pntxta",
+    "pntxtb", "printim", "private", "propname", "protend", "protstart", "protusertbl", "pxe",
+    "result", "revtbl", "revtim", "rsidtbl", "rxe", "shp", "shpgrp", "shpinst",
+    "shppict", "shprslt", "shptxt", "sn", "sp", "staticval", "stylesheet", "subject", "sv",
+    "svb", "tc", "template", "themedata", "title", "txe", "ud", "upr", "userprops",
+    "wgrffmtfilter", "windowcaption", "writereservation", "writereservhash", "xe", "xform",
+    "xmlattrname", "xmlattrvalue", "xmlclose", "xmlname", "xmlnstbl",
+    "xmlopen",
+]

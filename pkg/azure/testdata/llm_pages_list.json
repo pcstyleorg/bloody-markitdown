@@ -1,0 +1,46 @@
+{
+ "name": "llm_pages_list",
+ "result": {
+  "contents": [
+   {
+    "kind": "document",
+    "mimeType": "application/pdf",
+    "markdown": "p",
+    "pages": [
+     {
+      "pageNumber": 5
+     },
+     {
+      "pageNumber": 2
+     },
+     {
+      "pageNumber": 3
+     },
+     {
+      "pageNumber": 9
+     },
+     {
+      "pageNumber": 10
+     }
+    ]
+   },
+   {
+    "kind": "document",
+    "mimeType": "application/pdf",
+    "markdown": "q",
+    "pages": [
+     {
+      "pageNumber": 7
+     }
+    ]
+   },
+   {
+    "kind": "document",
+    "mimeType": "application/pdf",
+    "markdown": "r",
+    "startPageNumber": 4
+   }
+  ]
+ },
+ "markdown": "---\nmimeType: application/pdf\npages: 2-3, 5, 9-10\n---\n<!-- InputPageNumber: 1 -->\n\np\n\n*****\n\n---\nmimeType: application/pdf\npages: 7\n---\n<!-- InputPageNumber: 1 -->\n\nq\n\n*****\n\n---\nmimeType: application/pdf\n---\n<!-- InputPageNumber: 4 -->\n\nr"
+}

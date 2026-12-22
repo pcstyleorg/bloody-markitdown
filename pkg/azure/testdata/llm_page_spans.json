@@ -1,0 +1,44 @@
+{
+ "name": "llm_page_spans",
+ "result": {
+  "contents": [
+   {
+    "kind": "document",
+    "mimeType": "application/pdf",
+    "startPageNumber": 1,
+    "endPageNumber": 3,
+    "markdown": "Café page one\n\n<!-- PageBreak -->\n\nPage two ✓\n<!-- PageBreak -->Page three",
+    "pages": [
+     {
+      "pageNumber": 3,
+      "spans": [
+       {
+        "offset": 56,
+        "length": 10
+       }
+      ]
+     },
+     {
+      "pageNumber": 1,
+      "spans": [
+       {
+        "offset": 0,
+        "length": 13
+       }
+      ]
+     },
+     {
+      "pageNumber": 2,
+      "spans": [
+       {
+        "offset": 33,
+        "length": 10
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "markdown": "---\nmimeType: application/pdf\npages: 1-3\n---\n<!-- InputPageNumber: 1 -->\n\nCafé page one<!-- InputPageNumber: 2 -->\n\n\n\nPage<!-- InputPageNumber: 3 -->\n\n two ✓\n\nPage three"
+}

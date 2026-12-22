@@ -1,0 +1,122 @@
+{
+ "name": "di_retry_after_polling",
+ "kind": "docintel",
+ "note": "",
+ "ctor": {
+  "endpoint": "https://example.cognitiveservices.azure.com/",
+  "credential": "k"
+ },
+ "info": {
+  "extension": ".pdf",
+  "mimetype": "application/pdf"
+ },
+ "data_b64": "eA==",
+ "responses": [
+  {
+   "status": 202,
+   "headers": {
+    "Operation-Location": "https://example.cognitiveservices.azure.com/documentintelligence/documentModels/prebuilt-layout/analyzeResults/r-123?api-version=2024-11-30",
+    "Retry-After": "7"
+   },
+   "body_b64": ""
+  },
+  {
+   "status": 200,
+   "headers": {
+    "Content-Type": "application/json",
+    "Retry-After": "5"
+   },
+   "body_b64": "eyJzdGF0dXMiOiAicnVubmluZyJ9"
+  },
+  {
+   "status": 200,
+   "headers": {
+    "Content-Type": "application/json"
+   },
+   "body_b64": "eyJzdGF0dXMiOiAibm90U3RhcnRlZCJ9"
+  },
+  {
+   "status": 200,
+   "headers": {
+    "Content-Type": "application/json",
+    "Retry-After": "0"
+   },
+   "body_b64": "eyJzdGF0dXMiOiAiUnVubmluZyJ9"
+  },
+  {
+   "status": 200,
+   "headers": {
+    "Content-Type": "application/json",
+    "retry-after-ms": "1500"
+   },
+   "body_b64": "eyJzdGF0dXMiOiAicnVubmluZyJ9"
+  },
+  {
+   "status": 200,
+   "headers": {
+    "Content-Type": "application/json"
+   },
+   "body_b64": "eyJzdGF0dXMiOiAic3VjY2VlZGVkIiwgImNyZWF0ZWREYXRlVGltZSI6ICIyMDI2LTAxLTAxVDAwOjAwOjAwWiIsICJhbmFseXplUmVzdWx0IjogeyJhcGlWZXJzaW9uIjogIjIwMjQtMTEtMzAiLCAibW9kZWxJZCI6ICJwcmVidWlsdC1sYXlvdXQiLCAiY29udGVudCI6ICJkb25lIn19"
+  }
+ ],
+ "accepts": true,
+ "markdown": "done",
+ "requests": [
+  {
+   "method": "POST",
+   "url": "https://example.cognitiveservices.azure.com//documentintelligence/documentModels/prebuilt-layout:analyze?api-version=2024-11-30&features=&outputContentFormat=markdown",
+   "headers": {
+    "accept": "application/json",
+    "content-type": "application/json",
+    "ocp-apim-subscription-key": "k"
+   },
+   "body_b64": "eyJiYXNlNjRTb3VyY2UiOiAiZUE9PSJ9"
+  },
+  {
+   "method": "GET",
+   "url": "https://example.cognitiveservices.azure.com/documentintelligence/documentModels/prebuilt-layout/analyzeResults/r-123?api-version=2024-11-30",
+   "headers": {
+    "ocp-apim-subscription-key": "k"
+   },
+   "body_b64": ""
+  },
+  {
+   "method": "GET",
+   "url": "https://example.cognitiveservices.azure.com/documentintelligence/documentModels/prebuilt-layout/analyzeResults/r-123?api-version=2024-11-30",
+   "headers": {
+    "ocp-apim-subscription-key": "k"
+   },
+   "body_b64": ""
+  },
+  {
+   "method": "GET",
+   "url": "https://example.cognitiveservices.azure.com/documentintelligence/documentModels/prebuilt-layout/analyzeResults/r-123?api-version=2024-11-30",
+   "headers": {
+    "ocp-apim-subscription-key": "k"
+   },
+   "body_b64": ""
+  },
+  {
+   "method": "GET",
+   "url": "https://example.cognitiveservices.azure.com/documentintelligence/documentModels/prebuilt-layout/analyzeResults/r-123?api-version=2024-11-30",
+   "headers": {
+    "ocp-apim-subscription-key": "k"
+   },
+   "body_b64": ""
+  },
+  {
+   "method": "GET",
+   "url": "https://example.cognitiveservices.azure.com/documentintelligence/documentModels/prebuilt-layout/analyzeResults/r-123?api-version=2024-11-30",
+   "headers": {
+    "ocp-apim-subscription-key": "k"
+   },
+   "body_b64": ""
+  }
+ ],
+ "sleeps": [
+  5.0,
+  1,
+  1,
+  1.5
+ ]
+}

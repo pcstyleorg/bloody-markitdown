@@ -1,0 +1,265 @@
+namespace markitdown.pdfdoc
+
+priv fn py_error(kind: str, message: str) -> markitdown.core.Error { markitdown.core.failed(kind, message) }
+
+/// `lzwdecode`. Like the original it reads on after the end-of-data code, and stops without an
+/// error at a code that is too far ahead of the table.
+pub fn lzw_decode(data: [u8]) -> Vec<u8> fails { markitdown.core.Error } {
+    let out: Vec<u8> = []
+    // Entry `i` is `out[starts[i]..starts[i] + sizes[i]]`: a new entry is always the previous output
+    // and the byte after it. Codes below 258 are not in these tables.
+    let starts: Vec<u64> = []
+    let sizes: Vec<u64> = []
+    // Before the first clear code the table is empty.
+    let ready = false
+    let prev: Option<(u64, u64)> = .None
+    let nbits: u64 = 9
+    let hold: u64 = 0
+    let count: u64 = 0
+    let at: u64 = 0
+    loop {
+        while count < nbits {
+            if at >= data.len() { return out }
+            hold = (hold << 8 | data[at].to_u64()) & 0xFFFFFF
+            at += 1
+            count += 8
+        }
+        count -= nbits
+        let code = (hold >> count) & ((1u64 << nbits) - 1)
+        if code == 256 {
+            starts.clear()
+            sizes.clear()
+            ready = true
+            prev = .None
+            nbits = 9
+            continue
+        }
+        if code == 257 { continue }
+        let table_len = if ready { 258 + starts.len() } else { 0 }
+        let from = out.len()
+        if prev is .Some(p) {
+            if code > table_len { return out }
+            // The entry takes its last byte from the output written below.
+            starts.push(p.0)
+            sizes.push(p.1 + 1)
+            table_len += 1
+            if table_len == 511 {
+                nbits = 10
+            } else if table_len == 1023 {
+                nbits = 11
+            } else if table_len == 2047 {
+                nbits = 12
+            }
+        } else if code >= table_len {
+            fail py_error("IndexError", "list index out of range")
+        }
+        if code < 256 {
+            out.push_byte(code.to_u8())
+        } else {
+            let start = starts[code - 258]
+            let size = sizes[code - 258]
+            if from + size > MAX_DECODED { fail too_large() }
+            for i in 0..size { out.push_byte(out[start + i]) }
+        }
+        prev = .Some((from, out.len() - from))
+    }
+}
+
+/// `ascii85decode`: an optional `<~` and `~>` are stripped, then `base64.a85decode`.
+pub fn ascii85_decode(data: [u8]) -> Vec<u8> fails { markitdown.core.Error } {
+    let body = ascii85_body(data)
+    let out: Vec<u8> = Vec.with_capacity(body.len() / 5 * 4 + 8)
+    let acc: u64 = 0
+    let count: u64 = 0
+    for i in 0..body.len() + 4 {
+        let c: u8 = if i < body.len() { body[i] } else { 'u' }
+        if c >= '!' && c <= 'u' {
+            acc = acc * 85 + (c - '!').to_u64()
+            count += 1
+            if count == 5 {
+                if acc > 0xFFFF_FFFF { fail py_error("ValueError", "Ascii85 overflow") }
+                out.push_u32_be(acc.to_u32())
+                acc = 0
+                count = 0
+            }
+        } else if c == 'z' {
+            if count > 0 { fail py_error("ValueError", "z inside Ascii85 5-tuple") }
+            out.push_u32_be(0)
+        } else if !(c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 11) {
+            let message = "Non-Ascii85 digit found: "
+            message.push(latin1(c))
+            fail py_error("ValueError", message)
+        }
+    }
+    let padding = 4 - count
+    out.truncate(out.len() - std.num.min<u64>(padding, out.len()))
+    out
+}
+
+/// The character with this code.
+priv fn latin1(c: u8) -> str {
+    let b: Vec<u8> = []
+    let _ = b.push_scalar(c.to_u32())
+    b.to_str() ?? ""
+}
+
+/// Strips `^\s*<?\s*~\s*` and `\s*~\s*>?\s*$`.
+priv fn ascii85_body(data: [u8]) -> [u8] from { data } {
+    let from: u64 = 0
+    let i = skip_space(data, 0)
+    if i < data.len() && data[i] == '<' { i = skip_space(data, i + 1) }
+    if i < data.len() && data[i] == '~' { from = skip_space(data, i + 1) }
+    let to = data.len()
+    let (_, e) = strip_range(data, from, to)
+    if e > from && data[e - 1] == '>' {
+        let (_, before) = strip_range(data, from, e - 1)
+        e = before
+    }
+    if e > from && data[e - 1] == '~' {
+        let (_, before) = strip_range(data, from, e - 1)
+        to = before
+    }
+    data[from..to]
+}
+
+priv fn skip_space(data: [u8], from: u64) -> u64 {
+    let i = from
+    while i < data.len() && is_space(data[i]) { i += 1 }
+    i
+}
+
+/// `asciihexdecode`.
+pub fn asciihex_decode(data: [u8]) -> Vec<u8> fails { markitdown.core.Error } {
+    let digits: Vec<u8> = Vec.with_capacity(data.len() + 1)
+    let ended = false
+    for c in data {
+        if is_space(c) { continue }
+        if c == '>' {
+            ended = true
+            break
+        }
+        digits.push_byte(c)
+    }
+    if digits.len() % 2 == 1 {
+        if !ended { fail py_error("Error", "Odd-length string") }
+        digits.push_byte('0')
+    }
+    let out: Vec<u8> = Vec.with_capacity(digits.len() / 2)
+    for i in 0..digits.len() / 2 {
+        let a = hex_value(digits[i * 2])
+        let b = hex_value(digits[i * 2 + 1])
+        if a > 15 || b > 15 { fail py_error("Error", "Non-hexadecimal digit found") }
+        out.push_byte((a * 16 + b).to_u8())
+    }
+    out
+}
+
+/// `rldecode`. Data that stops inside a run is an error, as in the original.
+pub fn runlength_decode(data: [u8]) -> Vec<u8> fails { markitdown.core.Error } {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at < data.len() && data[at] != 128 {
+        let n = data[at].to_u64()
+        at += 1
+        if n < 128 {
+            if data.len() - at < n + 1 { fail py_error("RuntimeError", "generator raised StopIteration") }
+            out.push_bytes(data[at..at + n + 1])
+            at += n + 1
+        } else {
+            if at >= data.len() { fail py_error("StopIteration", "") }
+            for _ in 0..257 - n { out.push_byte(data[at]) }
+            at += 1
+        }
+        if out.len() > MAX_DECODED { fail too_large() }
+    }
+    out
+}
+
+/// More columns than this are a `MemoryError`. Python builds lists this long, and stops where the
+/// machine does.
+priv const MAX_COLUMNS: i64 = 536_870_912
+
+/// `apply_tiff_predictor`.
+pub fn tiff_predictor(colors: i64, columns: i64, bits: i64, move data: Vec<u8>) -> Vec<u8> fails { markitdown.core.Error } {
+    if bits != 8 { fail py_error("PDFValueError", "Unsupported `bitspercomponent': $bits") }
+    let row = colors.saturating_mul(columns)
+    if row == 0 { fail py_error("ValueError", "range() arg 3 must not be zero") }
+    if row < 0 || data.is_empty() { return [] }
+    if colors < 0 { fail py_error("IndexError", "list index out of range") }
+    let nbytes = row.to_u64()
+    let bpp = colors.to_u64()
+    if data.len() % nbytes != 0 { fail py_error("IndexError", "index out of range") }
+    for i in 0..data.len() {
+        if i % nbytes >= bpp { data[i] = data[i].wrapping_add(data[i - bpp]) }
+    }
+    data
+}
+
+/// `apply_png_predictor`, with its quirks: the row above the first one is `columns` bytes long, not
+/// the length of a row, and a one bit pixel counts as zero bytes, which only `None` and `Up` rows
+/// survive.
+pub fn png_predictor(colors: i64, columns: i64, bits: i64, data: [u8]) -> Vec<u8> fails { markitdown.core.Error } {
+    if bits != 8 && bits != 1 { fail py_error("PDFValueError", "Unsupported `bitspercomponent': $bits") }
+    if columns == std.i64.MAX || columns == -std.i64.MAX { fail py_error("OverflowError", "cannot fit 'int' into an index-sized integer") }
+    if columns > MAX_COLUMNS { fail py_error("MemoryError", "") }
+    let row = colors.saturating_mul(columns).saturating_mul(bits) >> 3
+    let bpp = colors.saturating_mul(bits) >> 3
+    if row == -1 { fail py_error("ValueError", "range() arg 3 must not be zero") }
+    if row < 0 { return [] }
+    let nbytes = row.to_u64()
+    let out: Vec<u8> = Vec.with_capacity(data.len())
+    // The row above is `out[above..above + above_len]`; before the first row it is all zeros.
+    let above: Option<u64> = .None
+    let above_len: u64 = if columns > 0 { columns.to_u64() } else { 0 }
+    let at: u64 = 0
+    while at < data.len() {
+        let line = data[at + 1..std.num.min<u64>(data.len(), at + 1 + nbytes)]
+        let kind = data[at]
+        let from = out.len()
+        if kind == 0 {
+            out.push_bytes(line)
+        } else if kind == 2 {
+            for j in 0..std.num.min<u64>(line.len(), above_len) { out.push_byte(line[j].wrapping_add(above_byte(out, above, j))) }
+        } else if kind > 4 {
+            fail py_error("PDFValueError", "Unsupported predictor value: $kind")
+        } else if !line.is_empty() {
+            if bpp <= 0 || (kind != 1 && line.len() > above_len) { fail py_error("IndexError", "list index out of range") }
+            let step = bpp.to_u64()
+            for j in 0..line.len() {
+                let left: u8 = if j < step { 0 } else { out[from + j - step] }
+                let guess: u8 = match kind {
+                    1 => left,
+                    3 => ((left.to_u64() + above_byte(out, above, j).to_u64()) / 2).to_u8(),
+                    _ => {
+                        let corner: u8 = if j < step { 0 } else { above_byte(out, above, j - step) }
+                        paeth(left, above_byte(out, above, j), corner)
+                    },
+                }
+                out.push_byte(line[j].wrapping_add(guess))
+            }
+        }
+        above = .Some(from)
+        above_len = out.len() - from
+        at += nbytes + 1
+    }
+    out
+}
+
+@inline
+priv fn above_byte(out: Vec<u8>, above: Option<u64>, j: u64) -> u8 {
+    match above {
+        .Some(from) => out[from + j],
+        .None => 0,
+    }
+}
+
+priv fn paeth(left: u8, above: u8, corner: u8) -> u8 {
+    let a = left.to_i64()
+    let b = above.to_i64()
+    let c = corner.to_i64()
+    let p = a + b - c
+    let pa = if p > a { p - a } else { a - p }
+    let pb = if p > b { p - b } else { b - p }
+    let pc = if p > c { p - c } else { c - p }
+    if pa <= pb && pa <= pc { left } else if pb <= pc { above } else { corner }
+}

@@ -1,0 +1,461 @@
+namespace markitdown.pdfdoc
+
+/// One token, as `PSBaseParser.nexttoken` returns it. The brackets `[ ] { }` and the markers `<<`
+/// and `>>` are keywords too.
+@derive(Eq, Show)
+pub enum Token {
+    Int(i64)
+    Real(f64)
+    Bool(bool)
+    Str(Vec<u8>)
+    /// Without its slash, with `#xx` resolved. A name that is not UTF-8 is written the way Python
+    /// prints the bytes, `b'\xff'`, because that is what pdfminer's `literal_name` makes of it.
+    Name(str)
+    /// Bytes that are not UTF-8 become U+FFFD.
+    Keyword(str)
+}
+
+/// The parsing function that is current, `PSBaseParser._parse1`.
+@derive(Copy, Eq, Show)
+priv enum State { Main, Comment, Literal, LiteralHex, Number, Float, Keyword, Str, StrEscape, AngleOpen, AngleClose, HexStr }
+
+/// pdfminer reads its input 4096 bytes at a time. `\` before a `\r\n` that two reads share leaves
+/// the `\n` in the string, so the port keeps track of where each read starts.
+priv const BUFSIZ: u64 = 4096
+
+/// Python refuses to convert longer digit strings to `int`, and pdfminer then drops the token.
+priv const MAX_INT_DIGITS: u64 = 4300
+
+/// `PSBaseParser`: tokens and lines from a byte slice, which every call gets again. After the last
+/// token of `src` it keeps answering `.None`, where pdfminer raises `PSEOF`. The only failure is
+/// pdfminer's `AssertionError` for an octal escape above `\377`.
+@derive(Show)
+pub struct Lexer {
+    /// Where the last token started.
+    pub token_pos: u64 = 0
+    priv state: State = .Main
+    priv cur: Vec<u8> = []
+    priv paren: u64 = 0
+    /// The digits read of a `#xx` or `\ddd` escape, and their value.
+    priv digits: u64 = 0
+    priv value: u64 = 0
+    priv buf_start: u64 = 0
+    priv at: u64 = 0
+    priv buf_end: u64 = 0
+    priv eof: bool = false
+}
+
+/// Bit 0: `\s` in a bytes pattern. Bit 1: ends a name or keyword.
+priv const CLASS: [u8; 256] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 3, 3, 3, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    3, 0, 0, 2, 0, 2, 0, 0, 2, 2, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+]
+
+@inline
+priv fn is_space(c: u8) -> bool { CLASS[c.to_u64()] & 1 != 0 }
+
+@inline
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// The value of a hexadecimal digit, or 16.
+@inline
+priv fn hex_value(c: u8) -> u64 {
+    if c >= '0' && c <= '9' { return (c - '0').to_u64() }
+    if c >= 'a' && c <= 'f' { return (c - 'a').to_u64() + 10 }
+    if c >= 'A' && c <= 'F' { return (c - 'A').to_u64() + 10 }
+    16
+}
+
+/// The first byte at or after `i` that ends a name or keyword, or the length.
+priv fn find_delimiter(s: [u8], i: u64) -> u64 {
+    let j = i
+    while j < s.len() && CLASS[s[j].to_u64()] & 2 == 0 { j += 1 }
+    j
+}
+
+priv fn find_non_digit(s: [u8], i: u64) -> u64 {
+    let j = i
+    while j < s.len() && is_digit(s[j]) { j += 1 }
+    j
+}
+
+/// Python's `bytes.strip()`, as a range of `s[from..to]`.
+priv fn strip_range(s: [u8], from: u64, to: u64) -> (u64, u64) {
+    let a = from
+    let b = to
+    while a < b && is_space(s[a]) { a += 1 }
+    while b > a && is_space(s[b - 1]) { b -= 1 }
+    (a, b)
+}
+
+/// A lexer at the start of its input.
+pub fn Lexer.new() -> Lexer { Lexer {} }
+
+/// `seek`: continues at `pos` and forgets a token that is half read.
+pub fn Lexer.seek(mut l: Lexer, pos: u64) {
+    l.state = .Main
+    l.cur.clear()
+    l.token_pos = 0
+    l.buf_start = pos
+    l.at = pos
+    l.buf_end = pos
+    l.eof = false
+}
+
+/// Where the next byte is read from.
+pub fn Lexer.position(l: Lexer) -> u64 { l.at }
+
+/// Moves to the next 4096 bytes. False at the end of the input.
+priv fn refill(mut l: Lexer, len: u64) -> bool {
+    l.buf_start = l.buf_end
+    l.at = l.buf_end
+    if l.buf_end >= len { return false }
+    l.buf_end = std.num.min<u64>(len, l.buf_end + BUFSIZ)
+    true
+}
+
+/// `nexttoken`. A token that the end of the input cuts short still counts when a line end would
+/// have completed it.
+pub fn Lexer.next(mut l: Lexer, src: [u8]) -> Option<Token> fails { markitdown.core.Error } {
+    if l.eof { return .None }
+    loop {
+        if l.at >= l.buf_end && !refill(mut l, src.len()) {
+            l.eof = true
+            return end_line(mut l)?
+        }
+        let token = advance(mut l, src)?
+        if token.is_some() { return move token }
+    }
+}
+
+/// One step in the bytes that were read last.
+priv fn advance(mut l: Lexer, src: [u8]) -> Option<Token> fails { markitdown.core.Error } {
+    let (i, token) = l.step(src[l.buf_start..l.buf_end], l.at - l.buf_start)?
+    l.at = l.buf_start + i
+    move token
+}
+
+/// Goes back to the start for other input, in the middle of a token if need be.
+priv fn rewind(mut l: Lexer) {
+    l.buf_start = 0
+    l.at = 0
+    l.buf_end = 0
+}
+
+/// `_parse1(b"\n", 0)`: finishes the current token as if the line ended here.
+priv fn end_line(mut l: Lexer) -> Option<Token> fails { markitdown.core.Error } {
+    let (_, token) = l.step(b"\n", 0)?
+    move token
+}
+
+/// `nextline`: the next line with its `\n`, `\r` or `\r\n`, as a range of `src`. A last line that
+/// has no line end, or only a `\r`, is lost: pdfminer raises `PSEOF` for it.
+pub fn Lexer.next_line(mut l: Lexer, src: [u8]) -> Option<(u64, u64)> {
+    let start = l.at
+    let n = src.len()
+    if start >= n { return .None }
+    let e = std.bytes.find_byte2(src, start, n, '\n', '\r')
+    let end = e + 1
+    if e < n && src[e] == '\r' {
+        if end < n && src[end] == '\n' { end += 1 } else if end >= n { end = n + 1 }
+    }
+    if end > n {
+        l.buf_start = n
+        l.buf_end = n
+        l.at = n
+        return .None
+    }
+    // The read that holds the last byte looked at: the one after a `\r`, else the line's own.
+    let seen = if src[e] == '\r' { e + 1 } else { e }
+    if seen >= l.buf_end {
+        let reads = (seen - l.buf_end) / BUFSIZ
+        l.buf_start = l.buf_end + reads * BUFSIZ
+        l.buf_end = std.num.min<u64>(n, l.buf_start + BUFSIZ)
+    }
+    l.at = end
+    .Some((start, end))
+}
+
+/// One call of the current parsing function on `s` from `i`: where it stopped, and the token it
+/// completed.
+priv fn Lexer.step(mut l: Lexer, s: [u8], i: u64) -> (u64, Option<Token>) fails { markitdown.core.Error } {
+    match l.state {
+        .Main => l.step_main(s, i)?,
+        .Comment => {
+            let j = std.bytes.find_byte2(s, i, s.len(), '\n', '\r')
+            if j < s.len() { l.state = .Main }
+            (j, .None)
+        },
+        .Literal => l.step_literal(s, i),
+        .LiteralHex => {
+            let v = hex_value(s[i])
+            if v < 16 && l.digits < 2 {
+                l.digits += 1
+                l.value = l.value * 16 + v
+                return (i + 1, .None)
+            }
+            if l.digits > 0 { l.cur.push_byte(l.value.to_u8()) }
+            l.state = .Literal
+            (i, .None)
+        },
+        .Number => {
+            let j = find_non_digit(s, i)
+            l.cur.push_bytes(s[i..j])
+            if j >= s.len() { return (j, .None) }
+            if s[j] == '.' {
+                l.cur.push_byte('.')
+                l.state = .Float
+                return (j + 1, .None)
+            }
+            l.state = .Main
+            (j, int_token(l.cur))
+        },
+        .Float => {
+            let j = find_non_digit(s, i)
+            l.cur.push_bytes(s[i..j])
+            if j >= s.len() { return (j, .None) }
+            l.state = .Main
+            (j, real_token(l.cur))
+        },
+        .Keyword => {
+            let j = find_delimiter(s, i)
+            if j >= s.len() {
+                l.cur.push_bytes(s[i..j])
+                return (j, .None)
+            }
+            l.state = .Main
+            // Most keywords lie in one read and need no copy.
+            if l.cur.is_empty() { return (j, .Some(keyword_token(s[i..j]))) }
+            l.cur.push_bytes(s[i..j])
+            (j, .Some(keyword_token(l.cur)))
+        },
+        .Str => l.step_string(s, i),
+        .StrEscape => l.step_escape(s, i)?,
+        .AngleOpen => {
+            if s[i] == '<' {
+                l.state = .Main
+                return (i + 1, .Some(.Keyword("<<")))
+            }
+            l.state = .HexStr
+            (i, .None)
+        },
+        .AngleClose => {
+            l.state = .Main
+            if s[i] == '>' { return (i + 1, .Some(.Keyword(">>"))) }
+            (i, .None)
+        },
+        .HexStr => {
+            let j = i
+            while j < s.len() && (is_space(s[j]) || hex_value(s[j]) < 16) { j += 1 }
+            l.cur.push_bytes(s[i..j])
+            if j >= s.len() { return (j, .None) }
+            l.state = .Main
+            (j, .Some(.Str(hex_string(l.cur))))
+        },
+    }
+}
+
+priv fn Lexer.step_main(mut l: Lexer, s: [u8], i: u64) -> (u64, Option<Token>) fails { markitdown.core.Error } {
+    let j = i
+    while j < s.len() && (is_space(s[j]) || s[j] == 0) { j += 1 }
+    if j >= s.len() { return (j, .None) }
+    let c = s[j]
+    l.token_pos = l.buf_start + j
+    l.cur.clear()
+    if c == '%' {
+        // Not empty, so that the end of one content stream ends the comment.
+        l.cur.push_byte(c)
+        l.state = .Comment
+    } else if c == '/' {
+        l.state = .Literal
+    } else if c == '-' || c == '+' || is_digit(c) {
+        l.cur.push_byte(c)
+        l.state = .Number
+    } else if c == '.' {
+        l.cur.push_byte(c)
+        l.state = .Float
+    } else if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+        l.state = .Keyword
+        if find_delimiter(s, j) >= s.len() {
+            l.cur.push_bytes(s[j..])
+            return (s.len(), .None)
+        }
+        return l.step(s, j)?
+    } else if c == '(' {
+        l.paren = 1
+        l.state = .Str
+    } else if c == '<' {
+        l.state = .AngleOpen
+    } else if c == '>' {
+        l.state = .AngleClose
+    } else {
+        return (j + 1, .Some(keyword_token(s[j..j + 1])))
+    }
+    (j + 1, .None)
+}
+
+priv fn Lexer.step_literal(mut l: Lexer, s: [u8], i: u64) -> (u64, Option<Token>) {
+    let j = find_delimiter(s, i)
+    if j >= s.len() {
+        l.cur.push_bytes(s[i..j])
+        return (j, .None)
+    }
+    if s[j] == '#' {
+        l.cur.push_bytes(s[i..j])
+        l.digits = 0
+        l.value = 0
+        l.state = .LiteralHex
+        return (j + 1, .None)
+    }
+    l.state = .Main
+    if l.cur.is_empty() { return (j, .Some(.Name(name_text(s[i..j])))) }
+    l.cur.push_bytes(s[i..j])
+    (j, .Some(.Name(name_text(l.cur))))
+}
+
+priv fn Lexer.step_string(mut l: Lexer, s: [u8], i: u64) -> (u64, Option<Token>) {
+    let j = i
+    while j < s.len() && s[j] != '(' && s[j] != ')' && s[j] != '\\' { j += 1 }
+    l.cur.push_bytes(s[i..j])
+    if j >= s.len() { return (j, .None) }
+    let c = s[j]
+    if c == '\\' {
+        l.digits = 0
+        l.value = 0
+        l.state = .StrEscape
+        return (j + 1, .None)
+    }
+    if c == '(' {
+        l.paren += 1
+        l.cur.push_byte(c)
+        return (j + 1, .None)
+    }
+    l.paren -= 1
+    if l.paren > 0 {
+        l.cur.push_byte(c)
+        return (j + 1, .None)
+    }
+    l.state = .Main
+    (j + 1, .Some(.Str(std.mem.take(mut l.cur))))
+}
+
+/// `_parse_string_1`.
+priv fn Lexer.step_escape(mut l: Lexer, s: [u8], i: u64) -> (u64, Option<Token>) fails { markitdown.core.Error } {
+    let c = s[i]
+    if c >= '0' && c <= '7' && l.digits < 3 {
+        l.digits += 1
+        l.value = l.value * 8 + (c - '0').to_u64()
+        return (i + 1, .None)
+    }
+    l.state = .Str
+    if l.digits > 0 {
+        if l.value > 255 {
+            // Only three digits get this far, and the first is 4 to 7.
+            let digits = (l.value / 64) * 100 + (l.value / 8 % 8) * 10 + l.value % 8
+            fail markitdown.core.failed("AssertionError", "Invalid octal b'$digits' (${l.value})")
+        }
+        l.cur.push_byte(l.value.to_u8())
+        return (i, .None)
+    }
+    match c {
+        'b' => l.cur.push_byte(8),
+        't' => l.cur.push_byte(9),
+        'n' => l.cur.push_byte(10),
+        'f' => l.cur.push_byte(12),
+        'r' => l.cur.push_byte(13),
+        '(' | ')' | '\\' => l.cur.push_byte(c),
+        '\r' => {
+            if i + 1 < s.len() && s[i + 1] == '\n' { return (i + 2, .None) }
+        },
+        _ => {},
+    }
+    (i + 1, .None)
+}
+
+/// The digits of `text` after an optional sign, or `.None` when Python's `int` refuses them.
+priv fn int_token(text: [u8]) -> Option<Token> {
+    let from: u64 = if text[0] == '-' || text[0] == '+' { 1 } else { 0 }
+    if from == text.len() || text.len() - from > MAX_INT_DIGITS { return .None }
+    let acc: u64 = 0
+    for c in text[from..] {
+        // Python's integers have no limit. Past 64 bits the value becomes a `Real`.
+        if acc > 922_337_203_685_477_580 { return real_token(text) }
+        acc = acc * 10 + (c - '0').to_u64()
+    }
+    if acc > std.i64.MAX.to_u64() { return real_token(text) }
+    let n = acc.to_i64()
+    .Some(.Int(if text[0] == '-' { -n } else { n }))
+}
+
+/// Powers of ten that a double holds exactly.
+priv const TENS: [f64; 23] = [
+    1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0, 1000000.0, 10000000.0, 100000000.0, 1000000000.0,
+    10000000000.0, 100000000000.0, 1000000000000.0, 10000000000000.0, 100000000000000.0,
+    1000000000000000.0, 10000000000000000.0, 100000000000000000.0, 1000000000000000000.0,
+    10000000000000000000.0, 100000000000000000000.0, 1000000000000000000000.0,
+    10000000000000000000000.0,
+]
+
+/// `float(text)` for a sign, digits and one dot, or `.None` without any digit.
+priv fn real_token(text: [u8]) -> Option<Token> {
+    let acc: u64 = 0
+    let digits: u64 = 0
+    let decimals: u64 = 0
+    let dot = false
+    for c in text {
+        if c == '.' {
+            dot = true
+        } else if is_digit(c) {
+            digits += 1
+            if dot { decimals += 1 }
+            if digits <= 15 { acc = acc * 10 + (c - '0').to_u64() }
+        }
+    }
+    if digits == 0 { return .None }
+    // Up to 15 digits both numbers are exact, so one division rounds correctly.
+    let x = if digits <= 15 {
+        let v = acc.to_f64() / TENS[decimals]
+        if text[0] == '-' { -v } else { v }
+    } else {
+        let s = std.bytes.to_str(text) catch { std.Malformed { .. } => return .None }
+        std.num.parse_f64(s) catch { std.Malformed { .. } => return .None }
+    }
+    .Some(.Real(x))
+}
+
+priv fn keyword_token(text: [u8]) -> Token {
+    let s = std.bytes.to_str(text) catch {
+        std.Malformed { .. } => return .Keyword(std.text.from_utf8_lossy(text)),
+    }
+    if s == "true" { return .Bool(true) }
+    if s == "false" { return .Bool(false) }
+    .Keyword(s)
+}
+
+priv fn name_text(text: [u8]) -> str {
+    std.bytes.to_str(text) catch { std.Malformed { .. } => py_bytes(text) }
+}
+
+/// Pairs of digits, whitespace ignored. A last single digit is a byte of its own: `<a>` is `\x0a`.
+priv fn hex_string(text: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(text.len() / 2 + 1)
+    let half: Option<u64> = .None
+    for c in text {
+        if is_space(c) { continue }
+        let v = hex_value(c)
+        if half is .Some(h) {
+            out.push_byte((h * 16 + v).to_u8())
+            half = .None
+        } else {
+            half = .Some(v)
+        }
+    }
+    if half is .Some(h) { out.push_byte(h.to_u8()) }
+    out
+}

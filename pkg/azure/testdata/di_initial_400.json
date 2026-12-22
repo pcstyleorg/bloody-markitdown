@@ -1,0 +1,39 @@
+{
+ "name": "di_initial_400",
+ "kind": "docintel",
+ "note": "",
+ "ctor": {
+  "endpoint": "https://example.cognitiveservices.azure.com/",
+  "credential": "k"
+ },
+ "info": {
+  "extension": ".pdf",
+  "mimetype": "application/pdf"
+ },
+ "data_b64": "eA==",
+ "responses": [
+  {
+   "status": 400,
+   "headers": {
+    "Content-Type": "application/json"
+   },
+   "body_b64": "eyJlcnJvciI6IHsiY29kZSI6ICJJbnZhbGlkUmVxdWVzdCIsICJtZXNzYWdlIjogIkludmFsaWQgcmVxdWVzdC4iLCAiaW5uZXJlcnJvciI6IHsiY29kZSI6ICJJbnZhbGlkQ29udGVudCIsICJtZXNzYWdlIjogIlRoZSBmaWxlIGlzIGNvcnJ1cHRlZCBvciBmb3JtYXQgaXMgdW5zdXBwb3J0ZWQuIn19fQ=="
+  }
+ ],
+ "accepts": true,
+ "error_type": "HttpResponseError",
+ "error": "(InvalidRequest) Invalid request.\nCode: InvalidRequest\nMessage: Invalid request.\nInner error: {\n    \"code\": \"InvalidContent\",\n    \"message\": \"The file is corrupted or format is unsupported.\"\n}",
+ "requests": [
+  {
+   "method": "POST",
+   "url": "https://example.cognitiveservices.azure.com//documentintelligence/documentModels/prebuilt-layout:analyze?api-version=2024-11-30&features=&outputContentFormat=markdown",
+   "headers": {
+    "accept": "application/json",
+    "content-type": "application/json",
+    "ocp-apim-subscription-key": "k"
+   },
+   "body_b64": "eyJiYXNlNjRTb3VyY2UiOiAiZUE9PSJ9"
+  }
+ ],
+ "sleeps": []
+}

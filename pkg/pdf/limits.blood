@@ -1,0 +1,117 @@
+namespace markitdown.pdf
+
+// `_pdf_limits.py`: ZIP signatures, PDF recognition, and the input and output budgets. The
+// per-page and total character budgets are charged by `markitdown.pdfinterp.run_page`.
+
+/// `_ZIP_SIGNATURES`.
+priv const ZIP_SIGNATURES: [[u8; 4]; 3] = [b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"]
+
+/// `has_zip_header`: whether the bytes start with a ZIP local header, end of central directory
+/// or data descriptor signature. The caller passes the bytes from the stream's current position.
+pub fn has_zip_header(data: [u8]) -> bool {
+    if data.len() < 4 { return false }
+    for sig in ZIP_SIGNATURES {
+        if data[0..4].eq(sig[..]) { return true }
+    }
+    false
+}
+
+/// `PdfInputGuard`'s test, `is_pdf(info, prefix)`: whether bytes being buffered from a pipe or
+/// download are already known to be a PDF, so that `max_input_bytes` applies before all of them
+/// are read. `prefix` is the first bytes read so far (the guard keeps up to 1024). A prefix that
+/// is, or could still become, a ZIP signature answers `false`, so the empty prefix does too.
+pub fn is_pdf(info: markitdown.core.StreamInfo, prefix: [u8]) -> bool {
+    for sig in ZIP_SIGNATURES {
+        let n = std.num.min(prefix.len(), 4)
+        if prefix[0..n].eq(sig[0..n]) { return false }
+    }
+    if info.ext_lower() == ".pdf" { return true }
+    let mime = info.mime_lower()
+    if mime.starts_with("application/pdf") || mime.starts_with("application/x-pdf") { return true }
+    has_version_line(prefix)
+}
+
+/// `re.match(rb"(?:\xef\xbb\xbf)?\s*%PDF-\d\.\d[\r\n]", prefix)`.
+priv fn has_version_line(p: [u8]) -> bool {
+    let at: u64 = 0
+    if p.len() >= 3 && p[0] == 0xEF && p[1] == 0xBB && p[2] == 0xBF { at = 3 }
+    while at < p.len() && is_byte_space(p[at]) { at += 1 }
+    if p.len() < at + 9 { return false }
+    if !p[at..at + 5].eq(b"%PDF-"[..]) { return false }
+    is_ascii_digit(p[at + 5]) && p[at + 6] == '.' && is_ascii_digit(p[at + 7]) && (p[at + 8] == '\r' || p[at + 8] == '\n')
+}
+
+/// `\s` in a bytes pattern.
+priv fn is_byte_space(b: u8) -> bool { b == ' ' || (b >= 9 && b <= 13) }
+
+priv fn is_ascii_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// `read_pdf`: refuses ZIP input, then applies `max_input_bytes`. The port receives the bytes
+/// already read, from the stream's current position.
+pub fn read_pdf(data: [u8], mut budget: markitdown.core.Budget) fails { markitdown.core.Error } {
+    if has_zip_header(data) { fail markitdown.core.Error.Unsupported("ZIP input is not a PDF") }
+    // The original reads in chunks and checks each; it reads nothing, and checks nothing, when
+    // the input is empty.
+    if data.len() == 0 { return }
+    budget.check()?
+    if data.len() > budget.pdf.max_input_bytes { fail budget.exceeded("PDF input byte limit exceeded") }
+}
+
+/// `_PdfBudget.output_size`: `size` counts characters.
+pub fn output_size(mut budget: markitdown.core.Budget, size: u64) fails { markitdown.core.Error } {
+    budget.check()?
+    if size > budget.pdf.max_output_chars { fail budget.exceeded("PDF output character limit exceeded") }
+}
+
+/// `PdfTextParts`: Markdown parts whose joined size is checked before each part is kept.
+@derive(Eq, Show)
+pub struct TextParts {
+    pub separator: str = "\n\n"
+    pub parts: Vec<str> = []
+    /// The joined size so far, in characters.
+    pub size: u64 = 0
+}
+
+/// `PdfTextParts.check_addition`: fails if appending `size` characters would pass the limit.
+pub fn TextParts.check_addition(parts: TextParts, size: u64, mut budget: markitdown.core.Budget) fails { markitdown.core.Error } {
+    output_size(mut budget, parts.size.saturating_add(parts.gap()).saturating_add(size))?
+}
+
+/// The separator's length if a part would follow another.
+priv fn TextParts.gap(parts: TextParts) -> u64 {
+    if parts.parts.is_empty() { 0 } else { markitdown.core.char_len(parts.separator) }
+}
+
+pub fn TextParts.append(mut parts: TextParts, text: str, mut budget: markitdown.core.Budget) fails { markitdown.core.Error } {
+    let n = markitdown.core.char_len(text)
+    parts.check_addition(n, mut budget)?
+    parts.size = parts.size.saturating_add(parts.gap()).saturating_add(n)
+    parts.parts.push(text.clone())
+}
+
+pub fn TextParts.join(parts: TextParts, budget: markitdown.core.Budget) -> str fails { markitdown.core.Error } {
+    budget.check()?
+    std.text.join(parts.parts, parts.separator)
+}
+
+/// `PdfTextBuffer`: text whose size is checked before each write is kept.
+@derive(Eq, Show)
+pub struct TextBuffer {
+    pub text: str = ""
+    /// In characters.
+    pub size: u64 = 0
+}
+
+pub fn TextBuffer.write(mut buf: TextBuffer, text: str, mut budget: markitdown.core.Budget) fails { markitdown.core.Error } {
+    let n = markitdown.core.char_len(text)
+    output_size(mut budget, buf.size.saturating_add(n))?
+    buf.size += n
+    buf.text.push(text)
+}
+
+/// What `pdf_context` does when an exception leaves it: a limit already hit wins over the
+/// exception, because a parser may have wrapped or swallowed the limit's own exception.
+pub fn terminal(e: markitdown.core.Error, budget: markitdown.core.Budget) -> markitdown.core.Error {
+    if budget.failure is .Some(message) { return markitdown.core.Error.Limit(message.clone()) }
+    e.clone()
+}

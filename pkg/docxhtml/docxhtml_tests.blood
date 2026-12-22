@@ -1,0 +1,28 @@
+namespace markitdown.docxhtml
+
+@derive(Copy)
+priv struct NoImages {}
+
+priv fn nested_tables(levels: u64) -> markitdown.docxread.Document {
+    let el: markitdown.docxread.Element = .Paragraph(markitdown.docxread.Paragraph { children: [.Text("x")] })
+    for _ in 0..levels {
+        let cell: markitdown.docxread.Element = .Cell(markitdown.docxread.TableCell { children: [el] })
+        let row: markitdown.docxread.Element = .Row(markitdown.docxread.TableRow { children: [cell] })
+        el = .Table(markitdown.docxread.Table { children: [row] })
+    }
+    markitdown.docxread.Document { children: [el] }
+}
+
+// mammoth 1.13.1 converts 50 nested tables and raises RecursionError for 80.
+test "tables nested deeper than mammoth can recurse fail" {
+    let html = convert<NoImages>(nested_tables(50), "", { _ => .None })?
+    let want = std.text.Builder.new()
+    for _ in 0..50 { want.push_str("<table><tr><td>") }
+    want.push_str("<p>x</p>")
+    for _ in 0..50 { want.push_str("</td></tr></table>") }
+    assert html == want.finish()
+    let r = try convert<NoImages>(nested_tables(80), "", { _ => .None })
+    assert r == .Err(markitdown.core.failed("RecursionError", "maximum recursion depth exceeded"))
+    let deep = try convert<NoImages>(nested_tables(5000), "", { _ => .None })
+    assert deep == .Err(markitdown.core.failed("RecursionError", "maximum recursion depth exceeded"))
+}

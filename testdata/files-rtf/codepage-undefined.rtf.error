@@ -1,0 +1,2 @@
+UnicodeDecodeError
+'charmap' codec can't decode byte 0x81 in position 0: character maps to <undefined>

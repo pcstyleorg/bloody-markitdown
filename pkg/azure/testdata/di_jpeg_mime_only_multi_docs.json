@@ -1,0 +1,55 @@
+{
+ "name": "di_jpeg_mime_only_multi_docs",
+ "kind": "docintel",
+ "note": "",
+ "ctor": {
+  "endpoint": "https://example.cognitiveservices.azure.com/",
+  "credential": "k",
+  "query_fields": [
+   "A"
+  ]
+ },
+ "info": {
+  "mimetype": "image/jpeg"
+ },
+ "data_b64": "/9j/",
+ "responses": [
+  {
+   "status": 202,
+   "headers": {
+    "Operation-Location": "https://example.cognitiveservices.azure.com/documentintelligence/documentModels/prebuilt-layout/analyzeResults/r-123?api-version=2024-11-30"
+   },
+   "body_b64": ""
+  },
+  {
+   "status": 200,
+   "headers": {
+    "Content-Type": "application/json"
+   },
+   "body_b64": "eyJzdGF0dXMiOiAic3VjY2VlZGVkIiwgImNyZWF0ZWREYXRlVGltZSI6ICIyMDI2LTAxLTAxVDAwOjAwOjAwWiIsICJhbmFseXplUmVzdWx0IjogeyJhcGlWZXJzaW9uIjogIjIwMjQtMTEtMzAiLCAibW9kZWxJZCI6ICJwcmVidWlsdC1sYXlvdXQiLCAiY29udGVudCI6ICJpbWciLCAiZG9jdW1lbnRzIjogW3siZG9jVHlwZSI6ICJ4IiwgImZpZWxkcyI6IHt9fSwgeyJkb2NUeXBlIjogIngiLCAiZmllbGRzIjogeyJBIjogeyJ0eXBlIjogInN0cmluZyIsICJ2YWx1ZVN0cmluZyI6ICJvbiJ9fX1dfX0="
+  }
+ ],
+ "accepts": true,
+ "markdown": "---\nmodelId: prebuilt-layout\ndocuments:\n  -\n    fields: {}\n  -\n    fields:\n      A: \"on\"\n---\n\nimg",
+ "requests": [
+  {
+   "method": "POST",
+   "url": "https://example.cognitiveservices.azure.com//documentintelligence/documentModels/prebuilt-layout:analyze?api-version=2024-11-30&features=queryFields&queryFields=A&outputContentFormat=markdown",
+   "headers": {
+    "accept": "application/json",
+    "content-type": "application/json",
+    "ocp-apim-subscription-key": "k"
+   },
+   "body_b64": "eyJiYXNlNjRTb3VyY2UiOiAiLzlqLyJ9"
+  },
+  {
+   "method": "GET",
+   "url": "https://example.cognitiveservices.azure.com/documentintelligence/documentModels/prebuilt-layout/analyzeResults/r-123?api-version=2024-11-30",
+   "headers": {
+    "ocp-apim-subscription-key": "k"
+   },
+   "body_b64": ""
+  }
+ ],
+ "sleeps": []
+}

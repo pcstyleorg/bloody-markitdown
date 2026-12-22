@@ -1,0 +1,71 @@
+namespace markitdown
+
+const HTML: str = "<html><body><h1>Test</h1><p>Some words.</p></body></html>"
+
+priv fn page_info() -> markitdown.core.StreamInfo {
+    markitdown.core.StreamInfo { mimetype: .Some("text/html"), extension: .Some(".html"), charset: .Some("ascii") }
+}
+
+test "content that agrees with the hint completes it" {
+    assert guess_stream_info(std.bytes.of_str(HTML), markitdown.core.StreamInfo {}) == [page_info()]
+    let named = markitdown.core.StreamInfo { extension: .Some(".html"), filename: .Some("a.html") }
+    assert guess_stream_info(std.bytes.of_str(HTML), named) == [markitdown.core.StreamInfo { filename: .Some("a.html"), ..page_info() }]
+    // The caller's spelling of the charset and of the extension stays.
+    let spelled = markitdown.core.StreamInfo { extension: .Some("html"), charset: .Some("US-ASCII") }
+    assert guess_stream_info(std.bytes.of_str(HTML), spelled) == [markitdown.core.StreamInfo { extension: .Some("html"), charset: .Some("US-ASCII"), ..page_info() }]
+}
+
+test "content that contradicts the hint is a second guess" {
+    let text = markitdown.core.StreamInfo { mimetype: .Some("text/plain"), extension: .Some(".txt") }
+    assert guess_stream_info(std.bytes.of_str(HTML), markitdown.core.StreamInfo { extension: .Some(".txt") }) == [text.clone(), page_info()]
+    assert guess_stream_info(std.bytes.of_str(HTML), markitdown.core.StreamInfo { mimetype: .Some("text/plain") }) == [text.clone(), page_info()]
+    for hint in [
+        markitdown.core.StreamInfo { extension: .Some("") },
+        markitdown.core.StreamInfo { charset: .Some("utf8") },
+        markitdown.core.StreamInfo { charset: .Some("bogus") },
+    ] {
+        assert guess_stream_info(std.bytes.of_str(HTML), hint) == [hint.clone(), page_info()]
+    }
+    assert guess_stream_info([], markitdown.core.StreamInfo { extension: .Some(".txt") }) == [text, markitdown.core.StreamInfo { mimetype: .Some("inode/x-empty") }]
+}
+
+test "the first guess for each fixture is the original's" {
+    let cases: [(str, str, Option<str>); 13] = [
+        ("test.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", .None),
+        ("test.xls", "application/vnd.ms-excel", .None),
+        ("test.pdf", "application/pdf", .None),
+        ("test.epub", "application/epub+zip", .None),
+        ("test.jpg", "image/jpeg", .None),
+        ("test.mp3", "audio/mpeg", .None),
+        ("test_files.zip", "application/zip", .None),
+        ("test_blog.html", "text/html", .Some("utf-8")),
+        ("test_mskanji.csv", "text/csv", .Some("cp932")),
+        ("test.json", "application/json", .Some("ascii")),
+        ("json_late_non_ascii.json", "application/json", .Some("utf-8")),
+        ("test_notebook.ipynb", "application/json", .Some("ascii")),
+        ("test_rss.xml", "text/xml", .Some("utf-8")),
+    ]
+    provide { std.sys.SystemFs } {
+        for (name, mimetype, charset) in cases {
+            let extension: Option<str> = .Some(markitdown.core.splitext(name))
+            let guesses = guess_stream_info(std.sys.Fs.read("testdata/files/$name")?, markitdown.core.StreamInfo { extension: extension.clone() })
+            assert guesses[0] == markitdown.core.StreamInfo { mimetype: .Some(mimetype.clone()), extension, charset: charset.clone() }
+        }
+    }
+}
+
+test "the charset sample ends after a split character, and only then" {
+    let ascii = std.text.repeat("a", 65_535)
+    let cases: [(str, u64); 4] = [("é", 65_537), ("日", 65_538), ("😀", 65_539), ("aé", 65_536)]
+    for (tail, length) in cases {
+        assert charset_sample(std.bytes.of_str("$ascii$tail and more")).len() == length
+    }
+    assert charset_sample(std.bytes.of_str("${ascii}")).len() == 65_535
+    // Cut off by the end of the input, an invalid continuation, an overlong form, a surrogate.
+    let broken: [Vec<u8>; 4] = [b"\xC3", b"\xC3x", b"\xE0\x80\x80", b"\xED\xA0\x80"]
+    for tail in broken {
+        let data = std.bytes.of_str(ascii)
+        data.append_copy(tail)
+        assert charset_sample(data).len() == 65_536
+    }
+}

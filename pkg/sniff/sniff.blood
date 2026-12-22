@@ -1,4 +1,12 @@
+/// magika 1.0.3's file type detection, with its model `standard_v3_3`.
 namespace markitdown.sniff
+
+/// Bytes read from each end of the data, and tokens kept from each.
+priv const BLOCK_SIZE: u64 = 4096
+priv const SIDE: u64 = 1024
+priv const PADDING: u16 = 256
+/// Data with fewer bytes than this, not counting leading whitespace, never reaches the model.
+priv const MIN_SIZE: u64 = 8
 
 /// One of magika's content types.
 @derive(Eq, Show)
@@ -10,21 +18,94 @@ pub struct Kind {
     pub is_text: bool
 }
 
-/// `magika.identify_bytes(data).prediction.output`. `.None` stands for a status other than `ok`.
+/// One output of the model.
+priv struct Target {
+    label: str
+    /// The label after `overwrite_map`.
+    output: str
+    /// The least score that `PredictionMode.HIGH_CONFIDENCE` believes.
+    threshold: f64
+}
+
+priv struct KindRow {
+    label: str
+    mime_type: str
+    extensions: str
+    is_text: bool
+}
+
+/// `magika.identify_bytes(data).prediction`.
+@derive(Show)
+pub struct Prediction {
+    /// `output`: what magika reports.
+    pub output: Kind
+    /// `dl.label`: what the model said, or `undefined` when it was not asked.
+    pub model_label: str
+    /// `score`: the model's confidence in `model_label`, or 1.
+    pub score: f32
+}
+
+/// `magika.identify_bytes(data).prediction.output`. `.None` stands for a status other than `ok`,
+/// which magika reports for unreadable paths only, so bytes always give a `Kind`.
 /// The label is `unknown`, `empty`, `txt` and so on exactly as magika reports it.
-pub fn identify(data: [u8]) -> Option<Kind> {
-    let _ = data
-    .None
+pub fn identify(data: [u8]) -> Option<Kind> { .Some(predict(data).output) }
+
+/// `magika.identify_bytes(data).prediction`, in the default mode `HIGH_CONFIDENCE`. The score can
+/// differ from onnxruntime's in the last digits of an f32, because the sums run in another order.
+pub fn predict(data: [u8]) -> Prediction {
+    if data.len() == 0 { return without_model("empty") }
+    let tokens = features(data)
+    if tokens[MIN_SIZE - 1] == PADDING { return without_model(few_bytes_label(data)) }
+    let (best, score) = infer(tokens)
+    let target = TARGETS[best]
+    let output = kind(target.output)
+    if score.to_f64() < target.threshold {
+        output = kind(if output.is_text { "txt" } else { "unknown" })
+    }
+    Prediction { output, model_label: target.label.clone(), score }
 }
 
-/// `mimetypes.guess_type("placeholder" + extension, strict=False)[0]`.
-pub fn guess_type(extension: str) -> Option<str> {
-    let _ = extension
-    .None
+priv fn without_model(label: str) -> Prediction {
+    Prediction { output: kind(label), model_label: "undefined", score: 1.0 }
 }
 
-/// The first of `mimetypes.guess_all_extensions(mime, strict=False)`, with its dot.
-pub fn guess_extension(mime: str) -> Option<str> {
-    let _ = mime
-    .None
+/// Text or not, for data too short for the model. Only the first block counts, so a character
+/// cut at its end makes it `unknown`.
+priv fn few_bytes_label(data: [u8]) -> str {
+    let head = data[..std.num.min(data.len(), BLOCK_SIZE)]
+    if head.is_valid_utf8() { "txt" } else { "unknown" }
+}
+
+/// What Python's `bytes.strip` removes.
+priv fn is_space(b: u8) -> bool { b == ' ' || (b >= 9 && b <= 13) }
+
+/// The model's input: 1024 bytes from the start after leading whitespace, padded behind, and 1024
+/// bytes up to the trailing whitespace, padded in front.
+priv fn features(data: [u8]) -> [u16; 2048] {
+    let tokens = [PADDING; 2048]
+    let block = std.num.min(data.len(), BLOCK_SIZE)
+
+    let from: u64 = 0
+    while from < block && is_space(data[from]) { from += 1 }
+    for i in 0..std.num.min(block - from, SIDE) { tokens[i] = data[from + i].to_u16() }
+
+    let first = data.len() - block
+    let end = data.len()
+    while end > first && is_space(data[end - 1]) { end -= 1 }
+    let n = std.num.min(end - first, SIDE)
+    for i in 0..n { tokens[2 * SIDE - n + i] = data[end - n + i].to_u16() }
+    tokens
+}
+
+/// The content type table's entry for a label in `KINDS`.
+priv fn kind(label: str) -> Kind {
+    let at: u64 = 0
+    while at + 1 < KINDS.len() && KINDS[at].label != label { at += 1 }
+    let row = KINDS[at]
+    Kind {
+        label: row.label.clone(),
+        mime_type: row.mime_type.clone(),
+        extensions: if row.extensions.is_empty() { [] } else { row.extensions.split(" ") },
+        is_text: row.is_text,
+    }
 }

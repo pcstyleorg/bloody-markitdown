@@ -1,14 +1,141 @@
 namespace markitdown.text
 
-/// Whether IpynbConverter should be tried.
+/// Whether IpynbConverter should be tried: a `.ipynb` extension, or a JSON MIME type whose text,
+/// decoded with the given charset or UTF-8, mentions `nbformat` and `nbformat_minor`.
 pub fn accepts_ipynb(data: [u8], info: markitdown.core.StreamInfo) -> bool {
-    let _ = data
-    info.matches([".ipynb"], ["application/json"])
+    if info.ext_lower() == ".ipynb" { return true }
+    if !info.mime_lower().starts_with("application/json") { return false }
+    let .Some(text) = (try markitdown.charset.decode(data, charset_or_utf8(info))).ok() else { return false }
+    text.contains("nbformat") && text.contains("nbformat_minor")
 }
 
-/// `IpynbConverter.convert`.
+/// `stream_info.charset or "utf-8"`.
+priv fn charset_or_utf8(info: markitdown.core.StreamInfo) -> str {
+    match info.charset {
+        .Some(c) if !c.is_empty() => c.clone(),
+        _ => "utf-8",
+    }
+}
+
+/// `IpynbConverter.convert`. A JSON error fails as `JSONDecodeError`, `ValueError` or
+/// `RecursionError`, a notebook of the wrong shape as `FileConversionException`, both with
+/// Python's message.
+///
+/// Differs from the original: a lone surrogate escape (`"\ud800"`) becomes `?`, as the original's
+/// command line prints it, and a metadata title that is a list or a dict gives no title, because
+/// `Converted.title` holds text only.
 pub fn convert_ipynb(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options) -> markitdown.core.Converted fails { markitdown.core.Error } {
-    let _ = (data.len(), opts.keep_data_uris)
-    let _ = info.url.is_some()
-    fail markitdown.core.failed("NotImplementedError", "IpynbConverter is not ported yet")
+    let _ = opts
+    let text = markitdown.charset.decode(data, charset_or_utf8(info))?
+    let doc = json_loads(strip_boms(text))?
+    notebook_markdown(doc)?
+}
+
+/// `s.lstrip("\ufeff")`.
+priv fn strip_boms(s: str) -> view str {
+    let at: u64 = 0
+    while at + 3 <= s.len() && s.byte(at) == 0xEF && s.byte(at + 1) == 0xBB && s.byte(at + 2) == 0xBF { at += 3 }
+    s[at..]
+}
+
+/// The `FileConversionException` that `_convert` wraps every error in.
+priv fn notebook_error(message: str) -> markitdown.core.Error {
+    markitdown.core.failed("FileConversionException", "Error converting .ipynb file: $message")
+}
+
+priv fn no_get(doc: JsonDoc, id: u64) -> markitdown.core.Error {
+    notebook_error("'${json_type_name(doc.nodes[id].kind)}' object has no attribute 'get'")
+}
+
+/// `IpynbConverter._convert`.
+priv fn notebook_markdown(doc: JsonDoc) -> markitdown.core.Converted fails { markitdown.core.Error } {
+    let root = doc.root
+    if !(doc.nodes[root].kind is .Dict) { fail no_get(doc, root) }
+    let parts: Vec<str> = []
+    let title: Option<str> = .None
+    if json_get(doc, root, "cells") is .Some(cells) {
+        let kind = doc.nodes[cells].kind
+        match kind {
+            .List => {},
+            .Dict => if !doc.nodes[cells].items.is_empty() { fail notebook_error("'str' object has no attribute 'get'") },
+            .Str => if !doc.nodes[cells].text.is_empty() { fail notebook_error("'str' object has no attribute 'get'") },
+            _ => fail notebook_error("'${json_type_name(kind)}' object is not iterable"),
+        }
+        if kind is .List {
+            for cell in doc.nodes[cells].items {
+                if !(doc.nodes[cell].kind is .Dict) { fail no_get(doc, cell) }
+                let cell_type: str = match json_get(doc, cell, "cell_type") {
+                    .Some(t) if doc.nodes[t].kind is .Str => doc.nodes[t].text.clone(),
+                    _ => "",
+                }
+                let source = json_get(doc, cell, "source")
+                if cell_type == "markdown" {
+                    parts.push(join_source(doc, source)?)
+                    if title.is_none() { title = heading_title(doc, source) }
+                } else if cell_type == "code" {
+                    parts.push("```python\n${join_source(doc, source)?}\n```")
+                } else if cell_type == "raw" {
+                    parts.push("```\n${join_source(doc, source)?}\n```")
+                }
+            }
+        }
+    }
+    if json_get(doc, root, "metadata") is .Some(meta) {
+        if !(doc.nodes[meta].kind is .Dict) { fail no_get(doc, meta) }
+        if json_get(doc, meta, "title") is .Some(t) { title = title_text(doc.nodes[t]) }
+    }
+    markitdown.core.Converted { markdown: std.text.join(parts, "\n\n"), title }
+}
+
+/// `"".join(cell.get("source", []))`.
+priv fn join_source(doc: JsonDoc, source: Option<u64>) -> str fails { markitdown.core.Error } {
+    let .Some(id) = source else { return "" }
+    let node = doc.nodes[id]
+    match node.kind {
+        .Str => node.text.clone(),
+        .List => {
+            let out = std.text.Builder.new()
+            let index: u64 = 0
+            for item in node.items {
+                let k = doc.nodes[item].kind
+                if !(k is .Str) { fail notebook_error("sequence item $index: expected str instance, ${json_type_name(k)} found") }
+                out.push_str(doc.nodes[item].text)
+                index += 1
+            }
+            out.finish()
+        },
+        .Dict => {
+            let out = std.text.Builder.new()
+            for key in json_keys(doc, id) { out.push_str(doc.nodes[key].text) }
+            out.finish()
+        },
+        _ => fail notebook_error("can only join an iterable"),
+    }
+}
+
+/// The first source line starting with `# `, without it and stripped. The source has already
+/// joined, so a list holds only strings. A string source iterates by character, and no single
+/// character starts with `# `.
+priv fn heading_title(doc: JsonDoc, source: Option<u64>) -> Option<str> {
+    let .Some(id) = source else { return .None }
+    let lines: Vec<u64> = match doc.nodes[id].kind {
+        .List => doc.nodes[id].items.clone(),
+        .Dict => json_keys(doc, id),
+        _ => [],
+    }
+    for line in lines {
+        let t = doc.nodes[line].text
+        if t.starts_with("# ") { return .Some(markitdown.core.strip(t[2..]).clone()) }
+    }
+    .None
+}
+
+/// The metadata title as text: Python's `str()` of a string, number or boolean.
+priv fn title_text(node: JsonNode) -> Option<str> {
+    match node.kind {
+        .Str | .Bool => .Some(node.text.clone()),
+        .Int => .Some(if node.text == "-0" { "0" } else { node.text.clone() }),
+        .Float => .Some(json_float_str(node.text)),
+        .Null | .List | .Dict => .None,
+    }
 }

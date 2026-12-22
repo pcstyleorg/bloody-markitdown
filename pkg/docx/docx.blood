@@ -1,21 +1,34 @@
 namespace markitdown.docx
 
+// `converters/_docx_converter.py`, and the archive half of `converter_utils/docx/pre_process.py`.
+
+const MIME: str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+const UNDERLINE_STYLE_MAP: str = "u => u"
+
 /// Whether DocxConverter should be tried.
 pub fn accepts(data: [u8], info: markitdown.core.StreamInfo) -> bool {
     let _ = data
-    info.matches([".docx"], ["application/vnd.openxmlformats-officedocument.wordprocessingml.document"])
+    info.matches([".docx"], [MIME])
 }
 
 /// `DocxConverter.convert`.
 pub fn convert(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options, mut budget: markitdown.core.Budget) -> markitdown.core.Converted fails { markitdown.core.Error } {
-    budget.check()?
-    let _ = (data.len(), opts.keep_data_uris)
     let _ = info.url.is_some()
-    fail markitdown.core.failed("NotImplementedError", "DocxConverter is not ported yet")
+    let parts = pre_process_docx(data, mut budget)?
+    let doc = markitdown.docxread.read(parts)?
+    let html = markitdown.docxhtml.convert<markitdown.core.Error>(doc, style_map(parts, opts)?) { _ => .None }?
+    markitdown.htmlmd.convert_string(html, opts)?
 }
 
 /// `convert` with `DocxConverter._image_to_html` overridden: `image` answers the HTML fragment
 /// that replaces a picture, or `.None` to keep the picture.
+///
+/// `image` gets the picture's bytes and a `StreamInfo` with only its MIME type and the extension
+/// `mimetypes.guess_extension` gives for it. A fragment that is blank keeps the picture; one that
+/// is a whole document (`<html>`, `<head>`, `<body>` or a doctype) fails with `ValueError`. Inline
+/// HTML takes the picture's place; block HTML splits the paragraph and inline elements around it
+/// but stays inside its table cell or list item, and a link in the fragment is lifted out of a
+/// link around the picture.
 pub fn convert_with_images<E>(
     data: [u8],
     info: markitdown.core.StreamInfo,
@@ -23,6 +36,175 @@ pub fn convert_with_images<E>(
     mut budget: markitdown.core.Budget,
     image: ([u8], markitdown.core.StreamInfo) -> Option<str> fails E,
 ) -> markitdown.core.Converted fails { markitdown.core.Error, E } {
-    let _ = image(data, info)?
-    convert(data, info, opts, mut budget)?
+    let _ = info.url.is_some()
+    let parts = pre_process_docx(data, mut budget)?
+    let doc = markitdown.docxread.read(parts)?
+    let fragments: Vec<markitdown.html.Dom> = []
+    let html = markitdown.docxhtml.convert<E>(doc, style_map(parts, opts)?) { img =>
+        let mime = img.content_type.clone()
+        let extension: Option<str> = match img.content_type {
+            .Some(t) => if t.is_empty() { .None } else { guess_extension(t) },
+            .None => .None,
+        }
+        let rendered = image(img.data, markitdown.core.StreamInfo { mimetype: mime, extension })?
+        match parse_image_html(rendered)? {
+            .Some(fragment) => {
+                let key = "${fragments.len()}"
+                fragments.push(move fragment)
+                .Some([(IMAGE_ATTRIBUTE, key)])
+            },
+            .None => .None,
+        }
+    }?
+    markitdown.htmlmd.convert_string(replace_images(html, move fragments), opts)?
+}
+
+/// The style map mammoth gets: the caller's, the one embedded in the package, then `u => u`,
+/// leaving out any that is missing or empty.
+priv fn style_map(parts: Vec<markitdown.docxread.Part>, opts: markitdown.core.Options) -> str fails { markitdown.core.Error } {
+    let out: Vec<str> = []
+    if opts.style_map is .Some(s) {
+        if !s.is_empty() { out.push(s.clone()) }
+    }
+    if markitdown.docxread.read_embedded_style_map(parts)? is .Some(embedded) {
+        if !embedded.is_empty() { out.push(embedded) }
+    }
+    out.push(UNDERLINE_STYLE_MAP.clone())
+    std.text.join(out, "\n")
+}
+
+/// `mimetypes.guess_extension(t)`, which reads the strict table only.
+priv fn guess_extension(t: str) -> Option<str> {
+    match std.text.lower(t) {
+        "audio/midi" | "image/jpg" | "image/pict" | "text/xul" => .None,
+        _ => markitdown.sniff.guess_extension(t),
+    }
+}
+
+/// `pre_process_docx`: every member of the package, in archive order, after the rewriting of
+/// `word/document.xml`, the notes and the styles. A step that fails leaves its part as it was,
+/// as in the original; limits on the archive still stop the conversion.
+///
+/// The original writes a new ZIP that mammoth reads back. Where it writes one name twice, that
+/// ZIP answers the last copy, so the parts here keep the first position with the last contents.
+pub fn pre_process_docx(data: [u8], mut budget: markitdown.core.Budget) -> Vec<markitdown.docxread.Part> fails { markitdown.core.Error } {
+    budget.check()?
+    let fixed = fix_zip_filename_casing(data)
+    let r = markitdown.archive.open(fixed, mut budget)?
+    let parts: Vec<markitdown.docxread.Part> = []
+    for i in 0..r.members.len() {
+        let name = r.members[i].name.clone()
+        let content = r.read_at(i, mut budget) catch { e => {
+            markitdown.archive.close(mut budget)
+            fail e
+        } }
+        let processed = match name {
+            "word/document.xml" | "word/footnotes.xml" | "word/endnotes.xml" => {
+                let struck = markitdown.docxmath.pre_process_strike(content) ?? content.clone()
+                markitdown.docxmath.pre_process(struck) ?? struck.clone()
+            },
+            "word/styles.xml" => markitdown.docxmath.pre_process_styles(content) ?? content.clone(),
+            _ => content,
+        }
+        let seen: Option<u64> = for j in 0..parts.len() {
+            if parts[j].name == name { break .Some(j) }
+        } else { .None }
+        match seen {
+            .Some(j) => parts[j].data = processed,
+            .None => parts.push(markitdown.docxread.Part { name, data: processed }),
+        }
+    }
+    markitdown.archive.close(mut budget)
+    parts
+}
+
+/// `_fix_zip_filename_casing`: where a local file header names its member with the same bytes as
+/// the central directory but in another ASCII case, the local name is rewritten to match, as
+/// Python's `zipfile` would otherwise refuse the member. An archive whose directory cannot be
+/// read comes back unchanged.
+///
+/// Reads the end of central directory record the way `zipfile` does, including data in front of
+/// the archive; ZIP64 directories are left alone.
+pub fn fix_zip_filename_casing(data: [u8]) -> Vec<u8> {
+    let .Some(eocd) = find_eocd(data) else { return data.to_vec() }
+    let cd_size = u32_at(data, eocd + 12)
+    let cd_offset = u32_at(data, eocd + 16)
+    if eocd >= 20 && data[eocd - 20..eocd - 16] == b"PK\x06\x07" { return data.to_vec() }
+    // `start_dir`, and `concat`, which may be negative: the bytes in front of the archive.
+    if cd_size > eocd { return data.to_vec() }
+    let start_dir = eocd - cd_size
+    // `cd_entries`, keyed by header offset, so a later entry for the same offset wins.
+    let offsets: Vec<u64> = []
+    let names: Vec<(u64, u64)> = []
+    let at = start_dir
+    let total: u64 = 0
+    while total < cd_size {
+        if at + 46 > data.len() || data[at..at + 4] != b"PK\x01\x02" { return data.to_vec() }
+        let name_len = u16_at(data, at + 28)
+        let extra_len = u16_at(data, at + 30)
+        let comment_len = u16_at(data, at + 32)
+        if at + 46 + name_len > data.len() { return data.to_vec() }
+        let rel = u32_at(data, at + 42)
+        // `header_offset = rel + concat`; an entry it puts before the start is skipped.
+        if rel + start_dir >= cd_offset {
+            let offset = rel + start_dir - cd_offset
+            let found: Option<u64> = for k in 0..offsets.len() {
+                if offsets[k] == offset { break .Some(k) }
+            } else { .None }
+            match found {
+                .Some(k) => names[k] = (at + 46, name_len),
+                .None => {
+                    offsets.push(offset)
+                    names.push((at + 46, name_len))
+                },
+            }
+        }
+        let step = 46 + name_len + extra_len + comment_len
+        at += step
+        total += step
+    }
+    let out = data.to_vec()
+    for k in 0..offsets.len() {
+        let offset = offsets[k]
+        if offset + 30 > data.len() || data[offset..offset + 4] != b"PK\x03\x04" { continue }
+        let local_len = u16_at(data, offset + 26)
+        if offset + 30 + local_len > data.len() { continue }
+        let (from, len) = names[k]
+        if len != local_len { continue }
+        let local: [u8] = data[offset + 30..offset + 30 + len]
+        let central: [u8] = data[from..from + len]
+        if local == central || !same_ascii_case(local, central) { continue }
+        for b in 0..len { out[offset + 30 + b] = central[b] }
+    }
+    out
+}
+
+priv fn same_ascii_case(a: [u8], b: [u8]) -> bool {
+    for i in 0..a.len() {
+        if ascii_lower(a[i]) != ascii_lower(b[i]) { return false }
+    }
+    true
+}
+
+priv fn ascii_lower(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+
+priv fn u16_at(d: [u8], at: u64) -> u64 { d[at].to_u64() | d[at + 1].to_u64() << 8 }
+
+priv fn u32_at(d: [u8], at: u64) -> u64 { u16_at(d, at) | u16_at(d, at + 2) << 16 }
+
+/// `zipfile._EndRecData`: the end of central directory record, at the very end of the data or,
+/// failing that, the last signature in the final 64 KiB and 22 bytes.
+priv fn find_eocd(d: [u8]) -> Option<u64> {
+    if d.len() < 22 { return .None }
+    let last = d.len() - 22
+    if d[last..last + 4] == b"PK\x05\x06" && u16_at(d, last + 20) == 0 { return .Some(last) }
+    let lowest = if d.len() > 65_536 + 22 { d.len() - 65_536 - 22 } else { 0 }
+    let at = d.len() - 3
+    while at > lowest {
+        at -= 1
+        if d[at..at + 4] == b"PK\x05\x06" {
+            return if at + 22 <= d.len() { .Some(at) } else { .None }
+        }
+    }
+    .None
 }

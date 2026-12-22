@@ -1,0 +1,157 @@
+namespace markitdown.html
+
+/// The longest name in `ENTITIES` that is known without its semicolon.
+const BARE_MAX: u64 = 6
+
+/// Python refuses to read a decimal number with more digits than this.
+const INT_DIGITS_MAX: u64 = 4300
+
+/// The character with this number, or U+FFFD where there is none.
+priv fn scalar(n: u32) -> str {
+    if n > 0x10FFFF || (n >= 0xD800 && n <= 0xDFFF) { return "\u{FFFD}" }
+    std.text.from_scalar(n)
+}
+
+/// What a reference to the control character `n` in 0x80..=0x9F means: its place in windows-1252,
+/// or itself for the five numbers that have none.
+priv fn c1_control(n: u32) -> str {
+    match n {
+        0x81 | 0x8D | 0x8F | 0x90 | 0x9D => std.text.from_scalar(n),
+        _ => std.text.from_windows_1252([n.to_u8()]),
+    }
+}
+
+/// The number written in `digits`, stopping past the last character. Python's `int` raises for a
+/// long decimal; its message goes to `error` and the answer is out of range.
+priv fn number(digits: [u8], hex: bool, mut error: Option<str>) -> u32 {
+    if !hex && digits.len() > INT_DIGITS_MAX {
+        if error is .None {
+            error = .Some("Exceeds the limit ($INT_DIGITS_MAX digits) for integer string conversion: value has ${digits.len()} digits; use sys.set_int_max_str_digits() to increase the limit")
+        }
+        return 0x110000
+    }
+    let n: u32 = 0
+    for d in digits {
+        if hex {
+            let v = if d <= '9' { d - '0' } else { (d | 0x20) - 'a' + 10 }
+            n = n * 16 + v.to_u32()
+        } else {
+            n = n * 10 + (d - '0').to_u32()
+        }
+        if n > 0x10FFFF { return 0x110000 }
+    }
+    n
+}
+
+/// The text `name` stands for, without its semicolon. `bare` asks only for names that are known
+/// without one.
+priv fn entity(name: [u8], bare: bool) -> Option<str> {
+    let table: [u8] = ENTITIES
+    let lo: u64 = 0
+    let hi = table.len()
+    while lo < hi {
+        let from = lo + (hi - lo) / 2
+        while from > lo && table[from - 1] > ' ' { from -= 1 }
+        let mark = from
+        while table[mark] != ':' && table[mark] != '=' { mark += 1 }
+        let end = mark
+        while end < hi && table[end] > ' ' { end += 1 }
+        match std.bytes.cmp(name, table[from..mark]) {
+            .Less => { hi = from },
+            .Greater => { lo = end + 1 },
+            .Equal => {
+                if bare && table[mark] == ':' { return .None }
+                return .Some(code_points(table[mark + 1..end]))
+            },
+        }
+    }
+    .None
+}
+
+/// The characters listed as comma-separated hexadecimal numbers.
+priv fn code_points(list: [u8]) -> str {
+    let out = ""
+    let from: u64 = 0
+    let ignored: Option<str> = .None
+    while from < list.len() {
+        let to = std.bytes.find_byte(list, from, list.len(), ',')
+        out.push(scalar(number(list[from..to], true, mut ignored)))
+        from = to + 1
+    }
+    out
+}
+
+/// Python's `html.unescape(s)`, which bs4 applies to attribute values only. The message of the
+/// `ValueError` it would raise goes to `error`.
+priv fn unescape(s: str, mut error: Option<str>) -> str {
+    let b: [u8] = s
+    let n = b.len()
+    let out = std.text.Builder.with_capacity(n)
+    let done: u64 = 0
+    let at = std.bytes.find_byte(b, 0, n, '&')
+    while at < n {
+        out.push_str(s[done..at])
+        let from = at + 1
+        let to = from
+        if from < n && b[from] == '#' {
+            let hex = from + 1 < n && b[from + 1] | 0x20 == 'x'
+            let digits = if hex { from + 2 } else { from + 1 }
+            to = digits
+            while to < n && (if hex { std.text.is_ascii_hexdigit(b[to]) } else { std.text.is_ascii_digit(b[to]) }) { to += 1 }
+            if to > digits {
+                out.push_str(attribute_char(number(b[digits..to], hex, mut error)))
+                if to < n && b[to] == ';' { to += 1 }
+            } else {
+                out.push_byte('&')
+                to = from
+            }
+        } else {
+            let chars: u64 = 0
+            while to < n && chars < 32 && !ends_entity(b[to]) {
+                to += std.text.decode_char(s, to).len
+                chars += 1
+            }
+            let semicolon = to > from && to < n && b[to] == ';'
+            out.push_str(named(s[from..to], semicolon))
+            if semicolon { to += 1 }
+        }
+        done = to
+        at = std.bytes.find_byte(b, to, n, '&')
+    }
+    out.push_str(s[done..])
+    out.finish()
+}
+
+priv fn ends_entity(c: u8) -> bool {
+    c == '\t' || c == '\n' || c == 12 || c == ' ' || c == '<' || c == '&' || c == '#' || c == ';'
+}
+
+/// The replacement for `&name` or `&name;`: the longest known name it starts with decides.
+priv fn named(name: str, semicolon: bool) -> str {
+    let b: [u8] = name
+    if entity(b, !semicolon) is .Some(text) { return text }
+    let tail = if semicolon { ";" } else { "" }
+    let to = if b.len() < BARE_MAX { b.len() } else { BARE_MAX }
+    while to >= 2 {
+        if entity(b[..to], true) is .Some(text) { return "$text${name[to..]}$tail" }
+        to -= 1
+    }
+    "&$name$tail"
+}
+
+/// What `html.unescape` makes of a numeric reference: some control characters and all
+/// noncharacters vanish.
+priv fn attribute_char(n: u32) -> str {
+    if n == 0 { return "\u{FFFD}" }
+    if n >= 0x80 && n <= 0x9F { return c1_control(n) }
+    if n < 9 || n == 0x0B || (n >= 0x0E && n <= 0x1F) || n == 0x7F { return "" }
+    if (n >= 0xFDD0 && n <= 0xFDEF) || (n <= 0x10FFFF && n & 0xFFFE == 0xFFFE) { return "" }
+    scalar(n)
+}
+
+/// What bs4 makes of a numeric reference in text.
+priv fn text_char(n: u32) -> str {
+    if n == 0 { return "\u{FFFD}" }
+    if n >= 0x80 && n <= 0x9F { return c1_control(n) }
+    scalar(n)
+}

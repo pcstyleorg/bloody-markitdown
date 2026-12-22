@@ -1,0 +1,303 @@
+namespace markitdown.pptx
+
+// `pptx.parts.image.Image.content_type`: python-pptx asks Pillow which format a picture is and
+// maps BMP, GIF, JPEG, PNG, TIFF and WMF to a MIME type. Anything else, or a picture Pillow
+// cannot open, raises, and the converter then treats the picture as having no bytes.
+//
+// This reads only the headers that decide whether Pillow 13 opens the picture. It differs from
+// Pillow on some damaged files: the contents of PNG chunks other than `IHDR`, GIF frame data
+// and JPEG application segments are not checked, and a JPEG holding several pictures, which Pillow
+// opens as `MPO` and python-pptx refuses, is taken as JPEG.
+// Pillow's TIFF pixel-mode table is not checked either: any TIFF with a width and a height passes.
+
+/// Pillow's `MAX_IMAGE_PIXELS`. Twice this many pixels raises `DecompressionBombError`.
+priv const MAX_IMAGE_PIXELS: u64 = 89_478_485
+
+priv fn be16(b: [u8], at: u64) -> u64 { (b[at].to_u64() << 8) | b[at + 1].to_u64() }
+priv fn le16(b: [u8], at: u64) -> u64 { (b[at + 1].to_u64() << 8) | b[at].to_u64() }
+priv fn be32(b: [u8], at: u64) -> u64 { (be16(b, at) << 16) | be16(b, at + 2) }
+priv fn le32(b: [u8], at: u64) -> u64 { (le16(b, at + 2) << 16) | le16(b, at) }
+priv fn signed32(v: u64) -> i64 { v.to_u32().to_i32().to_i64() }
+priv fn signed16(v: u64) -> i64 { v.to_u16().to_i16().to_i64() }
+
+priv fn starts(b: [u8], prefix: [u8]) -> bool {
+    if b.len() < prefix.len() { return false }
+    for i in 0..prefix.len() {
+        if b[i] != prefix[i] { return false }
+    }
+    true
+}
+
+/// Whether Pillow keeps a picture of this size: both sides positive, and not a decompression bomb.
+priv fn size_ok(w: i64, h: i64) -> bool {
+    if w <= 0 || h <= 0 { return false }
+    let pixels = w.to_u64().checked_mul(h.to_u64()) ?? std.u64.MAX
+    pixels <= 2 * MAX_IMAGE_PIXELS
+}
+
+/// The MIME type python-pptx reports for a picture, or `.None` where it raises.
+priv fn image_content_type(b: [u8]) -> Option<str> {
+    let png: [u8; 8] = [0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n']
+    if starts(b, b"BM") { return if bmp_ok(b) { .Some("image/bmp") } else { .None } }
+    if starts(b, b"GIF87a") || starts(b, b"GIF89a") { return if gif_ok(b) { .Some("image/gif") } else { .None } }
+    if starts(b, [0xFF, 0xD8, 0xFF]) { return if jpeg_ok(b) { .Some("image/jpeg") } else { .None } }
+    if starts(b, png) { return if png_ok(b) { .Some("image/png") } else { .None } }
+    if starts(b, b"MM\x00\x2a") || starts(b, b"II\x2a\x00") || starts(b, b"MM\x00\x2b") || starts(b, b"II\x2b\x00") {
+        return if tiff_ok(b) { .Some("image/tiff") } else { .None }
+    }
+    if starts(b, [0xD7, 0xCD, 0xC6, 0x9A, 0, 0]) || starts(b, [1, 0, 0, 0]) {
+        return if wmf_ok(b) { .Some("image/x-wmf") } else { .None }
+    }
+    .None
+}
+
+/// `BmpImageFile._bitmap`: the whole info header must be there, with a pixel depth and
+/// compression Pillow reads.
+priv fn bmp_ok(b: [u8]) -> bool {
+    if b.len() < 18 { return false }
+    let header = le32(b, 14)
+    if header < 4 || b.len() < 14 + header { return false }
+    let h0: u64 = 18
+    let w: i64 = 0
+    let h: i64 = 0
+    let bits: u64 = 0
+    let compression: u64 = 0
+    if header == 12 {
+        if b.len() < 26 { return false }
+        w = le16(b, h0).to_i64()
+        h = le16(b, h0 + 2).to_i64()
+        bits = le16(b, h0 + 6)
+    } else if header == 40 || header == 52 || header == 56 || header == 64 || header == 108 || header == 124 {
+        w = le32(b, h0).to_i64()
+        let raw_h = le32(b, h0 + 4)
+        h = if b[h0 + 7] == 0xFF { (4_294_967_296u64 - raw_h).to_i64() } else { raw_h.to_i64() }
+        bits = le16(b, h0 + 10)
+        compression = le32(b, h0 + 12)
+    } else {
+        return false
+    }
+    if !(bits == 1 || bits == 2 || bits == 4 || bits == 8 || bits == 16 || bits == 24 || bits == 32) { return false }
+    let compression_ok = match compression {
+        0 | 1 | 2 => true,
+        3 => bits == 16 || bits == 24 || bits == 32,
+        _ => false,
+    }
+    compression_ok && size_ok(w, h)
+}
+
+priv fn gif_ok(b: [u8]) -> bool {
+    if b.len() < 13 { return false }
+    if !size_ok(le16(b, 6).to_i64(), le16(b, 8).to_i64()) { return false }
+    let at: u64 = 13
+    let flags = b[10]
+    if flags & 0x80 != 0 {
+        let table: u64 = 3u64 << ((flags & 7) + 1).to_u64()
+        at += table
+    }
+    // `_seek(0)` reads blocks up to the first image descriptor.
+    while at < b.len() {
+        let c = b[at]
+        at += 1
+        if c == ';' { return false }
+        if c == ',' { return at + 9 <= b.len() }
+        if c == '!' {
+            if at >= b.len() { return false }
+            at += 1
+            loop {
+                if at >= b.len() { return false }
+                let n = b[at].to_u64()
+                at += 1 + n
+                if n == 0 { break }
+            }
+        }
+    }
+    false
+}
+
+priv fn jpeg_ok(b: [u8]) -> bool {
+    let at: u64 = 2
+    let have_frame = false
+    let w: i64 = 0
+    let h: i64 = 0
+    while at < b.len() {
+        if b[at] != 0xFF {
+            at += 1
+            continue
+        }
+        if at + 1 >= b.len() { break }
+        let marker = 0xFF00u64 | b[at + 1].to_u64()
+        if marker == 0xFFFF {
+            at += 1
+            continue
+        }
+        if marker == 0xFF00 {
+            at += 2
+            continue
+        }
+        if marker < 0xFFC0 { return false }
+        at += 2
+        if marker == 0xFFDA { return have_frame && size_ok(w, h) }
+        if (marker >= 0xFFD0 && marker <= 0xFFD9) {
+            continue
+        }
+        if at + 2 > b.len() { return false }
+        let n = be16(b, at)
+        if n < 2 || at + n > b.len() { return false }
+        let is_sof = (marker >= 0xFFC0 && marker <= 0xFFCF) && marker != 0xFFC4 && marker != 0xFFC8 && marker != 0xFFCC
+        if is_sof {
+            if n < 8 { return false }
+            let s = at + 2
+            if b[s] != 8 { return false }
+            let layers = b[s + 5]
+            if layers != 1 && layers != 3 && layers != 4 { return false }
+            h = be16(b, s + 1).to_i64()
+            w = be16(b, s + 3).to_i64()
+            have_frame = true
+        }
+        at += n
+    }
+    have_frame && size_ok(w, h)
+}
+
+/// `PngImageFile._open`: chunks up to the first `IDAT`, each with a valid name and checksum,
+/// and an `IHDR` with a known mode.
+priv fn png_ok(b: [u8]) -> bool {
+    let at: u64 = 8
+    let have_mode = false
+    let w: i64 = 0
+    let h: i64 = 0
+    loop {
+        if at + 8 > b.len() { return false }
+        let length = be32(b, at)
+        let cid = at + 4
+        for i in 0..4 {
+            let c = b[cid + i]
+            let word = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+            if !word { return false }
+        }
+        let data = at + 8
+        if starts(b[cid..], b"IDAT") || starts(b[cid..], b"fdAT") { break }
+        if data + length + 4 > b.len() { return false }
+        if starts(b[cid..], b"IHDR") {
+            if length < 13 { return false }
+            w = signed32(be32(b, data))
+            h = signed32(be32(b, data + 4))
+            if b[data + 11] != 0 { return false }
+            if png_mode_known(b[data + 8], b[data + 9]) { have_mode = true }
+        }
+        if crc32(b[cid..data + length]) != be32(b, data + length) { return false }
+        at = data + length + 4
+    }
+    have_mode && size_ok(w, h)
+}
+
+priv fn png_mode_known(depth: u8, color: u8) -> bool {
+    match color {
+        0 => depth == 1 || depth == 2 || depth == 4 || depth == 8 || depth == 16,
+        2 => depth == 8 || depth == 16,
+        3 => depth == 1 || depth == 2 || depth == 4 || depth == 8,
+        4 => depth == 8 || depth == 16,
+        6 => depth == 8 || depth == 16,
+        _ => false,
+    }
+}
+
+/// `zlib.crc32`.
+priv fn crc32(data: [u8]) -> u64 {
+    let crc: u32 = 0xFFFF_FFFF
+    for byte in data {
+        crc = crc ^ byte.to_u32()
+        for _ in 0..8 {
+            let mask: u32 = if crc & 1 == 1 { 0xEDB8_8320 } else { 0 }
+            crc = (crc >> 1) ^ mask
+        }
+    }
+    (crc ^ 0xFFFF_FFFF).to_u64()
+}
+
+/// `TiffImageFile`: the first directory must give a width and a height. Pillow stops reading a
+/// truncated directory without failing, and so does this.
+priv fn tiff_ok(b: [u8]) -> bool {
+    if b.len() < 8 { return false }
+    let le = b[0] == 'I'
+    let big = (if le { le16(b, 2) } else { be16(b, 2) }) == 43
+    let w: i64 = -1
+    let h: i64 = -1
+    if big {
+        if b.len() < 16 { return false }
+        let ifd = tiff_u64(b, 8, le)
+        if ifd > b.len() || ifd + 8 > b.len() { return false }
+        let count = tiff_u64(b, ifd, le)
+        let at = ifd + 8
+        let i: u64 = 0
+        while i < count && at + 20 <= b.len() {
+            let tag = tiff_u16(b, at, le)
+            let kind = tiff_u16(b, at + 2, le)
+            let v = if kind == 3 { tiff_u16(b, at + 12, le) } else if kind == 4 { tiff_u32(b, at + 12, le) } else if kind == 16 { tiff_u64(b, at + 12, le) } else { 0 }
+            if tag == 256 { w = v.to_i64() }
+            if tag == 257 { h = v.to_i64() }
+            at += 20
+            i += 1
+        }
+    } else {
+        let ifd = tiff_u32(b, 4, le)
+        if ifd > b.len() || ifd + 2 > b.len() { return false }
+        let count = tiff_u16(b, ifd, le)
+        let at = ifd + 2
+        let i: u64 = 0
+        while i < count && at + 12 <= b.len() {
+            let tag = tiff_u16(b, at, le)
+            let kind = tiff_u16(b, at + 2, le)
+            let v = if kind == 3 { tiff_u16(b, at + 8, le) } else if kind == 4 { tiff_u32(b, at + 8, le) } else { 0 }
+            if tag == 256 { w = v.to_i64() }
+            if tag == 257 { h = v.to_i64() }
+            at += 12
+            i += 1
+        }
+    }
+    size_ok(w, h)
+}
+
+priv fn tiff_u16(b: [u8], at: u64, le: bool) -> u64 { if le { le16(b, at) } else { be16(b, at) } }
+priv fn tiff_u32(b: [u8], at: u64, le: bool) -> u64 { if le { le32(b, at) } else { be32(b, at) } }
+priv fn tiff_u64(b: [u8], at: u64, le: bool) -> u64 {
+    if le { (le32(b, at + 4) << 32) | le32(b, at) } else { (be32(b, at) << 32) | be32(b, at + 4) }
+}
+
+/// `WmfStubImageFile._open`. A stub image without a handler is only refused for a negative size.
+priv fn wmf_ok(b: [u8]) -> bool {
+    if starts(b, [0xD7, 0xCD, 0xC6, 0x9A, 0, 0]) {
+        if b.len() < 26 { return false }
+        let inch = le16(b, 14).to_i64()
+        if inch == 0 { return false }
+        let x0 = signed16(le16(b, 6))
+        let y0 = signed16(le16(b, 8))
+        let x1 = signed16(le16(b, 10))
+        let y1 = signed16(le16(b, 12))
+        if !starts(b[22..], [1, 0, 9, 0]) { return false }
+        return stub_size_ok(floor_div((x1 - x0) * 72, inch), floor_div((y1 - y0) * 72, inch))
+    }
+    if b.len() < 44 || !starts(b[40..], b" EMF") { return false }
+    let x0 = signed32(le32(b, 8))
+    let y0 = signed32(le32(b, 12))
+    let x1 = signed32(le32(b, 16))
+    let y1 = signed32(le32(b, 20))
+    let f0 = signed32(le32(b, 24))
+    let f1 = signed32(le32(b, 28))
+    let f2 = signed32(le32(b, 32))
+    let f3 = signed32(le32(b, 36))
+    if f2 == f0 || f3 == f1 { return false }
+    stub_size_ok(x1 - x0, y1 - y0)
+}
+
+priv fn stub_size_ok(w: i64, h: i64) -> bool {
+    if w < 0 || h < 0 { return false }
+    let pixels = std.num.max(w, 1).to_u64().checked_mul(std.num.max(h, 1).to_u64()) ?? std.u64.MAX
+    pixels <= 2 * MAX_IMAGE_PIXELS
+}
+
+/// Python's `//` on integers.
+priv fn floor_div(a: i64, b: i64) -> i64 {
+    let q = a / b
+    if (a % b != 0) && ((a < 0) != (b < 0)) { q - 1 } else { q }
+}

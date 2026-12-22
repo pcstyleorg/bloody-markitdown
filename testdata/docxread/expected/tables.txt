@@ -1,0 +1,95 @@
+Document
+  Table style_id="TableGrid" style_name="Table Grid"
+    Row header=1
+      Cell colspan=2 rowspan=1
+        Paragraph style_id=None style_name=None numbering=None alignment=None
+          Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+            Text "h1"
+      Cell colspan=1 rowspan=3
+        Paragraph style_id=None style_name=None numbering=None alignment=None
+          Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+            Text "h3"
+    Row header=0
+      Cell colspan=1 rowspan=3
+        Paragraph style_id=None style_name=None numbering=None alignment=None
+          Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+            Text "a"
+      Cell colspan=1 rowspan=1
+        Paragraph style_id=None style_name=None numbering=None alignment=None
+          Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+            Text "b"
+    Row header=0
+      Cell colspan=1 rowspan=1
+        Paragraph style_id=None style_name=None numbering=None alignment=None
+          Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+            Text "e"
+    Row header=0
+      Cell colspan=2 rowspan=1
+        Paragraph style_id=None style_name=None numbering=None alignment=None
+          Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+            Text "g"
+  Table style_id="Nope" style_name=None
+    Row header=0
+      Cell colspan=1 rowspan=1
+        Table style_id=None style_name=None
+          Row header=0
+            Cell colspan=1 rowspan=2
+              Paragraph style_id=None style_name=None numbering=None alignment=None
+                Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+                  Text "nested"
+          Row header=0
+        Paragraph style_id=None style_name=None numbering=None alignment=None
+          Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+            Text "after nested"
+  Table style_id=None style_name=None
+    Row header=0
+      Cell colspan=1 rowspan=1
+        Paragraph style_id=None style_name=None numbering=None alignment=None
+          Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+            Text "x"
+    Bookmark "in table"
+    Row header=0
+      Cell colspan=1 rowspan=1
+        Paragraph style_id=None style_name=None numbering=None alignment=None
+          Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+            Text ""
+  Table style_id=None style_name=None
+    Row header=0
+      Cell colspan=1 rowspan=1
+        Paragraph style_id=None style_name=None numbering=None alignment=None
+          Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+            Text "y"
+      Paragraph style_id=None style_name=None numbering=None alignment=None
+        Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+          Text "para in row"
+    Row header=0
+      Cell colspan=1 rowspan=1
+        Paragraph style_id=None style_name=None numbering=None alignment=None
+          Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+            Text ""
+  Table style_id=None style_name=None
+    Row header=0
+      Cell colspan=0 rowspan=2
+        Paragraph style_id=None style_name=None numbering=None alignment=None
+          Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+            Text "z"
+  Table style_id=None style_name=None
+    Row header=0
+      Cell colspan=1 rowspan=2
+        Paragraph style_id=None style_name=None numbering=None alignment=None
+          Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+            Text "sdt cell"
+    Row header=0
+  Table style_id=None style_name=None
+  Cell colspan=1 rowspan=1
+    Paragraph style_id=None style_name=None numbering=None alignment=None
+      Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+        Text "cell outside table"
+  Row header=0
+    Cell colspan=1 rowspan=1
+      Paragraph style_id=None style_name=None numbering=None alignment=None
+        Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+          Text "row outside table"
+Notes
+Comments
+StyleMap None

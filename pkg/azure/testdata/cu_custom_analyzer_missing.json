@@ -1,0 +1,38 @@
+{
+ "name": "cu_custom_analyzer_missing",
+ "kind": "cu",
+ "note": "",
+ "ctor": {
+  "endpoint": "https://example.cognitiveservices.azure.com/",
+  "credential": "k",
+  "analyzer_id": "bad-id"
+ },
+ "info": {
+  "extension": ".pdf",
+  "mimetype": "application/pdf"
+ },
+ "data_b64": "eA==",
+ "responses": [
+  {
+   "status": 404,
+   "headers": {
+    "Content-Type": "application/json"
+   },
+   "body_b64": "eyJlcnJvciI6IHsiY29kZSI6ICJNb2RlbE5vdEZvdW5kIiwgIm1lc3NhZ2UiOiAiQW5hbHl6ZXIgYmFkLWlkIG5vdCBmb3VuZC4ifX0="
+  }
+ ],
+ "error_type": "ValueError",
+ "error": "Failed to resolve analyzer 'bad-id': (ModelNotFound) Analyzer bad-id not found.\nCode: ModelNotFound\nMessage: Analyzer bad-id not found.",
+ "requests": [
+  {
+   "method": "GET",
+   "url": "https://example.cognitiveservices.azure.com//contentunderstanding/analyzers/bad-id?api-version=2026-06-01-preview",
+   "headers": {
+    "accept": "application/json",
+    "ocp-apim-subscription-key": "k"
+   },
+   "body_b64": ""
+  }
+ ],
+ "sleeps": []
+}

@@ -1,0 +1,9 @@
+accepts False
+title ANSI subject
+# Email Message
+
+**Subject:** ANSI subject
+
+## Content
+
+ansi body

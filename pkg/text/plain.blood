@@ -1,14 +1,74 @@
 namespace markitdown.text
 
-/// Whether PlainTextConverter should be tried.
+const TEXT_EXTENSIONS: [str; 6] = [".txt", ".text", ".md", ".markdown", ".json", ".jsonl"]
+const TEXT_MIME_PREFIXES: [str; 3] = ["text/", "application/json", "application/markdown"]
+
+/// Whether PlainTextConverter should be tried: any input with a charset, even an empty one, or a
+/// text extension or MIME type.
 pub fn accepts_text(data: [u8], info: markitdown.core.StreamInfo) -> bool {
     let _ = data
-    info.matches([".txt", ".text", ".md", ".markdown", ".json", ".jsonl"], ["text/", "application/json", "application/markdown"])
+    if info.charset is .Some(_) { return true }
+    info.matches(TEXT_EXTENSIONS, TEXT_MIME_PREFIXES)
 }
 
-/// `PlainTextConverter.convert`.
+/// `PlainTextConverter.convert`: the text, decoded.
 pub fn convert_text(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options) -> markitdown.core.Converted fails { markitdown.core.Error } {
-    let _ = (data.len(), opts.keep_data_uris)
-    let _ = info.url.is_some()
-    fail markitdown.core.failed("NotImplementedError", "PlainTextConverter is not ported yet")
+    let _ = opts
+    markitdown.core.Converted { markdown: read_text(data, info)? }
+}
+
+/// How the plain text and CSV converters decode: with the charset when one is set and not empty,
+/// else with the detected charset, else as UTF-8 with bad bytes dropped.
+priv fn read_text(data: [u8], info: markitdown.core.StreamInfo) -> str fails { markitdown.core.Error } {
+    if info.charset is .Some(c) && !c.is_empty() { return markitdown.charset.decode(data, c)? }
+    if markitdown.charset.detect(data) is .Some(d) { return d.text.clone() }
+    utf8_ignore(data)
+}
+
+/// `data.decode("utf-8", errors="ignore")`: every byte that does not belong to a well-formed
+/// sequence is dropped.
+priv fn utf8_ignore(data: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(data.len())
+    let n = data.len()
+    let i: u64 = 0
+    while i < n {
+        let len = utf8_seq_len(data, i)
+        if len == 0 {
+            i += 1
+        } else {
+            out.push_bytes(data[i..i + len])
+            i += len
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The length of the well-formed UTF-8 sequence at `i`, or 0.
+priv fn utf8_seq_len(d: [u8], i: u64) -> u64 {
+    let n = d.len()
+    let b = d[i]
+    if b < 0x80 { return 1 }
+    let (len, lo, hi): (u64, u8, u8) = if b >= 0xC2 && b <= 0xDF {
+        (2, 0x80, 0xBF)
+    } else if b == 0xE0 {
+        (3, 0xA0, 0xBF)
+    } else if b == 0xED {
+        (3, 0x80, 0x9F)
+    } else if b >= 0xE1 && b <= 0xEF {
+        (3, 0x80, 0xBF)
+    } else if b == 0xF0 {
+        (4, 0x90, 0xBF)
+    } else if b == 0xF4 {
+        (4, 0x80, 0x8F)
+    } else if b >= 0xF1 && b <= 0xF3 {
+        (4, 0x80, 0xBF)
+    } else {
+        return 0
+    }
+    if i + len > n { return 0 }
+    if d[i + 1] < lo || d[i + 1] > hi { return 0 }
+    for k in 2..len {
+        if d[i + k] & 0xC0 != 0x80 { return 0 }
+    }
+    len
 }

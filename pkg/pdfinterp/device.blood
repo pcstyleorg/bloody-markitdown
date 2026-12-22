@@ -1,0 +1,144 @@
+namespace markitdown.pdfinterp
+
+/// How many bytes one page may spend on further copies of images it has already drawn. pdfminer's
+/// items share one copy.
+pub const MAX_IMAGE_COPIES: u64 = 67_108_864
+
+/// A color: its components, or the name of a pattern.
+priv struct Color { parts: Vec<f64>, pattern: Option<str> = .None }
+
+/// pdfminer's `PDFColorSpace`. `n` is the number of components as the file states it.
+priv struct ColorSpace { name: str, n: markitdown.pdfdoc.Obj }
+
+/// The parts of `PDFGraphicState` that reach an item.
+priv struct Graphics {
+    linewidth: f64 = 0.0
+    scolor: Color
+    ncolor: Color
+    scs: ColorSpace
+    ncs: ColorSpace
+}
+
+/// `PDFTextState`. `font` is an index into `Cache.fonts`.
+priv struct TextState {
+    font: Option<u64> = .None
+    fontsize: f64 = 0.0
+    charspace: f64 = 0.0
+    wordspace: f64 = 0.0
+    scaling: f64 = 100.0
+    leading: f64 = 0.0
+    rise: f64 = 0.0
+    matrix: Matrix = IDENTITY
+    /// `linematrix`: how far the line has advanced.
+    x: f64 = 0.0
+    y: f64 = 0.0
+}
+
+/// A path segment: `m`, `l`, `h`, or `c` for any curve. Only the end point is kept, because no
+/// item records the control points.
+@derive(Copy)
+priv struct Segment { op: u8, x: f64 = 0.0, y: f64 = 0.0 }
+
+/// `PDFPageAggregatorWithMarkedContent` with the character count of `_BoundedCharacters`. The
+/// device outlives the interpreters of nested forms, and so do its matrix and its marks.
+priv struct Device {
+    ctm: Matrix = IDENTITY
+    /// What has been drawn into the page or the innermost open figure.
+    items: Vec<Item> = []
+    mcid: Option<i64> = .None
+    tag: Option<str> = .None
+    chars: u64 = 0
+    /// The object numbers of the images drawn so far, and the bytes copied for repeated ones.
+    images: Set<u64>
+    copied: u64 = 0
+}
+
+/// `tag_cur_item` when nothing was drawn: the newest item, drawn earlier, takes the current marks.
+/// A figure has no place for them, and no one reads them there.
+priv fn retag_last(mut dev: Device) {
+    let last = dev.items.pop() catch { NotFound { .. } => return }
+    let marked = match move last {
+        .Char(c) => Item.Char(Char { mcid: dev.mcid, tag: dev.tag.clone(), ..c }),
+        .Line(p) => Item.Line(Path { mcid: dev.mcid, tag: dev.tag.clone(), ..p }),
+        .Rect(p) => Item.Rect(Path { mcid: dev.mcid, tag: dev.tag.clone(), ..p }),
+        .Curve(p) => Item.Curve(Path { mcid: dev.mcid, tag: dev.tag.clone(), ..p }),
+        .Image(i) => Item.Image(Image { mcid: dev.mcid, tag: dev.tag.clone(), ..i }),
+        .Figure(f) => Item.Figure(move f),
+    }
+    dev.items.push(move marked)
+}
+
+/// `paint_path`: one item for each subpath, whose kind depends on the subpath's operators.
+priv fn paint_path(mut dev: Device, g: Graphics, stroke: bool, fill: bool, evenodd: bool, path: Vec<Segment>) {
+    let before = dev.items.len()
+    let style = Path {
+        bbox: Box { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+        pts: []
+        linewidth: g.linewidth
+        stroke
+        fill
+        evenodd
+        stroking_color: g.scolor.parts.clone()
+        non_stroking_color: g.ncolor.parts.clone()
+        stroking_pattern: g.scolor.pattern.clone()
+        non_stroking_pattern: g.ncolor.pattern.clone()
+        mcid: dev.mcid
+        tag: dev.tag.clone()
+    }
+    // A path that does not begin with `m` is invalid and draws nothing.
+    if !path.is_empty() && path[0].op == 'm' {
+        let moves: u64 = 0
+        for s in path {
+            if s.op == 'm' { moves += 1 }
+        }
+        let from: u64 = 0
+        while from < path.len() {
+            let to = from + 1
+            while to < path.len() && path[to].op != 'm' { to += 1 }
+            // `m[^m]+`: an `m` with nothing after it counts only when it is the whole path.
+            if to > from + 1 || moves == 1 { dev.items.push(subpath(dev.ctm, style, path[from..to])) }
+            from = to
+        }
+    }
+    if dev.items.len() == before { retag_last(mut dev) }
+}
+
+/// The item for one subpath, which starts with its only `m`.
+priv fn subpath(ctm: Matrix, style: Path, path: [Segment]) -> Item {
+    let shape = std.bytes.Bytes.new()
+    let pts: Vec<(f64, f64)> = []
+    for s in path {
+        shape.push_byte(s.op)
+        // `h` ends where the subpath starts.
+        let at = if s.op == 'h' { path[0] } else { s }
+        pts.push(apply_point(ctm, at.x, at.y))
+    }
+    // Drop a redundant `l` on a path closed with `h`.
+    let n = path.len()
+    if n > 3 && path[n - 2].op == 'l' && path[n - 1].op == 'h' && same_point(pts[n - 2], pts[0]) {
+        shape.truncate(n - 2)
+        shape.push_byte('h')
+        pts.truncate(n - 1)
+    }
+    let ops = shape.view_of()
+    if ops == b"mlh" || ops == b"ml" {
+        pts.truncate(2)
+        return Item.Line(Path { bbox: bound(pts), pts, ..style.clone() })
+    }
+    if (ops == b"mlllh" || ops == b"mllll") && is_rect(pts) {
+        let (x0, y0) = pts[0]
+        let (x1, y1) = pts[2]
+        let corners: Vec<(f64, f64)> = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        return Item.Rect(Path { bbox: bound(corners), pts: corners, ..style.clone() })
+    }
+    Item.Curve(Path { bbox: bound(pts), pts, ..style.clone() })
+}
+
+priv fn same_point(a: (f64, f64), b: (f64, f64)) -> bool { a.0 == b.0 && a.1 == b.1 }
+
+/// Whether five points go around a rectangle with sides along the axes.
+priv fn is_rect(p: Vec<(f64, f64)>) -> bool {
+    same_point(p[0], p[4])
+        && ((p[0].0 == p[1].0 && p[1].1 == p[2].1 && p[2].0 == p[3].0 && p[3].1 == p[0].1)
+            || (p[0].1 == p[1].1 && p[1].0 == p[2].0 && p[2].1 == p[3].1 && p[3].0 == p[0].0))
+}

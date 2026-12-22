@@ -1,0 +1,118 @@
+namespace markitdown.sheet
+
+const DAY_MICROS: i64 = 86_400_000_000
+
+priv fn floor_div(a: i64, b: i64) -> i64 { if a % b < 0 { a / b - 1 } else { a / b } }
+
+priv fn padded(n: i64, width: u64) -> str {
+    let digits = "$n"
+    if digits.len() >= width { digits } else { "${"0".repeat(width - digits.len())}$digits" }
+}
+
+/// `2024-02-29` for a count of days since 1970-01-01 (Howard Hinnant's `civil_from_days`).
+priv fn date_text(days: i64) -> str {
+    let z = days + 719_468
+    let era = floor_div(z, 146_097)
+    let doe = z - era * 146_097
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let day = doy - (153 * mp + 2) / 5 + 1
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = yoe + era * 400 + (if month <= 2 { 1 } else { 0 })
+    "${padded(year, 4)}-${padded(month, 2)}-${padded(day, 2)}"
+}
+
+/// `HH:MM:SS` for microseconds since midnight.
+priv fn clock_text(micros: i64) -> str {
+    let s = micros / 1_000_000
+    "${padded(s / 3600, 2)}:${padded(s / 60 % 60, 2)}:${padded(s % 60, 2)}"
+}
+
+/// Python's `str` of a `time`: microseconds only when there are any.
+priv fn time_text(micros: i64) -> str {
+    let frac = micros % 1_000_000
+    if frac == 0 { clock_text(micros) } else { "${clock_text(micros)}.${padded(frac, 6)}" }
+}
+
+/// Python's `str` of a `datetime`.
+priv fn py_datetime(t: i64) -> str {
+    let day = floor_div(t, DAY_MICROS)
+    "${date_text(day)} ${time_text(t - day * DAY_MICROS)}"
+}
+
+/// Python's `str` of a `timedelta`.
+priv fn py_timedelta(t: i64) -> str {
+    let day = floor_div(t, DAY_MICROS)
+    let rest = time_text(t - day * DAY_MICROS)
+    if rest.byte(0) == '0' { rest = rest[1..].clone() }
+    if day == 0 { return rest }
+    let unit = if day == 1 || day == -1 { "day" } else { "days" }
+    "$day $unit, $rest"
+}
+
+/// The finest part any of the values needs: 0 for whole seconds, 3 or 6 digits.
+priv fn fraction_digits(values: Vec<Option<i64>>) -> u64 {
+    let digits: u64 = 0
+    for v in values {
+        if v is .Some(t) {
+            if t % 1_000 != 0 { return 6 }
+            if t % 1_000_000 != 0 { digits = 3 }
+        }
+    }
+    digits
+}
+
+priv fn whole_days(values: Vec<Option<i64>>) -> bool {
+    for v in values {
+        if v is .Some(t) {
+            if t % DAY_MICROS != 0 { return false }
+        }
+    }
+    true
+}
+
+/// `DatetimeArray._format_native_types`: one format for the whole column.
+priv fn datetime_texts(values: Vec<Option<i64>>) -> Vec<str> {
+    let dates_only = whole_days(values)
+    let digits = fraction_digits(values)
+    let out: Vec<str> = Vec.with_capacity(values.len())
+    for v in values {
+        let .Some(t) = v else {
+            out.push("NaT")
+            continue
+        }
+        let day = floor_div(t, DAY_MICROS)
+        let rest = t - day * DAY_MICROS
+        let text = date_text(day)
+        if !dates_only { text.push(" ${clock_text(rest)}") }
+        if digits == 3 { text.push(".${padded(rest % 1_000_000 / 1_000, 3)}") }
+        if digits == 6 { text.push(".${padded(rest % 1_000_000, 6)}") }
+        out.push(move text)
+    }
+    out
+}
+
+/// `get_format_timedelta64`: one format for the whole column.
+priv fn timedelta_texts(values: Vec<Option<i64>>) -> Vec<str> {
+    let days_only = whole_days(values)
+    let fraction = fraction_digits(values) > 0
+    let out: Vec<str> = Vec.with_capacity(values.len())
+    for v in values {
+        let .Some(t) = v else {
+            out.push("NaT")
+            continue
+        }
+        let text = if days_only { "${t / DAY_MICROS} days" } else { long_timedelta(t) }
+        if fraction && t % 1_000_000 == 0 { text.push(".000000") }
+        out.push(move text)
+    }
+    out
+}
+
+/// `str` of a pandas `Timedelta`: `1 days 02:03:04`, with microseconds when there are any.
+priv fn long_timedelta(t: i64) -> str {
+    let day = floor_div(t, DAY_MICROS)
+    let plus = if day < 0 { "+" } else { "" }
+    "$day days $plus${time_text(t - day * DAY_MICROS)}"
+}

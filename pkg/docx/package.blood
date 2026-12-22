@@ -3,6 +3,7 @@ Package {
     name: "markitdown.docx"
     src: "."
     caps: []
+    test_caps: [.Fs]
     deps: [
         Dep { name: "markitdown.core" }
         Dep { name: "markitdown.archive" }
@@ -12,5 +13,6 @@ Package {
         Dep { name: "markitdown.docxmath" }
         Dep { name: "markitdown.html" }
         Dep { name: "markitdown.htmlmd" }
+        Dep { name: "markitdown.sniff" }
     ]
 }

@@ -1,14 +1,462 @@
 namespace markitdown.feed
 
-/// Whether RssConverter should be tried.
+const ATOM_NAMESPACE: str = "http://www.w3.org/2005/Atom"
+const XHTML_NAMESPACE: str = "http://www.w3.org/1999/xhtml"
+const CONTENT_NAMESPACE: str = "http://purl.org/rss/1.0/modules/content/"
+const XML_NAMESPACE: str = "http://www.w3.org/XML/1998/namespace"
+
+/// Elements that keep a line break when markup is reduced to a heading or plain text. Inline
+/// elements add nothing (`co<b>op</b>erate`).
+const TEXT_BREAK_ELEMENTS: [str; 32] = ["address", "article", "aside", "blockquote", "br", "dd", "div", "dl", "dt", "figcaption", "figure", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "li", "main", "nav", "ol", "p", "pre", "section", "table", "td", "th", "tr", "ul"]
+
+/// How a field's content is read: `_read_content`'s `kind`, plus Atom's base64 payloads.
+@derive(Copy, Eq, Show)
+priv enum Kind { Text, Html, Xhtml, Binary }
+
+/// Whether RssConverter should be tried. `.rss`, `.atom` and the RSS and Atom MIME types are
+/// accepted outright; `.xml`, `text/xml` and `application/xml` only when the bytes parse as XML
+/// whose document element makes an RSS or Atom feed.
 pub fn accepts(data: [u8], info: markitdown.core.StreamInfo) -> bool {
-    let _ = data
-    info.matches([".rss", ".atom", ".xml"], ["application/rss", "application/atom", "text/xml", "application/xml"])
+    let ext = info.ext_lower()
+    let mime = info.mime_lower()
+    if ext == ".rss" || ext == ".atom" { return true }
+    if mime.starts_with("application/rss") || mime.starts_with("application/atom") { return true }
+    if ext == ".xml" || mime.starts_with("text/xml") || mime.starts_with("application/xml") {
+        let doc = markitdown.xmldom.parse(data) catch { markitdown.xmldom.Error { .. } => return false }
+        return feed_type(doc) != ""
+    }
+    false
 }
 
-/// `RssConverter.convert`.
+/// `RssConverter.convert`. The document URL that relative links resolve against is
+/// `info.url`; the original also takes a `url` keyword argument, which `Options` does not carry.
 pub fn convert(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options) -> markitdown.core.Converted fails { markitdown.core.Error } {
-    let _ = (data.len(), opts.keep_data_uris)
-    let _ = info.url.is_some()
-    fail markitdown.core.failed("NotImplementedError", "RssConverter is not ported yet")
+    convert_with(data, info, opts, false)?
+}
+
+/// `convert`. With `trace`, each body field renders as `[[<base URL>|<content>]]` instead of going
+/// through the HTML parser and markdownify, so tests can check what reaches them.
+priv fn convert_with(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options, trace: bool) -> markitdown.core.Converted fails { markitdown.core.Error } {
+    let doc = markitdown.xmldom.parse(data) catch { e => fail parse_error(e) }
+    let url = info.url.clone() ?? ""
+    let kind = feed_type(doc)
+    if kind == "rss" { return parse_rss(doc, url, opts, trace)? }
+    if kind == "atom" { return parse_atom(doc, url, opts, trace)? }
+    fail markitdown.core.failed("ValueError", "Unknown feed type")
+}
+
+/// The exception `defusedxml.minidom.parse` raises: `EntitiesForbidden` for an entity
+/// declaration, `ExpatError` for anything else that is not well-formed.
+priv fn parse_error(e: markitdown.xmldom.Error) -> markitdown.core.Error {
+    let kind = if e.message.contains("entity declaration") { "EntitiesForbidden" } else { "ExpatError" }
+    markitdown.core.failed(kind, e.message)
+}
+
+/// `_feed_type`: `"rss"`, `"atom"` or `""`.
+priv fn feed_type(doc: markitdown.xmldom.Doc) -> str {
+    let root = doc.root
+    let n = doc.nodes[root]
+    if n.qname == "rss" { return "rss" }
+    if n.local == "feed" && (n.uri == "" || n.uri == ATOM_NAMESPACE) && !children(doc, root, "entry").is_empty() { return "atom" }
+    ""
+}
+
+/// `_get_children`: the child elements of `id` named `tag` in `id`'s own namespace. Fields are
+/// selected on their owner, without borrowing descendant metadata.
+priv fn children(doc: markitdown.xmldom.Doc, id: u64, tag: str) -> Vec<u64> {
+    let uri = if tag == "content:encoded" { CONTENT_NAMESPACE } else { doc.nodes[id].uri.clone() }
+    let local = if tag == "content:encoded" { "encoded" } else { tag.clone() }
+    let out: Vec<u64> = []
+    let at = doc.nodes[id].first_child
+    while at is .Some(c) {
+        let n = doc.nodes[c]
+        if n.kind is .Element && n.uri == uri && n.local == local { out.push(c) }
+        at = n.next
+    }
+    out
+}
+
+/// `_get_child`.
+priv fn child(doc: markitdown.xmldom.Doc, id: u64, tag: str) -> Option<u64> {
+    let found = children(doc, id, tag)
+    if found.is_empty() { .None } else { .Some(found[0]) }
+}
+
+/// `_get_data_by_tag_name`: the complete value of the first matching child, `.None` when it is
+/// missing or empty.
+priv fn data_by_tag(doc: markitdown.xmldom.Doc, id: u64, tag: str, kind: Kind) -> Option<str> {
+    let .Some(node) = child(doc, id, tag) else { return .None }
+    let text = read_content(doc, node, kind)
+    if text.is_empty() { .None } else { .Some(text) }
+}
+
+/// Python's `name.lower()` for the comparison against `TEXT_BREAK_ELEMENTS`: ASCII letters, and
+/// the Kelvin sign, the one non-ASCII character that lowers to a letter in those names.
+priv fn lower_name(name: str) -> str {
+    std.text.ascii_lower_str(std.text.replace(name, "\u{212A}", "k"))
+}
+
+priv fn is_text_break(name: str) -> bool {
+    for e in TEXT_BREAK_ELEMENTS {
+        if e == name { return true }
+    }
+    false
+}
+
+/// `html.escape(s, quote)`.
+priv fn escape(s: str, quote: bool) -> str {
+    let out = std.text.replace(std.text.replace(std.text.replace(s, "&", "&amp;"), "<", "&lt;"), ">", "&gt;")
+    if quote { out = std.text.replace(std.text.replace(out, "\"", "&quot;"), "'", "&#x27;") }
+    out
+}
+
+/// One step of `_read_content`'s stack: a node to visit, or text to emit.
+priv enum Step {
+    Visit(u64)
+    Emit(str)
+}
+
+/// `_read_content`: plain text, encoded HTML, or inline XML in document order. Encoded HTML's
+/// direct text and CDATA children are parts of one HTML string; text inside real XML elements is
+/// escaped when the elements are serialized for the HTML parser. In XHTML all text is literal.
+/// Comments and processing instructions carry nothing. Uses an explicit stack, so depth is
+/// bounded only by the input.
+priv fn read_content(doc: markitdown.xmldom.Doc, element: u64, kind: Kind) -> str {
+    let out = std.text.Builder.new()
+    let stack: Vec<Step> = []
+    push_children(doc, element, mut stack)
+    while (try stack.pop()).ok() is .Some(step) {
+        match step {
+            .Emit(s) => out.push_str(s),
+            .Visit(id) => {
+                let n = doc.nodes[id]
+                match n.kind {
+                    .Text => {
+                        if kind is .Text || (kind is .Html && n.parent == .Some(element)) {
+                            out.push_str(n.text)
+                        } else {
+                            out.push_str(escape(n.text, false))
+                        }
+                    },
+                    .Element => {
+                        if kind is .Text {
+                            if is_text_break(lower_name(n.local)) {
+                                out.push_str("\n")
+                                stack.push(.Emit("\n"))
+                            }
+                        } else {
+                            let name = if n.uri == XHTML_NAMESPACE { n.local.clone() } else { n.qname.clone() }
+                            let attrs = ""
+                            // minidom lists namespace declarations before the other attributes.
+                            for pass in 0..2 {
+                                for a in n.attrs {
+                                    let decl = a.qname == "xmlns" || a.qname.starts_with("xmlns:")
+                                    if decl == (pass == 0) { attrs.push(" ${a.qname}=\"${escape(a.value, true)}\"") }
+                                }
+                            }
+                            if n.first_child is .Some(_) {
+                                out.push_str("<$name$attrs>")
+                                stack.push(.Emit("</$name>"))
+                            } else {
+                                out.push_str("<$name$attrs/>")
+                            }
+                        }
+                        push_children(doc, id, mut stack)
+                    },
+                    _ => {},
+                }
+            },
+        }
+    }
+    out.finish()
+}
+
+/// Pushes the children of `id` so that the first is popped first.
+priv fn push_children(doc: markitdown.xmldom.Doc, id: u64, mut stack: Vec<Step>) {
+    let at = doc.nodes[id].last_child
+    while at is .Some(c) {
+        stack.push(.Visit(c))
+        at = doc.nodes[c].prev
+    }
+}
+
+/// `_atom_content_kind`: text constructs (title, summary, rights) admit only `text`, `html` and
+/// `xhtml`; `atom:content` also admits a MIME type, where `text/html` is markup, other `text/*`
+/// is plain text, inline XML is markup and anything else is base64. RFC 4287 sections 3.1 and
+/// 4.1.3.1.
+priv fn atom_content_kind(content_type: str, allow_media_types: bool) -> Kind {
+    let t = std.text.ascii_lower_str(markitdown.core.strip(content_type).clone())
+    if t == "" || t == "text" { return .Text }
+    if t == "html" { return .Html }
+    if t == "xhtml" { return .Xhtml }
+    if !allow_media_types { return .Text }
+    let media = markitdown.core.strip(split_byte(t, ';')[0])
+    if media == "text/html" { return .Html }
+    if media.ends_with("+xml") || media.ends_with("/xml") { return .Xhtml }
+    if media.starts_with("text/") { return .Text }
+    .Binary
+}
+
+/// `_get_atom_content`: an Atom text construct or content, and whether it is markup. Plain text
+/// loses the whitespace the feed laid it out with, but keeps the text itself.
+priv fn atom_content(doc: markitdown.xmldom.Doc, entry: u64, tag: str) -> (Option<str>, bool) {
+    let .Some(node) = child(doc, entry, tag) else { return (.None, true) }
+    let kind = atom_content_kind(doc.attr(node, "type") ?? "", tag == "content")
+    if kind is .Binary { return (.None, true) }
+    let text = read_content(doc, node, kind)
+    if !(kind is .Text) {
+        if text.is_empty() { return (.None, true) }
+        return (.Some(text), true)
+    }
+    let lines = splitlines(text)
+    if lines.len() > 1 {
+        let rest = ""
+        for i in 1..lines.len() {
+            if i > 1 { rest.push("\n") }
+            rest.push(lines[i])
+        }
+        text = "${lines[0]}\n${dedent(rest)}"
+    }
+    (.Some(markitdown.core.strip(text).clone()), false)
+}
+
+/// Python's `s.splitlines()`.
+pub fn splitlines(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        let c = d.c
+        let brk = c == 0x0A || c == 0x0D || c == 0x0B || c == 0x0C || c == 0x1C || c == 0x1D || c == 0x1E || c == 0x85 || c == 0x2028 || c == 0x2029
+        if brk {
+            out.push(s[start..at].clone())
+            let next = at + d.len
+            if c == 0x0D && next < s.len() && s.byte(next) == '\n' { next += 1 }
+            start = next
+            at = next
+        } else {
+            at += d.len
+        }
+    }
+    if start < s.len() { out.push(s[start..].clone()) }
+    out
+}
+
+/// The run of spaces and tabs that starts `line`.
+priv fn indent_of(line: str) -> str {
+    let i: u64 = 0
+    while i < line.len() && (line.byte(i) == ' ' || line.byte(i) == '\t') { i += 1 }
+    line[..i]
+}
+
+/// Python's `textwrap.dedent` for text whose only line break is `\n`.
+pub fn dedent(text: str) -> str {
+    let lines = split_byte(text, '\n')
+    for line in mut lines {
+        if !line.is_empty() && indent_of(line).len() == line.len() { line = "" }
+    }
+    let margin: Option<str> = .None
+    for line in lines {
+        if line.is_empty() { continue }
+        let indent = indent_of(line)
+        let next = match margin {
+            .None => indent.clone(),
+            .Some(m) => {
+                if indent.starts_with(m) {
+                    m.clone()
+                } else if m.starts_with(indent) {
+                    indent.clone()
+                } else {
+                    let i: u64 = 0
+                    while i < m.len() && i < indent.len() && m.byte(i) == indent.byte(i) { i += 1 }
+                    m[..i].clone()
+                }
+            },
+        }
+        margin = .Some(next)
+    }
+    let m = margin ?? ""
+    let out = ""
+    for i in 0..lines.len() {
+        if i > 0 { out.push("\n") }
+        let line = lines[i]
+        if !m.is_empty() && line.starts_with(m) { out.push(line[m.len()..]) } else { out.push(line) }
+    }
+    out
+}
+
+/// `_render_atom_content`: plain text is kept as it is, markup becomes Markdown.
+priv fn render_atom_content(value: str, is_markup: bool, base_url: str, opts: markitdown.core.Options, trace: bool) -> str fails { markitdown.core.Error } {
+    if !is_markup { return value.clone() }
+    parse_content(value, base_url, opts, trace)?
+}
+
+/// `_get_flattened_text`: a value shown as a heading or a metadata line. Layout whitespace goes,
+/// block boundaries become single spaces, and a value that is only whitespace is absent.
+priv fn flattened_text(doc: markitdown.xmldom.Doc, element: u64, tag: str, atom_text: bool) -> Option<str> fails { markitdown.core.Error } {
+    let value: Option<str> = .None
+    if atom_text {
+        let (v, is_markup) = atom_content(doc, element, tag)
+        value = v
+        if value is .Some(markup) && is_markup && !markup.is_empty() {
+            let dom = markitdown.html.try_parse(markup)?
+            for block in dom.find_all(markitdown.html.ROOT, TEXT_BREAK_ELEMENTS) {
+                let before = dom.new_text("\n")
+                dom.insert_before(block, before)
+                let after = dom.new_text("\n")
+                dom.append(block, after)
+            }
+            value = .Some(dom.get_text(markitdown.html.ROOT, "", false))
+        }
+    } else {
+        value = data_by_tag(doc, element, tag, .Text)
+    }
+    let .Some(v) = value else { return .None }
+    let out = ""
+    for line in splitlines(v) {
+        let part = markitdown.core.strip(line)
+        if part.is_empty() { continue }
+        if !out.is_empty() { out.push(" ") }
+        out.push(part)
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
+/// Joins the rendered body fields with blank lines, skipping empty ones, and adds the body to
+/// `md`.
+priv fn push_body(mut md: str, parts: Vec<str>) {
+    let body = ""
+    for p in parts {
+        if p.is_empty() { continue }
+        if !body.is_empty() { body.push("\n\n") }
+        body.push(p)
+    }
+    if !body.is_empty() && !md.is_empty() && !md.ends_with("\n") { md.push("\n\n") }
+    md.push(body)
+}
+
+/// `_parse_rss_type`.
+priv fn parse_rss(doc: markitdown.xmldom.Doc, url: str, opts: markitdown.core.Options, trace: bool) -> markitdown.core.Converted fails { markitdown.core.Error } {
+    let .Some(channel) = child(doc, doc.root, "channel") else { fail markitdown.core.failed("ValueError", "No channel found in RSS feed") }
+    let channel_title = flattened_text(doc, channel, "title", false)?
+    // A channel description is a text field kept with its whitespace; item descriptions are HTML.
+    let channel_description = data_by_tag(doc, channel, "description", .Text)
+    let md = ""
+    if channel_title is .Some(t) { md.push("# $t\n") }
+    if channel_description is .Some(d) { md.push("$d\n") }
+    for item in children(doc, channel, "item") {
+        let title = flattened_text(doc, item, "title", false)?
+        let description = data_by_tag(doc, item, "description", .Html)
+        let pub_date = flattened_text(doc, item, "pubDate", false)?
+        let content = data_by_tag(doc, item, "content:encoded", .Html)
+        if title is .Some(t) { md.push("\n## $t\n") }
+        if pub_date is .Some(d) { md.push("Published on: $d\n") }
+        let parts: Vec<str> = []
+        if description is .Some(v) { parts.push(parse_content(v, field_base_url(doc, item, "description", url), opts, trace)?) }
+        if content is .Some(v) { parts.push(parse_content(v, field_base_url(doc, item, "content:encoded", url), opts, trace)?) }
+        push_body(mut md, parts)
+    }
+    markitdown.core.Converted { markdown: md, title: channel_title }
+}
+
+/// `_parse_atom_type`.
+priv fn parse_atom(doc: markitdown.xmldom.Doc, url: str, opts: markitdown.core.Options, trace: bool) -> markitdown.core.Converted fails { markitdown.core.Error } {
+    let root = doc.root
+    let title = flattened_text(doc, root, "title", true)?
+    let subtitle = flattened_text(doc, root, "subtitle", true)?
+    let md = ""
+    if title is .Some(t) { md.push("# $t\n") }
+    if subtitle is .Some(s) { md.push("$s\n") }
+    for entry in children(doc, root, "entry") {
+        let entry_title = flattened_text(doc, entry, "title", true)?
+        let (summary, summary_is_markup) = atom_content(doc, entry, "summary")
+        let updated = flattened_text(doc, entry, "updated", false)?
+        let (content, content_is_markup) = atom_content(doc, entry, "content")
+        if entry_title is .Some(t) { md.push("\n## $t\n") }
+        if updated is .Some(u) { md.push("Updated on: $u\n") }
+        let parts: Vec<str> = []
+        if summary is .Some(v) && !v.is_empty() { parts.push(render_atom_content(v, summary_is_markup, field_base_url(doc, entry, "summary", url), opts, trace)?) }
+        if content is .Some(v) && !v.is_empty() { parts.push(render_atom_content(v, content_is_markup, field_base_url(doc, entry, "content", url), opts, trace)?) }
+        push_body(mut md, parts)
+    }
+    markitdown.core.Converted { markdown: md, title }
+}
+
+/// `_parse_content`: item HTML through the HTML parser and markdownify. Content nested too deeply
+/// for markdownify falls back to its plain text unless `opts.strict`; any other failure but a
+/// resource limit gives the content back unchanged. Differs: `htmlmd.convert_node` counts the
+/// Python frames of the HTML converter, so the fallback starts at 492 nested tags where the
+/// original's command line starts it at 488 for feed content.
+priv fn parse_content(content: str, base_url: str, opts: markitdown.core.Options, trace: bool) -> str fails { markitdown.core.Error } {
+    if trace { return "[[$base_url|$content]]" }
+    let dom = markitdown.html.try_parse(content) catch {
+        markitdown.core.Error.Failed { .. } => return content.clone(),
+        _ => ?,
+    }
+    resolve_content_links(mut dom, base_url)
+    let rendered = try markitdown.htmlmd.convert_node(dom, markitdown.html.ROOT, opts)
+    match rendered {
+        .Ok(md) => md,
+        .Err(e) => match e {
+            .Failed { kind, .. } if kind == "RecursionError" => {
+                if opts.strict { fail e }
+                dom.get_text(markitdown.html.ROOT, "\n", true)
+            },
+            .Limit(_) => fail e,
+            _ => content.clone(),
+        },
+    }
+}
+
+/// `_resolve_url`: `urljoin`, keeping the reference when it is malformed.
+priv fn resolve_url(base: str, reference: str) -> str {
+    urljoin(base, reference) catch { BadUrl { .. } => reference.clone() }
+}
+
+/// `_get_field_base_url`: `xml:base` applied from the document element down to the field, each
+/// relative to its parent's base. An empty `xml:base` inherits; it does not reset.
+priv fn field_base_url(doc: markitdown.xmldom.Doc, element: u64, tag: str, document_url: str) -> str {
+    let bases: Vec<str> = []
+    let at = child(doc, element, tag)
+    while at is .Some(n) {
+        if doc.nodes[n].kind is .Element {
+            if doc.attr_ns(n, XML_NAMESPACE, "base") is .Some(b) { bases.push(b) }
+        }
+        at = doc.nodes[n].parent
+    }
+    let base = document_url.clone()
+    let i = bases.len()
+    while i > 0 {
+        i -= 1
+        base = resolve_url(base, bases[i])
+    }
+    base
+}
+
+/// `_resolve_content_links`: resolves `a href`, `img src` and `img data-src`, keeping the
+/// `xml:base` scopes of inline XHTML. An empty `src` stays empty so markdownify can fall back to
+/// `data-src`.
+priv fn resolve_content_links(mut dom: markitdown.html.Dom, base_url: str) {
+    let stack: Vec<(u64, str)> = [(markitdown.html.ROOT, base_url.clone())]
+    while (try stack.pop()).ok() is .Some(top) {
+        let (id, inherited) = top
+        let current = match dom.attr(id, "xml:base") {
+            .Some(o) => resolve_url(inherited, o),
+            .None => inherited.clone(),
+        }
+        let name = dom.nodes[id].name.clone()
+        if dom.nodes[id].kind is .Element && (name == "a" || name == "img") {
+            let attrs: [str; 2] = if name == "a" { ["href", ""] } else { ["src", "data-src"] }
+            for attr in attrs {
+                if attr.is_empty() { continue }
+                if dom.attr(id, attr) is .Some(reference) {
+                    if !reference.is_empty() || attr == "href" { dom.set_attr(id, attr, resolve_url(current, reference)) }
+                }
+            }
+        }
+        for c in dom.children(id) {
+            if dom.nodes[c].kind is .Element { stack.push((c, current.clone())) }
+        }
+    }
 }

@@ -1,0 +1,21 @@
+storage s
+stream s/__properties_version1.0 1
+storage s/__recip_version1.0_#00000000
+stream s/__recip_version1.0_#00000000/z 1
+read s error OSError: this file is not a stream
+read S error OSError: this file is not a stream
+read s error OSError: this file is not a stream
+read s/__properties_version1.0 1 af63ac4c86019afc
+read S/__PROPERTIES_VERSION1.0 1 af63ac4c86019afc
+read s/__properties_version1.0 1 af63ac4c86019afc
+read s/__recip_version1.0_#00000000 error OSError: this file is not a stream
+read S/__RECIP_VERSION1.0_#00000000 error OSError: this file is not a stream
+read s/__recip_version1.0_#00000000 error OSError: this file is not a stream
+read s/__recip_version1.0_#00000000/z 1 af63af4c8601a015
+read S/__RECIP_VERSION1.0_#00000000/Z 1 af63af4c8601a015
+read s/__recip_version1.0_#00000000/z 1 af63af4c8601a015
+exists Root Entry False
+exists nope False
+exists  False
+exists Root Entry/__substg1.0_0037001F False
+exists __substg1.0_0037001F/__substg1.0_1000001F False

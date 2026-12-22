@@ -1,0 +1,63 @@
+namespace markitdown.pdfinterp
+
+/// `PREDEFINED_COLORSPACE`.
+const PREDEFINED: [(str, i64); 9] = [
+    ("DeviceGray", 1), ("CalRGB", 3), ("CalGray", 1), ("Lab", 3), ("DeviceRGB", 3), ("DeviceCMYK", 4),
+    ("Separation", 1), ("Indexed", 1), ("Pattern", 1),
+]
+
+priv fn predefined(name: str) -> Option<ColorSpace> {
+    for p in PREDEFINED {
+        if p.0 == name { return .Some(ColorSpace { name: name.clone(), n: .Int(p.1) }) }
+    }
+    .None
+}
+
+/// `get_colorspace`: the space that an entry of the `ColorSpace` resources names, or `.None` when
+/// pdfminer ignores the entry.
+priv fn color_space(mut doc: markitdown.pdfdoc.Document, spec: markitdown.pdfdoc.Obj) -> Option<ColorSpace> fails { markitdown.core.Error } {
+    let .Array(parts) = spec else { return predefined(literal_name(spec)) }
+    if parts.is_empty() { fail markitdown.core.failed("IndexError", "list index out of range") }
+    let name = literal_name(parts[0])
+    if parts.len() >= 2 && name == "ICCBased" {
+        let profile = doc.try_resolve(parts[1])?
+        if profile is .Stream(s) {
+            if s.dict.has("N") { return .Some(ColorSpace { name, n: s.dict.get("N") }) }
+        }
+        let id = if profile is .Stream(_) { object_name(parts[1]) } else { "None" }
+        fail markitdown.core.failed("PDFKeyError", "\"PDF stream object $id does not have attribute 'N'\"")
+    }
+    if parts.len() >= 2 && name == "DeviceN" {
+        let n = doc.list_value(parts[1])?.len()
+        return .Some(ColorSpace { name, n: .Int(n.to_i64()) })
+    }
+    predefined(name)
+}
+
+priv fn object_name(o: markitdown.pdfdoc.Obj) -> str {
+    if o is .Ref { num, .. } { "$num" } else { "None" }
+}
+
+/// `do_SCN` and `do_scn`: takes the space's number of operands and answers the color they make, or
+/// `.None` when the color stays as it was.
+priv fn scn(cs: ColorSpace, mut args: Vec<markitdown.pdfdoc.Obj>) -> Option<Color> fails { markitdown.core.Error } {
+    let n: i64 = match cs.n {
+        .Int(n) => n,
+        .Bool(b) => if b { 1 } else { 0 },
+        .Real(x) if x == 0.0 => 0,
+        .Real(_) => fail markitdown.core.failed("TypeError", "slice indices must be integers or None or have an __index__ method"),
+        _ => fail markitdown.core.failed("TypeError", "bad operand type for unary -: '${type_name(cs.n)}'"),
+    }
+    // Python's `argstack[-n:]`, which for a negative count leaves out the first operands.
+    let have = args.len().to_i64()
+    let from = if n < 0 { std.num.min<i64>(have, if n == std.i64.MIN { have } else { -n }) } else { std.num.max<i64>(0, have - n) }
+    let parts = split_off(mut args, from.to_u64())
+    if parts.len().to_i64() != n { return .None }
+    if cs.name == "Pattern" {
+        if parts[parts.len() - 1] is .Name(name) { return .Some(Color { parts: [], pattern: .Some(name.clone()) }) }
+        return .None
+    }
+    if n != 1 && n != 3 && n != 4 { return .None }
+    let v = safe_floats(parts)?
+    .Some(Color { parts: v[..n.to_u64()].to_vec() })
+}

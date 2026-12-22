@@ -1,0 +1,71 @@
+namespace markitdown.pdffont
+
+/// A line per font and one per glyph, as testdata/generate_fonts.py writes them.
+priv fn describe_font(mut doc: markitdown.pdfdoc.Document, num: u64, shown: [u8]) -> str {
+    let .Dict(spec) = doc.resolve(.Ref { num, generation: 0 }) else { return "no font $num\n" }
+    let font = load(mut doc, spec) catch {
+        markitdown.core.Error.Failed { kind, .. } => return "$kind\n",
+        e => return "$e\n",
+    }
+    let out = "${font.name} "
+    if font.vertical { out.push("vertical ") }
+    if font.multibyte { out.push("multibyte ") }
+    out.push_f64_shortest(font.ascent + 0.0)
+    out.push(" ")
+    out.push_f64_shortest(font.descent + 0.0)
+    out.push("\n")
+    for g in font.decode(shown) {
+        out.push("${g.cid} ")
+        if g.text is .Some(text) {
+            for c: u32 in text.chars() { out.push("+${hex4(c)}") }
+        } else {
+            out.push("-")
+        }
+        out.push(" ")
+        out.push_f64_shortest(g.width + 0.0)
+        if g.disp is .Some(d) {
+            out.push(" ")
+            if d.0 is .Some(x) { out.push_f64_shortest(x) } else { out.push("None") }
+            out.push(" ")
+            out.push_f64_shortest(d.1)
+        }
+        out.push("\n")
+    }
+    out
+}
+
+priv fn hex4(c: u32) -> str {
+    let b = std.text.Builder.new()
+    b.push_hex(c.to_u64(), if c > 0xFFFF { 5 } else { 4 }, .Lower)
+    b.finish()
+}
+
+test "every kind of font loads as in pdfminer" {
+    provide { std.sys.Host } {
+        let doc = markitdown.pdfdoc.open(std.sys.Fs.read("pkg/pdffont/testdata/fonts.pdf")?)?
+        let expected = std.sys.Fs.read_text("pkg/pdffont/testdata/fonts.txt")?
+        let fonts = expected.split("font ")
+        assert fonts.len() == 17
+        for i in 1..fonts.len() {
+            let head = fonts[i].lines()[0].split(" ")
+            let shown = std.text.from_hex(head[1])?
+            let got = describe_font(mut doc, std.num.parse_u64(head[0])?, shown)
+            assert "${head[0]} ${head[1]}\n$got" == fonts[i]
+        }
+    }
+}
+
+test "decoding stops at the caller's limit" {
+    provide { std.sys.Host } {
+        let doc = markitdown.pdfdoc.open(std.sys.Fs.read("pkg/pdffont/testdata/fonts.pdf")?)?
+        // Helvetica, Identity-H and 90ms-RKSJ-H.
+        for num in [30u64, 37, 39] {
+            let .Dict(spec) = doc.resolve(.Ref { num, generation: 0 }) else { fail damaged() }
+            let font = load(mut doc, spec)?
+            let all = font.decode(b"AAAAAA")
+            for limit in 0..all.len() + 2 {
+                assert font.decode_up_to(b"AAAAAA", limit) == all.view_of()[..std.num.min(limit, all.len())]
+            }
+        }
+    }
+}
