@@ -1,0 +1,302 @@
+namespace markitdown.cli
+
+@derive(Copy, Eq, Show)
+priv enum Flag {
+    Help
+    Version
+    Output
+    Extension
+    MimeType
+    Charset
+    UseDocintel
+    UseCu
+    Endpoint
+    CuEndpoint
+    CuAnalyzer
+    CuFileTypes
+    DocintelModelId
+    DocintelQueryFields
+    DocintelFeatures
+    UsePlugins
+    ListPlugins
+    KeepDataUris
+}
+
+/// One `add_argument` call. `metavar` is `""` for an option that takes no value.
+priv struct Spec { flag: Flag, names: Vec<str>, metavar: str = "", help: str }
+
+/// Every option, in the order the original adds them: help and abbreviations follow it.
+priv fn specs() -> Vec<Spec> {
+    [
+        Spec { flag: .Help, names: ["-h", "--help"], help: "show this help message and exit" }
+        Spec { flag: .Version, names: ["-v", "--version"], help: "show the version number and exit" }
+        Spec { flag: .Output, names: ["-o", "--output"], metavar: "OUTPUT", help: "Output file name. If not provided, output is written to stdout." }
+        Spec { flag: .Extension, names: ["-x", "--extension"], metavar: "EXTENSION", help: "Provide a hint about the file extension (e.g., when reading from stdin)." }
+        Spec { flag: .MimeType, names: ["-m", "--mime-type"], metavar: "MIME_TYPE", help: "Provide a hint about the file's MIME type." }
+        Spec { flag: .Charset, names: ["-c", "--charset"], metavar: "CHARSET", help: "Provide a hint about the file's charset (e.g., UTF-8)." }
+        Spec { flag: .UseDocintel, names: ["-d", "--use-docintel"], help: "Use Document Intelligence to extract text instead of offline conversion. Requires a valid Document Intelligence Endpoint." }
+        Spec { flag: .UseCu, names: ["--use-cu", "--use-content-understanding"], help: "Use Azure Content Understanding to extract text. Requires --cu-endpoint." }
+        Spec { flag: .Endpoint, names: ["-e", "--endpoint"], metavar: "ENDPOINT", help: "Document Intelligence Endpoint. Required if using Document Intelligence. Defaults to the MARKITDOWN_DOCINTEL_ENDPOINT environment variable." }
+        Spec { flag: .CuEndpoint, names: ["--cu-endpoint"], metavar: "CU_ENDPOINT", help: "Content Understanding Endpoint. Required if using --use-cu. Defaults to the MARKITDOWN_CU_ENDPOINT environment variable." }
+        Spec { flag: .CuAnalyzer, names: ["--cu-analyzer"], metavar: "CU_ANALYZER", help: "Content Understanding analyzer ID. If not specified, auto-selects by file type." }
+        Spec { flag: .CuFileTypes, names: ["--cu-file-types"], metavar: "CU_FILE_TYPES", help: "Comma-separated list of file types to route to Content Understanding (e.g., pdf,jpeg,mp4). If omitted, all supported types are routed." }
+        Spec { flag: .DocintelModelId, names: ["--docintel-model-id"], metavar: "DOCINTEL_MODEL_ID", help: "Document Intelligence model ID (e.g., 'prebuilt-layout', 'prebuilt-invoice', or a custom model ID). Defaults to 'prebuilt-layout'." }
+        Spec { flag: .DocintelQueryFields, names: ["--docintel-query-fields"], metavar: "DOCINTEL_QUERY_FIELDS", help: "Comma-separated list of field names to extract via the billable Document Intelligence queryFields add-on (OCR file types only)." }
+        Spec { flag: .DocintelFeatures, names: ["--docintel-features"], metavar: "DOCINTEL_FEATURES", help: "Comma-separated Document Intelligence analysis add-ons for OCR file types. Available values: barcodes, formulas, keyValuePairs, languages, ocrHighResolution, and styleFont. The formulas, ocrHighResolution, and styleFont incur additional charges. No add-ons are enabled by default; use 'none' to explicitly request none." }
+        Spec { flag: .UsePlugins, names: ["-p", "--use-plugins"], help: "Use 3rd-party plugins to convert files. Use --list-plugins to see installed plugins." }
+        Spec { flag: .ListPlugins, names: ["--list-plugins"], help: "List installed 3rd-party plugins. Plugins are loaded when using the -p or --use-plugins option." }
+        Spec { flag: .KeepDataUris, names: ["--keep-data-uris"], help: "Keep data URIs (like base64-encoded images) in the output. By default, data URIs are truncated." }
+    ]
+}
+
+/// What the command line asked for. Texts are as given: `main` interprets them.
+@derive(Default, Eq, Show)
+priv struct Args {
+    output: Option<str> = .None
+    extension: Option<str> = .None
+    mime_type: Option<str> = .None
+    charset: Option<str> = .None
+    use_docintel: bool = false
+    use_cu: bool = false
+    endpoint: Option<str> = .None
+    cu_endpoint: Option<str> = .None
+    cu_analyzer: Option<str> = .None
+    cu_file_types: Option<str> = .None
+    docintel_model_id: Option<str> = .None
+    docintel_query_fields: Option<str> = .None
+    docintel_features: Option<str> = .None
+    use_plugins: bool = false
+    list_plugins: bool = false
+    keep_data_uris: bool = false
+    filename: Option<str> = .None
+}
+
+/// The program ends here, having printed `out` and `err`.
+@derive(Eq, Show)
+priv struct Exit { status: u8, out: str = "", err: str = "" }
+
+/// One way to read an argument as an option, as argparse's option tuples do. `spec` is `.None` for
+/// an option nobody knows. `joined` holds text after `=` or right behind a short option.
+priv struct Reading { spec: Option<u64>, name: str, equals: bool = false, joined: Option<str> = .None }
+
+/// What argparse calls an argument in its pattern: `O`, `A`, or `-` for `--`.
+@derive(Copy, Eq, Show)
+priv enum Slot { Opt, Arg, Dashes }
+
+priv struct Parser {
+    specs: Vec<Spec>
+    argv: Vec<str>
+    slots: Vec<Slot>
+    readings: Vec<Vec<Reading>>
+    width: u64
+    args: Args
+    extras: Vec<str> = []
+    /// Whether the one positional argument has had its turn.
+    positional_done: bool = false
+}
+
+/// `parser.parse_args()`: `defaults` holds what the environment sets, and `width` is the
+/// terminal's. Asking for help or the version, and every mistake, fails with what to print.
+priv fn parse(move argv: Vec<str>, move defaults: Args, width: u64) -> Args fails { Exit } {
+    let p = Parser { specs: specs(), argv: move argv, slots: [], readings: [], width, args: move defaults }
+    let last_option: Option<u64> = .None
+    for i in 0..p.argv.len() {
+        let after_dashes = p.slots.contains(.Dashes)
+        if !after_dashes && p.argv[i] == "--" {
+            p.slots.push(.Dashes)
+            p.readings.push([])
+            continue
+        }
+        let readings = if after_dashes { [] } else { read_option(p.specs, p.argv[i]) }
+        if !readings.is_empty() { last_option = .Some(i) }
+        p.slots.push(if readings.is_empty() { .Arg } else { .Opt })
+        p.readings.push(move readings)
+    }
+
+    let at: u64 = 0
+    while last_option is .Some(last) && at <= last {
+        let next = at
+        while p.slots[next] != Slot.Opt { next += 1 }
+        if at != next {
+            let end = take_positional(mut p, at)
+            if end > at {
+                at = end
+                continue
+            }
+            for i in at..next { p.extras.push(p.argv[i].clone()) }
+        }
+        at = take_option(mut p, next)?
+    }
+    at = take_positional(mut p, at)
+    for i in at..p.argv.len() { p.extras.push(p.argv[i].clone()) }
+    if !p.extras.is_empty() { fail usage_error("unrecognized arguments: ${std.text.join(p.extras, " ")}") }
+    p.args.clone()
+}
+
+/// `parser.error(message)`.
+priv fn usage_error(message: str) -> Exit { Exit { status: 2, err: "${usage()}markitdown: error: $message\n" } }
+
+priv fn argument_error(spec: Spec, message: str) -> Exit {
+    usage_error("argument ${std.text.join(spec.names, "/")}: $message")
+}
+
+/// `_parse_optional`: the options `arg` could be, or nothing when it is not an option at all.
+priv fn read_option(specs: Vec<Spec>, arg: str) -> Vec<Reading> {
+    if !arg.starts_with("-") || arg == "-" { return [] }
+    if find_spec(specs, arg) is .Some(i) { return [Reading { spec: .Some(i), name: arg.clone() }] }
+    let name = arg.clone()
+    let joined: Option<str> = .None
+    if arg.contains("=") {
+        let at = std.text.find(arg, "=") ?? 0
+        name = arg[..at].clone()
+        joined = .Some(arg[at + 1..].clone())
+        if find_spec(specs, name) is .Some(i) { return [Reading { spec: .Some(i), name, equals: true, joined }] }
+    }
+    let short = if arg.starts_with("--") { "" } else { arg[..1 + first_char_len(arg[1..])].clone() }
+    let found: Vec<Reading> = []
+    for i in 0..specs.len() {
+        for option in specs[i].names {
+            if option == short {
+                found.push(Reading { spec: .Some(i), name: short.clone(), joined: .Some(arg[short.len()..].clone()) })
+            } else if option.starts_with(name) {
+                found.push(Reading { spec: .Some(i), name: option.clone(), equals: joined is .Some(_), joined: joined.clone() })
+            }
+        }
+    }
+    if !found.is_empty() { return found }
+    if is_negative_number(arg) || arg.contains(" ") { return [] }
+    [Reading { spec: .None, name: arg.clone() }]
+}
+
+priv fn find_spec(specs: Vec<Spec>, name: str) -> Option<u64> { specs.find_index { s => s.names.contains(name) } }
+
+priv fn first_char_len(text: str) -> u64 { if text.is_empty() { 0 } else { std.text.decode_char(text, 0).len } }
+
+/// `^-\d+$|^-\d*\.\d+$`.
+priv fn is_negative_number(arg: str) -> bool {
+    let point = std.text.find(arg, ".") ?? 0
+    for i in 1..arg.len() {
+        if i != point && !std.text.is_ascii_digit(arg.byte(i)) { return false }
+    }
+    point + 1 < arg.len()
+}
+
+/// `consume_positionals`: gives the file name the arguments from `at` on, and answers where they
+/// end.
+priv fn take_positional(mut p: Parser, at: u64) -> u64 {
+    if p.positional_done { return at }
+    p.positional_done = true
+    let end = at
+    while end < p.slots.len() && p.slots[end] is .Dashes { end += 1 }
+    if end < p.slots.len() && p.slots[end] is .Arg {
+        p.args.filename = .Some(p.argv[end].clone())
+        end += 1
+    }
+    while end < p.slots.len() && p.slots[end] is .Dashes { end += 1 }
+    end
+}
+
+/// `consume_optional`: applies the option at `at` with its value, and answers where they end.
+priv fn take_option(mut p: Parser, at: u64) -> u64 fails { Exit } {
+    let readings = p.readings[at].clone()
+    if readings.len() > 1 {
+        let names = [r.name.clone() for r in readings]
+        fail usage_error("ambiguous option: ${p.argv[at]} could match ${std.text.join(names, ", ")}")
+    }
+    let reading = readings[0]
+    let .Some(id) = reading.spec else {
+        p.extras.push(p.argv[at].clone())
+        return at + 1
+    }
+    let equals = reading.equals
+    let joined = reading.joined.clone()
+    let long = reading.name.starts_with("--")
+    // Short options that take no value can be written together, as in `-dp`. They take effect only
+    // when the whole argument has been read.
+    let taken: Vec<(u64, str)> = []
+    let end = at + 1
+    loop {
+        let takes_value = p.specs[id].metavar != ""
+        let .Some(rest) = joined else {
+            if !takes_value {
+                taken.push((id, ""))
+            } else if end < p.slots.len() && p.slots[end] is .Arg {
+                taken.push((id, p.argv[end].clone()))
+                end += 1
+            } else {
+                fail argument_error(p.specs[id], "expected one argument")
+            }
+            break
+        }
+        if takes_value {
+            taken.push((id, rest))
+            break
+        }
+        if long || rest == "" || equals || rest.starts_with("-") {
+            fail argument_error(p.specs[id], "ignored explicit argument ${py_repr(rest)}")
+        }
+        taken.push((id, ""))
+        let split = first_char_len(rest)
+        let .Some(next) = find_spec(p.specs, "-${rest[..split]}") else {
+            p.extras.push("-$rest")
+            break
+        }
+        id = next
+        let tail = rest[split..].clone()
+        equals = tail.starts_with("=")
+        joined = if tail == "" { .None } else if equals { .Some(tail[1..].clone()) } else { .Some(tail) }
+    }
+    for (flag, value) in taken { apply(mut p, flag, value)? }
+    end
+}
+
+/// `take_action`.
+priv fn apply(mut p: Parser, id: u64, value: str) fails { Exit } {
+    let given: Option<str> = .Some(value.clone())
+    match p.specs[id].flag {
+        .Help => fail Exit { status: 0, out: help_text(p.specs, p.width) },
+        .Version => fail Exit { status: 0, out: "markitdown ${markitdown.VERSION}\n" },
+        .Output => p.args.output = given,
+        .Extension => p.args.extension = given,
+        .MimeType => p.args.mime_type = given,
+        .Charset => p.args.charset = given,
+        .UseDocintel => {
+            if p.args.use_cu { fail argument_error(p.specs[id], "not allowed with argument --use-cu/--use-content-understanding") }
+            p.args.use_docintel = true
+        },
+        .UseCu => {
+            if p.args.use_docintel { fail argument_error(p.specs[id], "not allowed with argument -d/--use-docintel") }
+            p.args.use_cu = true
+        },
+        .Endpoint => p.args.endpoint = given,
+        .CuEndpoint => p.args.cu_endpoint = given,
+        .CuAnalyzer => p.args.cu_analyzer = given,
+        .CuFileTypes => p.args.cu_file_types = given,
+        .DocintelModelId => p.args.docintel_model_id = given,
+        .DocintelQueryFields => p.args.docintel_query_fields = given,
+        .DocintelFeatures => p.args.docintel_features = given,
+        .UsePlugins => p.args.use_plugins = true,
+        .ListPlugins => p.args.list_plugins = true,
+        .KeepDataUris => p.args.keep_data_uris = true,
+    }
+}
+
+/// Python's `repr` of a string. Only control characters are escaped: Python also escapes the
+/// other characters Unicode calls unprintable.
+priv fn py_repr(s: str) -> str {
+    let quote = if s.contains("'") && !s.contains("\"") { "\"" } else { "'" }
+    let out = quote.clone()
+    for c in s.chars() {
+        match c {
+            '\\' => out.push("\\\\"),
+            '\n' => out.push("\\n"),
+            '\r' => out.push("\\r"),
+            '\t' => out.push("\\t"),
+            '\'' if quote == "'" => out.push("\\'"),
+            _ if c < 32 || (c >= 127 && c <= 160) || c == 173 => out.push("\\x${std.text.fmt_hex_u64(c.to_u64(), 2)}"),
+            _ => std.text.push_scalar(mut out, c),
+        }
+    }
+    out.push(quote)
+    out
+}
