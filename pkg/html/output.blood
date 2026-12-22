@@ -1,0 +1,157 @@
+namespace markitdown.html
+
+/// `str(tag)`, or the whole page for the document node: bs4's "minimal" output. Attributes come
+/// out sorted, and a `<meta>` that names a charset says `utf-8`. A node that is not a tag gives its
+/// own text, unescaped.
+pub fn Dom.to_html(d: Dom, id: u64) -> str {
+    if !(d.nodes[id].kind is .Element | .Document) { return d.nodes[id].text.clone() }
+    let out = std.text.Builder.new()
+    let at = id
+    loop {
+        push_node(mut out, d, at)
+        if d.nodes[at].first_child is .Some(c) {
+            at = c
+            continue
+        }
+        loop {
+            if at == id { return out.finish() }
+            if d.nodes[at].next is .Some(n) {
+                at = n
+                break
+            }
+            let .Some(parent) = d.nodes[at].parent else { return out.finish() }
+            at = parent
+            push_end_tag(mut out, d, at)
+        }
+    }
+}
+
+priv fn push_end_tag(mut out: std.text.Builder, d: Dom, id: u64) {
+    if !(d.nodes[id].kind is .Element) { return }
+    out.push_str("</")
+    out.push_str(d.nodes[id].name)
+    out.push_byte('>')
+}
+
+/// A string node, a start tag, or a whole element when it has no children.
+priv fn push_node(mut out: std.text.Builder, d: Dom, id: u64) {
+    let text: view str = d.nodes[id].text
+    match d.nodes[id].kind {
+        .Document => {},
+        .Element => {
+            let empty = d.nodes[id].first_child is .None
+            let void = empty && void_index(d.nodes[id].name) is .Some(_)
+            push_start_tag(mut out, d.nodes[id], void)
+            if empty && !void { push_end_tag(mut out, d, id) }
+        },
+        .Comment => { push_wrapped(mut out, "<!--", text, "-->") },
+        .Cdata => { push_wrapped(mut out, "<![CDATA[", text, "]]>") },
+        .Pi => { push_wrapped(mut out, "<?", text, ">") },
+        .Declaration => { push_wrapped(mut out, "<?", text, "?>") },
+        .Doctype => { push_wrapped(mut out, "<!DOCTYPE ", text, ">\n") },
+        .Text | .Script | .Style | .Template | .RubyText | .RubyParen => {
+            let raw = if d.nodes[id].parent is .Some(p) { d.is_element(p, "script") || d.is_element(p, "style") } else { false }
+            if raw { out.push_str(text) } else { push_escaped(mut out, text, false) }
+        },
+    }
+}
+
+priv fn push_wrapped(mut out: std.text.Builder, before: str, text: str, after: str) {
+    out.push_str(before)
+    out.push_str(text)
+    out.push_str(after)
+}
+
+/// Escapes `&`, `<` and `>`, and double quotes when asked.
+priv fn push_escaped(mut out: std.text.Builder, s: str, quotes: bool) {
+    let from: u64 = 0
+    let b: [u8] = s
+    for i in 0..b.len() {
+        let entity = match b[i] {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            '"' if quotes => "&quot;",
+            _ => "",
+        }
+        if entity == "" { continue }
+        out.push_str(s[from..i])
+        out.push_str(entity)
+        from = i + 1
+    }
+    out.push_str(s[from..])
+}
+
+priv fn push_start_tag(mut out: std.text.Builder, node: Node, void: bool) {
+    out.push_byte('<')
+    out.push_str(node.name)
+    let order: Vec<u64> = [i for i in 0..node.attrs.len()]
+    order.sort_by { a, b => std.text.cmp(node.attrs[a].name, node.attrs[b].name) }
+    let substituted = charset_attr(node)
+    for i in order {
+        let name: view str = node.attrs[i].name
+        out.push_byte(' ')
+        out.push_str(name)
+        out.push_byte('=')
+        if name == substituted {
+            push_value(mut out, if name == "charset" { "utf-8" } else { with_utf8(node.attrs[i].value) })
+        } else {
+            push_value(mut out, node.attrs[i].value)
+        }
+    }
+    if void { out.push_byte('/') }
+    out.push_byte('>')
+}
+
+/// `quoted_attribute_value`: double quotes, unless the value holds those and no single quotes.
+priv fn push_value(mut out: std.text.Builder, value: str) {
+    let double = value.contains("\"")
+    let single = value.contains("'")
+    let quote: u8 = if double && !single { '\'' } else { '"' }
+    out.push_byte(quote)
+    push_escaped(mut out, value, double && single)
+    out.push_byte(quote)
+}
+
+/// The attribute of a `<meta>` tag that names the page's charset, or `""`.
+priv fn charset_attr(node: Node) -> str {
+    if node.name != "meta" { return "" }
+    let content = false
+    let http = false
+    for a in node.attrs {
+        if a.name == "charset" { return "charset" }
+        if a.name == "content" { content = true }
+        if a.name == "http-equiv" && a.value.eq_ignore_ascii_case("content-type") { http = true }
+    }
+    if content && http { "content" } else { "" }
+}
+
+/// Replaces what follows each match of `(^|;)\s*charset=` up to the next `;` with `utf-8`.
+priv fn with_utf8(content: str) -> str {
+    let n = content.len()
+    let out = std.text.Builder.new()
+    let from: u64 = 0
+    let at: u64 = 0
+    while at < n {
+        if at > 0 && content.byte(at - 1) != '\n' && content.byte(at) != ';' {
+            at += 1
+            continue
+        }
+        let word = if content.byte(at) == ';' { at + 1 } else { at }
+        while word < n {
+            let c = std.text.decode_char(content, word)
+            if !markitdown.core.is_py_space(c.c) { break }
+            word += c.len
+        }
+        if content.matches_at(word, "charset=") {
+            out.push_str(content[from..word + 8])
+            out.push_str("utf-8")
+            from = std.text.find_byte_in(content, word + 8, n, ';')
+            at = from
+        } else {
+            at = if word > at { word } else { at + 1 }
+        }
+    }
+    out.push_str(content[from..])
+    out.finish()
+}
