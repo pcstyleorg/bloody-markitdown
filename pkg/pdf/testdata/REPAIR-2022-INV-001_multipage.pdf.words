@@ -1,0 +1,158 @@
+P 4083200000000000
+W 40680570a3d70a3d 40765d65a9a80497 4067ad1eb851eb84 ZAVA AUTO REPAIR
+W 406a3dc28f5c28f6 40753da9fbe76c8b 406ac33333333334 Certified Collision Repair
+W 4065ad70a3d70a3d 40778738c5436b8f 406ce47ae147ae14 123 Main Street, Redmond, WA 98052
+W 406ad3851eb851ec 4074f5869835158b 406f06b851eb851c Phone: (425) 000-0000
+W 406678f5c28f5c29 4077218fc504816f 4071691eb851eb86 Preliminary Estimate (ID: EST-1008)
+W 405e10a3d70a3d71 406aa410b630a916 40726c51eb851eb8 Customer Information
+W 4075e3ae147ae148 407b15c193b3a68c 40726c51eb851eb8 Vehicle Information
+W 40534bc6a7ef9db2 4060d238da3c2119 40734ee147ae147b Insured name
+W 4063be147ae147ae 4069e1450efdc9c4 40734ee147ae147b Gabriel Diaz
+W 40736bae147ae148 407498a0e410b631 40734ee147ae147b Year
+W 40772c0000000000 407875727136a401 40734ee147ae147b 2022
+W 40534bc6a7ef9db2 405af785729b280f 4074240000000000 Claim #
+W 4063be147ae147ae 4067de76c8b43958 4074240000000000 SF-1008
+W 40736bae147ae148 4074e46e19b90eaa 4074240000000000 Make
+W 40772c0000000000 407855ee631f8a09 4074240000000000 Jeep
+W 40534bc6a7ef9db2 405b5320d9945b6c 4074f91eb851eb85 Policy #
+W 4063be147ae147ae 406b0869835158b8 4074f91eb851eb85 POL-2022-555
+W 40736bae147ae148 40751ce0c9d9d345 4074f91eb851eb85 Model
+W 40772c0000000000 407b556a6a01259a 4074f91eb851eb85 Grand Cherokee
+W 40534bc6a7ef9db2 4059f6c3760bf5d7 4075ce3d70a3d70a Phone
+W 4063be147ae147ae 406b99e30014f8b5 4075ce3d70a3d70a (425) 111-1111
+W 40736bae147ae148 4074a103d9a95422 4075ce3d70a3d70a Trim
+W 40772c0000000000 407913df3b645a1c 4075ce3d70a3d70a Limited
+W 40534bc6a7ef9db2 40590b4b72c5197a 4076a35c28f5c28f Email
+W 4063be147ae147ae 406efa58f7121ab5 4076a35c28f5c28f gabriel@contoso.com
+W 40736bae147ae148 40746004ea4a8c16 4076a35c28f5c28f VIN
+W 40772c0000000000 407cba7d566cf41f 4076a35c28f5c28f 1C4RJFBG2NC123456
+W 40736bae147ae148 4074cea843808851 4077787ae147ae14 Color
+W 40772c0000000000 4078bb01b866e43a 4077787ae147ae14 White
+W 40736bae147ae148 40761abb98c7e282 40784d999999999a Odometer
+W 40772c0000000000 40789d54c985f070 40784d999999999a 9,800
+W 40534bc6a7ef9db2 40614b2e9ccb7d41 4079f828f5c28f5c Repair Order #
+W 4063be147ae147ae 406ace59f2ba9d1f 4079f828f5c28f5c RO-20221108
+W 40736bae147ae148 4075f42fd75e2047 4079f828f5c28f5c Estimator
+W 40772c0000000000 407a03db4cc25072 4079f828f5c28f5c Ellis Turner
+W 406e59eb851eb852 407330a2db61bb06 407b9ca3d70a3d71 Estimate Totals
+W 40702e3d70a3d70a 4071ba57fb69984a 407c7f3333333333 Hours
+W 40736bae147ae148 40749dca18bd6628 407c7f3333333333 Rate
+W 40772c0000000000 40784feab367a0fa 407c7f3333333333 Cost
+W 40534bc6a7ef9db2 4058a602c9081c2e 407d5451eb851eb8 Parts
+W 40772c0000000000 40789d54c985f070 407d5451eb851eb8 2,100
+W 40534bc6a7ef9db2 405f13b645a1cac1 407e2970a3d70a3d Body Labor
+W 40702e3d70a3d70a 407080024b33daf9 407e2970a3d70a3d 2
+W 40736bae147ae148 407462915379fa99 407e2970a3d70a3d 150
+W 40772c0000000000 407822e33eff1951 407e2970a3d70a3d 300
+W 40534bc6a7ef9db2 405f31633482be8b 407efe8f5c28f5c3 Paint Labor
+W 40702e3d70a3d70a 4070fb10cb295e9e 407efe8f5c28f5c3 1.5
+W 40736bae147ae148 407462915379fa99 407efe8f5c28f5c3 150
+W 40772c0000000000 407822e33eff1951 407efe8f5c28f5c3 225
+W 40534bc6a7ef9db2 4062ddbca9691a76 407fd3ae147ae148 Mechanical Labor
+W 40702e3d70a3d70a 40705f97785729b2 407fd3ae147ae148 -
+W 40736bae147ae148 40739d081c2e33f0 407fd3ae147ae148 -
+W 40772c0000000000 40775d5a07b352a8 407fd3ae147ae148 -
+W 40534bc6a7ef9db2 405c102602c9081c 4080546666666666 Supplies
+W 4063be147ae147ae 406b1fa2f05a708f 4080bef5c28f5c29 Paint Supplies
+W 40772c0000000000 4077d0540cc78ea0 4080bef5c28f5c29 60
+W 4063be147ae147ae 406b10cc78e9f6a9 408129851eb851ec Body Supplies
+W 40772c0000000000 4077d0540cc78ea0 408129851eb851ec 30
+W 40534bc6a7ef9db2 40611c169c23b795 408194147ae147ae Other Charges
+W 40772c0000000000 4077d0540cc78ea0 408194147ae147ae 15
+W 40534bc6a7ef9db2 405c22363b256ffc 4081fee147ae147b Subtotal
+W 40772c0000000000 40789d54c985f070 4081fee147ae147b 2,730
+W 40534bc6a7ef9db2 405cd77d955714ba 40826970a3d70a3e Sales Tax
+W 40736bae147ae148 40755121ff2e48e9 40826970a3d70a3e 10.20%
+W 40772c0000000000 4078ef6c3760bf5e 40826970a3d70a3e 278.46
+W 40534bc6a7ef9db2 40613df505d0fa59 4082d40000000000 GRAND TOTAL
+W 40772c0000000000 40789f1af3a14ced 4082d40000000000 5,738
+W 40534bc6a7ef9db2 40586f2cf95d4e8f 4083a91eb851eb85 Note
+W 4063be147ae147ae 4070750fa58f7122 4083a91eb851eb85 Minor rear bumper repair
+W 40533c6a7ef9db23 407d5c1672324c8d 40847c8f5c28f5c2 This is a preliminary estimate for the visible damage of the vehicle. Additional damage / repairs / parts may be found 
+W 40533c6a7ef9db23 407be54d4024b341 4084d3eb851eb852 after the vehicle has been disassembled and damaged parts have been removed. Suspension damages may be 
+W 40533c6a7ef9db23 407c9142c3c9eed2 40852b47ae147ae1 present, but can not be determined until an alignment on the vehicle has been done. Parts Prices may vary due to 
+W 40533c6a7ef9db23 407d0b6848beb5b7 4085829ba5e353f8 models and vehicle maker price updates. Please be advised if vehicle owner elects to have vehicle sent to service for 
+W 40533c6a7ef9db23 407cdd2bfdb4cc29 4085d9f7ced91687 any mechanical concerns, ALL service departments charge a vehicle diagnostic charge. If the mechanical concern is 
+W 40533c6a7ef9db23 4076ff60e94ee396 40863153f7ced917 deemed not related to an insurance claim, vehicle owner will be reponsible for charges.
+T ZAVA AUTO REPAIR\nCertified Collision Repair\n123 Main Street, Redmond, WA 98052\nPhone: (425) 000-0000\nPreliminary Estimate (ID: EST-1008)\nCustomer Information Vehicle Information\nInsured name Gabriel Diaz Year 2022\nClaim # SF-1008 Make Jeep\nPolicy # POL-2022-555 Model Grand Cherokee\nPhone (425) 111-1111 Trim Limited\nEmail gabriel@contoso.com VIN 1C4RJFBG2NC123456\nColor White\nOdometer 9,800\nRepair Order # RO-20221108 Estimator Ellis Turner\nEstimate Totals\nHours Rate Cost\nParts 2,100\nBody Labor 2 150 300\nPaint Labor 1.5 150 225\nMechanical Labor - - -\nSupplies\nPaint Supplies 60\nBody Supplies 30\nOther Charges 15\nSubtotal 2,730\nSales Tax 10.20% 278.46\nGRAND TOTAL 5,738\nNote Minor rear bumper repair\nThis is a preliminary estimate for the visible damage of the vehicle. Additional damage / repairs / parts may be found\nafter the vehicle has been disassembled and damaged parts have been removed. Suspension damages may be\npresent, but can not be determined until an alignment on the vehicle has been done. Parts Prices may vary due to\nmodels and vehicle maker price updates. Please be advised if vehicle owner elects to have vehicle sent to service for\nany mechanical concerns, ALL service departments charge a vehicle diagnostic charge. If the mechanical concern is\ndeemed not related to an insurance claim, vehicle owner will be reponsible for charges.
+P 4083200000000000
+W 406994cccccccccd 4078026aa8eb4634 4069275c28f5c290 ZAVA AUTO REPAIR
+W 406c0a8f5c28f5c3 4076c888f861a60d 406c7dc28f5c28f8 Certified Collision Repair
+W 40671e147ae147ae 407940191148fda0 406ece147ae147b0 123 Main Street, Redmond, WA 98052
+W 406cb3851eb851ec 407675e2046c764b 40708eb851eb8520 Phone: (425) 000-0000
+W 4067ea8f5c28f5c3 4078d93dd97f62b7 40729eb851eb851f Preliminary Estimate (ID: EST-1008)
+W 405f71eb851eb852 406c756191148fdb 4073b68f5c28f5c3 Customer Information
+W 40777ca3d70a3d71 407d2e18bd66277c 4073b68f5c28f5c3 Vehicle Information
+W 4053ddb22d0e5604 4061cac710cb295f 4074ae3d70a3d70b Insured name
+W 4064e5c28f5c28f6 406c5ca6ca03c4b1 4074ae3d70a3d70b Bruce Wayne
+W 4074d4f5c28f5c29 40761e91fb3fa6df 4074ae3d70a3d70b Year
+W 4078e7851eb851ec 407a4fcba732df51 4074ae3d70a3d70b 2025
+W 4053ddb22d0e5604 405c4f102363b256 4075968f5c28f5c3 Claim #
+W 407002147ae147ae 4071101da7b0b392 4075968f5c28f5c3 999
+W 4074d4f5c28f5c29 407672a6a012599f 4075968f5c28f5c3 Make
+W 4078e7851eb851ec 407b16c322291fb4 4075968f5c28f5c3 Batman
+W 4053ddb22d0e5604 405ca980b242070b 40767ee147ae147b Policy #
+W 4064e5c28f5c28f6 406bf141205bc01a 40767ee147ae147b IM-BATMAN
+W 4074d4f5c28f5c29 4076aeb55ef1fddf 40767ee147ae147b Model
+W 4078e7851eb851ec 407bc849129888f9 40767ee147ae147b Batmobile
+W 4053ddb22d0e5604 405b22c669057d18 4077673333333334 Phone
+W 4064e5c28f5c28f6 406d818548a9bcfd 4077673333333334 (416) 555-1234
+W 4074d4f5c28f5c29 407627eea209aaa4 4077673333333334 Trim
+W 4078e7851eb851ec 407b010917d6b65b 4077673333333334 Limited
+W 4053ddb22d0e5604 405a2d9945b6c376 40784f851eb851ec Email
+W 4064e5c28f5c28f6 407336353f7ced92 40784f851eb851ec batman@wayneindustries.com
+W 4074d4f5c28f5c29 4075e0ec41dd1a22 40784f851eb851ec VIN
+W 4078e7851eb851ec 4079fb83cf2cf95e 40784f851eb851ec XXX
+W 4074d4f5c28f5c29 407659ebd9018e75 407937d70a3d70a4 Color
+W 4078e7851eb851ec 407a5f68f08461fa 407937d70a3d70a4 Black
+W 4074d4f5c28f5c29 4077c59f7f8ca819 407a207ae147ae15 Odometer
+W 4078e7851eb851ec 4079411394317acd 407a207ae147ae15 1
+W 4053ddb22d0e5604 40624ee78183f91e 407bf11eb851eb86 Repair Order #
+W 4064e5c28f5c28f6 406c9be37de939eb 407bf11eb851eb86 RO-20221108
+W 4074d4f5c28f5c29 40779c4a0e410b63 407bf11eb851eb86 Estimator
+W 4078e7851eb851ec 407c061c044284e0 407bf11eb851eb86 Ellis Turner
+W 407032147ae147ae 407499bff04577d9 407dba147ae147af Estimate Totals
+W 40714e3d70a3d70a 4072ff89b52007dd 407eb1c28f5c28f6 Hours
+W 4074d4f5c28f5c29 407625cffeb074a7 407eb1c28f5c28f6 Rate
+W 4078e7851eb851ec 407a27c4b09e98dd 407eb1c28f5c28f6 Cost
+W 4053ddb22d0e5604 4059bbd7b2031ceb 407f9a147ae147af Parts
+W 4078e7851eb851ec 407ad5950331e3a9 407f9a147ae147af 99,999
+W 4053ddb22d0e5604 40605ff583a53b8e 4080413333333334 Body Labor
+W 40714e3d70a3d70a 4071a7cbe61cffeb 4080413333333334 2
+W 4074d4f5c28f5c29 4075e2feef5ec80d 4080413333333334 150
+W 4078e7851eb851ec 4079f58e4b87bdd0 4080413333333334 300
+W 4053ddb22d0e5604 40606fdb4cc25072 4080b55c28f5c290 Paint Labor
+W 40714e3d70a3d70a 40722e656abde3fc 4080b55c28f5c290 1.5
+W 4074d4f5c28f5c29 4075e2feef5ec80d 4080b55c28f5c290 150
+W 4078e7851eb851ec 4079f58e4b87bdd0 4080b55c28f5c290 225
+W 4053ddb22d0e5604 406408811b1d92b7 408129851eb851ec Mechanical Labor
+W 40714e3d70a3d70a 4071844ab606b7aa 408129851eb851ec -
+W 4074d4f5c28f5c29 40750b0307f23cc9 408129851eb851ec -
+W 4078e7851eb851ec 40791d92641b328c 408129851eb851ec -
+W 4053ddb22d0e5604 405d6c8366516db1 40819dae147ae148 Supplies
+W 4064e5c28f5c28f6 406cf59f2ba9d1f6 408212147ae147ae Paint Supplies
+W 4078e7851eb851ec 40799b50efdc9c4e 408212147ae147ae 60
+W 4064e5c28f5c28f6 406ce66e43aa79bc 4082863d70a3d70a Body Supplies
+W 4078e7851eb851ec 40799b50efdc9c4e 4082863d70a3d70a 30
+W 4053ddb22d0e5604 40621d1782d38476 4082fa6666666666 Other Charges
+W 4078e7851eb851ec 40799b50efdc9c4e 4082fa6666666666 15
+W 4053ddb22d0e5604 405d83d46b26bf87 40836e8f5c28f5c2 Subtotal
+W 4078e7851eb851ec 407b2fab21815a08 40836e8f5c28f5c2 100,629
+W 4053ddb22d0e5604 405e4d330941c821 4083e2b851eb851f Sales Tax
+W 4074d4f5c28f5c29 4076e7f0995aaf79 4083e2b851eb851f 10.20%
+W 4078e7851eb851ec 407be4049667b5f3 4083e2b851eb851f 10264.158
+W 4053ddb22d0e5604 406243f3e0370cdc 408456e147ae147b GRAND TOTAL
+W 4078e7851eb851ec 407b319c8c9320da 408456e147ae147b 211,522
+W 4053ddb22d0e5604 4059829c779a6b50 40853f3333333333 Note
+W 4064e5c28f5c28f6 4071afa82e87d2c7 40853f3333333333 Minor rear bumper repair
+T ZAVA AUTO REPAIR\nCertified Collision Repair\n123 Main Street, Redmond, WA 98052\nPhone: (425) 000-0000\nPreliminary Estimate (ID: EST-1008)\nCustomer Information Vehicle Information\nInsured name Bruce Wayne Year 2025\nClaim # 999 Make Batman\nPolicy # IM-BATMAN Model Batmobile\nPhone (416) 555-1234 Trim Limited\nEmail batman@wayneindustries.com VIN XXX\nColor Black\nOdometer 1\nRepair Order # RO-20221108 Estimator Ellis Turner\nEstimate Totals\nHours Rate Cost\nParts 99,999\nBody Labor 2 150 300\nPaint Labor 1.5 150 225\nMechanical Labor - - -\nSupplies\nPaint Supplies 60\nBody Supplies 30\nOther Charges 15\nSubtotal 100,629\nSales Tax 10.20% 10264.158\nGRAND TOTAL 211,522\nNote Minor rear bumper repair
+P 4083200000000000
+W 4053ce5604189375 407fb6872b020c46 404c5d70a3d70a40 This is a preliminary estimate for the visible damage of the vehicle. Additional damage / repairs / parts may be found 
+W 4053ce5604189375 407e3228f5c28f58 4051270a3d70a3d8 after the vehicle has been disassembled and damaged parts have been removed. Suspension damages may be 
+W 4053ce5604189375 407ee72b020c49b6 405420a3d70a3d70 present, but can not be determined until an alignment on the vehicle has been done. Parts Prices may vary due to 
+W 4053ce5604189375 407f50b851eb851f 405718f5c28f5c28 models and vehicle maker price updates. Please be advised if vehicle owner elects to have vehicle sent to service for 
+W 4053ce5604189375 407f30083126e974 405a1147ae147ae0 any mechanical concerns, ALL service departments charge a vehicle diagnostic charge. If the mechanical concern is 
+W 4053ce5604189375 4078c9e353f7ced7 405d099999999998 deemed not related to an insurance claim, vehicle owner will be reponsible for charges.
+T This is a preliminary estimate for the visible damage of the vehicle. Additional damage / repairs / parts may be found\nafter the vehicle has been disassembled and damaged parts have been removed. Suspension damages may be\npresent, but can not be determined until an alignment on the vehicle has been done. Parts Prices may vary due to\nmodels and vehicle maker price updates. Please be advised if vehicle owner elects to have vehicle sent to service for\nany mechanical concerns, ALL service departments charge a vehicle diagnostic charge. If the mechanical concern is\ndeemed not related to an insurance claim, vehicle owner will be reponsible for charges.
+M ZAVA AUTO REPAIR\nCertified Collision Repair\n123 Main Street, Redmond, WA 98052\nPhone: (425) 000-0000\n\nPreliminary Estimate (ID: EST-1008)\n\nCustomer Information\n\nVehicle Information\n\nInsured name\nClaim #\nPolicy #\nPhone\nEmail\n\nGabriel Diaz\nSF-1008\nPOL-2022-555\n(425) 111-1111\ngabriel@contoso.com\n\nYear\nMake\nModel\nTrim\nVIN\nColor\nOdometer\n\n2022\nJeep\nGrand Cherokee\nLimited\n1C4RJFBG2NC123456\nWhite\n9,800\n\nRepair Order #\n\nRO-20221108\n\nEstimator\n\nEllis Turner\n\nParts\nBody Labor\nPaint Labor\nMechanical Labor\nSupplies\n\nOther Charges\nSubtotal\nSales Tax\nGRAND TOTAL\n\nPaint Supplies\nBody Supplies\n\nEstimate Totals\nHours\n\nRate\n\n2\n1.5\n-\n\n150\n150\n-\n\n10.20%\n\nCost\n2,100\n300\n225\n-\n\n60\n30\n15\n2,730\n278.46\n5,738\n\nNote\n\nMinor rear bumper repair\n\nThis is a preliminary estimate for the visible damage of the vehicle. Additional damage / repairs / parts may be found \nafter the vehicle has been disassembled and damaged parts have been removed. Suspension damages may be \npresent, but can not be determined until an alignment on the vehicle has been done. Parts Prices may vary due to \nmodels and vehicle maker price updates. Please be advised if vehicle owner elects to have vehicle sent to service for \nany mechanical concerns, ALL service departments charge a vehicle diagnostic charge. If the mechanical concern is \ndeemed not related to an insurance claim, vehicle owner will be reponsible for charges.\n\nZAVA AUTO REPAIR\nCertified Collision Repair\n123 Main Street, Redmond, WA 98052\nPhone: (425) 000-0000\n\nPreliminary Estimate (ID: EST-1008)\n\nCustomer Information\nBruce Wayne\n\nInsured name\nClaim #\nPolicy #\nPhone\nEmail\n\n999\n\nIM-BATMAN\n(416) 555-1234\nbatman@wayneindustries.com\n\nVehicle Information\n\nYear\nMake\nModel\nTrim\nVIN\nColor\nOdometer\n\n2025\nBatman\nBatmobile\nLimited\nXXX\nBlack\n1\n\nRepair Order #\n\nRO-20221108\n\nEstimator\n\nEllis Turner\n\nParts\nBody Labor\nPaint Labor\nMechanical Labor\nSupplies\n\nOther Charges\nSubtotal\nSales Tax\nGRAND TOTAL\n\nPaint Supplies\nBody Supplies\n\nEstimate Totals\nHours\n\nRate\n\n2\n1.5\n-\n\n150\n150\n-\n\n10.20%\n\nCost\n99,999\n300\n225\n-\n\n60\n30\n15\n100,629\n10264.158\n211,522\n\nNote\n\nMinor rear bumper repair\n\nThis is a preliminary estimate for the visible damage of the vehicle. Additional damage / repairs / parts may be found \nafter the vehicle has been disassembled and damaged parts have been removed. Suspension damages may be \npresent, but can not be determined until an alignment on the vehicle has been done. Parts Prices may vary due to \nmodels and vehicle maker price updates. Please be advised if vehicle owner elects to have vehicle sent to service for \nany mechanical concerns, ALL service departments charge a vehicle diagnostic charge. If the mechanical concern is \ndeemed not related to an insurance claim, vehicle owner will be reponsible for charges.\n\n
+O ZAVA AUTO REPAIR\nCertified Collision Repair\n123 Main Street, Redmond, WA 98052\nPhone: (425) 000-0000\nPreliminary Estimate (ID: EST-1008)\n| Customer Information |                     |     | Vehicle Information |                   |\n| -------------------- | ------------------- | --- | ------------------- | ----------------- |\n| Insured name         | Gabriel Diaz        |     | Year                | 2022              |\n| Claim #              | SF-1008             |     | Make                | Jeep              |\n| Policy #             | POL-2022-555        |     | Model               | Grand Cherokee    |\n| Phone                | (425) 111-1111      |     | Trim                | Limited           |\n| Email                | gabriel@contoso.com |     | VIN                 | 1C4RJFBG2NC123456 |\n|                      |                     |     | Color               | White             |\n|                      |                     |     | Odometer            | 9,800             |\n| Repair Order #       | RO-20221108         |     | Estimator           | Ellis Turner      |\nEstimate Totals\n|                  |     | Hours | Rate | Cost  |\n| ---------------- | --- | ----- | ---- | ----- |\n| Parts            |     |       |      | 2,100 |\n| Body Labor       |     | 2     | 150  | 300   |\n| Paint Labor      |     | 1.5   | 150  | 225   |\n| Mechanical Labor |     | -     | -    | -     |\nSupplies\n|               | Paint Supplies           |     |        | 60     |\n| ------------- | ------------------------ | --- | ------ | ------ |\n|               | Body Supplies            |     |        | 30     |\n| Other Charges |                          |     |        | 15     |\n| Subtotal      |                          |     |        | 2,730  |\n| Sales Tax     |                          |     | 10.20% | 278.46 |\n| GRAND TOTAL   |                          |     |        | 5,738  |\n| Note          | Minor rear bumper repair |     |        |        |\nThis is a preliminary estimate for the visible damage of the vehicle. Additional damage / repairs / parts may be found \nafter the vehicle has been disassembled and damaged parts have been removed. Suspension damages may be \npresent, but can not be determined until an alignment on the vehicle has been done. Parts Prices may vary due to \nmodels and vehicle maker price updates. Please be advised if vehicle owner elects to have vehicle sent to service for \nany mechanical concerns, ALL service departments charge a vehicle diagnostic charge. If the mechanical concern is \ndeemed not related to an insurance claim, vehicle owner will be reponsible for charges.\n\nZAVA AUTO REPAIR\nCertified Collision Repair\n123 Main Street, Redmond, WA 98052\nPhone: (425) 000-0000\nPreliminary Estimate (ID: EST-1008)\nCustomer Information Vehicle Information\n| Insured name   | Bruce Wayne                |     | Year      | 2025         |\n| -------------- | -------------------------- | --- | --------- | ------------ |\n| Claim #        |                            | 999 | Make      | Batman       |\n| Policy #       | IM-BATMAN                  |     | Model     | Batmobile    |\n| Phone          | (416) 555-1234             |     | Trim      | Limited      |\n| Email          | batman@wayneindustries.com |     | VIN       | XXX          |\n|                |                            |     | Color     | Black        |\n|                |                            |     | Odometer  | 1            |\n| Repair Order # | RO-20221108                |     | Estimator | Ellis Turner |\nEstimate Totals\n|                  |     | Hours | Rate | Cost   |\n| ---------------- | --- | ----- | ---- | ------ |\n| Parts            |     |       |      | 99,999 |\n| Body Labor       |     | 2     | 150  | 300    |\n| Paint Labor      |     | 1.5   | 150  | 225    |\n| Mechanical Labor |     | -     | -    | -      |\nSupplies\n|               | Paint Supplies           |     |        | 60        |\n| ------------- | ------------------------ | --- | ------ | --------- |\n|               | Body Supplies            |     |        | 30        |\n| Other Charges |                          |     |        | 15        |\n| Subtotal      |                          |     |        | 100,629   |\n| Sales Tax     |                          |     | 10.20% | 10264.158 |\n| GRAND TOTAL   |                          |     |        | 211,522   |\n| Note          | Minor rear bumper repair |     |        |           |\n\nThis is a preliminary estimate for the visible damage of the vehicle. Additional damage / repairs / parts may be found\nafter the vehicle has been disassembled and damaged parts have been removed. Suspension damages may be\npresent, but can not be determined until an alignment on the vehicle has been done. Parts Prices may vary due to\nmodels and vehicle maker price updates. Please be advised if vehicle owner elects to have vehicle sent to service for\nany mechanical concerns, ALL service departments charge a vehicle diagnostic charge. If the mechanical concern is\ndeemed not related to an insurance claim, vehicle owner will be reponsible for charges.

@@ -1,0 +1,120 @@
+namespace markitdown.pdf
+
+// Expected values come from the original (tests/test_pdf.py and runs of it).
+
+priv fn word(text: str, x0: f64, x1: f64, top: f64) -> markitdown.pdfplumb.Word {
+    markitdown.pdfplumb.Word { text: text.clone(), x0, x1, top, bottom: top + 10.0, doctop: top, upright: true }
+}
+
+priv fn limited(max_output_chars: u64) -> markitdown.core.Budget {
+    markitdown.core.Budget { archive: markitdown.core.ArchiveLimits {}, pdf: markitdown.core.PdfLimits { max_output_chars } }
+}
+
+test "the partial numbering pattern" {
+    assert is_partial_numbering(".1") && is_partial_numbering(".10") && is_partial_numbering(".99")
+    assert is_partial_numbering(".\u{0663}")
+    assert !is_partial_numbering("1.") && !is_partial_numbering("1.2") && !is_partial_numbering(".1.2")
+    assert !is_partial_numbering("text") && !is_partial_numbering(".a") && !is_partial_numbering("") && !is_partial_numbering(".")
+}
+
+test "partial numbering merges across blank lines" {
+    for blank in ["", "\n\n", " \n\t"] {
+        let text = "Heading\n\n.1\n$blank\nThe intent of this Request...\nContinuation.\n\n.10\n$blank\nAvailable information."
+        assert merge_partial_numbering_lines(text) == "Heading\n\n.1 The intent of this Request...\nContinuation.\n\n.10 Available information."
+    }
+    assert merge_partial_numbering_lines("a\n .2 \n\n") == "a\n .2 \n\n"
+    assert merge_partial_numbering_lines(".1\n\u{3000}x\u{85}") == ".1 x"
+}
+
+test "ZIP signatures and PDF recognition" {
+    let txt = markitdown.core.StreamInfo { extension: .Some(".txt"), mimetype: .Some("text/plain") }
+    let pdf = markitdown.core.StreamInfo { extension: .Some(".PDF") }
+    assert has_zip_header(b"PK\x05\x06rest") && !has_zip_header(b"PK\x05") && !has_zip_header(b"%PDF")
+    assert is_pdf(txt, b"%PDF-1.7\n") && is_pdf(txt, b"\xef\xbb\xbf \r\n%PDF-2.0\r\n")
+    assert !is_pdf(txt, b"%PDF-1.7 is an example header.\n") && !is_pdf(txt, b"The header is %PDF-1.7\n")
+    assert !is_pdf(txt, b"%PDF- is a header prefix.\n") && !is_pdf(txt, b"%PDF-1.7")
+    assert is_pdf(pdf, b"x") && !is_pdf(pdf, b"") && !is_pdf(pdf, b"P") && !is_pdf(pdf, b"PK\x07\x08%PDF-1.7\n")
+    assert is_pdf(markitdown.core.StreamInfo { mimetype: .Some("application/x-pdf; v=1") }, b"abc")
+    assert accepts(b"%PDF", pdf) && !accepts(b"PK\x03\x04", pdf) && !accepts(b"%PDF", txt)
+}
+
+test "input limit and ZIP refusal" {
+    let budget = markitdown.core.Budget { archive: markitdown.core.ArchiveLimits {}, pdf: markitdown.core.PdfLimits { max_input_bytes: 10 } }
+    let zip = try read_pdf(b"PK\x03\x04xxxxxxxxxxxx", mut budget)
+    assert zip.err() == .Some(markitdown.core.Error.Unsupported("ZIP input is not a PDF")) && budget.failure == .None
+    assert (try read_pdf(b"xxxxxxxxxx", mut budget)).is_ok()
+    let over = try read_pdf(b"xxxxxxxxxxx", mut budget)
+    assert over.err() == .Some(markitdown.core.Error.Limit("PDF input byte limit exceeded"))
+    assert (try read_pdf(b"x", mut budget)).is_err()
+}
+
+test "text parts count characters and separators" {
+    let budget = limited(5)
+    let parts = TextParts {}
+    parts.append("\u{e9}\u{e9}", mut budget)?
+    assert (try parts.check_addition(1, mut budget)).is_ok()
+    let r = try parts.append("ab", mut budget)
+    assert r.err() == .Some(markitdown.core.Error.Limit("PDF output character limit exceeded"))
+    assert budget.failure == .Some("PDF output character limit exceeded")
+}
+
+priv fn boundary_words(prefix: bool) -> Vec<markitdown.pdfplumb.Word> {
+    let words: Vec<markitdown.pdfplumb.Word> = []
+    if prefix { words.push(word("Introduction", 10.0, 40.0, 0.0)) }
+    for y in [10.0f64, 20.0] {
+        words.push(word("AAA", 10.0, 13.0, y))
+        words.push(word("BBB", 110.0, 113.0, y))
+        words.push(word("CCC", 210.0, 213.0, y))
+    }
+    words
+}
+
+test "table output limit at its exact boundary" {
+    let table = "| AAA | BBB | CCC |\n| --- | --- | --- |\n| AAA | BBB | CCC |"
+    for prefix in [false, true] {
+        let expected = if prefix { "Introduction\n$table" } else { table.clone() }
+        let n = markitdown.core.char_len(expected)
+        let fits = limited(n)
+        assert form_content(boundary_words(prefix), 1000.0, mut fits)? == .Some(expected)
+        let over = limited(n - 1)
+        let r = try form_content(boundary_words(prefix), 1000.0, mut over)
+        assert r == .Err(markitdown.core.Error.Limit("PDF output character limit exceeded"))
+    }
+}
+
+test "sparse table limit precedes its cells" {
+    // 40 rows of 3 words, each in its own column: 120 columns of a 12000-point page.
+    let words: Vec<markitdown.pdfplumb.Word> = []
+    for row in 0..40 {
+        for col in 0..3 {
+            let x = ((row * 3 + col) * 100).to_f64()
+            words.push(word("A", x, x + 1.0, (row * 10).to_f64()))
+        }
+    }
+    let budget = limited(1000)
+    let r = try form_content(words, 12000.0, mut budget)
+    assert r == .Err(markitdown.core.Error.Limit("PDF output character limit exceeded"))
+}
+
+test "prose is not a form; aligned words are" {
+    let budget = markitdown.core.Budget.new()
+    assert form_content([], 612.0, mut budget)? == .None
+    assert form_content([word("Just one line of words", 72.0, 300.0, 72.0)], 612.0, mut budget)? == .None
+    // Three words 60 points apart are a one-row table.
+    let row = [word("a", 10.0, 12.0, 10.0), word("b", 70.0, 72.0, 10.0), word("c", 130.0, 132.0, 10.0)]
+    assert form_content(row, 612.0, mut budget)? == .Some("| a   | b   | c   |\n| --- | --- | --- |")
+}
+
+test "tables from words and plain Markdown tables" {
+    let words: Vec<markitdown.pdfplumb.Word> = []
+    for y in [10.0f64, 20.0, 30.0] {
+        words.push(word("Item", 10.0, 30.0, y))
+        words.push(word("Qty", 110.0, 130.0, y))
+        words.push(word("Price", 210.0, 230.0, y))
+    }
+    let tables = tables_from_words(words)?
+    assert tables.len() == 1 && tables[0].len() == 3 && tables[0][0] == ["Item", "Qty", "Price"]
+    let rows: Vec<Vec<Option<str>>> = [[.Some("a"), .None], [.Some(" "), .Some("")], [.Some("long"), .Some("b")]]
+    assert to_markdown_table(rows, true) == "|a   | |\n|----|-|\n|long|b|"
+    assert to_markdown_table(rows, false) == "|a   | |\n|long|b|"
+}

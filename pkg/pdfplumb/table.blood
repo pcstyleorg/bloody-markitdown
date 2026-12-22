@@ -1,0 +1,335 @@
+namespace markitdown.pdfplumb
+
+/// A table that `Page.find_tables` found.
+@derive(Eq, Show)
+pub struct Table {
+    pub bbox: BBox
+    /// In the order they were found.
+    pub cells: Vec<BBox>
+    /// From the top; every row has an entry for each column, `.None` where no cell starts.
+    pub rows: Vec<Vec<Option<BBox>>>
+}
+
+/// The settings pdfplumber uses when a caller gives none.
+const TOLERANCE: f64 = 3.0
+const MIN_LENGTH: f64 = 3.0
+const MIN_LENGTH_BEFORE_MERGE: f64 = 1.0
+
+/// `page.extract_tables()`: each table's rows, with `.None` for a cell that does not exist.
+pub fn Page.extract_tables(p: Page) -> Vec<Vec<Vec<Option<str>>>> {
+    p.find_tables().map { t => t.extract(p) }
+}
+
+/// `page.find_tables()` with the default settings: tables ruled by lines, rects and the straight
+/// parts of curves. The search is quadratic in the number of rulings, as the original's is.
+pub fn Page.find_tables(p: Page) -> Vec<Table> {
+    let edges = p.edges(true)
+    edges.append_move(p.edges(false))
+    let points = intersections(merge(edges))
+    tables(points, cells(points)).map { c => table(c) }
+}
+
+/// A ruling. A diagonal line counts as vertical.
+@derive(Copy)
+priv struct Edge { x0: f64, x1: f64, top: f64, bottom: f64, width: f64, height: f64, vertical: bool }
+
+/// `filter_edges(page.edges, orientation, min_length=1)`: lines, then rects, then curves.
+priv fn Page.edges(p: Page, vertical: bool) -> Vec<Edge> {
+    let out: Vec<Edge> = []
+    for s in p.lines {
+        out.push(Edge { x0: s.x0, x1: s.x1, top: s.top, bottom: s.bottom, width: s.width, height: s.height, vertical: s.top != s.bottom })
+    }
+    for s in p.rects {
+        let e = Edge { x0: s.x0, x1: s.x1, top: s.top, bottom: s.bottom, width: s.width, height: s.height, vertical: false }
+        out.push(Edge { bottom: s.top, height: 0.0, ..e })
+        out.push(Edge { top: s.top + s.height, height: 0.0, ..e })
+        out.push(Edge { x1: s.x0, width: 0.0, vertical: true, ..e })
+        out.push(Edge { x0: s.x1, width: 0.0, vertical: true, ..e })
+    }
+    for s in p.curves {
+        for i in 1..s.pts.len() {
+            let (ax, ay) = s.pts[i - 1]
+            let (bx, by) = s.pts[i]
+            if ax != bx && ay != by { continue }
+            out.push(Edge {
+                x0: if bx < ax { bx } else { ax }
+                x1: if bx > ax { bx } else { ax }
+                top: if by < ay { by } else { ay }
+                bottom: if by > ay { by } else { ay }
+                width: (ax - bx).abs()
+                height: (ay - by).abs()
+                vertical: ax == bx
+            })
+        }
+    }
+    out.retain { e => e.vertical == vertical && e.length() >= MIN_LENGTH_BEFORE_MERGE }
+    out
+}
+
+priv fn Edge.length(e: Edge) -> f64 { if e.vertical { e.height } else { e.width } }
+
+/// `merge_edges` and the length filter after it: moves nearby parallel edges onto their average,
+/// then joins those on one line. Horizontal edges come first.
+priv fn merge(edges: Vec<Edge>) -> Vec<Edge> {
+    let out: Vec<Edge> = []
+    let both: [bool; 2] = [false, true]
+    for vertical in both {
+        let line = snap(edges.filter { e => e.vertical == vertical }, vertical)
+        line.sort_by { a, b => a.position().cmp(b.position()).then(a.start().cmp(b.start())) }
+        for i in 0..line.len() {
+            let e = line[i]
+            if i > 0 && e.position() == line[i - 1].position() {
+                let last = out.len() - 1
+                if e.start() <= out[last].end() + TOLERANCE {
+                    if e.end() > out[last].end() { out[last] = out[last].extended(e.end()) }
+                    continue
+                }
+            }
+            out.push(e)
+        }
+    }
+    out.retain { e => e.length() >= MIN_LENGTH }
+    out
+}
+
+/// The coordinate that every point of an edge shares.
+priv fn Edge.position(e: Edge) -> f64 { if e.vertical { e.x0 } else { e.top } }
+
+priv fn Edge.start(e: Edge) -> f64 { if e.vertical { e.top } else { e.x0 } }
+
+priv fn Edge.end(e: Edge) -> f64 { if e.vertical { e.bottom } else { e.x1 } }
+
+/// `resize_object`.
+priv fn Edge.extended(e: Edge, to: f64) -> Edge {
+    if e.vertical { Edge { bottom: to, height: e.height + (to - e.bottom), ..e } } else { Edge { x1: to, width: to - e.x0, ..e } }
+}
+
+/// `snap_objects` for edges of one orientation. An edge moves by its distance from the average, so
+/// two that snap together can still end one bit apart; the original then treats them as two lines.
+priv fn snap(edges: Vec<Edge>, vertical: bool) -> Vec<Edge> {
+    let out: Vec<Edge> = []
+    let keys = edges.map { e => e.position() }
+    for group in cluster(keys, TOLERANCE) {
+        let mean = sum(group.map { i => keys[i] }) / group.len().to_f64()
+        for i in group {
+            let e = edges[i]
+            let by = mean - keys[i]
+            out.push(if vertical { Edge { x0: e.x0 + by, x1: e.x1 + by, ..e } } else { Edge { top: e.top + by, bottom: e.bottom + by, ..e } })
+        }
+    }
+    out
+}
+
+/// Python 3.12's `sum` of floats, which carries the rounding error along.
+priv fn sum(xs: Vec<f64>) -> f64 {
+    let total = 0.0
+    let lost = 0.0
+    for x in xs {
+        let next: f64 = total + x
+        lost += if total.abs() >= x.abs() { (total - next) + x } else { (x - next) + total }
+        total = next
+    }
+    if lost != 0.0 && lost.is_finite() { total + lost } else { total }
+}
+
+/// Where edges cross, with the edges that cross there.
+priv struct Point { x: f64, top: f64, vertical: Vec<u64>, horizontal: Vec<u64> }
+
+/// `edges_to_intersections`, sorted by `x` and then `top`.
+priv fn intersections(edges: Vec<Edge>) -> Vec<Point> {
+    let vs = edges.filter { e => e.vertical }
+    let hs = edges.filter { e => !e.vertical }
+    vs.sort_by { a, b => a.x0.cmp(b.x0).then(a.top.cmp(b.top)) }
+    hs.sort_by { a, b => a.top.cmp(b.top).then(a.x0.cmp(b.x0)) }
+    let out: Vec<Point> = []
+    // Points with the same `x` start here in `out`.
+    let column: u64 = 0
+    for v in 0..vs.len() {
+        let e = vs[v]
+        if v > 0 && e.x0 != vs[v - 1].x0 { column = out.len() }
+        let found: Vec<Point> = []
+        for h in 0..hs.len() {
+            let f = hs[h]
+            if !(e.bottom >= f.top - TOLERANCE) { break }
+            if !(e.top <= f.top + TOLERANCE && e.x0 >= f.x0 - TOLERANCE && e.x0 <= f.x1 + TOLERANCE) { continue }
+            let last = found.len()
+            if last > 0 && found[last - 1].top == f.top {
+                found[last - 1].horizontal.push(h)
+            } else {
+                found.push(Point { x: e.x0, top: f.top, vertical: [v], horizontal: [h] })
+            }
+        }
+        for p in move found { add_point(mut out, column, move p) }
+    }
+    out
+}
+
+/// Puts `p` among the points from `column` on, which are sorted by `top`.
+priv fn add_point(mut points: Vec<Point>, column: u64, move p: Point) {
+    let at = points.len()
+    while at > column && points[at - 1].top > p.top { at -= 1 }
+    if at > column && points[at - 1].top == p.top {
+        points[at - 1].vertical.append_copy(p.vertical)
+        points[at - 1].horizontal.append_copy(p.horizontal)
+        return
+    }
+    points.push(move p)
+    let k = points.len() - 1
+    while k > at {
+        points.swap(k, k - 1)
+        k -= 1
+    }
+}
+
+/// Whether one edge passes through both points. After `merge`, no two edges have the same box, so
+/// their indices tell them apart as well as the original's boxes do.
+priv fn connected(a: Vec<u64>, b: Vec<u64>) -> bool { a.any { e => b.contains(e) } }
+
+/// A cell and the points at its corners, as indices.
+@derive(Copy)
+priv struct Cell { bbox: BBox, corners: [u64; 4] }
+
+/// `intersections_to_cells`: for each point, the smallest cell whose top left corner it is.
+priv fn cells(points: Vec<Point>) -> Vec<Cell> {
+    let across = Vec.from_fn(points.len(), { i => i })
+    across.sort_by { a, b => points[a].top.cmp(points[b].top) }
+    let place: Vec<u64> = Vec.filled(points.len(), 0)
+    for k in 0..across.len() { place[across[k]] = k }
+    let out: Vec<Cell> = []
+    for i in 0..points.len() {
+        if smallest_cell(points, across, place[i], i) is .Some(c) { out.push(move c) }
+    }
+    out
+}
+
+/// `across` lists the points by row, and `points[i]` is at `across[at]`.
+priv fn smallest_cell(points: Vec<Point>, across: Vec<u64>, at: u64, i: u64) -> Option<Cell> {
+    for below in i + 1..points.len() {
+        if points[below].x != points[i].x { break }
+        if !connected(points[i].vertical, points[below].vertical) { continue }
+        for k in at + 1..across.len() {
+            let right = across[k]
+            if points[right].top != points[i].top { break }
+            if !connected(points[i].horizontal, points[right].horizontal) { continue }
+            let .Some(corner) = find_point(points, points[right].x, points[below].top) else { continue }
+            if connected(points[corner].vertical, points[right].vertical) && connected(points[corner].horizontal, points[below].horizontal) {
+                return .Some(Cell { bbox: BBox { x0: points[i].x, top: points[i].top, x1: points[right].x, bottom: points[below].top }, corners: [i, below, right, corner] })
+            }
+        }
+    }
+    .None
+}
+
+priv fn find_point(points: Vec<Point>, x: f64, top: f64) -> Option<u64> {
+    let lo: u64 = 0
+    let hi = points.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if points[mid].x < x || (points[mid].x == x && points[mid].top < top) { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < points.len() && points[lo].x == x && points[lo].top == top { .Some(lo) } else { .None }
+}
+
+/// `cells_to_tables`: groups cells that share a corner, and drops groups of one.
+priv fn tables(points: Vec<Point>, cells: Vec<Cell>) -> Vec<Vec<BBox>> {
+    let groups: Vec<Vec<BBox>> = []
+    // The group that last claimed each point, counting from 1.
+    let owner: Vec<u64> = Vec.filled(points.len(), 0)
+    let left = Vec.from_fn(cells.len(), { i => i })
+    let current: Vec<BBox> = []
+    while !left.is_empty() {
+        let before = current.len()
+        let id = groups.len() + 1
+        let rest: Vec<u64> = []
+        for i in left {
+            let corners = cells[i].corners
+            let touches = false
+            for c in corners { if owner[c] == id { touches = true } }
+            if current.is_empty() || touches {
+                for c in corners { owner[c] = id }
+                current.push(cells[i].bbox)
+            } else {
+                rest.push(i)
+            }
+        }
+        left = move rest
+        if current.len() == before { groups.push(std.mem.replace(mut current, [])) }
+    }
+    if !current.is_empty() { groups.push(move current) }
+    groups.sort_by { a, b =>
+        let p = first_corner(a)
+        let q = first_corner(b)
+        p.0.cmp(q.0).then(p.1.cmp(q.1))
+    }
+    groups.retain { g => g.len() > 1 }
+    groups
+}
+
+/// The least `(top, x0)` of a group's cells.
+priv fn first_corner(cells: Vec<BBox>) -> (f64, f64) {
+    let top = cells[0].top
+    let x0 = cells[0].x0
+    for c in cells {
+        if c.top < top || (c.top == top && c.x0 < x0) {
+            top = c.top
+            x0 = c.x0
+        }
+    }
+    (top, x0)
+}
+
+/// `Table.rows`, for a table that has cells.
+priv fn table(cells: Vec<BBox>) -> Table {
+    let sorted = cells.clone()
+    sorted.sort_by { a, b => a.top.cmp(b.top).then(a.x0.cmp(b.x0)) }
+    let columns = cells.map { c => c.x0 }
+    columns.sort()
+    columns.dedup()
+    let rows: Vec<Vec<Option<BBox>>> = []
+    for i in 0..sorted.len() {
+        if i == 0 || sorted[i].top != sorted[i - 1].top { rows.push(Vec.filled(columns.len(), .None)) }
+        let last = rows.len() - 1
+        if (try columns.binary_search(sorted[i].x0)).ok() is .Some(c) { rows[last][c] = .Some(sorted[i]) }
+    }
+    Table { bbox: around(cells), cells: cells.clone(), rows }
+}
+
+/// The box around boxes, of which there is at least one.
+priv fn around(cells: Vec<BBox>) -> BBox {
+    let b = cells[0]
+    for c in cells {
+        if c.x0 < b.x0 { b.x0 = c.x0 }
+        if c.top < b.top { b.top = c.top }
+        if c.x1 > b.x1 { b.x1 = c.x1 }
+        if c.bottom > b.bottom { b.bottom = c.bottom }
+    }
+    b
+}
+
+/// `Table.extract()`: the text of each cell, from the chars whose center it holds.
+pub fn Table.extract(t: Table, p: Page) -> Vec<Vec<Option<str>>> {
+    let out: Vec<Vec<Option<str>>> = []
+    for row in t.rows {
+        let present: Vec<BBox> = []
+        for cell in row { if cell is .Some(c) { present.push(c) } }
+        if present.is_empty() { continue }
+        let bbox = around(present)
+        let chars: Vec<u64> = []
+        for i in 0..p.chars.len() { if p.chars[i].centered_in(bbox) { chars.push(i) } }
+        let texts: Vec<Option<str>> = []
+        for cell in row {
+            match cell {
+                .Some(c) => texts.push(.Some(cell_text(p.chars, chars.filter { i => p.chars[i].centered_in(c) }))),
+                .None => texts.push(.None),
+            }
+        }
+        out.push(move texts)
+    }
+    out
+}
+
+priv fn Char.centered_in(c: Char, b: BBox) -> bool {
+    let y = (c.top + c.bottom) / 2.0
+    let x = (c.x0 + c.x1) / 2.0
+    x >= b.x0 && x < b.x1 && y >= b.top && y < b.bottom
+}
