@@ -11,29 +11,164 @@ pub enum Error {
     BadUri(str)
     /// `requests.HTTPError`.
     Status { code: u64, message: str }
-    /// Any other `requests.RequestException`.
+    /// Any other `requests.RequestException`. A `TypeError` the original raises while parsing a
+    /// malformed `Content-Disposition` lands here too, with its Python text after `TypeError: `.
     Request(str)
     /// `OSError`, with its errno and `str(exc)`.
     Io { errno: Option<i64>, message: str }
-    /// The input is over `PdfLimits.max_input_bytes`.
+    /// The input is over `PdfLimits.max_input_bytes`, or over `MAX_INPUT_BYTES` when it is not a
+    /// PDF.
     Limit(str)
 }
+
+/// The most bytes read from any input that is not recognized as a PDF (256 MiB). The original
+/// has no such bound; a recognized PDF is bounded by `PdfLimits.max_input_bytes` instead.
+pub const MAX_INPUT_BYTES: u64 = 268_435_456
+
+/// The text of `Error.Limit` when a recognized PDF is over `PdfLimits.max_input_bytes`.
+pub const PDF_LIMIT_MESSAGE: str = "PDF input byte limit exceeded"
+
+/// The text of `Error.Limit` when other input is over `MAX_INPUT_BYTES`.
+pub const INPUT_LIMIT_MESSAGE: str = "Input byte limit exceeded"
 
 /// The scheme of a source, lowercased, when `convert` should treat it as a URI: one of `http`,
 /// `https`, `file` and `data`.
 pub fn uri_scheme(source: str) -> Option<str> {
-    let _ = source
-    .None
+    let scheme = py_scheme(markitdown.core.strip(source))
+    if scheme == "http" || scheme == "https" || scheme == "file" || scheme == "data" { .Some(scheme.clone()) } else { .None }
 }
 
 /// Reads a local file and describes it as `convert_local` does.
 pub fn read_local(path: str, limits: markitdown.core.PdfLimits) -> Fetched needs { std.sys.Fs } fails { Error } {
-    let _ = (path.len(), limits.max_input_bytes)
-    fail Error.BadUri("net is not ported yet")
+    read_local_hinted(path, markitdown.core.StreamInfo {}, limits)?
+}
+
+/// `read_local` with the caller's `stream_info`, which the original merges into its first guess
+/// before anything is read.
+pub fn read_local_hinted(path: str, hints: markitdown.core.StreamInfo, limits: markitdown.core.PdfLimits) -> Fetched needs { std.sys.Fs } fails { Error } {
+    let info = markitdown.core.StreamInfo {
+        local_path: .Some(path.clone())
+        extension: .Some(markitdown.core.splitext(path))
+        filename: .Some(markitdown.core.basename(path).clone())
+    }.updated(hints)
+    if path.contains("\u{0}") { fail Error.BadUri("embedded null byte") }
+    let fd = std.sys.Fs.open(path, .Read) catch { e => fail io_error(e, path) }
+    let res = try read_fd(fd, path, info, limits)
+    std.sys.Fs.close(move fd) catch { _ => () }
+    let data = match move res {
+        .Ok(d) => d,
+        .Err(e) => fail e,
+    }
+    Fetched { data, info }
+}
+
+priv fn read_fd(fd: std.os.Fd, path: str, info: markitdown.core.StreamInfo, limits: markitdown.core.PdfLimits) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
+    let st = std.sys.Fs.stat_fd(fd) catch { e => fail io_error(e, path) }
+    if st.kind is .Dir { fail io_error(std.sys.io(.IsDir, path), path) }
+    let guard = guard_new(info, limits)
+    let out = std.bytes.Bytes.new()
+    loop {
+        let before = out.len()
+        let n = std.sys.Fs.read_some(fd, mut out) catch { e => fail io_error(e, path) }
+        if n == 0 { break }
+        guard_add(mut guard, out.view_of()[before..])?
+    }
+    std.bytes.Bytes.into_vec(move out)
 }
 
 /// Reads any supported URI and describes it as `convert_uri` does.
 pub fn fetch(uri: str, limits: markitdown.core.PdfLimits) -> Fetched needs { std.sys.Fs, http.Client } fails { Error } {
-    let _ = (uri.len(), limits.max_input_bytes)
-    fail Error.BadUri("net is not ported yet")
+    fetch_hinted(uri, markitdown.core.StreamInfo {}, limits)?
+}
+
+/// `fetch` with the caller's `stream_info`, which the original merges into its first guess
+/// before the PDF limit is applied.
+pub fn fetch_hinted(uri: str, hints: markitdown.core.StreamInfo, limits: markitdown.core.PdfLimits) -> Fetched needs { std.sys.Fs, http.Client } fails { Error } {
+    let u: str = markitdown.core.strip(uri).clone()
+    let scheme = py_scheme(u)
+    if scheme == "file" {
+        let fp = file_uri_to_path(u)?
+        if fp.netloc is .Some(n) {
+            if n != "localhost" { fail Error.BadUri("Unsupported file URI: $u. Netloc must be empty or localhost.") }
+        }
+        return read_local_hinted(fp.path, hints, limits)?
+    }
+    if scheme == "data" { return read_data_uri(u, hints, limits)? }
+    if scheme == "http" || scheme == "https" { return fetch_http(u, hints, limits)? }
+    let first: str = match find_at(u, ":", 0) {
+        .Some(at) => u[..at].clone(),
+        .None => u.clone(),
+    }
+    fail Error.BadUri("Unsupported URI scheme: $first. Supported schemes are: file:, data:, http:, https:")
+}
+
+/// The data URI branch of `convert_uri`.
+priv fn read_data_uri(uri: str, hints: markitdown.core.StreamInfo, limits: markitdown.core.PdfLimits) -> Fetched fails { Error } {
+    let header = data_uri_header(uri)?
+    let info = markitdown.core.StreamInfo { mimetype: header.mimetype.clone(), charset: header.attribute("charset") }.updated(hints)
+    let guard = guard_new(info, limits)
+    let chunks = DataChunks.new(header)
+    let out = std.bytes.Bytes.new()
+    while chunks.next(uri)? is .Some(chunk) {
+        guard_add(mut guard, chunk)?
+        out.push_bytes(chunk)
+    }
+    Fetched { data: std.bytes.Bytes.into_vec(move out), info }
+}
+
+/// `PdfInputGuard`, plus the bound on other input.
+priv struct Guard {
+    info: markitdown.core.StreamInfo
+    limits: markitdown.core.PdfLimits
+    prefix: std.bytes.Bytes
+    size: u64
+    recognized: bool
+}
+
+priv fn guard_new(info: markitdown.core.StreamInfo, limits: markitdown.core.PdfLimits) -> Guard {
+    Guard { info: info.clone(), limits: limits.clone(), prefix: std.bytes.Bytes.new(), size: 0, recognized: false }
+}
+
+/// `PdfInputGuard.add`.
+priv fn guard_add(mut g: Guard, data: [u8]) fails { Error } {
+    g.size = std.u64.saturating_add(g.size, data.len())
+    if g.prefix.len() < 1024 {
+        let take = std.num.min<u64>(1024 - g.prefix.len(), data.len())
+        g.prefix.push_bytes(data[..take])
+        g.recognized = markitdown.pdf.is_pdf(g.info, g.prefix.view_of())
+    }
+    if g.recognized {
+        if g.size > g.limits.max_input_bytes { fail Error.Limit(PDF_LIMIT_MESSAGE) }
+    } else if g.size > MAX_INPUT_BYTES {
+        fail Error.Limit(INPUT_LIMIT_MESSAGE)
+    }
+}
+
+/// The most bytes any input may have before the guard decides.
+priv fn input_bound(limits: markitdown.core.PdfLimits) -> u64 {
+    std.num.max<u64>(MAX_INPUT_BYTES, limits.max_input_bytes)
+}
+
+/// `OSError` as Python words it: `[Errno 2] No such file or directory: 'x.pdf'`.
+priv fn io_error(e: std.sys.IoError, path: str) -> Error {
+    let errno: Option<i64> = match e.kind {
+        .NotFound => .Some(2),
+        .Denied => .Some(13),
+        .Exists => .Some(17),
+        .NotDir => .Some(20),
+        .IsDir => .Some(21),
+        .NotEmpty => .Some(39),
+        .Invalid => .Some(22),
+        .TimedOut => .Some(110),
+        .BrokenPipe => .Some(32),
+        .WouldBlock => .Some(11),
+        .UnexpectedEof => .None,
+        .Other { code } => .Some(code.to_i64()),
+    }
+    let text = e.kind.message()
+    let message = match errno {
+        .Some(n) => "[Errno $n] $text: ${py_repr(path)}",
+        .None => text,
+    }
+    Error.Io { errno, message }
 }
