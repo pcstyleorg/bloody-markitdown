@@ -1,0 +1,541 @@
+/// markdownify 1.2.4 as MarkItDown's `_CustomMarkdownify` configures and overrides it: ATX headings,
+/// `*` for emphasis, `*` and `_` escaped and nothing else, no wrapping, no header inference.
+namespace markitdown.htmlmd
+
+/// Python's recursion limit. The original stops converting when it needs more stack frames than
+/// this, so the port counts the frames the original would have open.
+const RECURSION_LIMIT: u64 = 1000
+
+/// What the conversions ask about `parent_tags`, the names of the tags around a node up to the one
+/// the conversion started at.
+@derive(Copy)
+priv struct Parents {
+    pre: bool = false
+    li: bool = false
+    /// `_noformat`: inside `pre`, `code`, `kbd` or `samp`.
+    noformat: bool = false
+    /// `_inline`: inside a heading or a table cell.
+    inline: bool = false
+}
+
+/// What stays the same for a whole conversion.
+priv struct Run {
+    keep_data_uris: bool
+    /// Whether the conversion started somewhere below a `<pre>`.
+    below_pre: bool
+    /// The first tag to finish. See `call_error`.
+    first_tag: Option<str> = .None
+}
+
+/// Converts `id` and everything below it. `frame` is the number of Python stack frames open when
+/// the original calls `process_tag` on it.
+priv fn render(dom: markitdown.html.Dom, id: u64, opts: markitdown.core.Options, frame: u64) -> str fails { markitdown.core.Error } {
+    let run = Run { keep_data_uris: opts.keep_data_uris, below_pre: has_ancestor(dom, id, "pre") }
+    process_tag(dom, id, mut run, Parents {}, frame)?
+}
+
+/// `process_tag`. The recursion stops at about 500 levels, where the original's does.
+priv fn process_tag(dom: markitdown.html.Dom, id: u64, mut run: Run, parents: Parents, frame: u64) -> str fails { markitdown.core.Error } {
+    let name = tag_name(dom, id)
+    let inner = Parents {
+        pre: parents.pre || name == "pre"
+        li: parents.li || name == "li"
+        noformat: parents.noformat || name == "pre" || name == "code" || name == "kbd" || name == "samp"
+        inline: parents.inline || name == "td" || name == "th" || is_heading(name)
+    }
+    let in_pre = inner.pre || run.below_pre
+
+    let out = std.text.Builder.new()
+    // How many newlines at the end of `out` came after the last child's content.
+    let trailing: u64 = 0
+    let at = dom.nodes[id].first_child
+    while at is .Some(child) {
+        at = dom.nodes[child].next
+        let is_tag = dom.nodes[child].kind is .Element
+        if !is_tag && can_ignore(dom, child) { continue }
+        let text = if is_tag { process_tag(dom, child, mut run, inner, frame + 2)? } else { process_text(dom, child, inner, frame + 2)? }
+        if in_pre {
+            out.push_str(text)
+            continue
+        }
+        // Where one child ends in newlines and the next starts with some, keep the longer run, but
+        // no more than two. A child that is all newlines counts as leading only.
+        let lead = text.skip_bytes(0, { b => b == '\n' })
+        let end = text.rskip_bytes(text.len(), { b => b == '\n' })
+        let newlines = lead
+        if trailing > 0 && lead > 0 {
+            out.truncate(out.len() - trailing)
+            newlines = std.num.min(2, std.num.max(trailing, lead))
+        }
+        for _ in 0..newlines { out.push_byte('\n') }
+        out.push_str(text[lead..])
+        if !text.is_empty() { trailing = if end > lead { text.len() - end } else { 0 } }
+    }
+
+    if frame + frames_below(dom, id, name, parents.pre || run.below_pre, !out.is_empty()) > RECURSION_LIMIT { fail recursion_error() }
+    convert_tag(dom, id, name, out.finish(), mut run, parents)?
+}
+
+/// How many more stack frames the original opens to finish a tag after its children. Nearly all of
+/// it is spent in BeautifulSoup's `find_*` methods, which go deeper when a candidate matches.
+priv fn frames_below(dom: markitdown.html.Dom, id: u64, name: str, in_pre: bool, has_text: bool) -> u64 {
+    let find_parent: u64 = if in_pre { 9 } else if dom.nodes[id].parent is .None { 6 } else { 7 }
+    match name {
+        "pre" => 3,
+        "a" if has_text => find_parent + 1,
+        "tr" => if prev_element(dom, id) is .Some(_) { 11 } else { 9 },
+        "video" => if (dom.attr(id, "src") ?? "").is_empty() && dom.find(id, "source") is .Some(_) { 11 } else { find_parent },
+        _ => find_parent,
+    }
+}
+
+priv fn recursion_error() -> markitdown.core.Error { markitdown.core.failed("RecursionError", "maximum recursion depth exceeded") }
+
+/// `_can_ignore`, for nodes that are not tags: comments, and whitespace next to the inner or outer
+/// edge of a block.
+priv fn can_ignore(dom: markitdown.html.Dom, id: u64) -> bool {
+    let node: view markitdown.html.Node = dom.nodes[id]
+    if node.kind is .Comment | .Doctype { return true }
+    if !is_blank(node.text) { return false }
+    (is_block(dom, node.parent) && (is_falsy(dom, node.prev) || is_falsy(dom, node.next)))
+        || is_block_or_pre(dom, node.prev)
+        || is_block_or_pre(dom, node.next)
+}
+
+/// `process_text`.
+priv fn process_text(dom: markitdown.html.Dom, id: u64, parents: Parents, frame: u64) -> str fails { markitdown.core.Error } {
+    let node: view markitdown.html.Node = dom.nodes[id]
+    let beside_tag = is_element(dom, node.prev) || is_element(dom, node.next)
+    if frame + (if beside_tag { 3 } else { 2 }) > RECURSION_LIMIT { fail recursion_error() }
+
+    let text = normalize_text(node.text, !parents.pre, !parents.noformat)
+    let in_block = is_block(dom, node.parent)
+    if is_block_or_pre(dom, node.prev) || (in_block && is_falsy(dom, node.prev)) {
+        text = text[text.skip_bytes(0, { b => is_ascii_blank(b) })..].clone()
+    }
+    if is_block_or_pre(dom, node.next) || (in_block && is_falsy(dom, node.next)) {
+        text = markitdown.core.rstrip(text).clone()
+    }
+    text
+}
+
+/// With `collapse`, turns each run of spaces, tabs and line ends into one newline if it has a line
+/// end and one space if not. With `escape`, puts a backslash before `*` and `_`.
+priv fn normalize_text(text: str, collapse: bool, escape: bool) -> str {
+    let out = std.text.Builder.with_capacity(text.len())
+    let at: u64 = 0
+    while at < text.len() {
+        let end = text.skip_bytes(at, { b => !is_ascii_blank(b) && b != '*' && b != '_' })
+        out.push_str(text[at..end])
+        at = end
+        if at == text.len() { break }
+        let b = text.byte(at)
+        if b == '*' || b == '_' {
+            if escape { out.push_byte('\\') }
+            out.push_byte(b)
+            at += 1
+        } else {
+            end = text.skip_bytes(at, { b => is_ascii_blank(b) })
+            let run: view str = text[at..end]
+            if !collapse {
+                out.push_str(run)
+            } else if run.contains("\n") || run.contains("\r") {
+                out.push_byte('\n')
+            } else {
+                out.push_byte(' ')
+            }
+            at = end
+        }
+    }
+    out.finish()
+}
+
+priv fn is_ascii_blank(b: u8) -> bool { b == ' ' || b == '\t' || b == '\r' || b == '\n' }
+
+/// Python's `s.strip() == ""`.
+priv fn is_blank(s: str) -> bool {
+    for c in s.chars() {
+        if !markitdown.core.is_py_space(c) { return false }
+    }
+    true
+}
+
+// The tree, as the original asks about it.
+
+priv fn tag_name(dom: markitdown.html.Dom, id: u64) -> str {
+    if dom.nodes[id].kind is .Document { "[document]" } else { dom.nodes[id].name.clone() }
+}
+
+/// The name of the parent, or `""` for a node without one.
+priv fn parent_name(dom: markitdown.html.Dom, id: u64) -> str {
+    if dom.nodes[id].parent is .Some(p) { tag_name(dom, p) } else { "" }
+}
+
+priv fn has_ancestor(dom: markitdown.html.Dom, id: u64, name: str) -> bool {
+    let at = dom.nodes[id].parent
+    while at is .Some(p) {
+        if dom.is_element(p, name) { return true }
+        at = dom.nodes[p].parent
+    }
+    false
+}
+
+priv fn is_element(dom: markitdown.html.Dom, id: Option<u64>) -> bool {
+    if id is .Some(n) { dom.nodes[n].kind is .Element } else { false }
+}
+
+/// `not el`: true for a missing node, and also for an empty string such as the comment `<!---->`.
+priv fn is_falsy(dom: markitdown.html.Dom, id: Option<u64>) -> bool {
+    let .Some(n) = id else { return true }
+    !(dom.nodes[n].kind is .Element | .Document) && dom.nodes[n].text.is_empty()
+}
+
+/// The regular expression `h\d+`, matched at the start of the name only.
+priv fn is_heading(name: str) -> bool {
+    name.len() > 1 && name.starts_with("h") && decimal_value(std.text.decode_char(name, 1).c) is .Some(_)
+}
+
+/// `should_remove_whitespace_inside`.
+priv fn is_block(dom: markitdown.html.Dom, id: Option<u64>) -> bool {
+    let .Some(n) = id else { return false }
+    if !(dom.nodes[n].kind is .Element) { return false }
+    let name: view str = dom.nodes[n].name
+    match name {
+        "p" | "blockquote" | "article" | "div" | "section" | "ol" | "ul" | "li" | "dl" | "dt" | "dd" => true,
+        "table" | "thead" | "tbody" | "tfoot" | "tr" | "td" | "th" => true,
+        _ => is_heading(name),
+    }
+}
+
+/// `should_remove_whitespace_outside`.
+priv fn is_block_or_pre(dom: markitdown.html.Dom, id: Option<u64>) -> bool {
+    let .Some(n) = id else { return false }
+    is_block(dom, id) || dom.is_element(n, "pre")
+}
+
+priv fn prev_element(dom: markitdown.html.Dom, id: u64) -> Option<u64> {
+    let at = dom.nodes[id].prev
+    while at is .Some(n) {
+        if dom.nodes[n].kind is .Element { return at }
+        at = dom.nodes[n].prev
+    }
+    .None
+}
+
+// Conversions of one tag, given its converted content.
+
+/// `get_conv_fn` and the function it finds.
+priv fn convert_tag(dom: markitdown.html.Dom, id: u64, name: str, move text: str, mut run: Run, parents: Parents) -> str fails { markitdown.core.Error } {
+    if call_error(name, run.first_tag) is .Some(message) { fail markitdown.core.failed("TypeError", message) }
+    if run.first_tag is .None { run.first_tag = .Some(name.clone()) }
+    match name {
+        "[document]" => text.trim_bytes({ b => b == '\n' }),
+        "a" => convert_a(dom, id, text, run.below_pre || parents.pre),
+        "b" | "strong" => mark_up(move text, "**", "**", parents),
+        "em" | "i" => mark_up(move text, "*", "*", parents),
+        "del" | "s" | "strike" => mark_up(move text, "~~", "~~", parents),
+        "sub" | "sup" => mark_up(move text, "", "", parents),
+        "u" => if is_blank(text) { text } else { mark_up(move text, "<u>", "</u>", Parents {}) },
+        "blockquote" => convert_blockquote(text, parents),
+        "br" => if !parents.inline { "  \n$text" } else if text.is_empty() { " " } else { "$text " },
+        "caption" => "${markitdown.core.strip(text)}\n\n",
+        "code" | "kbd" | "samp" => convert_code(move text, parents),
+        "dd" => convert_dd(text, parents),
+        "div" | "article" | "section" | "dl" => convert_div(markitdown.core.strip(text), parents),
+        "dt" => convert_dt(text, parents),
+        "figcaption" | "table" => "\n\n${markitdown.core.strip(text)}\n\n",
+        "hr" => "\n\n---\n\n",
+        "img" => convert_img(dom, id, run.keep_data_uris),
+        "input" => convert_input(dom, id),
+        "li" => convert_li(dom, id, text)?,
+        "p" => convert_div(text.trim_bytes({ b => is_ascii_blank(b) }), parents),
+        "pre" => convert_pre(text),
+        "q" => "\"$text\"",
+        "script" | "style" => "",
+        "td" | "th" => convert_cell(dom, id, text)?,
+        "tr" => convert_tr(dom, id, text)?,
+        "ul" | "ol" | "list" => convert_list(dom, id, text, parents),
+        "video" => convert_video(dom, id, move text, parents),
+        _ => if is_heading(name) { convert_heading(name, move text, parents)? } else { text },
+    }
+}
+
+/// The original looks conversions up as attributes called `convert_<tag>`, so a few tag names reach
+/// attributes that were not meant for tags, and calling those raises `TypeError`. `fn_cache` is
+/// the dictionary of conversions looked up so far, which counts as missing while it is empty.
+priv fn call_error(name: str, first_tag: Option<str>) -> Option<str> {
+    match name {
+        "hn" => .Some("_CustomMarkdownify.convert_hn() missing 1 required positional argument: 'text'"),
+        "soup" => .Some("_CustomMarkdownify.convert_soup() got an unexpected keyword argument 'parent_tags'"),
+        "fn_cache" | "fn-cache" | "fn:cache" | "fn[cache" | "fn]cache" => {
+            if first_tag is .None || first_tag == .Some(name.clone()) { .None } else { .Some("'dict' object is not callable") }
+        },
+        _ => .None,
+    }
+}
+
+/// `chomp`: moves a space at either end of the text out of the markup around it.
+priv struct Chomped { prefix: str, text: str, suffix: str }
+
+priv fn chomp(text: str) -> Chomped {
+    Chomped {
+        prefix: if text.starts_with(" ") { " " } else { "" }
+        text: markitdown.core.strip(text).clone()
+        suffix: if text.ends_with(" ") { " " } else { "" }
+    }
+}
+
+/// `abstract_inline_conversion`.
+priv fn mark_up(move text: str, open: str, close: str, parents: Parents) -> str {
+    if parents.noformat { return text }
+    let c = chomp(text)
+    if c.text.is_empty() { "" } else { "${c.prefix}$open${c.text}$close${c.suffix}" }
+}
+
+/// Puts `prefix` before every line, or `blank` in place of an empty one.
+priv fn prefix_lines(text: str, prefix: str, blank: str) -> str {
+    let out = std.text.Builder.with_capacity(text.len())
+    let first = true
+    for line in text.split("\n") {
+        if !first { out.push_byte('\n') }
+        first = false
+        if line.is_empty() {
+            out.push_str(blank)
+        } else {
+            out.push_str(prefix)
+            out.push_str(line)
+        }
+    }
+    out.finish()
+}
+
+priv fn quoted_title(dom: markitdown.html.Dom, id: u64) -> str {
+    let title = dom.attr(id, "title") ?? ""
+    if title.is_empty() { "" } else { " \"${title.replace("\"", "\\\"")}\"" }
+}
+
+/// Unlike most inline tags, a link is still written inside `<code>`; only `<pre>` stops it.
+priv fn convert_a(dom: markitdown.html.Dom, id: u64, text: str, in_pre: bool) -> str {
+    let c = chomp(text)
+    if c.text.is_empty() || in_pre { return c.text }
+    let href = dom.attr(id, "href") ?? ""
+    if !href.is_empty() {
+        let .Some(cleaned) = clean_href(href) else { return "${c.prefix}${c.text}${c.suffix}" }
+        href = cleaned
+    }
+    if href.is_empty() { return c.text }
+    let title = quoted_title(dom, id)
+    if title.is_empty() && c.text.replace("\\_", "_") == href { return "<$href>" }
+    "${c.prefix}[${c.text}]($href$title)${c.suffix}"
+}
+
+priv fn convert_blockquote(text: str, parents: Parents) -> str {
+    let trimmed = text.trim_bytes({ b => is_ascii_blank(b) })
+    if parents.inline { return " $trimmed " }
+    if trimmed.is_empty() { return "\n" }
+    "\n${prefix_lines(trimmed, "> ", ">")}\n\n"
+}
+
+priv fn convert_code(move text: str, parents: Parents) -> str {
+    if parents.noformat { return text }
+    let c = chomp(text)
+    if c.text.is_empty() { return "" }
+    // The delimiter is one backtick longer than the longest run inside.
+    let longest: u64 = 0
+    let at: u64 = 0
+    while at < c.text.len() {
+        let end = c.text.skip_bytes(at, { b => b == '`' })
+        longest = std.num.max(longest, end - at)
+        at = end + 1
+    }
+    let ticks = std.text.repeat("`", longest + 1)
+    let pad = if longest > 0 { " " } else { "" }
+    "${c.prefix}$ticks$pad${c.text}$pad$ticks${c.suffix}"
+}
+
+/// `convert_div`, and `convert_p` too: they differ in what they strip, which the caller has done.
+priv fn convert_div(trimmed: str, parents: Parents) -> str {
+    if parents.inline { " $trimmed " } else if trimmed.is_empty() { "" } else { "\n\n$trimmed\n\n" }
+}
+
+priv fn convert_dd(text: str, parents: Parents) -> str {
+    let trimmed = markitdown.core.strip(text)
+    if parents.inline { return " $trimmed " }
+    if trimmed.is_empty() { return "\n" }
+    ":${prefix_lines(trimmed, "    ", "")[1..]}\n"
+}
+
+priv fn convert_dt(text: str, parents: Parents) -> str {
+    let term = spaces_collapsed(markitdown.core.strip(text))
+    if parents.inline { " $term " } else if term.is_empty() { "\n" } else { "\n\n$term\n" }
+}
+
+/// `re_all_whitespace.sub(' ', text)`.
+priv fn spaces_collapsed(text: str) -> str { normalize_text(text, true, false).replace("\n", " ") }
+
+priv fn convert_heading(name: str, move text: str, parents: Parents) -> str fails { markitdown.core.Error } {
+    let end: u64 = 1
+    while end < name.len() {
+        let d = std.text.decode_char(name, end)
+        if decimal_value(d.c) is .None { break }
+        end += d.len
+    }
+    let level = clamped_int(name[1..end], 6)?
+    if parents.inline { return text }
+    "\n\n${std.text.repeat("#", level)} ${spaces_collapsed(markitdown.core.strip(text))}\n\n"
+}
+
+/// Images are written as images even in headings and table cells. A `data:` URI gives way to
+/// `data-src`, and is otherwise cut at its first comma, unless `keep_data_uris` is set.
+priv fn convert_img(dom: markitdown.html.Dom, id: u64, keep_data_uris: bool) -> str {
+    let alt = (dom.attr(id, "alt") ?? "").replace("\n", " ")
+    let src = dom.attr(id, "src") ?? ""
+    let lazy = dom.attr(id, "data-src") ?? ""
+    if !lazy.is_empty() && (src.is_empty() || (is_data_uri(src) && !keep_data_uris)) { src = lazy }
+    if is_data_uri(src) && !keep_data_uris { src = "${src[..src.find(",") ?? src.len()]}..." }
+    "![$alt]($src${quoted_title(dom, id)})"
+}
+
+priv fn is_data_uri(src: str) -> bool {
+    src.len() >= 5 && src.is_char_boundary(5) && std.text.eq_ignore_ascii_case(src[..5], "data:")
+}
+
+priv fn convert_input(dom: markitdown.html.Dom, id: u64) -> str {
+    if (dom.attr(id, "type") ?? "") != "checkbox" { return "" }
+    if dom.attr(id, "checked") is .Some(_) { "[x] " } else { "[ ] " }
+}
+
+/// `convert_list`. The next sibling with content decides whether a blank line follows.
+priv fn convert_list(dom: markitdown.html.Dom, id: u64, text: str, parents: Parents) -> str {
+    if parents.li { return "\n${markitdown.core.rstrip(text)}" }
+    let at = dom.nodes[id].next
+    while at is .Some(n) {
+        let node: view markitdown.html.Node = dom.nodes[n]
+        if node.kind is .Element {
+            if node.name == "ul" || node.name == "ol" { break }
+            return "\n\n$text\n"
+        }
+        if !(node.kind is .Comment | .Doctype) && !is_blank(node.text) { return "\n\n$text\n" }
+        at = node.next
+    }
+    "\n\n$text"
+}
+
+priv fn convert_li(dom: markitdown.html.Dom, id: u64, text: str) -> str fails { markitdown.core.Error } {
+    let trimmed = markitdown.core.strip(text)
+    if trimmed.is_empty() { return "\n" }
+    let bullet = ""
+    if parent_name(dom, id) == "ol" {
+        let before: u64 = 0
+        let at = dom.nodes[id].prev
+        while at is .Some(n) {
+            if dom.is_element(n, "li") { before += 1 }
+            at = dom.nodes[n].prev
+        }
+        let start = if dom.nodes[id].parent is .Some(p) { dom.attr(p, "start") ?? "" } else { "" }
+        bullet = "${add_to_int(if is_numeric(start) { start } else { "1" }, before)?}. "
+    } else {
+        // The bullet follows the number of lists around the item, up to the top of the page.
+        let depth: u64 = 0
+        let at = dom.nodes[id].parent
+        while at is .Some(p) {
+            if dom.is_element(p, "ul") { depth += 1 }
+            at = dom.nodes[p].parent
+        }
+        bullet = match depth % 3 {
+            1 => "* ",
+            2 => "+ ",
+            _ => "- ",
+        }
+    }
+    let width = bullet.len()
+    "$bullet${prefix_lines(trimmed, std.text.repeat(" ", width), "")[width..]}\n"
+}
+
+/// `convert_pre`, with `strip_pre`: blank lines go from the start, spaces and newlines from the end.
+priv fn convert_pre(text: str) -> str {
+    if text.is_empty() { return "" }
+    let blank = text.skip_bytes(0, { b => b == ' ' || b == '\n' })
+    let from = (text[..blank].rfind("\n") catch { NotFound { .. } => return fenced(text) }) + 1
+    fenced(text[from..])
+}
+
+priv fn fenced(code: str) -> str { "\n\n```\n${code[..code.rskip_bytes(code.len(), { b => b == ' ' || b == '\n' })]}\n```\n\n" }
+
+/// The columns a cell covers.
+priv fn colspan(dom: markitdown.html.Dom, id: u64) -> u64 fails { markitdown.core.Error } {
+    let span = dom.attr(id, "colspan") ?? ""
+    if is_digits(span) { clamped_int(span, 1000)? } else { 1 }
+}
+
+priv fn convert_cell(dom: markitdown.html.Dom, id: u64, text: str) -> str fails { markitdown.core.Error } {
+    let trimmed = markitdown.core.strip(text).clone()
+    " ${trimmed.replace("\n", " ")}${std.text.repeat(" |", colspan(dom, id)?)}"
+}
+
+/// Writes the line that makes a row a header: below it if it is one, or below an empty row above it
+/// if the table starts without one.
+priv fn convert_tr(dom: markitdown.html.Dom, id: u64, text: str) -> str fails { markitdown.core.Error } {
+    let row = "|$text\n"
+    if prev_element(dom, id) is .Some(_) { return row }
+
+    let only_headers = true
+    let columns: u64 = 0
+    for cell in dom.find_all(id, ["td", "th"]) {
+        if dom.nodes[cell].name != "th" { only_headers = false }
+        columns += colspan(dom, cell)?
+    }
+    let rule = table_line("---", columns)
+    let parent = parent_name(dom, id)
+    if only_headers || (parent == "thead" && is_only_row(dom, id)) { return "$row$rule" }
+    if parent == "tbody" && !starts_table(dom, id) { return row }
+    "${table_line("", columns)}$rule$row"
+}
+
+/// Whether the `<thead>` around a row has no other row, however deeply nested.
+priv fn is_only_row(dom: markitdown.html.Dom, id: u64) -> bool {
+    let .Some(head) = dom.nodes[id].parent else { return false }
+    let at = dom.next_in(head, head)
+    while at is .Some(n) {
+        if n != id && dom.is_element(n, "tr") { return false }
+        at = dom.next_in(n, head)
+    }
+    true
+}
+
+/// Whether the `<tbody>` around a row comes first, or in a table without a `<thead>`.
+priv fn starts_table(dom: markitdown.html.Dom, id: u64) -> bool {
+    let .Some(body) = dom.nodes[id].parent else { return false }
+    let .Some(table) = dom.nodes[body].parent else { return true }
+    prev_element(dom, body) is .None || dom.find(table, "thead") is .None
+}
+
+/// `'| ' + ' | '.join([cell] * columns) + ' |\n'`.
+priv fn table_line(cell: str, columns: u64) -> str {
+    let out = std.text.Builder.new()
+    out.push_str("| ")
+    for i in 0..columns {
+        if i > 0 { out.push_str(" | ") }
+        out.push_str(cell)
+    }
+    out.push_str(" |\n")
+    out.finish()
+}
+
+priv fn convert_video(dom: markitdown.html.Dom, id: u64, move text: str, parents: Parents) -> str {
+    if parents.inline { return text }
+    let src = dom.attr(id, "src") ?? ""
+    if src.is_empty() {
+        for source in dom.find_all(id, ["source"]) {
+            if dom.attr(source, "src") is .Some(first) {
+                src = first
+                break
+            }
+        }
+    }
+    let poster = dom.attr(id, "poster") ?? ""
+    if !src.is_empty() && !poster.is_empty() { return "[![$text]($poster)]($src)" }
+    if !src.is_empty() { return "[$text]($src)" }
+    if !poster.is_empty() { return "![$text]($poster)" }
+    text
+}
