@@ -6,8 +6,7 @@ namespace markitdown.pptx
 //
 // This reads only the headers that decide whether Pillow 13 opens the picture. It differs from
 // Pillow on some damaged files: the contents of PNG chunks other than `IHDR`, GIF frame data
-// and JPEG application segments are not checked, and a JPEG holding several pictures, which Pillow
-// opens as `MPO` and python-pptx refuses, is taken as JPEG.
+// and JPEG application segments are not checked.
 // Pillow's TIFF pixel-mode table is not checked either: any TIFF with a width and a height passes.
 
 /// Pillow's `MAX_IMAGE_PIXELS`. Twice this many pixels raises `DecompressionBombError`.
@@ -35,7 +34,8 @@ priv fn size_ok(w: i64, h: i64) -> bool {
     pixels <= 2 * MAX_IMAGE_PIXELS
 }
 
-/// The MIME type python-pptx reports for a picture, or `.None` where it raises.
+/// The MIME type python-pptx reports for a picture, or `.None` where it raises. See the note
+/// at the top of this file for the damaged pictures where this differs from Pillow.
 priv fn image_content_type(b: [u8]) -> Option<str> {
     let png: [u8; 8] = [0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n']
     if starts(b, b"BM") { return if bmp_ok(b) { .Some("image/bmp") } else { .None } }
@@ -114,11 +114,17 @@ priv fn gif_ok(b: [u8]) -> bool {
     false
 }
 
+/// `JpegImageFile._open` up to the start of scan, then `jpeg_factory`: a JPEG whose `MPF`
+/// index counts several pictures opens as `MPO`, which python-pptx refuses, unless it is an
+/// Ultra HDR picture.
 priv fn jpeg_ok(b: [u8]) -> bool {
     let at: u64 = 2
     let have_frame = false
     let w: i64 = 0
     let h: i64 = 0
+    let mp_at: u64 = 0
+    let mp_len: u64 = 0
+    let ultra_hdr = false
     while at < b.len() {
         if b[at] != 0xFF {
             at += 1
@@ -136,27 +142,64 @@ priv fn jpeg_ok(b: [u8]) -> bool {
         }
         if marker < 0xFFC0 { return false }
         at += 2
-        if marker == 0xFFDA { return have_frame && size_ok(w, h) }
+        if marker == 0xFFDA {
+            if !(have_frame && size_ok(w, h)) { return false }
+            return ultra_hdr || mp_len == 0 || mpo_frames(b[mp_at..mp_at + mp_len]) <= 1
+        }
         if (marker >= 0xFFD0 && marker <= 0xFFD9) {
             continue
         }
         if at + 2 > b.len() { return false }
         let n = be16(b, at)
         if n < 2 || at + n > b.len() { return false }
+        let seg = at + 2
         let is_sof = (marker >= 0xFFC0 && marker <= 0xFFCF) && marker != 0xFFC4 && marker != 0xFFC8 && marker != 0xFFCC
         if is_sof {
             if n < 8 { return false }
-            let s = at + 2
-            if b[s] != 8 { return false }
-            let layers = b[s + 5]
+            if b[seg] != 8 { return false }
+            let layers = b[seg + 5]
             if layers != 1 && layers != 3 && layers != 4 { return false }
-            h = be16(b, s + 1).to_i64()
-            w = be16(b, s + 3).to_i64()
+            h = be16(b, seg + 1).to_i64()
+            w = be16(b, seg + 3).to_i64()
             have_frame = true
         }
+        if marker == 0xFFE2 && n >= 6 && starts(b[seg..], b"MPF\x00") {
+            mp_at = seg + 4
+            mp_len = n - 6
+        }
+        if marker == 0xFFE1 && contains_bytes(b[seg..at + n], b" hdrgm:Version=\"") { ultra_hdr = true }
         at += n
     }
-    have_frame && size_ok(w, h)
+    false
+}
+
+priv fn contains_bytes(hay: [u8], needle: [u8]) -> bool {
+    if needle.len() > hay.len() { return false }
+    for i in 0..hay.len() - needle.len() + 1 {
+        if starts(hay[i..], needle) { return true }
+    }
+    false
+}
+
+/// `_getmp`'s number of pictures (tag `0xB001`), or 0 where Pillow reads none.
+priv fn mpo_frames(mp: [u8]) -> u64 {
+    if mp.len() < 8 { return 0 }
+    let le = starts(mp, b"II")
+    if !le && !starts(mp, b"MM") { return 0 }
+    let next = tiff_u32(mp, 4, le)
+    if next > mp.len() || next + 2 > mp.len() { return 0 }
+    let count = tiff_u16(mp, next, le)
+    let at = next + 2
+    let i: u64 = 0
+    while i < count && at + 12 <= mp.len() {
+        if tiff_u16(mp, at, le) == 0xB001 {
+            let kind = tiff_u16(mp, at + 2, le)
+            return if kind == 3 { tiff_u16(mp, at + 8, le) } else if kind == 4 { tiff_u32(mp, at + 8, le) } else { 0 }
+        }
+        at += 12
+        i += 1
+    }
+    0
 }
 
 /// `PngImageFile._open`: chunks up to the first `IDAT`, each with a valid name and checksum,

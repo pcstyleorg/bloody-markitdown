@@ -152,7 +152,8 @@ priv fn partname_ext(partname: str) -> str {
     if e.starts_with(".") { e[1..].clone() } else { e }
 }
 
-/// Parses one XML part or rels item the way `pptx.oxml.parse_xml` does.
+/// Parses one XML part or rels item the way `pptx.oxml.parse_xml` does. A document lxml
+/// refuses fails as `XMLSyntaxError` with `markitdown.xmldom`'s message, not libxml2's.
 priv fn parse_xml(data: [u8]) -> markitdown.xmldom.Doc fails { markitdown.core.Error } {
     markitdown.xmldom.parse(data) catch { e => fail py("XMLSyntaxError", e.message) }
 }
