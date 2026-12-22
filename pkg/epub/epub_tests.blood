@@ -1,0 +1,105 @@
+namespace markitdown.epub
+
+test "unquote decodes each ASCII run as UTF-8 with replacement" {
+    assert unquote("a%20b") == "a b"
+    assert unquote("%C3%ADx") == "íx"
+    assert unquote("bad%zz%C3") == "bad%zz\u{FFFD}"
+    assert unquote("%C3%A9é%C3%A9") == "ééé"
+    assert unquote("%") == "%"
+    assert unquote("%4") == "%4"
+    assert unquote("%41%") == "A%"
+    assert unquote("é%C3") == "é\u{FFFD}"
+    assert unquote("%e2%82") == "\u{FFFD}"
+    assert unquote("%F0%9F%98%80") == "😀"
+    assert unquote("%ED%A0%80") == "\u{FFFD}\u{FFFD}\u{FFFD}"
+}
+
+test "normpath and join follow posixpath" {
+    assert normpath("") == "."
+    assert normpath(".") == "."
+    assert normpath("/") == "/"
+    assert normpath("//") == "//"
+    assert normpath("///a/../b") == "/b"
+    assert normpath("//a/b/") == "//a/b"
+    assert normpath("a/../..") == ".."
+    assert normpath("../a/./b/..") == "../a"
+    assert normpath("/..") == "/"
+    assert normpath("a//b") == "a/b"
+    assert join("a", "b") == "a/b"
+    assert join("a/", "b") == "a/b"
+    assert join("a", "/b") == "/b"
+    assert join("", "b") == "b"
+}
+
+test "manifest hrefs prefer the decoded name and fall back to the raw one" {
+    let names: Set<str> = Set.new()
+    let _ = names.insert("OEBPS/chapter 1.xhtml")
+    let _ = names.insert("OEBPS/lit%201.xhtml")
+    assert resolve_manifest_href("chapter%201.xhtml", "OEBPS", names) == "OEBPS/chapter 1.xhtml"
+    assert resolve_manifest_href("lit%201.xhtml", "OEBPS", names) == "OEBPS/lit%201.xhtml"
+    assert resolve_manifest_href("gone%201.xhtml", "OEBPS", names) == "OEBPS/gone 1.xhtml"
+    assert resolve_manifest_href("../x.xhtml", "", names) == "../x.xhtml"
+}
+
+test "metadata text matches prefixed names as written and skips empty elements" {
+    let doc = markitdown.xmldom.parse(b"<package xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:title><span>Structured</span> Title</dc:title><dc:creator><name>Author 1</name></dc:creator><dc:creator>Author 2</dc:creator><dc:publisher></dc:publisher><dc:description/></package>")?
+    assert all_texts(doc, "dc:title") == ["Structured Title"]
+    assert all_texts(doc, "dc:creator") == ["Author 1", "Author 2"]
+    assert all_texts(doc, "dc:publisher").is_empty()
+    assert all_texts(doc, "dc:date").is_empty()
+    assert all_texts(doc, "title").is_empty()
+    assert elements_by_tag_name(doc, "package") == [doc.root]
+}
+
+/// What differs from the original's output for one fixture, or `""`.
+priv fn fixture_diff(dir: str, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let path = "$dir/$name"
+    let data = std.sys.Fs.read(path)?
+    let info = markitdown.core.StreamInfo { extension: .Some(".epub") }
+    let budget = markitdown.core.Budget.new()
+    let got = try convert(data, info, markitdown.core.Options.default(), mut budget)
+    if budget.archive_depth != 0 { return "$name: archive left open" }
+    if std.sys.Fs.exists("$path.error")? {
+        let want = std.sys.Fs.read_text("$path.error")?
+        let kind = want.lines()[0].clone()
+        return match got {
+            // expat's messages are not reproduced; every other one is.
+            .Err(.Failed { kind: k, message }) => if k == kind && (kind == "ExpatError" || "$k\n$message\n" == want) { "" } else { "$name: $k $message" },
+            .Err(e) => "$name: $e",
+            .Ok(c) => "$name: ${c.markdown}",
+        }
+    }
+    let want = std.sys.Fs.read_text("$path.md")?
+    let title: Option<str> = if std.sys.Fs.exists("$path.title")? { .Some(std.sys.Fs.read_text("$path.title")?) } else { .None }
+    match got {
+        .Ok(c) => if c.markdown == want && c.title == title { "" } else { "$name: ${c.markdown} / ${c.title}" },
+        .Err(e) => "$name: $e",
+    }
+}
+
+test "made-up EPUBs convert as the original converts them" {
+    provide { std.sys.SystemFs } {
+        let dir = "testdata/files-epub"
+        let diffs: Vec<str> = []
+        for e in std.sys.Fs.list(dir)? {
+            if e.name.ends_with(".epub") {
+                let d = fixture_diff(dir, e.name)?
+                if d != "" { diffs.push(d) }
+            }
+        }
+        assert std.text.join(diffs, " || ") == ""
+    }
+}
+
+test "the fixture's metadata block matches the original" {
+    provide { std.sys.SystemFs } {
+        let data = std.sys.Fs.read("testdata/files/test.epub")?
+        let want = std.sys.Fs.read_text("testdata/expected/test.epub.md")?
+        let budget = markitdown.core.Budget.new()
+        let got = convert(data, markitdown.core.StreamInfo { extension: .Some(".epub") }, markitdown.core.Options.default(), mut budget)?
+        let head = want[..std.text.find(want, "\n\n")?]
+        assert got.markdown.starts_with(head)
+        assert got.title == Option.Some("Test EPUB Document")
+        assert budget.archive_depth == 0
+    }
+}
