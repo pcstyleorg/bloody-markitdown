@@ -38,7 +38,12 @@ priv fn convert_pdf(data: [u8], info: markitdown.core.StreamInfo, opts: markitdo
     budget.check()?
     match (try convert_bounded(data, opts, limits, mut budget)) {
         .Ok(markdown) => markitdown.core.Converted { markdown },
-        .Err(e) => fail markitdown.pdf.terminal(e, budget),
+        .Err(e) => {
+            let t = markitdown.pdf.terminal(e, budget)
+            // A picture's own limit, raised outside the budget, stops the conversion too.
+            if t is markitdown.core.Error.Limit(m) { fail budget.exceeded(m) }
+            fail t
+        },
     }
 }
 
