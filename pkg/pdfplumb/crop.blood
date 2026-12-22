@@ -1,0 +1,76 @@
+namespace markitdown.pdfplumb
+
+/// `page.within_bbox(bbox)`: a page holding only the objects that lie entirely inside `bbox`. Fails
+/// with `ValueError` when `bbox` is empty or reaches outside the page. Nothing but that check and
+/// the new `bbox` matters to the OCR converter, so it can call `check_crop` instead.
+pub fn Page.within_bbox(p: Page, bbox: BBox) -> Page fails { markitdown.core.Error } {
+    p.check_crop(bbox)?
+    Page {
+        number: p.number
+        width: bbox.x1 - bbox.x0
+        height: bbox.bottom - bbox.top
+        chars: p.chars.filter { c => inside(BBox { x0: c.x0, top: c.top, x1: c.x1, bottom: c.bottom }, bbox) }
+        bbox
+        mediabox: p.mediabox
+        cropbox: p.cropbox
+        lines: shapes_inside(p.lines, bbox)
+        rects: shapes_inside(p.rects, bbox)
+        curves: shapes_inside(p.curves, bbox)
+        images: p.images.filter { m => inside(BBox { x0: m.x0, top: m.top, x1: m.x1, bottom: m.bottom }, bbox) }
+    }
+}
+
+/// `test_proposed_bbox`: whether the page can be cropped to `bbox`.
+pub fn Page.check_crop(p: Page, bbox: BBox) fails { markitdown.core.Error } {
+    let size = area(bbox)?
+    if size == 0.0 { fail markitdown.core.failed("ValueError", "Bounding box ${tuple(bbox)} has an area of zero.") }
+    let .Some(shared) = overlap(bbox, p.bbox) else {
+        fail markitdown.core.failed("ValueError", "Bounding box ${tuple(bbox)} is entirely outside parent page bounding box ${tuple(p.bbox)}")
+    }
+    if area(shared)? < size {
+        fail markitdown.core.failed("ValueError", "Bounding box ${tuple(bbox)} is not fully within parent page bounding box ${tuple(p.bbox)}")
+    }
+}
+
+/// The part of a rendered page that `page.to_image()` keeps, as left, top, right and bottom pixels.
+/// `image_width` is the width of the whole page as rendered, which shows the crop box. The answer
+/// can reach outside the picture; Pillow fills that part with black. `.None` means the whole picture.
+pub fn Page.image_crop(p: Page, image_width: u64) -> Option<(i64, i64, i64, i64)> fails { markitdown.core.Error } {
+    let shown = p.cropbox.x1 - p.cropbox.x0
+    if shown == 0.0 { fail markitdown.core.failed("ZeroDivisionError", "float division by zero") }
+    let scale = image_width.to_f64() / shown
+    if p.bbox == p.cropbox { return .None }
+    let b = if p.bbox != p.mediabox { p.bbox } else { p.cropbox }
+    let left = ((p.cropbox.x0 - b.x0) * scale).to_i64()
+    let top = ((p.cropbox.top - b.top) * scale).to_i64()
+    let right = ((b.x1 - b.x0) * scale).to_i64()
+    let bottom = ((b.bottom - b.top) * scale).to_i64()
+    .Some((0i64.saturating_sub(left), 0i64.saturating_sub(top), right.saturating_sub(left), bottom.saturating_sub(top)))
+}
+
+priv fn shapes_inside(shapes: Vec<Shape>, bbox: BBox) -> Vec<Shape> {
+    shapes.filter { s => inside(BBox { x0: s.x0, top: s.top, x1: s.x1, bottom: s.bottom }, bbox) }
+}
+
+priv fn inside(b: BBox, outer: BBox) -> bool {
+    if overlap(b, outer) is .Some(o) { o == b } else { false }
+}
+
+/// `get_bbox_overlap`: boxes that only share a point do not overlap.
+priv fn overlap(a: BBox, b: BBox) -> Option<BBox> {
+    let x0 = if b.x0 > a.x0 { b.x0 } else { a.x0 }
+    let x1 = if b.x1 < a.x1 { b.x1 } else { a.x1 }
+    let bottom = if b.bottom < a.bottom { b.bottom } else { a.bottom }
+    let top = if b.top > a.top { b.top } else { a.top }
+    let width = x1 - x0
+    let height = bottom - top
+    if height >= 0.0 && width >= 0.0 && height + width > 0.0 { .Some(BBox { x0, top, x1, bottom }) } else { .None }
+}
+
+/// `calculate_area`.
+priv fn area(b: BBox) -> f64 fails { markitdown.core.Error } {
+    if b.x0 > b.x1 || b.top > b.bottom { fail markitdown.core.failed("ValueError", "${tuple(b)} has a negative width or height.") }
+    (b.x1 - b.x0) * (b.bottom - b.top)
+}
+
+priv fn tuple(b: BBox) -> str { "(${b.x0}, ${b.top}, ${b.x1}, ${b.bottom})" }
