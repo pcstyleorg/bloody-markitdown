@@ -1,0 +1,21 @@
+stream __substg1.0_0037001F 2
+stream \xdcn\xefcode 1
+storage \u65e5\u672c
+stream \u65e5\u672c/\xdf 1
+read __substg1.0_0037001F 2 0945ce07b5d54fe6
+read __SUBSTG1.0_0037001F 2 0945ce07b5d54fe6
+read __substg1.0_0037001f 2 0945ce07b5d54fe6
+read \xdcn\xefcode 1 af63f54c86021707
+read \xdcN\xcfCODE 1 af63f54c86021707
+read \xfcn\xefcode 1 af63f54c86021707
+read \u65e5\u672c error OSError: this file is not a stream
+read \u65e5\u672c error OSError: this file is not a stream
+read \u65e5\u672c error OSError: this file is not a stream
+read \u65e5\u672c/\xdf 1 af63f44c86021554
+read \u65e5\u672c/SS error OSError: file not found
+read \u65e5\u672c/\xdf 1 af63f44c86021554
+exists Root Entry False
+exists nope False
+exists  False
+exists Root Entry/__substg1.0_0037001F False
+exists __substg1.0_0037001F/__substg1.0_1000001F False

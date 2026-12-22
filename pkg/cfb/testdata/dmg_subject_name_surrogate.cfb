@@ -1,0 +1,21 @@
+stream __substg1.0_0C1F001F 42
+stream __substg1.0_0E04001F 46
+stream __substg1.0_1000001F 560
+stream \ufffdAsubstg1.0_0037001F\x00 74
+read __substg1.0_0C1F001F 42 7c28e25e74cd8aae
+read __SUBSTG1.0_0C1F001F 42 7c28e25e74cd8aae
+read __substg1.0_0c1f001f 42 7c28e25e74cd8aae
+read __substg1.0_0E04001F 46 bf5beb3b60f64090
+read __SUBSTG1.0_0E04001F 46 bf5beb3b60f64090
+read __substg1.0_0e04001f 46 bf5beb3b60f64090
+read __substg1.0_1000001F 560 171e68a108767aa4
+read __SUBSTG1.0_1000001F 560 171e68a108767aa4
+read __substg1.0_1000001f 560 171e68a108767aa4
+read \ufffdAsubstg1.0_0037001F\x00 74 ad75e84c240cc764
+read \ufffdASUBSTG1.0_0037001F\x00 74 ad75e84c240cc764
+read \ufffdasubstg1.0_0037001f\x00 74 ad75e84c240cc764
+exists Root Entry False
+exists nope False
+exists  False
+exists Root Entry/__substg1.0_0037001F False
+exists __substg1.0_0037001F/__substg1.0_1000001F False
