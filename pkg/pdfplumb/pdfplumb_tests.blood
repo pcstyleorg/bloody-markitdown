@@ -1,0 +1,158 @@
+namespace markitdown.pdfplumb
+
+// Every expected value here was printed by pdfplumber 0.11.11 for the same objects.
+
+priv fn box_of(x0: f64, y0: f64, x1: f64, y1: f64) -> markitdown.pdfinterp.Box { markitdown.pdfinterp.Box { x0, y0, x1, y1 } }
+
+priv fn char_item(text: str, bbox: markitdown.pdfinterp.Box, upright: bool) -> markitdown.pdfinterp.Item {
+    let matrix = markitdown.pdfinterp.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 }
+    .Char(markitdown.pdfinterp.Char { bbox, text: text.clone(), fontname: "F", size: 10.0, adv: 5.0, upright, matrix })
+}
+
+/// Chars 5 wide and 10 high, one after another from `(x, y)`; rotated ones go down the page.
+priv fn put(mut items: Vec<markitdown.pdfinterp.Item>, text: str, x: f64, y: f64, upright: bool) {
+    let at = 0.0
+    for c in text.chars() {
+        let s = ""
+        std.text.push_scalar(mut s, c)
+        let bbox = if upright { box_of(x + at, y, x + at + 5.0, y + 10.0) } else { box_of(x, y - at, x + 10.0, y - at + 5.0) }
+        items.push(char_item(s, bbox, upright))
+        at += 5.0
+    }
+}
+
+priv fn path_of(bbox: markitdown.pdfinterp.Box, pts: Vec<(f64, f64)>) -> markitdown.pdfinterp.Path {
+    markitdown.pdfinterp.Path { bbox, pts: pts.clone(), linewidth: 1.0, stroke: true, fill: false, evenodd: false }
+}
+
+priv fn line_item(x0: f64, y0: f64, x1: f64, y1: f64) -> markitdown.pdfinterp.Item { .Line(path_of(box_of(x0, y0, x1, y1), [(x0, y0), (x1, y1)])) }
+
+priv fn rect_item(x0: f64, y0: f64, x1: f64, y1: f64) -> markitdown.pdfinterp.Item {
+    .Rect(path_of(box_of(x0, y0, x1, y1), [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]))
+}
+
+priv fn figure_item(items: Vec<markitdown.pdfinterp.Item>) -> markitdown.pdfinterp.Item {
+    let matrix = markitdown.pdfinterp.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 }
+    .Figure(markitdown.pdfinterp.Figure { bbox: box_of(0.0, 0.0, 1.0, 1.0), name: "F", matrix, items: items.clone() })
+}
+
+priv fn page_of(items: Vec<markitdown.pdfinterp.Item>) -> Page {
+    let b = box_of(0.0, 0.0, 200.0, 100.0)
+    page(markitdown.pdfinterp.Page { number: 1, bbox: b, rotate: 0, mediabox: b, cropbox: b, items: items.clone() }, 0.0)
+}
+
+/// A page turned by 90 degrees whose media box does not start at the origin.
+priv fn turned_page() -> markitdown.pdfinterp.Page {
+    let stream = markitdown.pdfdoc.Stream { dict: markitdown.pdfdoc.Dict { entries: [] }, raw: [7] }
+    let image: markitdown.pdfinterp.Item = .Image(markitdown.pdfinterp.Image { bbox: box_of(20.0, 30.0, 60.5, 70.0), name: "Im0", stream, srcsize: (.Some(3.0), .Some(4.0)) })
+    let items: Vec<markitdown.pdfinterp.Item> = [char_item("a", box_of(1.1, 2.2, 6.1, 12.2), true), figure_item([figure_item([line_item(0.0, 5.0, 30.0, 5.0)]), image]), rect_item(1.0, 2.0, 11.0, 7.3)]
+    markitdown.pdfinterp.Page { number: 1, bbox: box_of(0.0, 0.0, 799.75, 600.0), rotate: 90, mediabox: box_of(10.0, 20.5, 610.0, 820.25), cropbox: box_of(20.0, 30.0, 600.0, 800.0), items }
+}
+
+test "objects are measured from the top left of a turned page, those in figures too" {
+    let source = turned_page()
+    let p = page(source, 1000.0)
+    assert p.width == 799.75 && p.height == 600.0
+    assert p.bbox == BBox { x0: 20.5, top: -10.0, x1: 820.25, bottom: 590.0 }
+    assert p.cropbox == BBox { x0: 30.0, top: 0.0, x1: 800.0, bottom: 580.0 }
+    let c = p.chars[0]
+    assert c == Char { text: "a", x0: 21.6, x1: 26.6, top: 577.8, bottom: 587.8, doctop: 1577.8, size: 10.0, fontname: "F", upright: true }
+    assert p.lines == [Shape { x0: 20.5, x1: 50.5, top: 585.0, bottom: 585.0, doctop: 1585.0, width: 30.0, height: 0.0, pts: [(20.5, 585.0), (50.5, 585.0)] }]
+    assert p.rects[0].top == 582.7 && p.rects[0].height == 5.3
+    let m = p.images[0]
+    assert BBox { x0: m.x0, top: m.top, x1: m.x1, bottom: m.bottom } == BBox { x0: 40.5, top: 520.0, x1: 81.0, bottom: 560.0 }
+    let .Some(item) = image_item(source, m) else { fail NotFound {} }
+    assert item is .Image(_)
+}
+
+test "a page can be cropped only inside itself" {
+    let p = page(turned_page(), 0.0)
+    let q = p.within_bbox(BBox { x0: 29.0, top: 510.0, x1: 90.0, bottom: 565.0 })?
+    assert q.images.len() == 1 && q.chars.is_empty() && q.lines.is_empty()
+    assert q.image_crop(1234)? == Option.Some((-1, 817, 96, 905))
+    assert p.image_crop(1234)? == Option.Some((0, 0, 1234, 929))
+    let outside = "Bounding box (900.0, 900.0, 950.0, 950.0) is entirely outside parent page bounding box (20.5, -10.0, 820.25, 590.0)"
+    assert (try p.check_crop(BBox { x0: 900.0, top: 900.0, x1: 950.0, bottom: 950.0 })).err() == Option.Some(markitdown.core.failed("ValueError", outside))
+    assert (try p.check_crop(BBox { x0: 29.0, top: 500.0, x1: 90.0, bottom: 9999.0 })) is .Err(_)
+    assert (try p.check_crop(BBox { x0: 50.0, top: 5.0, x1: 50.0, bottom: 9.0 })) is .Err(_)
+    assert (try p.check_crop(BBox { x0: 90.0, top: 5.0, x1: 50.0, bottom: 9.0 })) is .Err(_)
+}
+
+/// Upright text with a ligature and a no-break space, an empty char, and rotated text.
+priv fn text_page() -> Page {
+    let items: Vec<markitdown.pdfinterp.Item> = []
+    put(mut items, "of\u{FB01}ce x", 10.0, 80.0, true)
+    items.push(char_item("", box_of(60.0, 80.0, 60.0, 90.0), true))
+    put(mut items, "\u{A0}b", 70.0, 78.0, true)
+    put(mut items, "up", 150.0, 60.0, false)
+    put(mut items, "c", 10.0, 40.0, true)
+    page_of(items)
+}
+
+test "words end at blanks, gaps and empty chars" {
+    let p = text_page()
+    let words = p.extract_words(WordOptions {})
+    assert words.map { w => w.text.clone() } == ["office", "x", "", "b", "up", "c"]
+    assert words[3] == Word { text: "b", x0: 75.0, x1: 80.0, top: 12.0, bottom: 22.0, doctop: 12.0, upright: true }
+    assert words[4] == Word { text: "up", x0: 150.0, x1: 160.0, top: 35.0, bottom: 45.0, doctop: 35.0, upright: false }
+    let kept = p.extract_words(WordOptions { keep_blank_chars: true })
+    assert kept.map { w => w.text.clone() } == ["office x", "", "\u{A0}b", "up", "c"]
+}
+
+test "page text puts a space around an empty word and a line break between clusters of tops" {
+    assert text_page().extract_text() == "office x  b\nup\nc"
+    assert page_of([]).extract_text() == ""
+}
+
+test "tables: a cell over two columns, a table inside a cell, a char on a shared edge" {
+    let items: Vec<markitdown.pdfinterp.Item> = []
+    let rows: [f64; 3] = [10.0, 50.0, 90.0]
+    for y in rows { items.push(line_item(10.0, y, 110.0, y)) }
+    items.push(line_item(10.0, 10.0, 10.0, 90.0))
+    items.push(line_item(110.0, 10.0, 110.0, 90.0))
+    items.push(line_item(60.0, 51.5, 60.0, 90.0))
+    items.push(rect_item(20.0, 15.0, 40.0, 30.0))
+    items.push(rect_item(40.0, 15.0, 55.0, 30.0))
+    put(mut items, "one", 12.0, 75.0, true)
+    put(mut items, "two", 62.0, 75.0, true)
+    put(mut items, "2", 62.0, 60.0, true)
+    put(mut items, "in", 22.0, 18.0, true)
+    put(mut items, "|", 57.5, 60.0, true)
+    let p = page_of(items)
+    let found = p.find_tables()
+    assert found.len() == 2
+    assert found[0].bbox == BBox { x0: 10.0, top: 10.0, x1: 110.0, bottom: 90.0 }
+    assert found[0].cells == [BBox { x0: 10.0, top: 10.0, x1: 60.0, bottom: 50.0 }, BBox { x0: 10.0, top: 50.0, x1: 110.0, bottom: 90.0 }, BBox { x0: 60.0, top: 10.0, x1: 110.0, bottom: 50.0 }]
+    assert found[1].bbox == BBox { x0: 20.0, top: 70.0, x1: 55.0, bottom: 85.0 }
+    assert p.extract_tables() == [[[.Some("one"), .Some("two\n|2")], [.Some("in"), .None]], [[.Some("in"), .Some("")]]]
+}
+
+test "a table with a missing corner" {
+    let items: Vec<markitdown.pdfinterp.Item> = [
+        line_item(10.0, 10.0, 90.0, 10.0), line_item(10.0, 50.0, 50.0, 50.0), line_item(10.0, 90.0, 50.0, 90.0), line_item(10.0, 10.0, 10.0, 90.0),
+        line_item(50.0, 10.0, 50.0, 90.0), line_item(90.0, 10.0, 90.0, 50.0), line_item(50.0, 50.0, 90.0, 50.0),
+    ]
+    put(mut items, "x", 60.0, 20.0, true)
+    assert page_of(items).extract_tables() == [[[.Some(""), .None], [.Some(""), .Some("x")]]]
+}
+
+test "rulings snap to the average that Python 3.12 computes" {
+    // Adding from the left without carrying the error gives 10.333333333333332.
+    assert sum([10.1, 10.2, 10.7]) / 3.0 == 10.333333333333334
+}
+
+test "coordinates that are not finite trap nothing" {
+    let inf = std.f64.from_bits(std.f64.INF)
+    let bad: [f64; 5] = [inf, -inf, inf - inf, 1.7e308, -1.7e308]
+    for a in bad {
+        for b in bad {
+            let items: Vec<markitdown.pdfinterp.Item> = [line_item(a, 0.0, b, 0.0), line_item(0.0, a, 0.0, b), rect_item(a, b, 50.0, 50.0), rect_item(0.0, 0.0, a, b), rect_item(0.0, 0.0, 50.0, 50.0), rect_item(50.0, 0.0, 90.0, 50.0)]
+            put(mut items, "ab", a, b, true)
+            put(mut items, "cd", b, a, false)
+            put(mut items, "ef", 5.0, 5.0, true)
+            let p = page_of(items)
+            assert p.extract_text().contains("ef")
+            assert p.extract_tables().len() < 9
+        }
+    }
+}
