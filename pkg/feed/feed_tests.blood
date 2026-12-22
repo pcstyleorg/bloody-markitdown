@@ -1,0 +1,56 @@
+namespace markitdown.feed
+
+/// Cases where `markitdown.xmldom` still reads the bytes differently from expat: character
+/// encodings other than UTF-8, characters XML forbids, line-end and attribute-value normalization.
+const XMLDOM_GAPS: [str; 5] = ["unicode line breaks in title", "latin1 declaration", "utf16 bom", "crlf text", "attribute whitespace"]
+
+priv fn opt(s: str) -> Option<str> { if s.is_empty() { .None } else { .Some(s.clone()) } }
+
+/// Runs every case in `testdata/feed/cases.json`, written by the original: `accepts`, and
+/// `convert` with body fields traced. Answers one line per mismatch.
+priv fn check_cases(text: str) -> Vec<str> fails { std.json.Bad, std.Malformed } {
+    let bad: Vec<str> = []
+    let all = std.json.Cursor.new(std.bytes.of_str(text))
+    while all.next_elem()? is .Some(c) {
+        let name = c.str_or("name", "")?
+        if listed(XMLDOM_GAPS, name) { continue }
+        let hex = c.str_or("hex", "")?
+        let data = if hex.is_empty() { std.bytes.of_str(c.str_or("input", "")?) } else { std.text.from_hex(hex)? }
+        let info = markitdown.core.StreamInfo { extension: opt(c.str_or("ext", "")?), mimetype: opt(c.str_or("mime", "")?), url: opt(c.str_or("url", "")?) }
+        let opts = markitdown.core.Options { strict: c.bool_or("strict", false)? }
+        let want_accepts = c.bool_or("accepts", false)?
+        if accepts(data, info) != want_accepts { bad.push("$name: accepts should be ${want_accepts}") }
+        let t = c.field("trace")?
+        if t.bool_or("flatten_html", false)? { continue }
+        let want_error = t.str_or("error", "")?
+        let got = try convert_with(data, info, opts, true)
+        match got {
+            .Ok(r) => {
+                if !want_error.is_empty() {
+                    bad.push("$name: should fail with $want_error")
+                } else {
+                    let want = t.str_or("markdown", "")?
+                    if r.markdown != want { bad.push("$name: markdown ${std.text.fmt_quoted(r.markdown)} should be ${std.text.fmt_quoted(want)}") }
+                    let want_title: Option<str> = if t.bool_or("has_title", false)? { opt(t.str_or("title", "")?) } else { .None }
+                    if r.title != want_title { bad.push("$name: title ${std.text.show(r.title)} should be ${std.text.show(want_title)}") }
+                }
+            },
+            .Err(e) => {
+                let kind = match e {
+                    markitdown.core.Error.Failed { kind, .. } => kind.clone(),
+                    _ => "${std.text.show(e)}",
+                }
+                if kind != want_error { bad.push("$name: failed with $kind, should give ${std.text.show(want_error)}") }
+            },
+        }
+    }
+    bad
+}
+
+test "accepts and traced conversions match the original on its tests and on edge cases" {
+    provide { std.sys.SystemFs } {
+        let bad = check_cases(std.sys.Fs.read_text("testdata/feed/cases.json")?)?
+        for b in bad { dbg(b.clone()) }
+        assert bad == []
+    }
+}

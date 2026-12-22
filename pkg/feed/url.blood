@@ -1,7 +1,7 @@
 namespace markitdown.feed
 
 /// `urlsplit` refused the URL, where Python raises `ValueError`.
-@derive(Eq, Show)
+@derive(Copy, Eq, Show)
 pub struct BadUrl {}
 
 /// The six parts `urllib.parse.urlparse` answers.
@@ -238,12 +238,10 @@ priv fn urlparse(url: str, default_scheme: str) -> UrlParts fails { BadUrl } {
     let fragment = ""
     if find_byte(rest, ':', 0) is .Some(i) {
         if i > 0 && std.text.is_ascii_alpha(rest.byte(0)) {
-            let ok = true
-            for j in 0..i {
-                if !is_scheme_char(rest.byte(j)) {
-                    ok = false
-                    break
-                }
+            let ok = for j in 0..i {
+                if !is_scheme_char(rest.byte(j)) { break false }
+            } else {
+                true
             }
             if ok {
                 let head = rest[..i].clone()

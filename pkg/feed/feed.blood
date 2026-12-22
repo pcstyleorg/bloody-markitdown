@@ -31,12 +31,25 @@ pub fn accepts(data: [u8], info: markitdown.core.StreamInfo) -> bool {
 /// `RssConverter.convert`. The document URL that relative links resolve against is
 /// `info.url`; the original also takes a `url` keyword argument, which `Options` does not carry.
 pub fn convert(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options) -> markitdown.core.Converted fails { markitdown.core.Error } {
-    let doc = markitdown.xmldom.parse(data) catch { e => fail markitdown.core.failed("ExpatError", e.message) }
+    convert_with(data, info, opts, false)?
+}
+
+/// `convert`. With `trace`, each body field renders as `[[<base URL>|<content>]]` instead of going
+/// through the HTML parser and markdownify, so tests can check what reaches them.
+priv fn convert_with(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options, trace: bool) -> markitdown.core.Converted fails { markitdown.core.Error } {
+    let doc = markitdown.xmldom.parse(data) catch { e => fail parse_error(e) }
     let url = info.url.clone() ?? ""
     let kind = feed_type(doc)
-    if kind == "rss" { return parse_rss(doc, url, opts)? }
-    if kind == "atom" { return parse_atom(doc, url, opts)? }
+    if kind == "rss" { return parse_rss(doc, url, opts, trace)? }
+    if kind == "atom" { return parse_atom(doc, url, opts, trace)? }
     fail markitdown.core.failed("ValueError", "Unknown feed type")
+}
+
+/// The exception `defusedxml.minidom.parse` raises: `EntitiesForbidden` for an entity
+/// declaration, `ExpatError` for anything else that is not well-formed.
+priv fn parse_error(e: markitdown.xmldom.Error) -> markitdown.core.Error {
+    let kind = if e.message.contains("entity declaration") { "EntitiesForbidden" } else { "ExpatError" }
+    markitdown.core.failed(kind, e.message)
 }
 
 /// `_feed_type`: `"rss"`, `"atom"` or `""`.
@@ -274,9 +287,9 @@ pub fn dedent(text: str) -> str {
 }
 
 /// `_render_atom_content`: plain text is kept as it is, markup becomes Markdown.
-priv fn render_atom_content(value: str, is_markup: bool, base_url: str, opts: markitdown.core.Options) -> str fails { markitdown.core.Error } {
+priv fn render_atom_content(value: str, is_markup: bool, base_url: str, opts: markitdown.core.Options, trace: bool) -> str fails { markitdown.core.Error } {
     if !is_markup { return value.clone() }
-    parse_content(value, base_url, opts)?
+    parse_content(value, base_url, opts, trace)?
 }
 
 /// `_get_flattened_text`: a value shown as a heading or a metadata line. Layout whitespace goes,
@@ -324,7 +337,7 @@ priv fn push_body(mut md: str, parts: Vec<str>) {
 }
 
 /// `_parse_rss_type`.
-priv fn parse_rss(doc: markitdown.xmldom.Doc, url: str, opts: markitdown.core.Options) -> markitdown.core.Converted fails { markitdown.core.Error } {
+priv fn parse_rss(doc: markitdown.xmldom.Doc, url: str, opts: markitdown.core.Options, trace: bool) -> markitdown.core.Converted fails { markitdown.core.Error } {
     let .Some(channel) = child(doc, doc.root, "channel") else { fail markitdown.core.failed("ValueError", "No channel found in RSS feed") }
     let channel_title = flattened_text(doc, channel, "title", false)
     // A channel description is a text field kept with its whitespace; item descriptions are HTML.
@@ -340,15 +353,15 @@ priv fn parse_rss(doc: markitdown.xmldom.Doc, url: str, opts: markitdown.core.Op
         if title is .Some(t) { md.push("\n## $t\n") }
         if pub_date is .Some(d) { md.push("Published on: $d\n") }
         let parts: Vec<str> = []
-        if description is .Some(v) { parts.push(parse_content(v, field_base_url(doc, item, "description", url), opts)?) }
-        if content is .Some(v) { parts.push(parse_content(v, field_base_url(doc, item, "content:encoded", url), opts)?) }
+        if description is .Some(v) { parts.push(parse_content(v, field_base_url(doc, item, "description", url), opts, trace)?) }
+        if content is .Some(v) { parts.push(parse_content(v, field_base_url(doc, item, "content:encoded", url), opts, trace)?) }
         push_body(mut md, parts)
     }
     markitdown.core.Converted { markdown: md, title: channel_title }
 }
 
 /// `_parse_atom_type`.
-priv fn parse_atom(doc: markitdown.xmldom.Doc, url: str, opts: markitdown.core.Options) -> markitdown.core.Converted fails { markitdown.core.Error } {
+priv fn parse_atom(doc: markitdown.xmldom.Doc, url: str, opts: markitdown.core.Options, trace: bool) -> markitdown.core.Converted fails { markitdown.core.Error } {
     let root = doc.root
     let title = flattened_text(doc, root, "title", true)
     let subtitle = flattened_text(doc, root, "subtitle", true)
@@ -363,8 +376,8 @@ priv fn parse_atom(doc: markitdown.xmldom.Doc, url: str, opts: markitdown.core.O
         if entry_title is .Some(t) { md.push("\n## $t\n") }
         if updated is .Some(u) { md.push("Updated on: $u\n") }
         let parts: Vec<str> = []
-        if summary is .Some(v) && !v.is_empty() { parts.push(render_atom_content(v, summary_is_markup, field_base_url(doc, entry, "summary", url), opts)?) }
-        if content is .Some(v) && !v.is_empty() { parts.push(render_atom_content(v, content_is_markup, field_base_url(doc, entry, "content", url), opts)?) }
+        if summary is .Some(v) && !v.is_empty() { parts.push(render_atom_content(v, summary_is_markup, field_base_url(doc, entry, "summary", url), opts, trace)?) }
+        if content is .Some(v) && !v.is_empty() { parts.push(render_atom_content(v, content_is_markup, field_base_url(doc, entry, "content", url), opts, trace)?) }
         push_body(mut md, parts)
     }
     markitdown.core.Converted { markdown: md, title }
@@ -373,7 +386,8 @@ priv fn parse_atom(doc: markitdown.xmldom.Doc, url: str, opts: markitdown.core.O
 /// `_parse_content`: item HTML through the HTML parser and markdownify. Content nested too deeply
 /// for markdownify falls back to its plain text unless `opts.strict`; any other failure but a
 /// resource limit gives the content back unchanged.
-priv fn parse_content(content: str, base_url: str, opts: markitdown.core.Options) -> str fails { markitdown.core.Error } {
+priv fn parse_content(content: str, base_url: str, opts: markitdown.core.Options, trace: bool) -> str fails { markitdown.core.Error } {
+    if trace { return "[[$base_url|$content]]" }
     let dom = markitdown.html.parse(content)
     resolve_content_links(mut dom, base_url)
     let rendered = try markitdown.htmlmd.convert_node(dom, markitdown.html.ROOT, opts)
