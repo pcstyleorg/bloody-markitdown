@@ -25,7 +25,14 @@ pub fn accepts(format: Format, data: [u8], info: markitdown.core.StreamInfo) -> 
 
 /// The `convert` method of the OCR converter for `format`. The OCR service exists when the `Llm`
 /// layer is configured, as the plugin creates one only with `llm_client` and `llm_model`; its
-/// prompt is `opts.llm_prompt`, or the default one.
+/// prompt is `opts.llm_prompt`, or the default one. A resource limit hit on a picture is recorded
+/// in `budget`.
+///
+/// `limits` always applies, so the original's difference between limits passed to the plugin and
+/// the service's own defaults does not arise. The PPTX converter checks each picture against
+/// `limits` before it asks for a caption; the port checks it when `markitdown.pptx` hands it over,
+/// which it does only when the caption is blank, so a picture over the limits whose caption is
+/// not blank fails the original and passes here.
 pub fn convert(format: Format, data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options, limits: Limits, mut budget: markitdown.core.Budget) -> markitdown.core.Converted needs { markitdown.core.Llm } fails { markitdown.core.Error } {
     budget.check()?
     if format is .Pdf { return convert_pdf(data, info, opts, limits, mut budget)? }
