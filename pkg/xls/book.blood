@@ -139,7 +139,9 @@ priv struct XSheet {
     nrows: u64
     ncols: u64
     types: Vec<Vec<u8>>
-    values: Vec<Vec<Raw>>
+    /// Each cell's value, as an index into `pool`; 0 is xlrd's `''` for an empty cell.
+    values: Vec<Vec<u32>>
+    pool: Vec<Raw>
     first_full_rowx: i64
     utter_max_rows: u64
     ixfe: Option<u64>
@@ -770,7 +772,7 @@ priv fn get_sheet(mut b: Book, n: u64, update_pos: bool) fails { markitdown.core
     if update_pos { b.pos = b.sh_abs_posn[n] }
     let _ = getbof(mut b, XL_WORKSHEET)?
     let sh = XSheet {
-        name: b.sheet_names[n].clone(), number: n, nrows: 0, ncols: 0, types: [], values: [],
+        name: b.sheet_names[n].clone(), number: n, nrows: 0, ncols: 0, types: [], values: [], pool: [.Text("")],
         first_full_rowx: -1,
         utter_max_rows: if b.biff_version >= 80 { 65536 } else { 16384 },
         ixfe: .None, cell_attr_to_xfx: Map.new(),
