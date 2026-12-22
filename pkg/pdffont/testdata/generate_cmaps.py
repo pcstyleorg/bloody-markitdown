@@ -1,4 +1,4 @@
-"""Writes ../cmaps.blood from the CMaps and Unicode maps that pdfminer.six ships.
+"""Writes ../cmaps.blood and cmaps.txt from the CMaps and Unicode maps that pdfminer.six ships.
 
 Run with the original's interpreter: `python generate_cmaps.py`. Each map is stored as its
 differences from a similar one, deflated and in base64. `unpack` below reads the format the way
@@ -13,6 +13,7 @@ import os
 import zlib
 
 import pdfminer
+from pdfminer.cmapdb import CMapDB
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CMAPS = os.path.join(os.path.dirname(pdfminer.__file__), "cmap")
@@ -275,4 +276,22 @@ for name, across, down in texts:
 out += ["        _ => return .None,", "    }", "    .Some(found)", "}"]
 with open(os.path.join(HERE, "..", "cmaps.blood"), "w", encoding="ascii") as f:
     f.write("\n".join(out) + "\n")
+
+# What the original makes of a few codes of every map, for cmap_tests.blood. The stray 0xFF leads
+# nowhere in most CMaps.
+samples = []
+for name, table in flat.items():
+    shown = sorted(table)
+    shown = b"".join(shown[:: len(shown) // 7]) + b"\xff" + shown[0]
+    cmap = CMapDB.get_cmap(name)
+    samples.append(" ".join([name, "V" if cmap.is_vertical() else "H", shown.hex(), *map(str, cmap.decode(shown))]))
+for name, _, _ in texts:
+    name = name.removeprefix("to-unicode-")
+    across, down = (CMapDB.get_unicode_map(name, v).cid2unichr for v in (False, True))
+    turned = [cid for cid in down if across.get(cid) != down[cid]]
+    cids = [*range(1, max(down) + 9, 997), *turned[::7]]
+    for way, table in (("H", across), ("V", down)):
+        samples.append(" ".join([name, way, *(f"{cid}={ord(table.get(cid, chr(0))):x}" for cid in cids)]))
+with open(os.path.join(HERE, "cmaps.txt"), "w", encoding="ascii") as f:
+    f.write("\n".join(samples) + "\n")
 print(f"{len(entries)} CMaps and {len(texts)} Unicode maps: {total} bytes deflated")

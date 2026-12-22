@@ -1,0 +1,44 @@
+namespace markitdown.pdffont
+
+/// 0 for no text.
+priv fn first_char(text: Option<str>) -> u64 {
+    for c: u32 in (text ?? "").chars() { return c.to_u64() }
+    0
+}
+
+test "every predefined CMap and collection gives the ids and characters pdfminer has" {
+    provide { std.sys.Host } {
+        let count: u64 = 0
+        for line in std.sys.Fs.read_text("pkg/pdffont/testdata/cmaps.txt")?.lines() {
+            let f = line.split(" ")
+            let vertical = f[1] == "V"
+            let got = "${f[0]} ${f[1]}"
+            if f[0].starts_with("Adobe-") {
+                let .Some(map) = collection_map(f[0], vertical)? else { fail damaged() }
+                for i in 2..f.len() {
+                    let cid = f[i].split("=")[0].clone()
+                    got.push(" $cid=")
+                    let b = std.text.Builder.new()
+                    b.push_hex(first_char(unicode_of(map, std.num.parse_u64(cid)?)), 1, .Lower)
+                    got.push(b.finish())
+                }
+            } else {
+                let (split, is_vertical) = find_cmap(f[0])?
+                assert is_vertical == vertical
+                let .Table(table) = split else { fail damaged() }
+                got.push(" ${f[2]}")
+                for cid in table.decode(std.text.from_hex(f[2])?, 100) { got.push(" ${cid.to_u64()}") }
+            }
+            assert got == line
+            count += 1
+        }
+        assert count == 152
+    }
+}
+
+test "an unknown CMap shows nothing and an unknown collection has no text" {
+    let (split, vertical) = find_cmap("NoSuch-V")?
+    let .Table(table) = split else { fail damaged() }
+    assert !vertical && table.decode(b"abc", 100).is_empty()
+    assert collection_map("Adobe-KR", false)? is .None
+}

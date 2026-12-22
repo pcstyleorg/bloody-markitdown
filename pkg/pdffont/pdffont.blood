@@ -40,9 +40,19 @@ const MAX_DESCENDANTS: u64 = 100
 
 /// `PDFResourceManager.get_font` for a resolved font dictionary.
 ///
-/// Where pdfminer keeps a value of the wrong type and raises `TypeError` once a character needs it
-/// (a `DW` that is not a number), the value counts as 0 here.
+/// As in pdfminer, the contents of an embedded CMap and of a CFF font are not read. It differs in
+/// three ways. Where pdfminer keeps a value of the wrong type and raises `TypeError` once a
+/// character needs it (a `DW` that is not a number), the value counts as 0. Half of a surrogate pair
+/// becomes `?`, which is what the original's command line prints for one. A character map that asks
+/// for more than 16 million entries is `Error.Limit`.
 pub fn load(mut doc: markitdown.pdfdoc.Document, spec: markitdown.pdfdoc.Dict) -> Font fails { markitdown.core.Error } {
+    let font = try load_kind(mut doc, spec)
+    // Loading goes on past a reference that makes pdfminer raise; that exception came first.
+    doc.check()?
+    (move font)?
+}
+
+priv fn load_kind(mut doc: markitdown.pdfdoc.Document, spec: markitdown.pdfdoc.Dict) -> Font fails { markitdown.core.Error } {
     let current = spec.clone()
     for _ in 0..MAX_DESCENDANTS {
         let subtype = if present(current, "Subtype") { literal(current.get("Subtype")) } else { "Type1" }
@@ -57,16 +67,20 @@ pub fn load(mut doc: markitdown.pdfdoc.Document, spec: markitdown.pdfdoc.Dict) -
 }
 
 /// Splits a shown string into its glyphs.
-pub fn Font.decode(f: Font, bytes: [u8]) -> Vec<Glyph> {
+pub fn Font.decode(f: Font, bytes: [u8]) -> Vec<Glyph> { f.decode_up_to(bytes, std.u64.MAX) }
+
+/// The first `limit` glyphs of a shown string. A glyph takes far more memory than the byte it comes
+/// from, so a caller with a limit on characters should not decode past it.
+pub fn Font.decode_up_to(f: Font, bytes: [u8], limit: u64) -> Vec<Glyph> {
     match f.codes {
         .Simple(glyphs) => {
             let out: Vec<Glyph> = []
-            for b in bytes {
-                if b < glyphs.len() { out.push(glyphs[b.to_u64()].clone()) }
-            }
+            // An empty table is a font that `load` did not make.
+            if glyphs.len() < 256 { return out }
+            for b in bytes[..std.num.min(bytes.len(), limit)] { out.push(glyphs[b.to_u64()].clone()) }
             out
         },
-        .Cid(codes) => codes.decode(bytes),
+        .Cid(codes) => codes.decode(bytes, limit),
     }
 }
 
