@@ -1,0 +1,834 @@
+namespace markitdown.charset
+
+// The multibyte codecs, ported from CPython 3.12's Modules/cjkcodecs. Each step decodes one
+// character at `s` and answers how many bytes it took (> 0), that the data ended inside a
+// character (`TOO_FEW`), or that the next n bytes are illegal (-n). The driver turns errors into
+// Python's "incomplete multibyte sequence" over the rest of the data and "illegal multibyte
+// sequence" over n bytes.
+
+const TOO_FEW: i64 = 0
+const INTERNAL: i64 = -1000000
+
+/// The codecs, by the C decoder each runs.
+@derive(Copy, Eq)
+priv enum Mb {
+    ShiftJis
+    Cp932
+    EucJp
+    ShiftJis2004
+    EucJis2004
+    Gb2312
+    Gbk
+    Gb18030
+    Hz
+    Big5
+    Cp950
+    Big5Hkscs
+    EucKr
+    Cp949
+    Johab
+    Iso2022
+}
+
+/// What one decode call keeps between characters: the 2000 emulation of the JIS X 0213 codecs,
+/// hz's mode, and the ISO-2022 designations.
+priv struct MbState {
+    jis2000: bool = false
+    gb_mode: bool = false
+    /// ISO-2022: NO_SHIFT (1), USE_G2 (2) and USE_JISX0208_EXT (4).
+    flags: u8 = 0
+    /// ISO-2022: the charsets this codec may designate, in CPython's order.
+    marks: Vec<u8> = []
+    g0: u8 = 'B'
+    g1: u8 = 'B'
+    g2: u8 = 'B'
+    shifted: bool = false
+    through: bool = false
+}
+
+/// Decodes with a multibyte codec; false when `name` is not one.
+priv fn cjk(data: [u8], name: str, mut d: Dec) -> bool {
+    let st = MbState {}
+    let kind: Mb = match name {
+        "shift_jis" => .ShiftJis,
+        "cp932" => .Cp932,
+        "euc_jp" => .EucJp,
+        "shift_jis_2004" => .ShiftJis2004,
+        "shift_jisx0213" => {
+            st.jis2000 = true
+            .ShiftJis2004
+        }
+        "euc_jis_2004" => .EucJis2004,
+        "euc_jisx0213" => {
+            st.jis2000 = true
+            .EucJis2004
+        }
+        "gb2312" => .Gb2312,
+        "gbk" => .Gbk,
+        "gb18030" => .Gb18030,
+        "hz" => .Hz,
+        "big5" => .Big5,
+        "cp950" => .Cp950,
+        "big5hkscs" => .Big5Hkscs,
+        "euc_kr" => .EucKr,
+        "cp949" => .Cp949,
+        "johab" => .Johab,
+        _ => {
+            if !iso2022_config(name, mut st) { return false }
+            .Iso2022
+        }
+    }
+    let n = data.len()
+    let s: u64 = 0
+    while s < n {
+        let r: i64 = match kind {
+            .ShiftJis => shift_jis(data, s, mut d),
+            .Cp932 => cp932(data, s, mut d),
+            .EucJp => euc_jp(data, s, mut d),
+            .ShiftJis2004 => shift_jis_2004(data, s, mut d, st.jis2000),
+            .EucJis2004 => euc_jis_2004(data, s, mut d, st.jis2000),
+            .Gb2312 => gb2312_step(data, s, mut d),
+            .Gbk => gbk_step(data, s, mut d),
+            .Gb18030 => gb18030_step(data, s, mut d),
+            .Hz => hz(data, s, mut d, mut st),
+            .Big5 => big5_step(data, s, mut d),
+            .Cp950 => cp950_step(data, s, mut d),
+            .Big5Hkscs => big5hkscs(data, s, mut d),
+            .EucKr => euc_kr(data, s, mut d),
+            .Cp949 => cp949_step(data, s, mut d),
+            .Johab => johab(data, s, mut d),
+            .Iso2022 => iso2022(data, s, mut d, mut st),
+        }
+        if r > 0 {
+            s += r.to_u64()
+            continue
+        }
+        if r == INTERNAL {
+            d.internal = true
+            return true
+        }
+        let left = n - s
+        let size = if r == TOO_FEW { left } else { std.num.min((0 - r).to_u64(), left) }
+        let why = if r == TOO_FEW { "incomplete multibyte sequence" } else { "illegal multibyte sequence" }
+        if report(mut d, data, s, s + size, why) { return true }
+        s += size
+    }
+    true
+}
+
+// --- tables ------------------------------------------------------------------------------------
+
+priv fn hex_digit(c: u8) -> u8 {
+    if c >= 'a' { c - 'a' + 10 } else { c - '0' }
+}
+
+/// CPython's `_TRYMAP_DEC` over a table written by generate.py; 0 when the cell is empty.
+priv fn dbcs(lo: u8, hi: u8, index: str, data: str, c1: u8, c2: u8) -> u32 {
+    if c1 < lo || c1 > hi { return 0 }
+    let at = (c1 - lo).to_u64() * 8
+    let bottom = hex_digit(index.byte(at)) * 16 + hex_digit(index.byte(at + 1))
+    let top = hex_digit(index.byte(at + 2)) * 16 + hex_digit(index.byte(at + 3))
+    if c2 < bottom || c2 > top { return 0 }
+    let offset = (b64(index.byte(at + 4)).to_u64() << 18) | fixed3(index, at + 5).to_u64()
+    fixed3(data, (offset + (c2 - bottom).to_u64()) * 3)
+}
+
+priv fn jis0208(a: u8, b: u8) -> u32 { dbcs(JIS0208_LO, JIS0208_HI, JIS0208_INDEX, JIS0208_DATA, a, b) }
+priv fn jis0212(a: u8, b: u8) -> u32 { dbcs(JIS0212_LO, JIS0212_HI, JIS0212_INDEX, JIS0212_DATA, a, b) }
+priv fn cp932ext(a: u8, b: u8) -> u32 { dbcs(CP932EXT_LO, CP932EXT_HI, CP932EXT_INDEX, CP932EXT_DATA, a, b) }
+priv fn jis0213a(a: u8, b: u8) -> u32 { dbcs(JIS0213A_LO, JIS0213A_HI, JIS0213A_INDEX, JIS0213A_DATA, a, b) }
+priv fn jis0213b(a: u8, b: u8) -> u32 { dbcs(JIS0213B_LO, JIS0213B_HI, JIS0213B_INDEX, JIS0213B_DATA, a, b) }
+priv fn gb2312(a: u8, b: u8) -> u32 { dbcs(GB2312_LO, GB2312_HI, GB2312_INDEX, GB2312_DATA, a, b) }
+priv fn gbkext(a: u8, b: u8) -> u32 { dbcs(GBKEXT_LO, GBKEXT_HI, GBKEXT_INDEX, GBKEXT_DATA, a, b) }
+priv fn gb18030ext(a: u8, b: u8) -> u32 { dbcs(GB18030EXT_LO, GB18030EXT_HI, GB18030EXT_INDEX, GB18030EXT_DATA, a, b) }
+priv fn big5(a: u8, b: u8) -> u32 { dbcs(BIG5_LO, BIG5_HI, BIG5_INDEX, BIG5_DATA, a, b) }
+priv fn cp950ext(a: u8, b: u8) -> u32 { dbcs(CP950EXT_LO, CP950EXT_HI, CP950EXT_INDEX, CP950EXT_DATA, a, b) }
+priv fn hkscs(a: u8, b: u8) -> u32 { dbcs(HKSCS_LO, HKSCS_HI, HKSCS_INDEX, HKSCS_DATA, a, b) }
+priv fn ksx1001(a: u8, b: u8) -> u32 { dbcs(KSX1001_LO, KSX1001_HI, KSX1001_INDEX, KSX1001_DATA, a, b) }
+priv fn cp949ext(a: u8, b: u8) -> u32 { dbcs(CP949EXT_LO, CP949EXT_HI, CP949EXT_INDEX, CP949EXT_DATA, a, b) }
+
+/// Writes a table value: a code point, or one of `PAIRS`.
+priv fn put(mut d: Dec, v: u32) {
+    if v >= 0x30000 {
+        let at = (v - 0x30000).to_u64() * 6
+        push(mut d, fixed3(PAIRS, at))
+        push(mut d, fixed3(PAIRS, at + 3))
+    } else {
+        push(mut d, v)
+    }
+}
+
+/// Writes `v` and answers `size`, or answers -1 when `v` is empty, as every C decoder here does.
+priv fn emit(mut d: Dec, v: u32, size: i64) -> i64 {
+    if v == 0 { return -1 }
+    put(mut d, v)
+    size
+}
+
+// --- Japanese ----------------------------------------------------------------------------------
+
+/// A Shift_JIS two-byte sequence as a JIS X 0208 row and cell, or `.None` for a bad trail byte.
+priv fn sjis_cell(c: u8, c2: u8) -> Option<(u8, u8)> {
+    if c2 < 0x40 || (c2 > 0x7E && c2 < 0x80) || c2 > 0xFC { return .None }
+    let a = if c < 0xE0 { c - 0x81 } else { c - 0xC1 }
+    let b = if c2 < 0x80 { c2 - 0x40 } else { c2 - 0x41 }
+    let row = 2 * a + (if b < 0x5E { 0 } else { 1 }) + 0x21
+    let cell = (if b < 0x5E { b } else { b - 0x5E }) + 0x21
+    .Some((row, cell))
+}
+
+priv fn cp932(data: [u8], s: u64, mut d: Dec) -> i64 {
+    let c = data[s]
+    if c <= 0x80 {
+        push(mut d, c.to_u32())
+        return 1
+    }
+    if c >= 0xA0 && c <= 0xDF {
+        push(mut d, if c == 0xA0 { 0xF8F0 } else { 0xFEC0 + c.to_u32() })
+        return 1
+    }
+    if c >= 0xFD {
+        push(mut d, 0xF8F1 - 0xFD + c.to_u32())
+        return 1
+    }
+    if data.len() - s < 2 { return TOO_FEW }
+    let c2 = data[s + 1]
+    let ext = cp932ext(c, c2)
+    if ext != 0 { return emit(mut d, ext, 2) }
+    if (c >= 0x81 && c <= 0x9F) || (c >= 0xE0 && c <= 0xEA) {
+        let .Some(rc) = sjis_cell(c, c2) else { return -1 }
+        return emit(mut d, jis0208(rc.0, rc.1), 2)
+    }
+    if c >= 0xF0 && c <= 0xF9 {
+        if (c2 >= 0x40 && c2 <= 0x7E) || (c2 >= 0x80 && c2 <= 0xFC) {
+            let col = if c2 < 0x80 { c2.to_u32() - 0x40 } else { c2.to_u32() - 0x41 }
+            push(mut d, 0xE000 + 188 * (c.to_u32() - 0xF0) + col)
+            return 2
+        }
+        return -1
+    }
+    -1
+}
+
+priv fn shift_jis(data: [u8], s: u64, mut d: Dec) -> i64 {
+    let c = data[s]
+    if c < 0x80 {
+        push(mut d, c.to_u32())
+        return 1
+    }
+    if c >= 0xA1 && c <= 0xDF {
+        push(mut d, 0xFEC0 + c.to_u32())
+        return 1
+    }
+    if (c >= 0x81 && c <= 0x9F) || (c >= 0xE0 && c <= 0xEA) {
+        if data.len() - s < 2 { return TOO_FEW }
+        let .Some(rc) = sjis_cell(c, data[s + 1]) else { return -1 }
+        if rc.0 == 0x21 && rc.1 == 0x40 {
+            push(mut d, 0xFF3C)
+            return 2
+        }
+        return emit(mut d, jis0208(rc.0, rc.1), 2)
+    }
+    -1
+}
+
+priv fn euc_jp(data: [u8], s: u64, mut d: Dec) -> i64 {
+    let c = data[s]
+    if c < 0x80 {
+        push(mut d, c.to_u32())
+        return 1
+    }
+    let left = data.len() - s
+    if c == 0x8E {
+        if left < 2 { return TOO_FEW }
+        let c2 = data[s + 1]
+        if c2 >= 0xA1 && c2 <= 0xDF {
+            push(mut d, 0xFEC0 + c2.to_u32())
+            return 2
+        }
+        return -1
+    }
+    if c == 0x8F {
+        if left < 3 { return TOO_FEW }
+        return emit(mut d, jis0212(data[s + 1] ^ 0x80, data[s + 2] ^ 0x80), 3)
+    }
+    if left < 2 { return TOO_FEW }
+    let c2 = data[s + 1]
+    if c == 0xA1 && c2 == 0xC0 {
+        push(mut d, 0xFF3C)
+        return 2
+    }
+    emit(mut d, jis0208(c ^ 0x80, c2 ^ 0x80), 2)
+}
+
+/// The JIS X 0213 plane 1 cells the 2000 edition lacks; the `*_jisx0213` codecs and
+/// iso2022_jp_3 reject them.
+priv fn jis2000_missing(a: u8, b: u8) -> bool {
+    (a == 0x2E && b == 0x21) || (a == 0x2F && b == 0x7E) || (a == 0x4F && (b == 0x54 || b == 0x7E))
+        || (a == 0x74 && b == 0x27) || (a == 0x7E && b >= 0x7A && b <= 0x7E)
+}
+
+/// JIS X 0201: Roman below 0x80, katakana at 0xA1-0xDF.
+priv fn jisx0201(c: u8) -> u32 {
+    if c == 0x5C { return 0xA5 }
+    if c == 0x7E { return 0x203E }
+    if c < 0x80 { return c.to_u32() }
+    if c >= 0xA1 && c <= 0xDF { return 0xFEC0 + c.to_u32() }
+    0
+}
+
+priv fn shift_jis_2004(data: [u8], s: u64, mut d: Dec, jis2000: bool) -> i64 {
+    let c = data[s]
+    let single = jisx0201(c)
+    if single != 0 || c == 0 {
+        push(mut d, single)
+        return 1
+    }
+    if !((c >= 0x81 && c <= 0x9F) || (c >= 0xE0 && c <= 0xFC)) { return -1 }
+    if data.len() - s < 2 { return TOO_FEW }
+    let c2 = data[s + 1]
+    if c2 < 0x40 || (c2 > 0x7E && c2 < 0x80) || c2 > 0xFC { return -1 }
+    let a = if c < 0xE0 { c - 0x81 } else { c - 0xC1 }
+    let b = if c2 < 0x80 { c2 - 0x40 } else { c2 - 0x41 }
+    let row = 2 * a + (if b < 0x5E { 0 } else { 1 })
+    let cell = (if b < 0x5E { b } else { b - 0x5E }) + 0x21
+    if row < 0x5E {
+        row += 0x21
+        if jis2000 && jis2000_missing(row, cell) { return -2 }
+        return emit(mut d, jis0213a(row, cell), 2)
+    }
+    if row >= 0x67 {
+        row += 0x07
+    } else if row >= 0x63 || row == 0x5F {
+        row -= 0x37
+    } else {
+        row -= 0x3D
+    }
+    if jis2000 && row == 0x7D && cell == 0x3B {
+        push(mut d, 0x9B1D)
+        return 2
+    }
+    emit(mut d, jis0213b(row, cell), 2)
+}
+
+priv fn euc_jis_2004(data: [u8], s: u64, mut d: Dec, jis2000: bool) -> i64 {
+    let c = data[s]
+    if c < 0x80 {
+        push(mut d, c.to_u32())
+        return 1
+    }
+    let left = data.len() - s
+    if c == 0x8E {
+        if left < 2 { return TOO_FEW }
+        let c2 = data[s + 1]
+        if c2 >= 0xA1 && c2 <= 0xDF {
+            push(mut d, 0xFEC0 + c2.to_u32())
+            return 2
+        }
+        return -1
+    }
+    if c == 0x8F {
+        if left < 3 { return TOO_FEW }
+        let a = data[s + 1] ^ 0x80
+        let b = data[s + 2] ^ 0x80
+        if jis2000 && a == 0x7D && b == 0x3B {
+            push(mut d, 0x9B1D)
+            return 3
+        }
+        let v = jis0213b(a, b)
+        return emit(mut d, if v != 0 { v } else { jis0212(a, b) }, 3)
+    }
+    if left < 2 { return TOO_FEW }
+    let a = c ^ 0x80
+    let b = data[s + 1] ^ 0x80
+    if jis2000 && jis2000_missing(a, b) { return -2 }
+    if a == 0x21 && b == 0x40 {
+        push(mut d, 0xFF3C)
+        return 2
+    }
+    if a == 0x22 && b == 0x32 {
+        push(mut d, 0xFF5E)
+        return 2
+    }
+    emit(mut d, jis0213a(a, b), 2)
+}
+
+// --- Chinese -----------------------------------------------------------------------------------
+
+priv fn gb2312_step(data: [u8], s: u64, mut d: Dec) -> i64 {
+    let c = data[s]
+    if c < 0x80 {
+        push(mut d, c.to_u32())
+        return 1
+    }
+    if data.len() - s < 2 { return TOO_FEW }
+    emit(mut d, gb2312(c ^ 0x80, data[s + 1] ^ 0x80), 2)
+}
+
+/// CPython's `GBK_DECODE`.
+priv fn gbk_cell(c: u8, c2: u8) -> u32 {
+    if c == 0xA1 && c2 == 0xAA { return 0x2014 }
+    if c == 0xA8 && c2 == 0x44 { return 0x2015 }
+    if c == 0xA1 && c2 == 0xA4 { return 0x00B7 }
+    let v = gb2312(c ^ 0x80, c2 ^ 0x80)
+    if v != 0 { v } else { gbkext(c, c2) }
+}
+
+priv fn gbk_step(data: [u8], s: u64, mut d: Dec) -> i64 {
+    let c = data[s]
+    if c < 0x80 {
+        push(mut d, c.to_u32())
+        return 1
+    }
+    if data.len() - s < 2 { return TOO_FEW }
+    emit(mut d, gbk_cell(c, data[s + 1]), 2)
+}
+
+priv fn gb18030_step(data: [u8], s: u64, mut d: Dec) -> i64 {
+    let c = data[s]
+    if c < 0x80 {
+        push(mut d, c.to_u32())
+        return 1
+    }
+    let left = data.len() - s
+    if left < 2 { return TOO_FEW }
+    let c2 = data[s + 1]
+    if c2 >= 0x30 && c2 <= 0x39 {
+        if left < 4 { return TOO_FEW }
+        let c3 = data[s + 2]
+        let c4 = data[s + 3]
+        if c < 0x81 || c > 0xFE || c3 < 0x81 || c3 > 0xFE || c4 < 0x30 || c4 > 0x39 { return -1 }
+        let a = (c - 0x81).to_u32()
+        let b = (c2 - 0x30).to_u32()
+        let tail = (c3 - 0x81).to_u32() * 10 + (c4 - 0x30).to_u32()
+        if a < 4 {
+            let lseq = (a * 10 + b) * 1260 + tail
+            if lseq < 39420 {
+                push(mut d, gb18030_bmp(lseq))
+                return 4
+            }
+        } else if a >= 15 {
+            let cp = 0x10000 + ((a - 15) * 10 + b) * 1260 + tail
+            if cp <= 0x10FFFF {
+                push(mut d, cp)
+                return 4
+            }
+        }
+        return -1
+    }
+    let v = gbk_cell(c, c2)
+    emit(mut d, if v != 0 { v } else { gb18030ext(c, c2) }, 2)
+}
+
+/// The BMP code point of four-byte GB18030 sequence number `lseq` (below 39420).
+priv fn gb18030_bmp(lseq: u32) -> u32 {
+    let count = GB18030_RANGES.len() / 6
+    let lo: u64 = 0
+    let hi = count
+    // The last range whose base is at most lseq.
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if fixed3(GB18030_RANGES, mid * 6) <= lseq { lo = mid } else { hi = mid }
+    }
+    fixed3(GB18030_RANGES, lo * 6 + 3) + lseq - fixed3(GB18030_RANGES, lo * 6)
+}
+
+priv fn hz(data: [u8], s: u64, mut d: Dec, mut st: MbState) -> i64 {
+    let c = data[s]
+    let left = data.len() - s
+    if c == '~' {
+        if left < 2 { return TOO_FEW }
+        let c2 = data[s + 1]
+        if c2 == '~' && !st.gb_mode {
+            push(mut d, '~')
+        } else if c2 == '{' && !st.gb_mode {
+            st.gb_mode = true
+        } else if c2 == '\n' && !st.gb_mode {
+            // A line continuation.
+        } else if c2 == '}' && st.gb_mode {
+            st.gb_mode = false
+        } else {
+            return -1
+        }
+        return 2
+    }
+    if c & 0x80 != 0 { return -1 }
+    if !st.gb_mode {
+        push(mut d, c.to_u32())
+        return 1
+    }
+    if left < 2 { return TOO_FEW }
+    emit(mut d, gb2312(c, data[s + 1]), 2)
+}
+
+priv fn big5_step(data: [u8], s: u64, mut d: Dec) -> i64 {
+    let c = data[s]
+    if c < 0x80 {
+        push(mut d, c.to_u32())
+        return 1
+    }
+    if data.len() - s < 2 { return TOO_FEW }
+    emit(mut d, big5(c, data[s + 1]), 2)
+}
+
+priv fn cp950_step(data: [u8], s: u64, mut d: Dec) -> i64 {
+    let c = data[s]
+    if c < 0x80 {
+        push(mut d, c.to_u32())
+        return 1
+    }
+    if data.len() - s < 2 { return TOO_FEW }
+    let c2 = data[s + 1]
+    let v = cp950ext(c, c2)
+    emit(mut d, if v != 0 { v } else { big5(c, c2) }, 2)
+}
+
+priv fn big5hkscs(data: [u8], s: u64, mut d: Dec) -> i64 {
+    let c = data[s]
+    if c < 0x80 {
+        push(mut d, c.to_u32())
+        return 1
+    }
+    if data.len() - s < 2 { return TOO_FEW }
+    let c2 = data[s + 1]
+    if c < 0xC6 || c > 0xC8 || (c < 0xC7 && c2 < 0xA1) {
+        let v = big5(c, c2)
+        if v != 0 {
+            push(mut d, v)
+            return 2
+        }
+    }
+    emit(mut d, hkscs(c, c2), 2)
+}
+
+// --- Korean ------------------------------------------------------------------------------------
+
+const NONE: u8 = 0xFF
+const FILL: u8 = 0xFD
+
+/// CPython's `cgk2u_choseong` and `cgk2u_jongseong` for 0xA1-0xBE, in hex, with ff for none.
+const CGK_CHOSEONG: str = "0001ff02ffff030405ffffffffffffff060708ff090a0b0c0d0e0f101112"
+const CGK_JONGSEONG: str = "01020304050607ff08090a0b0c0d0e0f1011ff1213141516ff1718191a1b"
+
+/// CPython's johab index and jamo tables, 32 entries each, in hex: ff is none, fd is fill.
+const JOHAB_IDX_CHO: str = "fffd000102030405060708090a0b0c0d0e0f101112ffffffffffffffffffffff"
+const JOHAB_IDX_JUNG: str = "fffffd0001020304ffff05060708090affff0b0c0d0e0f10ffff11121314ffff"
+const JOHAB_IDX_JONG: str = "fffd0102030405060708090a0b0c0d0e0f10ff1112131415161718191a1bffff"
+const JOHAB_JAMO_CHO: str = "fffd31323437383941424345464748494a4b4c4d4effffffffffffffffffffff"
+const JOHAB_JAMO_JUNG: str = "fffffd4f50515253ffff545556575859ffff5a5b5c5d5e5fffff60616263ffff"
+const JOHAB_JAMO_JONG: str = "fffd31323334353637393a3b3c3d3e3f4041ff4244454647484a4b4c4d4effff"
+
+priv fn hex_at(table: str, i: u64) -> u8 {
+    hex_digit(table.byte(2 * i)) * 16 + hex_digit(table.byte(2 * i + 1))
+}
+
+priv fn euc_kr(data: [u8], s: u64, mut d: Dec) -> i64 {
+    let c = data[s]
+    if c < 0x80 {
+        push(mut d, c.to_u32())
+        return 1
+    }
+    let left = data.len() - s
+    if left < 2 { return TOO_FEW }
+    let c2 = data[s + 1]
+    if c == 0xA4 && c2 == 0xD4 {
+        // A KS X 1001:1998 make-up sequence of four jamo.
+        if left < 8 { return TOO_FEW }
+        if data[s + 2] != 0xA4 || data[s + 4] != 0xA4 || data[s + 6] != 0xA4 { return -1 }
+        let c3 = data[s + 3]
+        let cho = if c3 >= 0xA1 && c3 <= 0xBE { hex_at(CGK_CHOSEONG, (c3 - 0xA1).to_u64()) } else { NONE }
+        let c5 = data[s + 5]
+        let jung = if c5 >= 0xBF && c5 <= 0xD3 { c5 - 0xBF } else { NONE }
+        let c7 = data[s + 7]
+        let jong = if c7 == 0xD4 { 0 } else if c7 >= 0xA1 && c7 <= 0xBE { hex_at(CGK_JONGSEONG, (c7 - 0xA1).to_u64()) } else { NONE }
+        if cho == NONE || jung == NONE || jong == NONE { return -1 }
+        push(mut d, 0xAC00 + cho.to_u32() * 588 + jung.to_u32() * 28 + jong.to_u32())
+        return 8
+    }
+    emit(mut d, ksx1001(c ^ 0x80, c2 ^ 0x80), 2)
+}
+
+priv fn cp949_step(data: [u8], s: u64, mut d: Dec) -> i64 {
+    let c = data[s]
+    if c < 0x80 {
+        push(mut d, c.to_u32())
+        return 1
+    }
+    if data.len() - s < 2 { return TOO_FEW }
+    let c2 = data[s + 1]
+    let v = ksx1001(c ^ 0x80, c2 ^ 0x80)
+    emit(mut d, if v != 0 { v } else { cp949ext(c, c2) }, 2)
+}
+
+priv fn johab(data: [u8], s: u64, mut d: Dec) -> i64 {
+    let c = data[s]
+    if c < 0x80 {
+        push(mut d, c.to_u32())
+        return 1
+    }
+    if data.len() - s < 2 { return TOO_FEW }
+    let c2 = data[s + 1]
+    if c < 0xD8 {
+        let c_cho = ((c >> 2) & 0x1F).to_u64()
+        let c_jung = (((c.to_u32() << 3) | (c2.to_u32() >> 5)) & 0x1F).to_u64()
+        let c_jong = (c2 & 0x1F).to_u64()
+        let i_cho = hex_at(JOHAB_IDX_CHO, c_cho)
+        let i_jung = hex_at(JOHAB_IDX_JUNG, c_jung)
+        let i_jong = hex_at(JOHAB_IDX_JONG, c_jong)
+        if i_cho == NONE || i_jung == NONE || i_jong == NONE { return -1 }
+        if i_cho == FILL {
+            if i_jung == FILL {
+                if i_jong == FILL {
+                    push(mut d, 0x3000)
+                } else {
+                    push(mut d, 0x3100 | hex_at(JOHAB_JAMO_JONG, c_jong).to_u32())
+                }
+            } else if i_jong == FILL {
+                push(mut d, 0x3100 | hex_at(JOHAB_JAMO_JUNG, c_jung).to_u32())
+            } else {
+                return -1
+            }
+        } else if i_jung == FILL {
+            if i_jong == FILL {
+                push(mut d, 0x3100 | hex_at(JOHAB_JAMO_CHO, c_cho).to_u32())
+            } else {
+                return -1
+            }
+        } else {
+            let jong: u32 = if i_jong == FILL { 0 } else { i_jong.to_u32() }
+            push(mut d, 0xAC00 + i_cho.to_u32() * 588 + i_jung.to_u32() * 28 + jong)
+        }
+        return 2
+    }
+    if c == 0xDF || c > 0xF9 || c2 < 0x31 || (c2 >= 0x80 && c2 < 0x91) || (c2 & 0x7F) == 0x7F
+        || (c == 0xDA && c2 >= 0xA1 && c2 <= 0xD3) {
+        return -1
+    }
+    // CPython keeps both in unsigned chars, so they wrap: 0xD8 gives row 0xFE before the offset.
+    let t1: i64 = (if c < 0xE0 { 2 * (c.to_i64() - 0xD9) } else { 2 * c.to_i64() - 0x197 }) & 0xFF
+    let t2: i64 = if c2 < 0x91 { c2.to_i64() - 0x31 } else { c2.to_i64() - 0x43 }
+    t1 = (t1 + (if t2 < 0x5E { 0 } else { 1 }) + 0x21) & 0xFF
+    t2 = ((if t2 < 0x5E { t2 } else { t2 - 0x5E }) + 0x21) & 0xFF
+    emit(mut d, ksx1001(t1.to_u8(), t2.to_u8()), 2)
+}
+
+// --- ISO-2022 ----------------------------------------------------------------------------------
+
+const ESC: u8 = 0x1B
+const SO: u8 = 0x0E
+const SI: u8 = 0x0F
+const NO_SHIFT: u8 = 1
+const USE_G2: u8 = 2
+const USE_EXT: u8 = 4
+const DBCS: u8 = 0x80
+
+/// The flags and designations of CPython's `iso2022_*_config`.
+priv fn iso2022_config(name: str, mut st: MbState) -> bool {
+    let jp = NO_SHIFT | USE_EXT
+    match name {
+        "iso2022_kr" => {
+            st.marks = [DBCS | 'C']
+        }
+        "iso2022_jp" => {
+            st.flags = jp
+            st.marks = [DBCS | 'B', 'J', DBCS | '@']
+        }
+        "iso2022_jp_1" => {
+            st.flags = jp
+            st.marks = [DBCS | 'B', DBCS | 'D', 'J', DBCS | '@']
+        }
+        "iso2022_jp_2" => {
+            st.flags = jp | USE_G2
+            st.marks = [DBCS | 'B', DBCS | 'D', DBCS | 'C', DBCS | 'A', 'J', DBCS | '@', 'A', 'F']
+        }
+        "iso2022_jp_2004" => {
+            st.flags = jp
+            st.marks = [DBCS | 'Q', DBCS | 'B', DBCS | 'P']
+        }
+        "iso2022_jp_3" => {
+            st.flags = jp
+            st.marks = [DBCS | 'O', DBCS | 'B', DBCS | 'P']
+        }
+        "iso2022_jp_ext" => {
+            st.flags = jp
+            st.marks = [DBCS | 'B', DBCS | 'D', 'J', 'I', DBCS | '@']
+        }
+        _ => return false,
+    }
+    true
+}
+
+priv fn is_escend(c: u8) -> bool { (c >= 'A' && c <= 'Z') || c == '@' }
+
+priv fn iso2022(data: [u8], s: u64, mut d: Dec, mut st: MbState) -> i64 {
+    let c = data[s]
+    let left = data.len() - s
+    if st.through {
+        // ESC throughout: bytes after an escape this codec does not know pass as Latin-1.
+        push(mut d, c.to_u32())
+        if is_escend(c) { st.through = false }
+        return 1
+    }
+    if c == ESC {
+        if left < 2 { return TOO_FEW }
+        let c2 = data[s + 1]
+        if c2 == '(' || c2 == ')' || c2 == '$' || c2 == '.' || c2 == '&' {
+            return iso2022_escape(data, s, mut st)
+        }
+        if st.flags & USE_G2 != 0 && c2 == 'N' {
+            if left < 3 { return TOO_FEW }
+            return iso2022_g2(data[s + 2], mut d, st.g2)
+        }
+        push(mut d, ESC.to_u32())
+        st.through = true
+        return 1
+    }
+    if (c == SI || c == SO) && st.flags & NO_SHIFT == 0 {
+        st.shifted = c == SO
+        return 1
+    }
+    if c == '\n' {
+        st.shifted = false
+        push(mut d, '\n')
+        return 1
+    }
+    if c < 0x20 {
+        push(mut d, c.to_u32())
+        return 1
+    }
+    if c >= 0x80 { return -1 }
+    let charset = if st.shifted { st.g1 } else { st.g0 }
+    if charset == 'B' {
+        push(mut d, c.to_u32())
+        return 1
+    }
+    if charset & DBCS == 0 {
+        // JIS X 0201 Roman or katakana; the G2-only Latin sets decode nothing here.
+        let v: u32 = if charset == 'J' { jisx0201(c) } else if charset == 'I' { jisx0201(c ^ 0x80) } else { 0 }
+        if v == 0 { return -1 }
+        push(mut d, v)
+        return 1
+    }
+    if left < 2 { return TOO_FEW }
+    let a = c
+    let b = data[s + 1]
+    let mark = charset & 0x7F
+    let v: u32 = if mark == 'B' || mark == '@' {
+        if a == 0x21 && b == 0x40 { 0xFF3C } else { jis0208(a, b) }
+    } else if mark == 'D' {
+        jis0212(a, b)
+    } else if mark == 'C' {
+        ksx1001(a, b)
+    } else if mark == 'A' {
+        gb2312(a, b)
+    } else if mark == 'O' || mark == 'Q' {
+        if mark == 'O' && jis2000_missing(a, b) { 0 } else if a == 0x21 && b == 0x40 { 0xFF3C } else { jis0213a(a, b) }
+    } else if mark == 'P' {
+        jis0213b(a, b)
+    } else {
+        0
+    }
+    // An unmappable character is an error over the designation's width.
+    if v == 0 { return -2 }
+    put(mut d, v)
+    2
+}
+
+/// CPython's `iso2022processesc`: designates a charset, or answers the error.
+priv fn iso2022_escape(data: [u8], s: u64, mut st: MbState) -> i64 {
+    let left = data.len() - s
+    let esclen: u64 = 0
+    let i: u64 = 1
+    while i < 16 {
+        if i >= left { return TOO_FEW }
+        if is_escend(data[s + i]) {
+            esclen = i + 1
+            break
+        }
+        if st.flags & USE_EXT != 0 && i + 1 < left && data[s + i] == '&' && data[s + i + 1] == '@' {
+            i += 2
+        }
+        i += 1
+    }
+    let charset: u8 = 0
+    let designation: u64 = 0
+    if esclen == 0 { return -1 }
+    if esclen == 3 {
+        if data[s + 1] == '$' {
+            charset = data[s + 2] | DBCS
+        } else {
+            charset = data[s + 2]
+            let kind = data[s + 1]
+            if kind == '(' {
+                designation = 0
+            } else if kind == ')' {
+                designation = 1
+            } else if st.flags & USE_G2 != 0 && kind == '.' {
+                designation = 2
+            } else {
+                return -3
+            }
+        }
+    } else if esclen == 4 {
+        if data[s + 1] != '$' { return -4 }
+        charset = data[s + 3] | DBCS
+        let kind = data[s + 2]
+        if kind == '(' {
+            designation = 0
+        } else if kind == ')' {
+            designation = 1
+        } else {
+            return -4
+        }
+    } else if esclen == 6 {
+        if st.flags & USE_EXT != 0 && data[s + 3] == ESC && data[s + 4] == '$' && data[s + 5] == 'B' {
+            charset = DBCS | 'B'
+        } else {
+            return -6
+        }
+    } else {
+        return 0 - esclen.to_i64()
+    }
+    if charset != 'B' && !st.marks.contains(charset) { return 0 - esclen.to_i64() }
+    if designation == 0 {
+        st.g0 = charset
+    } else if designation == 1 {
+        st.g1 = charset
+    } else {
+        st.g2 = charset
+    }
+    esclen.to_i64()
+}
+
+/// CPython's `iso2022processg2`: one character from G2 after ESC N.
+priv fn iso2022_g2(c: u8, mut d: Dec, g2: u8) -> i64 {
+    if g2 == 'A' {
+        if c >= 0x80 { return -3 }
+        push(mut d, c.to_u32() + 0x80)
+        return 3
+    }
+    if g2 == 'F' {
+        let v = iso8859_7(c ^ 0x80)
+        if v == 0 { return -3 }
+        push(mut d, v)
+        return 3
+    }
+    if g2 == 'B' {
+        if c & 0x80 != 0 { return -3 }
+        push(mut d, c.to_u32())
+        return 3
+    }
+    INTERNAL
+}
+
+/// CPython's `ISO8859_7_DECODE`, 0 for a byte it does not map.
+priv fn iso8859_7(c: u8) -> u32 {
+    let x = c.to_u32()
+    if c < 0xA0 { return x }
+    if c < 0xC0 && (0x288F3BC9u64 >> (x - 0xA0)) & 1 == 1 { return x }
+    if c >= 0xB4 && c <= 0xFE && (c >= 0xD4 || (0xBFFFFD77u64 >> (x - 0xB4)) & 1 == 1) { return 0x02D0 + x }
+    if c == 0xA1 { return 0x2018 }
+    if c == 0xA2 { return 0x2019 }
+    if c == 0xAF { return 0x2015 }
+    0
+}
