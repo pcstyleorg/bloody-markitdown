@@ -46,11 +46,12 @@ pub fn audio_from_file(data: [u8]) -> AudioData fails { markitdown.core.Error } 
 }
 
 /// The checks `AudioFile.__enter__`, `AudioFileStream.read` and `AudioData` make on frames read
-/// from a WAV header, and the stereo downmix. A last stereo frame cut short is dropped.
+/// from a WAV header, and the stereo downmix, which runs even on no data. A last stereo frame
+/// cut short is dropped.
 pub fn audio_from_channels(channels: u64, width: u64, rate: u64, data: [u8]) -> AudioData fails { markitdown.core.Error } {
     if channels < 1 || channels > 2 { fail markitdown.core.failed("AssertionError", "Audio must be mono or stereo") }
     if rate == 0 { fail markitdown.core.failed("ZeroDivisionError", "float division by zero") }
-    let frames: Vec<u8> = if channels == 2 && data.len() > 0 {
+    let frames: Vec<u8> = if channels == 2 {
         tomono(data, width) catch { AudioopError { message } => fail markitdown.core.failed("error", message) }
     } else {
         data.to_vec()
@@ -61,8 +62,11 @@ pub fn audio_from_channels(channels: u64, width: u64, rate: u64, data: [u8]) -> 
 
 /// `AudioData.get_flac_data(convert_rate=None if rate >= 8000 else 8000, convert_width=2)`: the
 /// 16-bit mono FLAC stream `recognize_google` posts. Blood's encoder writes it instead of the
-/// `flac --best` program, so the bytes differ while the samples are the same. A trailing odd
-/// byte, which `flac` would be handed in a WAV it may refuse, is dropped.
+/// `flac --best` program, so the bytes differ while the samples are the same. Where that
+/// program fails and the original posts nothing (no samples, or a rate outside the FLAC subset),
+/// the body is empty too. Where it stops at an odd trailing byte, after writing only its
+/// header, the body is a lone STREAMINFO block with the same sample count; the program's
+/// comment block and padding are left out.
 pub fn flac_body(audio: AudioData) -> Vec<u8> fails { markitdown.core.Error } {
     let raw: Vec<u8> = audio.frame_data.clone()
     let width = audio.sample_width
@@ -74,23 +78,26 @@ pub fn flac_body(audio: AudioData) -> Vec<u8> fails { markitdown.core.Error } {
     if width != 2 {
         raw = lin2lin(raw, width, 2) catch { AudioopError { message } => fail markitdown.core.failed("error", message) }
     }
-    if raw.len() % 2 == 1 { raw.truncate(raw.len() - 1) }
+    if !(rate <= 65535 || rate % 10 == 0 && rate <= 655350) || raw.len() == 0 { return [] }
+    if raw.len() % 2 == 1 { return header_only_flac(rate, raw.len() / 2) }
     let format = flac.Format { sample_rate: rate.to_u32(), channels: 1, bits_per_sample: 16 }
-    if raw.len() == 0 || rate > 1_048_575 { return empty_flac(rate) }
     flac.encode(format, raw) ?? []
 }
 
-/// A FLAC stream with no samples: the marker and a lone STREAMINFO block. The `flac` program
-/// also adds a comment block and padding.
-priv fn empty_flac(rate: u64) -> Vec<u8> {
-    if rate > 1_048_575 { return [] }
+/// A FLAC stream with no frames: the marker and a lone STREAMINFO block for `total` 16-bit
+/// mono samples at `rate`, with no MD5.
+priv fn header_only_flac(rate: u64, total: u64) -> Vec<u8> {
     let out = std.bytes.Bytes.new()
     out.push_bytes(b"fLaC\x80\x00\x00\x22\x10\x00\x10\x00\x00\x00\x00\x00\x00\x00")
     out.push_byte((rate >> 12).to_u8())
     out.push_byte((rate >> 4).to_u8())
-    out.push_byte((((rate & 15) << 4) | 0).to_u8())
-    out.push_bytes(b"\xf0\x00\x00\x00\x00")
-    out.push_bytes(b"\xd4\x1d\x8c\xd9\x8f\x00\xb2\x04\xe9\x80\x09\x98\xec\xf8\x42\x7e")
+    out.push_byte(((rate & 15) << 4).to_u8())
+    out.push_byte((0xF0 | ((total >> 32) & 15)).to_u8())
+    out.push_byte((total >> 24).to_u8())
+    out.push_byte((total >> 16).to_u8())
+    out.push_byte((total >> 8).to_u8())
+    out.push_byte(total.to_u8())
+    for _ in 0..16 { out.push_byte(0) }
     std.bytes.Bytes.into_vec(move out)
 }
 

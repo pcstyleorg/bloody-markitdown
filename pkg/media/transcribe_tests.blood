@@ -1,0 +1,102 @@
+namespace markitdown.media
+
+/// Two 16-bit mono samples at 8 kHz.
+const TINY_WAV: [u8; 48] = b"RIFF\x28\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x40\x1f\x00\x00\x80\x3e\x00\x00\x02\x00\x10\x00data\x04\x00\x00\x00\x01\x00\xff\xff"
+
+priv fn google_reply(status: u16, body: str) -> http.ClientStubConfig {
+    http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status, body: std.bytes.of_str(body) })
+}
+
+priv fn transcribe_with(move cfg: http.ClientStubConfig) -> str {
+    provide { http.Client.Stub(move cfg), std.sys.Process.Test, std.sys.Fs.Empty, std.sys.Env.Test } {
+        let r = try { transcribe_audio(TINY_WAV, "wav", "en-US")? } catch {
+            markitdown.core.Error.Failed { kind, message } => "$kind: $message",
+            e => std.text.show(e),
+        }
+        r
+    }
+}
+
+test "recognize_google posts FLAC to Google's v2 endpoint with the default key" {
+    provide { http.Client.Stub(google_reply(200, "{\"result\":[{\"alternative\":[{\"transcript\":\"hi\"}]}]}")) } {
+        let audio = audio_from_file(TINY_WAV)?
+        assert recognize_google(audio, "en-US")? == "hi"
+        let reqs = http.ClientStubCtrl.requests()
+        assert reqs.len() == 1
+        let q = reqs[0].clone()
+        assert q.method == http.Method.Post
+        assert q.url == "https://www.google.com/speech-api/v2/recognize?client=chromium&lang=en-US&key=$GOOGLE_KEY&pFilter=0"
+        assert q.headers.get("Content-Type") == .Some("audio/x-flac; rate=8000")
+        let body = match q.body { http.ClientBody.Bytes { data } => data.clone(), _ => [] }
+        assert body.len() > 42 && body.view_of()[0..4] == b"fLaC"[..]
+    }
+}
+
+test "the transcript is stripped, and a blank one says no speech was detected" {
+    assert transcribe_with(google_reply(200, "{\"result\":[{\"alternative\":[{\"transcript\":\"  one two  \"}]}]}")) == "one two"
+    assert transcribe_with(google_reply(200, "{\"result\":[{\"alternative\":[{\"transcript\":\" \"}]}]}")) == "[No speech detected]"
+    assert transcribe_with(google_reply(200, "{\"result\":[]}\n")) == "UnknownValueError: "
+    assert transcribe_with(google_reply(200, "{\"result\":[{\"alternative\":[{\"transcript\":5}]}]}")) == "AttributeError: 'int' object has no attribute 'strip'"
+}
+
+test "HTTP and connection failures become RequestError with urllib's reasons" {
+    assert transcribe_with(google_reply(400, "")) == "RequestError: recognition request failed: Bad Request"
+    assert transcribe_with(google_reply(503, "")) == "RequestError: recognition request failed: Service Unavailable"
+    let refused = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Err { kind: http.RequestError.Connect { detail: "refused" } })
+    assert transcribe_with(refused) == "RequestError: recognition connection failed: [Errno 111] Connection refused"
+}
+
+priv fn parsed(text: str) -> str {
+    try { parse_google(text)? } catch {
+        markitdown.core.Error.Failed { kind, message } => "$kind: $message",
+        e => std.text.show(e),
+    }
+}
+
+test "Google's answer is picked the way OutputParser picks it" {
+    assert parsed("{\"result\":[]}\n{\"result\":[{\"alternative\":[{\"transcript\":\"one two\",\"confidence\":0.4},{\"transcript\":\"1 2\",\"confidence\":0.9}],\"final\":true}]}\n") == "one two"
+    assert parsed("") == "UnknownValueError: "
+    assert parsed("oops") == "JSONDecodeError: Expecting value: line 1 column 1 (char 0)"
+    assert parsed("{\"x\":1}") == "KeyError: 'result'"
+    assert parsed("[1]") == "TypeError: list indices must be integers or slices, not str"
+    assert parsed("{\"result\":5}") == "TypeError: object of type 'int' has no len()"
+    assert parsed("{\"result\":[5]}") == "AttributeError: 'int' object has no attribute 'get'"
+    assert parsed("{\"result\":[{\"foo\":1}]}") == "UnknownValueError: "
+    assert parsed("{\"result\":[{\"alternative\":[{\"confidence\":0.3}]}]}") == "UnknownValueError: "
+    assert parsed("{\"result\":[{\"alternative\":[\"confidence\", {\"transcript\":\"x\"}]}]}") == "TypeError: string indices must be integers, not 'str'"
+    assert parsed("{\"result\":[{\"alternative\":[{\"transcript\":\"x\"}, \"confidence\"]}]}") == "KeyError: 'confidence'"
+    assert parsed("{\"result\":\"abc\"}") == "AttributeError: 'str' object has no attribute 'get'"
+    assert parsed("{\"result\":[{\"alternative\":\"transcript\"}]}") == "UnknownValueError: "
+    assert parsed("{\"result\":[{\"alternative\":{\"a\":1}}]}") == "KeyError: 0"
+    assert parsed("\n\n{\"result\":[{\"alternative\":[{\"transcript\":\"late\"}]}]}") == "late"
+}
+
+priv fn read_audio(data: [u8]) -> str {
+    try { std.text.show(audio_from_file(data)?.sample_width) } catch {
+        markitdown.core.Error.Failed { kind, message } => "$kind: $message",
+        e => std.text.show(e),
+    }
+}
+
+test "WAV files the original cannot read fail with its exceptions" {
+    assert read_audio(b"hello world, not audio at all") == "ValueError: $NOT_AUDIO"
+    assert read_audio(b"RIF") == "ValueError: $NOT_AUDIO"
+    let float_wav: Vec<u8> = b"RIFF\x28\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x03\x00\x01\x00\x40\x1f\x00\x00\x80\x3e\x00\x00\x02\x00\x10\x00data\x04\x00\x00\x00\x01\x00\xff\xff"
+    assert read_audio(float_wav) == "ValueError: $NOT_AUDIO"
+    let three: Vec<u8> = b"RIFF\x28\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x03\x00\x40\x1f\x00\x00\x80\x3e\x00\x00\x02\x00\x10\x00data\x04\x00\x00\x00\x01\x00\xff\xff"
+    assert read_audio(three) == "AssertionError: Audio must be mono or stereo"
+    let no_rate: Vec<u8> = b"RIFF\x28\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x00\x00\x00\x00\x80\x3e\x00\x00\x02\x00\x10\x00data\x04\x00\x00\x00\x01\x00\xff\xff"
+    assert read_audio(no_rate) == "ZeroDivisionError: float division by zero"
+    let past_riff: Vec<u8> = b"RIFF\x20\x00\x00\x00WAVEjunk\xff\x00\x00\x00fmt \x10\x00\x00\x00\x01\x00\x01\x00\x40\x1f\x00\x00\x80\x3e\x00\x00\x02\x00\x10\x00"
+    assert read_audio(past_riff) == "RuntimeError: "
+    let wide_stereo: Vec<u8> = b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x02\x00\x40\x1f\x00\x00\x80\x3e\x00\x00\x0a\x00\x28\x00data\x00\x00\x00\x00"
+    assert read_audio(wide_stereo) == "error: Size should be 1, 2, 3 or 4"
+}
+
+test "the transcribed format follows the exact extension or MIME type" {
+    assert audio_format(markitdown.core.StreamInfo { extension: .Some(".wav") }) == "wav"
+    assert audio_format(markitdown.core.StreamInfo { extension: .Some(".WAV") }) == ""
+    assert audio_format(markitdown.core.StreamInfo { mimetype: .Some("audio/mpeg") }) == "mp3"
+    assert audio_format(markitdown.core.StreamInfo { extension: .Some(".m4a") }) == "mp4"
+    assert audio_format(markitdown.core.StreamInfo { extension: .Some(".mp3"), mimetype: .Some("video/mp4") }) == "mp3"
+}
