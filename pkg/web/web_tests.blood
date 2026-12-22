@@ -1,0 +1,123 @@
+namespace markitdown.web
+
+// Every expected value here was printed by the original's converters, run on the same bytes
+// with `StreamInfo(url=..., extension=".html")`.
+
+priv fn url_info(url: str) -> markitdown.core.StreamInfo {
+    markitdown.core.StreamInfo { url: .Some(url.clone()), extension: .Some(".html") }
+}
+
+priv fn check_fixture(name: str, url: str, wikipedia: bool) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, markitdown.core.Error } {
+    let data = std.sys.Fs.read("testdata/files/$name")?
+    let raw = std.sys.Fs.read_text("testdata/expected-url/$name.raw.md")?
+    let full = std.sys.Fs.read_text("testdata/expected-url/$name.md")?
+    let title = std.sys.Fs.read_text("testdata/expected-url/$name.title")?
+    let r = if wikipedia {
+        convert_wikipedia(data, url_info(url), markitdown.core.Options {})?
+    } else {
+        convert_bing(data, url_info(url), markitdown.core.Options {})?
+    }
+    assert r.markdown == raw
+    assert markitdown.core.normalize_output(r.markdown) == full
+    assert r.title == Option.Some(title)
+}
+
+test "the Wikipedia fixture converts exactly as the original does" {
+    provide { std.sys.SystemFs } {
+        check_fixture("test_wikipedia.html", "https://en.wikipedia.org/wiki/Microsoft", true)?
+    }
+}
+
+test "the Bing fixture converts exactly as the original does" {
+    provide { std.sys.SystemFs } {
+        check_fixture("test_serp.html", "https://www.bing.com/search?q=microsoft+wikipedia", false)?
+    }
+}
+
+test "a page without the content div converts whole and keeps the raw title" {
+    let r = convert_wikipedia(std.bytes.of_str("<html><head><title>  Raw  title </title></head><body><p>Hi <b>there</b></p><script>x()</script></body></html>"), url_info("https://en.wikipedia.org/wiki/X"), markitdown.core.Options {})?
+    assert r.markdown == " Raw title \n\nHi **there**"
+    assert r.title == Option.Some("  Raw  title ")
+}
+
+test "the plain title span wins over the heading" {
+    let r = convert_wikipedia(std.bytes.of_str("<title>T - Wikipedia</title><h1 id=firstHeading>Heading</h1><span class='x mw-page-title-main'> Plain </span><div id=mw-content-text><p>Body</p><style>p{}</style></div>"), url_info("https://en.wikipedia.org/wiki/X"), markitdown.core.Options {})?
+    assert r.markdown == "# Plain\n\n\n\nBody\n\n"
+    assert r.title == Option.Some("Plain")
+}
+
+test "a heading with markup gives its text when there is no title span" {
+    let r = convert_wikipedia(std.bytes.of_str("<title>T</title><h1 id=\"firstHeading\"><i>Homo</i> sapiens</h1><div id=\"mw-content-text\"><p>Text</p></div>"), url_info("https://en.wikipedia.org/wiki/X"), markitdown.core.Options {})?
+    assert r.markdown == "# Homo sapiens\n\n\n\nText\n\n"
+    assert r.title == Option.Some("Homo sapiens")
+}
+
+test "a blank title leaves no heading" {
+    let r = convert_wikipedia(std.bytes.of_str("<title>T</title><span class=mw-page-title-main> \u{3000}\n</span><div id=mw-content-text>Body</div>"), url_info("https://en.wikipedia.org/wiki/X"), markitdown.core.Options {})?
+    assert r.markdown == "\n\nBody\n\n"
+    assert r.title == Option.None
+}
+
+test "an empty title element leaves an empty title" {
+    let r = convert_wikipedia(std.bytes.of_str("<title>T</title><span class=mw-page-title-main></span><div id=mw-content-text>Body</div>"), url_info("https://en.wikipedia.org/wiki/X"), markitdown.core.Options {})?
+    assert r.markdown == "\n\nBody\n\n"
+    assert r.title == Option.Some("")
+}
+
+test "the page title is used when the article has no title element" {
+    let r = convert_wikipedia(std.bytes.of_str("<title>\n Page \n</title><div id=mw-content-text><ul><li>one</li></ul></div>"), url_info("https://en.wikipedia.org/wiki/X"), markitdown.core.Options {})?
+    assert r.markdown == "# Page\n\n\n\n* one\n\n"
+    assert r.title == Option.Some("Page")
+}
+
+test "no title at all" {
+    let r = convert_wikipedia(std.bytes.of_str("<div id=mw-content-text><p>x</p></div>"), url_info("https://en.wikipedia.org/wiki/X"), markitdown.core.Options {})?
+    assert r.markdown == "\n\nx\n\n"
+    assert r.title == Option.None
+}
+
+test "only the first content div counts and attribute case is kept" {
+    let r = convert_wikipedia(std.bytes.of_str("<div ID=mw-content-text>A</div><div id=MW-content-text>B</div><div id=mw-content-text>C</div>"), url_info("https://en.wikipedia.org/wiki/X"), markitdown.core.Options {})?
+    assert r.markdown == "\n\nA\n\n"
+    assert r.title == Option.None
+}
+
+test "results are cleaned up line by line and redirects decoded" {
+    let r = convert_bing(std.bytes.of_str("<title>Q - Search</title><ol><li class=b_algo><h2><a href='https://www.bing.com/ck/a?!&&p=1&u=a1aHR0cHM6Ly9leGFtcGxlLmNvbS8_eD0-&ntb=1'>Ex  ample</a></h2><div class=algoSlug_icon>ICON</div><p>  first line <br><br>\n second <span class=tptt>Tip</span>more</p></li><li class='b_algo'><a href='/ck/a?u=a1gA'>bad utf8</a> <a href=''>empty</a> <a>none</a> <a href='http://x/?u=a1aHR0c'>bad pad</a></li><li class=other><a href='?u=a1aGk'>outside</a></li></ol>"), url_info("https://www.bing.com/search?q=microsoft+wikipedia"), markitdown.core.Options {})?
+    assert r.markdown == "## A Bing search for 'microsoft wikipedia' found the following results:\n\n1. ## [Ex ample](https://example.com/?x=>)\nfirst line\nsecond Tip more\n\n2. [bad utf8](/ck/a?u=a1gA) empty none [bad pad](http://x/?u=a1aHR0c)"
+    assert r.title == Option.Some("Q - Search")
+}
+
+test "tptt strings take a space and lose their markup" {
+    let r = convert_bing(std.bytes.of_str("<div class=b_algo><span class=tptt><b>Bold</b></span>|<span class=tptt>A<i>B</i></span>|<span class=tptt></span>|<span class=tptt><!--c--></span>end</div>"), url_info("https://www.bing.com/search?q=microsoft+wikipedia"), markitdown.core.Options {})?
+    assert r.markdown == "## A Bing search for 'microsoft wikipedia' found the following results:\n\nBold |A*B*||c end"
+    assert r.title == Option.None
+}
+
+test "no results leave only the heading and no title" {
+    let r = convert_bing(std.bytes.of_str("<p>nothing</p>"), url_info("https://www.bing.com/search?q=a%2Bb+%C3%A9&q=2"), markitdown.core.Options {})?
+    assert r.markdown == "## A Bing search for 'a+b \u{e9}' found the following results:\n\n"
+    assert r.title == Option.None
+}
+
+test "an empty query" {
+    let r = convert_bing(std.bytes.of_str("<title>A<b>B</b></title><div class=b_algo>r</div>"), url_info("https://www.bing.com/search?q=&form=x"), markitdown.core.Options {})?
+    assert r.markdown == "## A Bing search for '' found the following results:\n\nr"
+    assert r.title == Option.Some("A<b>B</b>")
+}
+
+test "nested results convert twice" {
+    let r = convert_bing(std.bytes.of_str("<div class=b_algo>outer <div class=b_algo>inner</div></div>"), url_info("https://www.bing.com/search?q=microsoft+wikipedia"), markitdown.core.Options {})?
+    assert r.markdown == "## A Bing search for 'microsoft wikipedia' found the following results:\n\nouter\ninner\n\ninner"
+    assert r.title == Option.None
+}
+
+test "a non-ASCII redirect parameter fails the conversion" {
+    let r = try convert_bing(std.bytes.of_str("<div class=b_algo><a href='?u=a1%C3%A9'>x</a></div>"), url_info("https://www.bing.com/search?q=microsoft+wikipedia"), markitdown.core.Options {})
+    assert r == Result.Err(markitdown.core.failed("ValueError", "string argument should contain only ASCII characters"))
+}
+
+test "a malformed bracketed host fails the conversion" {
+    let r = try convert_bing(std.bytes.of_str("<div class=b_algo><a href='http://[::1/'>x</a></div>"), url_info("https://www.bing.com/search?q=microsoft+wikipedia"), markitdown.core.Options {})
+    assert r == Result.Err(markitdown.core.failed("ValueError", "Invalid IPv6 URL"))
+}
