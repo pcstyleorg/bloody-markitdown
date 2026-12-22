@@ -245,8 +245,13 @@ priv fn picture_markdown<E>(p: Pic, opts: markitdown.core.Options, image: ([u8],
     let caption = ""
     if p.blob is .Some(blob) && markitdown.core.Llm.configured() {
         let mime = p.content_type.clone() ?? "application/octet-stream"
+        // The original swallows every exception from the model; a resource limit still stops.
         let answer = try markitdown.core.llm_caption(blob, mime, opts.llm_prompt)
-        if answer is .Ok(.Some(text)) { caption = text.clone() }
+        match answer {
+            .Ok(.Some(text)) => caption = text.clone(),
+            .Err(.Limit(m)) => fail markitdown.core.Error.Limit(m.clone()),
+            _ => {},
+        }
     }
     if markitdown.core.strip(caption) == "" && p.blob is .Some(blob) {
         let fragment = image(blob, info)?
