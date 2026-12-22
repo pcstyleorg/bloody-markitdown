@@ -1,0 +1,205 @@
+namespace markitdown.ocr
+
+// A PDF image XObject as a picture file, standing in for the page rendering the original does.
+
+/// A PDF picture as bytes the model reads, with their MIME type: `DCTDecode` data as the JPEG it
+/// is, and samples (unfiltered, after `FlateDecode` and the other general filters, or after
+/// `CCITTFaxDecode`) as PNG, with the color space and the `Decode` array applied and any mask
+/// left out, over white. `JPXDecode`, `JBIG2Decode` and color spaces other than the device,
+/// calibrated, ICC-based and indexed ones fail as `NotImplementedError`.
+///
+/// The original renders the picture's area of the page with PDFium and sends that PNG; this
+/// differs from it wherever the page draws over or around the picture, and in the bytes sent.
+pub fn picture_bytes(mut doc: markitdown.pdfdoc.Document, s: markitdown.pdfdoc.Stream, limits: Limits) -> (Vec<u8>, str) fails { markitdown.core.Error } {
+    let filters = filter_names(mut doc, s.dict)
+    let last = if filters.is_empty() { "" } else { filters[filters.len() - 1].clone() }
+    if last == "JPXDecode" || last == "JBIG2Decode" {
+        fail markitdown.core.failed("NotImplementedError", "$last pictures cannot be read without a PDF renderer")
+    }
+    let w = dim(mut doc, s.dict, "Width", "W")?
+    let h = dim(mut doc, s.dict, "Height", "H")?
+    limits.check_pixels(w.to_f64(), h.to_f64(), 1.0)?
+    let data = doc.stream_data(s)?
+    if last == "DCTDecode" || last == "DCT" {
+        limits.check_bytes(data.len())?
+        return (data, "image/jpeg")
+    }
+    let mask = bool_entry(mut doc, s.dict, "ImageMask", "IM")
+    let bpc: u64 = if mask { 1 } else { int_entry(mut doc, s.dict, "BitsPerComponent", "BPC") ?? 8 }
+    if !(bpc == 1 || bpc == 2 || bpc == 4 || bpc == 8 || bpc == 16) {
+        fail markitdown.core.failed("ValueError", "unsupported BitsPerComponent $bpc")
+    }
+    let space = if mask { Space { comps: 1 } } else { color_space(mut doc, entry(mut doc, s.dict, "ColorSpace", "CS"), 0)? }
+    let decode = decode_array(mut doc, s.dict, space, bpc, mask)
+    let row_bytes = (w * space.comps * bpc + 7) / 8
+    if data.len() / row_bytes < h { fail markitdown.core.failed("ValueError", "image data is shorter than its size") }
+    let max = (1u64 << bpc) - 1
+    let pixels: Vec<u8> = Vec.with_capacity(w * h * 4)
+    let comp: Vec<f64> = []
+    for y in 0..h {
+        let row = data[y * row_bytes..(y + 1) * row_bytes]
+        for x in 0..w {
+            comp.clear()
+            for c in 0..space.comps {
+                let v = sample(row, x * space.comps + c, bpc)
+                let lo = decode[2 * c]
+                let hi = decode[2 * c + 1]
+                comp.push(lo + v.to_f64() * (hi - lo) / max.to_f64())
+            }
+            let rgb = to_rgb(space, comp)
+            pixels.push(rgb.0)
+            pixels.push(rgb.1)
+            pixels.push(rgb.2)
+            pixels.push(255)
+        }
+    }
+    let png = image.png_encode(image.Image { w: w.to_u32(), h: h.to_u32(), pixels }) catch {
+        _ => fail markitdown.core.failed("ValueError", "the picture could not be encoded as PNG")
+    }
+    limits.check_bytes(png.len())?
+    (png, "image/png")
+}
+
+/// A color space reduced to what turning samples into RGB needs.
+@derive(Eq, Show)
+priv struct Space {
+    comps: u64
+    /// For `Indexed`: the base space's component count and the palette, already in RGB.
+    palette: Vec<u8> = []
+    indexed: bool = false
+}
+
+priv fn color_space(mut doc: markitdown.pdfdoc.Document, cs: markitdown.pdfdoc.Obj, depth: u64) -> Space fails { markitdown.core.Error } {
+    if depth > 4 { fail markitdown.core.failed("NotImplementedError", "nested color spaces") }
+    match cs {
+        .Name(n) => named_space(n)?,
+        .Array(items) => {
+            if items.is_empty() { fail markitdown.core.failed("NotImplementedError", "empty color space") }
+            let family = match doc.resolve(items[0]) {
+                .Name(n) => n.clone(),
+                _ => "",
+            }
+            if family == "ICCBased" {
+                let n = match doc.resolve(items.get_cloned(1) ?? .Null) {
+                    .Stream(st) => match doc.lookup(st.dict, "N") {
+                        .Int(k) => k,
+                        _ => 0,
+                    },
+                    _ => 0,
+                }
+                if n == 1 || n == 3 || n == 4 { return Space { comps: n.to_u64() } }
+                fail markitdown.core.failed("NotImplementedError", "ICC color space with $n components")
+            }
+            if family == "CalRGB" || family == "CalGray" || family == "CalCMYK" { return named_space(family)? }
+            if family == "Indexed" || family == "I" {
+                let base = color_space(mut doc, doc.resolve(items.get_cloned(1) ?? .Null), depth + 1)?
+                if base.indexed { fail markitdown.core.failed("NotImplementedError", "indexed color space over an indexed one") }
+                let hival = match doc.resolve(items.get_cloned(2) ?? .Null) {
+                    .Int(k) => if k < 0 { 0 } else if k > 255 { 255 } else { k.to_u64() },
+                    _ => 0,
+                }
+                let lookup = match doc.resolve(items.get_cloned(3) ?? .Null) {
+                    .Str(b) => b.clone(),
+                    .Stream(st) => doc.stream_data(st)?,
+                    _ => [],
+                }
+                let palette: Vec<u8> = []
+                let comp: Vec<f64> = []
+                for i in 0..hival + 1 {
+                    comp.clear()
+                    for c in 0..base.comps {
+                        let at = i * base.comps + c
+                        let v: u8 = if at < lookup.len() { lookup[at] } else { 0 }
+                        comp.push(v.to_f64() / 255.0)
+                    }
+                    let rgb = to_rgb(base, comp)
+                    palette.push(rgb.0)
+                    palette.push(rgb.1)
+                    palette.push(rgb.2)
+                }
+                return Space { comps: 1, palette, indexed: true }
+            }
+            fail markitdown.core.failed("NotImplementedError", "$family color space")
+        },
+        .Null => fail markitdown.core.failed("NotImplementedError", "picture without a color space"),
+        _ => fail markitdown.core.failed("NotImplementedError", "unreadable color space"),
+    }
+}
+
+priv fn named_space(n: str) -> Space fails { markitdown.core.Error } {
+    if n == "DeviceGray" || n == "G" || n == "CalGray" { return Space { comps: 1 } }
+    if n == "DeviceRGB" || n == "RGB" || n == "CalRGB" { return Space { comps: 3 } }
+    if n == "DeviceCMYK" || n == "CMYK" || n == "CalCMYK" { return Space { comps: 4 } }
+    fail markitdown.core.failed("NotImplementedError", "$n color space")
+}
+
+/// The `Decode` array, or the default for the space. An image mask paints its 0 samples black.
+priv fn decode_array(mut doc: markitdown.pdfdoc.Document, dict: markitdown.pdfdoc.Dict, space: Space, bpc: u64, mask: bool) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let given = entry(mut doc, dict, "Decode", "D")
+    if given is .Array(items) {
+        if items.len() >= 2 * space.comps {
+            for i in 0..2 * space.comps {
+                out.push(doc.resolve(items[i]).number() ?? 0.0)
+            }
+            return out
+        }
+    }
+    for _ in 0..space.comps {
+        out.push(0.0)
+        out.push(if space.indexed { ((1u64 << bpc) - 1).to_f64() } else { 1.0 })
+    }
+    let _ = mask
+    out
+}
+
+/// Decoded components as 8-bit RGB. CMYK converts the way Pillow's `convert("RGB")` does.
+priv fn to_rgb(space: Space, comp: Vec<f64>) -> (u8, u8, u8) {
+    if space.indexed {
+        let hival = space.palette.len() / 3
+        let i = std.num.clamp<f64>(std.f64.round(comp[0]), 0.0, (hival - 1).to_f64()).to_u64()
+        return (space.palette[3 * i], space.palette[3 * i + 1], space.palette[3 * i + 2])
+    }
+    if space.comps == 1 {
+        let g = byte(comp[0])
+        return (g, g, g)
+    }
+    if space.comps == 3 { return (byte(comp[0]), byte(comp[1]), byte(comp[2])) }
+    let k = byte(comp[3]).to_u64()
+    let r = 255 - std.num.min<u64>(255, byte(comp[0]).to_u64() + k)
+    let g = 255 - std.num.min<u64>(255, byte(comp[1]).to_u64() + k)
+    let b = 255 - std.num.min<u64>(255, byte(comp[2]).to_u64() + k)
+    (r.to_u8(), g.to_u8(), b.to_u8())
+}
+
+priv fn byte(v: f64) -> u8 { std.num.clamp<f64>(std.f64.round(v * 255.0), 0.0, 255.0).to_u8() }
+
+/// The `i`th sample of a row packed `bpc` bits each, most significant bit first.
+priv fn sample(row: [u8], i: u64, bpc: u64) -> u64 {
+    if bpc == 8 { return row[i].to_u64() }
+    if bpc == 16 { return (row[2 * i].to_u64() << 8) | row[2 * i + 1].to_u64() }
+    let bit = i * bpc
+    let b = row[bit / 8].to_u64()
+    (b >> (8 - bpc - bit % 8)) & ((1u64 << bpc) - 1)
+}
+
+priv fn entry(mut doc: markitdown.pdfdoc.Document, dict: markitdown.pdfdoc.Dict, key: str, short: str) -> markitdown.pdfdoc.Obj {
+    if dict.has(key) { doc.lookup(dict, key) } else { doc.lookup(dict, short) }
+}
+
+priv fn int_entry(mut doc: markitdown.pdfdoc.Document, dict: markitdown.pdfdoc.Dict, key: str, short: str) -> Option<u64> {
+    match entry(mut doc, dict, key, short) {
+        .Int(n) => if n >= 0 { .Some(n.to_u64()) } else { .None },
+        _ => .None,
+    }
+}
+
+priv fn bool_entry(mut doc: markitdown.pdfdoc.Document, dict: markitdown.pdfdoc.Dict, key: str, short: str) -> bool {
+    entry(mut doc, dict, key, short) == markitdown.pdfdoc.Obj.Bool(true)
+}
+
+priv fn dim(mut doc: markitdown.pdfdoc.Document, dict: markitdown.pdfdoc.Dict, key: str, short: str) -> u64 fails { markitdown.core.Error } {
+    let n = int_entry(mut doc, dict, key, short) ?? 0
+    if n == 0 || n > 1_000_000 { fail markitdown.core.failed("ValueError", "Invalid OCR image dimensions") }
+    n
+}

@@ -1,0 +1,35 @@
+a.bmp	image/bmp
+a.emf	image/wmf
+a.gif	image/gif
+a.ico	image/ico
+a.ppm	image/ppm
+a1.bmp	image/bmp
+alpha.webp	image/webp
+badcrc.png	Limit: OCR image pixel limit cannot be verified: unrecognized image format or invalid SVG
+big.png	Limit: OCR image pixel limit exceeded
+bomb.png	Limit: Pillow image decompression limit exceeded
+broken.svg	Limit: OCR image pixel limit cannot be verified: unrecognized image format or invalid SVG
+cmyk.jpg	image/jpeg
+doctype.svg	Limit: OCR image pixel limit cannot be verified: unrecognized image format or invalid SVG
+empty.bin	Limit: OCR image pixel limit cannot be verified: unrecognized image format or invalid SVG
+flat-frame.emf	Limit: OCR image pixel limit cannot be verified: unreadable image dimensions
+good.svg	image/svg+xml
+gray.jpg	image/jpeg
+grown.gif	image/gif
+html.svg	Limit: OCR image pixel limit cannot be verified: unrecognized image format or invalid SVG
+jpeg-12bit.jpg	Limit: OCR image pixel limit cannot be verified: unrecognized image format or invalid SVG
+jpeg-only-soi.jpg	Limit: OCR image pixel limit cannot be verified: unrecognized image format or invalid SVG
+junk.bin	Limit: OCR image pixel limit cannot be verified: unrecognized image format or invalid SVG
+le.tif	image/tiff
+lossless.webp	image/webp
+lossy.webp	image/webp
+nons.svg	Limit: OCR image pixel limit cannot be verified: unrecognized image format or invalid SVG
+placeable.wmf	image/wmf
+prefixed.svg	image/svg+xml
+progressive.jpg	image/jpeg
+red.png	image/png
+rgb.jpg	image/jpeg
+text-chunk.png	image/png
+truncated.png	Limit: OCR image pixel limit cannot be verified: unreadable image dimensions
+zero-inch.wmf	Limit: OCR image pixel limit cannot be verified: unreadable image dimensions
+zero.png	Limit: OCR image pixel limit cannot be verified: unrecognized image format or invalid SVG

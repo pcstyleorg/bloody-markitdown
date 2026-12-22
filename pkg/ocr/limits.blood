@@ -1,0 +1,466 @@
+namespace markitdown.ocr
+
+// `_limits.py`: per-image byte and pixel limits, and the image check that Pillow's `Image.open`
+// performs for the original.
+
+/// Pillow's `Image.MAX_IMAGE_PIXELS`. Past it, and past twice it, Pillow raises the decompression
+/// bomb warning and error, which `pillow_guard` turns into a resource limit.
+const PILLOW_MAX_PIXELS: u64 = 89_478_485
+
+/// `OCRLimits.check_bytes`.
+pub fn Limits.check_bytes(l: Limits, size: u64) fails { markitdown.core.Error } {
+    if size > l.max_image_bytes { fail markitdown.core.Error.Limit("OCR image byte limit exceeded") }
+}
+
+/// `OCRLimits.check_pixels`. Dimensions that are not finite and positive fail as `ValueError`.
+pub fn Limits.check_pixels(l: Limits, width: f64, height: f64, scale: f64) fails { markitdown.core.Error } {
+    let w = width * scale
+    let h = height * scale
+    if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+        fail markitdown.core.failed("ValueError", "Invalid OCR image dimensions")
+    }
+    if std.f64.ceil(w) * std.f64.ceil(h) > l.max_image_pixels.to_f64() {
+        fail markitdown.core.Error.Limit("OCR image pixel limit exceeded")
+    }
+}
+
+/// What one of Pillow's format plugins makes of the bytes: a size, `Skip` for the exceptions
+/// `Image.open` passes over (`SyntaxError`, `IndexError`, `TypeError`, `struct.error`), or `Bad`
+/// for any other exception, which escapes `Image.open`.
+@derive(Eq, Show)
+priv enum Probe {
+    Found { format: str, w: i64, h: i64 }
+    Skip
+    Bad
+}
+
+/// `validate_image`: checks the byte limit and the raster's dimensions, or recognizes SVG, and
+/// answers the detected MIME type.
+///
+/// The port reads dimensions from headers the way Pillow's plugins do for BMP, GIF, JPEG, PNG,
+/// ICO, TIFF, WebP and WMF/EMF, the formats Office documents and PDFs carry. Pillow knows about
+/// forty more, and some of its checks run deeper (TIFF pixel modes, BMP bit fields, multi-picture
+/// JPEG reported as MPO); an image in another format fails here as unrecognized where Pillow
+/// might have read it.
+pub fn validate_image(data: [u8], limits: Limits) -> str fails { markitdown.core.Error } {
+    limits.check_bytes(data.len())?
+    let found = identify(data)
+    match found {
+        .Found { format, w, h } => {
+            let pixels = std.num.max<i64>(1, w).to_u64() * std.num.max<i64>(1, h).to_u64()
+            if pixels > PILLOW_MAX_PIXELS { fail markitdown.core.Error.Limit("Pillow image decompression limit exceeded") }
+            limits.check_pixels(w.to_f64(), h.to_f64(), 1.0) catch {
+                markitdown.core.Error.Limit(m) => fail markitdown.core.Error.Limit(m),
+                _ => fail markitdown.core.Error.Limit("OCR image pixel limit cannot be verified: unreadable image dimensions"),
+            }
+            "image/${std.text.lower(format)}"
+        },
+        .Skip => {
+            if is_svg(data) { return "image/svg+xml" }
+            fail markitdown.core.Error.Limit("OCR image pixel limit cannot be verified: unrecognized image format or invalid SVG")
+        },
+        .Bad => fail markitdown.core.Error.Limit("OCR image pixel limit cannot be verified: unreadable image dimensions"),
+    }
+}
+
+/// `Image.open`: each plugin whose prefix test accepts the bytes, in Pillow's registration order,
+/// until one does not skip.
+priv fn identify(data: [u8]) -> Probe {
+    let order: [u8; 9] = [0, 1, 2, 3, 4, 5, 6, 7, 8]
+    for k in order {
+        let p = match k {
+            0 => open_bmp(data),
+            1 => open_gif(data),
+            2 => open_jpeg(data),
+            3 => open_ppm(data),
+            4 => open_png(data),
+            5 => open_ico(data),
+            6 => open_tiff(data),
+            7 => open_webp(data),
+            _ => open_wmf(data),
+        }
+        // `ImageFile.__init__` rejects an image without a positive size as not identified.
+        if p is .Found { w, h, .. } && (w <= 0 || h <= 0) { continue }
+        if !(p is .Skip) { return p }
+    }
+    .Skip
+}
+
+priv fn has(data: [u8], at: u64, n: u64) -> bool { at <= data.len() && n <= data.len() - at }
+
+priv fn starts(data: [u8], at: u64, magic: [u8]) -> bool {
+    if !has(data, at, magic.len()) { return false }
+    for i in 0..magic.len() {
+        if data[at + i] != magic[i] { return false }
+    }
+    true
+}
+
+priv fn u16le(data: [u8], at: u64) -> i64 { std.bytes.load_u16_le(data, at).to_i64() }
+priv fn u16be(data: [u8], at: u64) -> i64 { std.bytes.load_u16_be(data, at).to_i64() }
+priv fn u32le(data: [u8], at: u64) -> i64 { std.bytes.load_u32_le(data, at).to_i64() }
+priv fn u32be(data: [u8], at: u64) -> i64 { std.bytes.load_u32_be(data, at).to_i64() }
+priv fn s16le(data: [u8], at: u64) -> i64 { std.bytes.load_u16_le(data, at).to_i16().to_i64() }
+priv fn s32le(data: [u8], at: u64) -> i64 { std.bytes.load_u32_le(data, at).to_i32().to_i64() }
+
+/// `BmpImagePlugin.BmpImageFile._open`.
+priv fn open_bmp(data: [u8]) -> Probe {
+    if !starts(data, 0, b"BM") { return .Skip }
+    if !has(data, 14, 4) { return .Skip }
+    let header_size = u32le(data, 14)
+    // `_safe_read` raises `OSError` on a short read, and no header shorter than 4 bytes is known.
+    if header_size < 4 || !has(data, 18, (header_size - 4).to_u64()) { return .Bad }
+    let h = data[18..]
+    let w: i64 = 0
+    let ht: i64 = 0
+    let bits: i64 = 0
+    let compression: i64 = 0
+    if header_size == 12 {
+        w = u16le(h, 0)
+        ht = u16le(h, 2)
+        bits = u16le(h, 6)
+    } else if header_size == 40 || header_size == 52 || header_size == 56 || header_size == 64 || header_size == 108 || header_size == 124 {
+        let flip = h[7] == 0xFF
+        w = u32le(h, 0)
+        ht = if flip { 4_294_967_296 - u32le(h, 4) } else { u32le(h, 4) }
+        bits = u16le(h, 10)
+        compression = u32le(h, 12)
+    } else {
+        return .Bad
+    }
+    if !(bits == 1 || bits == 2 || bits == 4 || bits == 8 || bits == 16 || bits == 24 || bits == 32) { return .Bad }
+    // RAW, RLE8, RLE4 and BITFIELDS are read; RLE needs the matching depth.
+    if compression > 3 { return .Bad }
+    if compression == 1 && bits != 8 { return .Bad }
+    if compression == 2 && bits != 4 { return .Bad }
+    if w * ht > 2_147_483_648 { return .Bad }
+    .Found { format: "BMP", w, h: ht }
+}
+
+/// `GifImagePlugin.GifImageFile._open` and `_seek(0)`: the screen size, grown to the first
+/// frame's extent.
+priv fn open_gif(data: [u8]) -> Probe {
+    if !(starts(data, 0, b"GIF87a") || starts(data, 0, b"GIF89a")) { return .Skip }
+    if !has(data, 0, 13) { return .Skip }
+    let w = u16le(data, 6)
+    let h = u16le(data, 8)
+    let flags = data[10]
+    let at: u64 = 13
+    if flags & 128 != 0 {
+        at += 3u64 << ((flags & 7) + 1).to_u64()
+    }
+    loop {
+        if at >= data.len() { return .Bad }
+        let c = data[at]
+        at += 1
+        if c == ';' { return .Bad }
+        if c == '!' {
+            if at >= data.len() { return .Skip }
+            at += 1
+            // Data sub-blocks until an empty one or the end.
+            loop {
+                if at >= data.len() { break }
+                let n = data[at].to_u64()
+                at += 1
+                if n == 0 { break }
+                at += n
+            }
+            continue
+        }
+        if c == ',' {
+            if !has(data, at, 9) { return .Skip }
+            let x1 = u16le(data, at) + u16le(data, at + 4)
+            let y1 = u16le(data, at + 2) + u16le(data, at + 6)
+            let fw = std.num.max<i64>(x1, w)
+            let fh = std.num.max<i64>(y1, h)
+            if x1 > w || y1 > h {
+                return .Found { format: "GIF", w: fw, h: fh }
+            }
+            let lflags = data[at + 8]
+            at += 9
+            if lflags & 128 != 0 { at += 3u64 << ((lflags & 7) + 1).to_u64() }
+            if at >= data.len() { return .Skip }
+            return .Found { format: "GIF", w, h }
+        }
+    }
+}
+
+/// `JpegImagePlugin.JpegImageFile._open`: markers up to the first scan. The end of the data ends
+/// the loop without an error, as in Pillow.
+priv fn open_jpeg(data: [u8]) -> Probe {
+    if !starts(data, 0, [0xFF, 0xD8, 0xFF]) { return .Skip }
+    let at: u64 = 3
+    let w: i64 = 0
+    let h: i64 = 0
+    // `s` in Pillow: the byte in hand, or none at the end of the data.
+    let s: i64 = 0xFF
+    while s >= 0 {
+        if s != 0xFF {
+            s = next_byte(data, mut at)
+            continue
+        }
+        let b = next_byte(data, mut at)
+        if b < 0 { break }
+        let m = 0xFF00 | b
+        let known = m >= 0xFFC0 && m != 0xFFC8 && m != 0xFFFF
+        if known {
+            let sof = (m >= 0xFFC0 && m <= 0xFFCF && m != 0xFFC4 && m != 0xFFCC) || m == 0xFFDE
+            let no_handler = (m >= 0xFFD0 && m <= 0xFFD9) || (m >= 0xFFF0 && m <= 0xFFFD)
+            if !no_handler {
+                if !has(data, at, 2) { return .Skip }
+                let n = u16be(data, at) - 2
+                at += 2
+                let len: u64 = if n < 0 { data.len() - at } else { n.to_u64() }
+                if !has(data, at, len) { return .Bad }
+                let seg = data[at..at + len]
+                at += len
+                if sof {
+                    if seg.len() < 6 { return .Skip }
+                    h = u16be(seg, 1)
+                    w = u16be(seg, 3)
+                    if seg[0] != 8 { return .Skip }
+                    let layers = seg[5]
+                    if !(layers == 1 || layers == 3 || layers == 4) { return .Skip }
+                } else if m == 0xFFDB {
+                    let q: u64 = 0
+                    while q < seg.len() {
+                        let precision: u64 = if seg[q] / 16 == 0 { 1 } else { 2 }
+                        if seg.len() - q < 1 + precision * 64 { return .Skip }
+                        q += 1 + precision * 64
+                    }
+                }
+            }
+            if m == 0xFFDA { break }
+            s = next_byte(data, mut at)
+        } else if m == 0xFFFF {
+            s = 0xFF
+        } else if m == 0xFF00 {
+            s = next_byte(data, mut at)
+        } else {
+            return .Skip
+        }
+    }
+    .Found { format: "JPEG", w, h }
+}
+
+priv fn next_byte(data: [u8], mut at: u64) -> i64 {
+    if at >= data.len() { return -1 }
+    at += 1
+    data[at - 1].to_i64()
+}
+
+/// `PngImagePlugin.PngImageFile._open`: chunks up to the first `IDAT`, each with its checksum.
+priv fn open_png(data: [u8]) -> Probe {
+    if !starts(data, 0, [0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n']) { return .Skip }
+    let at: u64 = 8
+    let w: i64 = 0
+    let h: i64 = 0
+    loop {
+        if !has(data, at, 8) { return .Skip }
+        let len = u32be(data, at).to_u64()
+        let cid = data[at + 4..at + 8]
+        for c in cid {
+            let word = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+            if !word { return .Skip }
+        }
+        at += 8
+        if starts(cid, 0, b"IDAT") || starts(cid, 0, b"IEND") || starts(cid, 0, b"fdAT") { break }
+        if !has(data, at, len) { return .Bad }
+        let body = data[at..at + len]
+        if starts(cid, 0, b"IHDR") {
+            if len < 13 { return .Bad }
+            w = u32be(body, 0)
+            h = u32be(body, 4)
+            if !png_mode_known(body[8], body[9]) { return .Skip }
+            if body[11] != 0 { return .Skip }
+        }
+        at += len
+        if !has(data, at, 4) { return .Skip }
+        let crc = std.hash.crc32_from(std.hash.crc32(cid), body)
+        if crc != std.bytes.load_u32_be(data, at) { return .Skip }
+        at += 4
+    }
+    .Found { format: "PNG", w, h }
+}
+
+/// Whether `(bit depth, color type)` is in Pillow's `_MODES`; otherwise the image has no mode and
+/// `ImageFile.__init__` rejects it.
+priv fn png_mode_known(bits: u8, color: u8) -> bool {
+    match color {
+        0 => bits == 1 || bits == 2 || bits == 4 || bits == 8 || bits == 16,
+        3 => bits == 1 || bits == 2 || bits == 4 || bits == 8,
+        2 | 4 | 6 => bits == 8 || bits == 16,
+        _ => false,
+    }
+}
+
+/// `PpmImagePlugin`: `P1` to `P6`, with the width and height after the magic number.
+priv fn open_ppm(data: [u8]) -> Probe {
+    if !has(data, 0, 2) || data[0] != 'P' { return .Skip }
+    let kind = data[1]
+    if !(kind >= '1' && kind <= '6') {
+        // Pillow also accepts `P0`, `Pf`, `Py` and others; they are not read here.
+        return .Skip
+    }
+    let at: u64 = 2
+    let nums: Vec<i64> = []
+    while nums.len() < 2 {
+        // Whitespace and comments, then one decimal token.
+        while at < data.len() && (data[at] == ' ' || (data[at] >= 9 && data[at] <= 13) || data[at] == '#') {
+            if data[at] == '#' {
+                while at < data.len() && data[at] != '\n' && data[at] != '\r' { at += 1 }
+            } else {
+                at += 1
+            }
+        }
+        let v: i64 = 0
+        let digits: u64 = 0
+        while at < data.len() && data[at] >= '0' && data[at] <= '9' && digits < 10 {
+            v = v * 10 + (data[at] - '0').to_i64()
+            at += 1
+            digits += 1
+        }
+        if digits == 0 { return .Bad }
+        nums.push(v)
+    }
+    .Found { format: "PPM", w: nums[0], h: nums[1] }
+}
+
+/// `IcoImagePlugin`: the largest entry the directory lists.
+priv fn open_ico(data: [u8]) -> Probe {
+    if !starts(data, 0, [0, 0, 1, 0]) { return .Skip }
+    if !has(data, 0, 6) { return .Skip }
+    let n = u16le(data, 4).to_u64()
+    let best_w: i64 = 0
+    let best_h: i64 = 0
+    let best: i64 = -1
+    for i in 0..n {
+        let at = 6 + i * 16
+        if !has(data, at, 16) { return .Skip }
+        let w: i64 = if data[at] == 0 { 256 } else { data[at].to_i64() }
+        let h: i64 = if data[at + 1] == 0 { 256 } else { data[at + 1].to_i64() }
+        if w * h > best {
+            best = w * h
+            best_w = w
+            best_h = h
+        }
+    }
+    if best < 0 { return .Skip }
+    .Found { format: "ICO", w: best_w, h: best_h }
+}
+
+/// `TiffImagePlugin`: `ImageWidth` and `ImageLength` from the first directory.
+priv fn open_tiff(data: [u8]) -> Probe {
+    let le = starts(data, 0, b"II")
+    let classic = starts(data, 0, [0x4D, 0x4D, 0, 0x2A]) || starts(data, 0, [0x49, 0x49, 0x2A, 0])
+    let big = starts(data, 0, [0x4D, 0x4D, 0, 0x2B]) || starts(data, 0, [0x49, 0x49, 0x2B, 0])
+    let odd = starts(data, 0, [0x4D, 0x4D, 0x2A, 0]) || starts(data, 0, [0x49, 0x49, 0, 0x2A])
+    if !(classic || big || odd) { return .Skip }
+    if odd { return .Skip }
+    let w: i64 = -1
+    let h: i64 = -1
+    if classic {
+        if !has(data, 4, 4) { return .Skip }
+        let ifd = rd32(data, 4, le).to_u64()
+        if !has(data, ifd, 2) { return .Skip }
+        let n = rd16(data, ifd, le).to_u64()
+        for i in 0..n {
+            let e = ifd + 2 + i * 12
+            if !has(data, e, 12) { break }
+            let tag = rd16(data, e, le)
+            let typ = rd16(data, e + 2, le)
+            let v = if typ == 3 { rd16(data, e + 8, le) } else if typ == 4 { rd32(data, e + 8, le) } else { -1 }
+            if tag == 256 { w = v }
+            if tag == 257 { h = v }
+        }
+    } else {
+        if !has(data, 8, 8) { return .Skip }
+        let ifd = rd64(data, 8, le)
+        if !has(data, ifd, 8) { return .Skip }
+        let n = rd64(data, ifd, le)
+        if n > data.len() { return .Skip }
+        for i in 0..n {
+            let e = ifd + 8 + i * 20
+            if !has(data, e, 20) { break }
+            let tag = rd16(data, e, le)
+            let typ = rd16(data, e + 2, le)
+            let v = if typ == 3 { rd16(data, e + 12, le) } else if typ == 4 { rd32(data, e + 12, le) } else if typ == 16 { rd64(data, e + 12, le).to_i64() } else { -1 }
+            if tag == 256 { w = v }
+            if tag == 257 { h = v }
+        }
+    }
+    if w < 0 || h < 0 { return .Bad }
+    .Found { format: "TIFF", w, h }
+}
+
+priv fn rd16(data: [u8], at: u64, le: bool) -> i64 { if le { u16le(data, at) } else { u16be(data, at) } }
+priv fn rd32(data: [u8], at: u64, le: bool) -> i64 { if le { u32le(data, at) } else { u32be(data, at) } }
+priv fn rd64(data: [u8], at: u64, le: bool) -> u64 {
+    if le { std.bytes.load_u64_le(data, at) } else { std.bytes.load_u64_be(data, at) }
+}
+
+/// `WebPImagePlugin`: the canvas size libwebp's demuxer reports.
+priv fn open_webp(data: [u8]) -> Probe {
+    if !(starts(data, 0, b"RIFF") && starts(data, 8, b"WEBP")) { return .Skip }
+    if starts(data, 12, b"VP8X") {
+        if !has(data, 24, 6) { return .Bad }
+        let w = std.bytes.load_u24_le(data, 24).to_i64() + 1
+        let h = std.bytes.load_u24_le(data, 27).to_i64() + 1
+        return .Found { format: "WEBP", w, h }
+    }
+    if starts(data, 12, b"VP8L") {
+        if !has(data, 20, 5) || data[20] != 0x2F { return .Bad }
+        let bits = std.bytes.load_u32_le(data, 21).to_i64()
+        return .Found { format: "WEBP", w: (bits & 0x3FFF) + 1, h: ((bits >> 14) & 0x3FFF) + 1 }
+    }
+    if starts(data, 12, b"VP8 ") {
+        if !has(data, 20, 10) || !starts(data, 23, [0x9D, 0x01, 0x2A]) { return .Bad }
+        return .Found { format: "WEBP", w: u16le(data, 26) & 0x3FFF, h: u16le(data, 28) & 0x3FFF }
+    }
+    .Skip
+}
+
+/// `WmfImagePlugin.WmfStubImageFile._open`: a placeable WMF at 72 dots per inch, or an EMF's
+/// bounds.
+priv fn open_wmf(data: [u8]) -> Probe {
+    let placeable = starts(data, 0, [0xD7, 0xCD, 0xC6, 0x9A, 0, 0])
+    if !(placeable || starts(data, 0, [1, 0, 0, 0])) { return .Skip }
+    if placeable {
+        if !has(data, 0, 26) { return .Skip }
+        let inch = u16le(data, 14)
+        if inch == 0 { return .Bad }
+        let w = floor_div((s16le(data, 10) - s16le(data, 6)) * 72, inch)
+        let h = floor_div((s16le(data, 12) - s16le(data, 8)) * 72, inch)
+        if !starts(data, 22, [1, 0, 9, 0]) { return .Skip }
+        return .Found { format: "WMF", w, h }
+    }
+    if !has(data, 0, 44) || !starts(data, 40, b" EMF") { return .Skip }
+    let w = s32le(data, 16) - s32le(data, 8)
+    let h = s32le(data, 20) - s32le(data, 12)
+    // The frame's width and height divide the dots per inch.
+    if s32le(data, 32) == s32le(data, 24) || s32le(data, 36) == s32le(data, 28) { return .Bad }
+    .Found { format: "WMF", w, h }
+}
+
+/// Python's `//` on integers.
+priv fn floor_div(a: i64, b: i64) -> i64 {
+    let q = a / b
+    if (a % b != 0) && ((a < 0) != (b < 0)) { q - 1 } else { q }
+}
+
+/// `_is_svg`: well-formed XML without a DTD whose root is `{http://www.w3.org/2000/svg}svg`.
+priv fn is_svg(data: [u8]) -> bool {
+    let s = xml.Scanner.new()
+    s.push(data)
+    s.finish()
+    loop {
+        let step = (try s.next()).ok() ?? (return false)
+        let token = match step {
+            .Token { token } => token,
+            .NeedMore | .Eof => break,
+        }
+        if token.kind is .Declaration { return false }
+    }
+    let doc = markitdown.xmldom.parse(data) catch { markitdown.xmldom.Error { .. } => return false }
+    doc.is_named(doc.root, "http://www.w3.org/2000/svg", "svg") && doc.nodes[doc.root].uri == "http://www.w3.org/2000/svg"
+}

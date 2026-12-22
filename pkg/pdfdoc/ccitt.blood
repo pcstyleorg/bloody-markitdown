@@ -1,0 +1,223 @@
+namespace markitdown.pdfdoc
+
+/// The function that takes the next code, `BitParser._accept`.
+@derive(Copy, Eq)
+priv enum Expect { Mode, Horizontal1, Horizontal2, Uncompressed }
+
+/// What pdfminer's `ByteSkip` and `EOFB` exceptions say.
+@derive(Copy, Eq)
+priv enum Flow { Continue, SkipByte, End }
+
+/// `CCITTFaxDecoder`. A pixel is 1 for white.
+priv struct Fax {
+    width: u64
+    byte_align: bool
+    black_is_1: bool
+    expect: Expect = .Mode
+    /// Which code tree is in use, and the node reached in it.
+    tree: Expect = .Mode
+    node: u64 = 0
+    line: Vec<u8>
+    above: Vec<u8>
+    /// Pixels done in this line, or -1 before the first code.
+    pos: i64 = -1
+    color: u8 = 1
+    run1: u64 = 0
+    run2: u64 = 0
+    out: Vec<u8> = []
+}
+
+/// `ccittfaxdecode` for Group 4 data (`K` of -1); the filter refuses the rest before it gets here.
+pub fn ccitt_decode(data: [u8], columns: i64, byte_align: bool, black_is_1: bool) -> Vec<u8> fails { markitdown.core.Error } {
+    if columns > MAX_ROW { fail py_error("MemoryError", "") }
+    let width: u64 = if columns > 0 { columns.to_u64() } else { 0 }
+    let f = Fax { width, byte_align, black_is_1, line: Vec.filled(width, 1), above: Vec.filled(width, 1) }
+    for byte in data {
+        let mask: u8 = 128
+        while mask != 0 {
+            match f.bit(byte & mask != 0)? {
+                .Continue => {},
+                .SkipByte => {
+                    f.expect = .Mode
+                    f.enter(.Mode)
+                    break
+                },
+                .End => return move f.out,
+            }
+            mask = mask >> 1
+        }
+    }
+    move f.out
+}
+
+priv fn Fax.enter(mut f: Fax, tree: Expect) {
+    f.tree = tree
+    f.node = 0
+}
+
+/// The tree of run lengths for the current color.
+priv fn Fax.enter_run(mut f: Fax) { f.enter(if f.color == 1 { .Horizontal1 } else { .Horizontal2 }) }
+
+priv fn bad_fax(code: str) -> markitdown.core.Error { py_error("InvalidData", code) }
+
+/// `_parse_bit`.
+priv fn Fax.bit(mut f: Fax, one: bool) -> Flow fails { markitdown.core.Error } {
+    let i = f.node * 2 + (if one { 1 } else { 0 })
+    let v: i64 = match f.tree {
+        .Mode => MODE_TREE[i],
+        .Horizontal1 => WHITE_TREE[i],
+        .Horizontal2 => BLACK_TREE[i],
+        .Uncompressed => UNCOMPRESSED_TREE[i],
+    }
+    if v > 0 {
+        f.node = v.to_u64()
+        return .Continue
+    }
+    if v == 0 { fail bad_fax(if f.expect is .Mode { "None" } else { "" }) }
+    let code = (-v - 1).to_u64()
+    match f.expect {
+        .Mode => f.mode(code)?,
+        .Horizontal1 => {
+            f.run1 += code
+            if code < 64 {
+                f.run2 = 0
+                f.color = 1 - f.color
+                f.expect = .Horizontal2
+            }
+            f.enter_run()
+            .Continue
+        },
+        .Horizontal2 => {
+            f.run2 += code
+            if code >= 64 {
+                f.enter_run()
+                return .Continue
+            }
+            f.color = 1 - f.color
+            f.expect = .Mode
+            f.enter(.Mode)
+            f.horizontal()
+            f.flush_line()?
+        },
+        .Uncompressed => {
+            let bits = UNCOMPRESSED_BITS[code]
+            if bits.byte(0) != 'T' { return f.uncompressed(bits, 0)? }
+            f.expect = .Mode
+            f.enter(.Mode)
+            f.color = bits.byte(1) - '0'
+            f.uncompressed(bits, 2)?
+        },
+    }
+}
+
+/// `_parse_mode`.
+priv fn Fax.mode(mut f: Fax, code: u64) -> Flow fails { markitdown.core.Error } {
+    match code {
+        7 => {
+            f.run1 = 0
+            f.expect = .Horizontal1
+            f.enter_run()
+            .Continue
+        },
+        8 => {
+            f.enter(.Mode)
+            f.pass()?
+            f.flush_line()?
+        },
+        9 => {
+            f.expect = .Uncompressed
+            f.enter(.Uncompressed)
+            .Continue
+        },
+        10 => .End,
+        _ => {
+            if code > 10 { fail bad_fax("x${code - 10}") }
+            f.enter(.Mode)
+            f.vertical(code.to_i64() - 3)?
+            f.flush_line()?
+        },
+    }
+}
+
+/// `_flush_line`.
+priv fn Fax.flush_line(mut f: Fax) -> Flow fails { markitdown.core.Error } {
+    if f.pos < f.width.to_i64() { return .Continue }
+    if f.out.len() + f.width / 8 >= MAX_DECODED { fail too_large() }
+    let acc: u8 = 0
+    for i in 0..f.width {
+        let bit = if f.black_is_1 { 1 - f.line[i] } else { f.line[i] }
+        acc = (acc << 1) | bit
+        if i % 8 == 7 {
+            f.out.push_byte(acc)
+            acc = 0
+        }
+    }
+    let rest = f.width % 8
+    if rest != 0 { f.out.push_byte(acc << (8 - rest).to_u8()) }
+    std.mem.swap(mut f.line, mut f.above)
+    for i in 0..f.width { f.line[i] = 1 }
+    f.pos = -1
+    f.color = 1
+    if f.byte_align { .SkipByte } else { .Continue }
+}
+
+/// The first place at or after `from` where the line above changes to a pixel for which
+/// `(pixel == color) == same`, or the width.
+priv fn Fax.find_change(f: Fax, from: u64, same: bool) -> u64 fails { markitdown.core.Error } {
+    if f.width == 0 { fail py_error("IndexError", "array index out of range") }
+    let x = from
+    while x < f.width {
+        let here = (f.above[x] == f.color) == same
+        if x == 0 {
+            // The pixel left of the line is white.
+            if here && (f.color == 0) == same { break }
+        } else if here && (f.above[x - 1] == f.color) != same {
+            break
+        }
+        x += 1
+    }
+    x
+}
+
+/// `_do_vertical`.
+priv fn Fax.vertical(mut f: Fax, offset: i64) fails { markitdown.core.Error } {
+    let at = f.find_change((f.pos + 1).to_u64(), false)?.to_i64() + offset
+    let from = std.num.max<i64>(0, f.pos)
+    let to = std.num.max<i64>(0, std.num.min<i64>(f.width.to_i64(), at))
+    for x in std.num.min<i64>(from, to)..std.num.max<i64>(from, to) { f.line[x.to_u64()] = f.color }
+    f.pos = to
+    f.color = 1 - f.color
+}
+
+/// `_do_pass`.
+priv fn Fax.pass(mut f: Fax) fails { markitdown.core.Error } {
+    let first = f.find_change((f.pos + 1).to_u64(), false)?
+    let to = f.find_change(first, true)?
+    // Before the first code Python's index -1 paints the last pixel too.
+    if f.pos < 0 { f.line[f.width - 1] = f.color }
+    for x in std.num.max<i64>(0, f.pos).to_u64()..to { f.line[x] = f.color }
+    f.pos = to.to_i64()
+}
+
+/// `_do_horizontal`.
+priv fn Fax.horizontal(mut f: Fax) {
+    let x = std.num.max<i64>(0, f.pos).to_u64()
+    let mid = x + std.num.min<u64>(f.run1, f.width - x)
+    let end = mid + std.num.min<u64>(f.run2, f.width - mid)
+    for i in x..mid { f.line[i] = f.color }
+    for i in mid..end { f.line[i] = 1 - f.color }
+    f.pos = end.to_i64()
+}
+
+/// `_do_uncompressed` for the pixels `bits[from..]`.
+priv fn Fax.uncompressed(mut f: Fax, bits: str, from: u64) -> Flow fails { markitdown.core.Error } {
+    if f.width == 0 { fail py_error("IndexError", "array assignment index out of range") }
+    for i in from..bits.len() {
+        // Python's index -1 is the last pixel.
+        let x = if f.pos < 0 { f.width - 1 } else { f.pos.to_u64() }
+        f.line[x] = bits.byte(i) - '0'
+        f.pos += 1
+        if f.flush_line()? is .SkipByte { return .SkipByte }
+    }
+    .Continue
+}

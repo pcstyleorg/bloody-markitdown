@@ -3,6 +3,7 @@ Package {
     name: "markitdown.ocr"
     src: "."
     caps: []
+    test_caps: [.Fs]
     deps: [
         Dep { name: "markitdown.core" }
         Dep { name: "markitdown.docx" }
@@ -13,6 +14,8 @@ Package {
         Dep { name: "markitdown.pdfinterp" }
         Dep { name: "markitdown.pdflayout" }
         Dep { name: "markitdown.pdfplumb" }
+        Dep { name: "markitdown.xmldom" }
         Dep { name: "image", source: .Blood }
+        Dep { name: "xml", source: .Blood }
     ]
 }
