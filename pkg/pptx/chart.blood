@@ -1,0 +1,233 @@
+namespace markitdown.pptx
+
+// `PptxConverter._convert_chart_to_markdown` over python-pptx's chart objects (`pptx.chart`):
+// the title, the categories of the first plot and the cached values of every series.
+
+/// More categories or points than this make the chart `[unsupported chart]`, where Python
+/// would build a table of that many rows or run out of memory.
+priv const MAX_CHART_POINTS: i64 = 1_000_000
+
+priv fn is_plot_tag(local: str) -> bool {
+    match local {
+        "area3DChart" | "areaChart" | "bar3DChart" | "barChart" | "bubbleChart" | "doughnutChart" | "line3DChart" | "lineChart" | "ofPieChart" | "pie3DChart" | "pieChart" | "radarChart" | "scatterChart" | "stockChart" | "surface3DChart" | "surfaceChart" => true,
+        _ => false,
+    }
+}
+
+/// `PlotFactory`: the plot types python-pptx can read.
+priv fn plot_supported(local: str) -> bool {
+    match local {
+        "areaChart" | "area3DChart" | "barChart" | "bubbleChart" | "doughnutChart" | "lineChart" | "pieChart" | "radarChart" | "scatterChart" => true,
+        _ => false,
+    }
+}
+
+/// `_SeriesFactory`: the plot types whose series python-pptx can read. `true` in `xy` means the
+/// values come from `c:yVal` rather than `c:val`.
+priv fn series_kind(local: str) -> Option<bool> {
+    match local {
+        "areaChart" | "barChart" | "doughnutChart" | "lineChart" | "pieChart" | "radarChart" => .Some(false),
+        "bubbleChart" | "scatterChart" => .Some(true),
+        _ => .None,
+    }
+}
+
+priv fn too_many() -> markitdown.core.Error { py("MemoryError", "") }
+
+/// `Category(pt)` for the first plot: labels in index order, `""` for an index without a point.
+priv fn category_labels(d: markitdown.xmldom.Doc, xchart: u64) -> Vec<str> fails { markitdown.core.Error } {
+    let sers = d.children_named(xchart, NS_C, "ser")
+    let pts: Vec<u64> = []
+    if sers.len() > 0 {
+        let cats = d.children_named(sers[0], NS_C, "cat")
+        // `./c:ser[1]/c:cat//c:lvl[1]/c:pt`
+        for cat in cats {
+            for pt in d.descendants(cat, NS_C, "pt") {
+                let .Some(lvl) = d.nodes[pt].parent else { continue }
+                if !d.is_named(lvl, NS_C, "lvl") || lvl == cat { continue }
+                let .Some(holder) = d.nodes[lvl].parent else { continue }
+                if d.child(holder, NS_C, "lvl") == Option.Some(lvl) { pts.push(pt) }
+            }
+        }
+        if pts.is_empty() {
+            for cat in cats {
+                for pt in d.descendants(cat, NS_C, "pt") { pts.push(pt) }
+            }
+        }
+    }
+    let by_idx: Map<i64, u64> = Map.new()
+    for pt in pts {
+        let .Some(v) = d.attr_ns(pt, "", "idx") else { fail missing_attr(d, pt, "idx") }
+        by_idx.insert(py_int(v)?, pt)
+    }
+    let count = category_count(d, xchart)?
+    if count > MAX_CHART_POINTS { fail too_many() }
+    let labels: Vec<str> = []
+    let i: i64 = 0
+    while i < count {
+        match by_idx.lookup(i) {
+            .Some(pt) => {
+                let v = req_child(d, pt, NS_C, "c:v")?
+                labels.push(lead_text(d, v) ?? "None")
+            },
+            .None => labels.push(""),
+        }
+        i += 1
+    }
+    labels
+}
+
+/// `cat_pt_count`: the first `./c:ser//c:cat//c:ptCount`.
+priv fn category_count(d: markitdown.xmldom.Doc, xchart: u64) -> i64 fails { markitdown.core.Error } {
+    for ser in d.children_named(xchart, NS_C, "ser") {
+        for pc in d.descendants(ser, NS_C, "ptCount") {
+            let at = d.nodes[pc].parent
+            let in_cat = false
+            while at is .Some(a) {
+                if a == ser { break }
+                if d.is_named(a, NS_C, "cat") { in_cat = true }
+                at = d.nodes[a].parent
+            }
+            if !in_cat { continue }
+            let .Some(v) = d.attr_ns(pc, "", "val") else { fail missing_attr(d, pc, "val") }
+            return py_int(v)?
+        }
+    }
+    0
+}
+
+/// `_BaseCategorySeries.values` / `XySeries.values`: one entry per cached point, `.None` for a
+/// missing one.
+priv fn series_values(d: markitdown.xmldom.Doc, ser: u64, xy: bool) -> Vec<Option<f64>> fails { markitdown.core.Error } {
+    let .Some(val) = d.child(ser, NS_C, if xy { "yVal" } else { "val" }) else { return [] }
+    let count: i64 = 0
+    for pc in d.descendants(val, NS_C, "ptCount") {
+        if d.attr_ns(pc, "", "val") is .Some(v) {
+            count = py_int(v)?
+            break
+        }
+    }
+    if count > MAX_CHART_POINTS { fail too_many() }
+    let by_idx: Map<u64, u64> = Map.new()
+    for pt in d.descendants(val, NS_C, "pt") {
+        let .Some(raw) = d.attr_ns(pt, "", "idx") else { continue }
+        let .Some(i) = xpath_index(raw) else { continue }
+        if !by_idx.contains(i) { by_idx.insert(i, pt) }
+    }
+    let out: Vec<Option<f64>> = []
+    let i: i64 = 0
+    while i < count {
+        match by_idx.lookup(i.to_u64()) {
+            .Some(pt) => {
+                let v = req_child(d, pt, NS_C, "c:v")?
+                let .Some(text) = lead_text(d, v) else { fail py("TypeError", "float() argument must be a string or a real number, not 'NoneType'") }
+                out.push(.Some(py_float(text)?))
+            },
+            .None => out.push(.None),
+        }
+        i += 1
+    }
+    out
+}
+
+/// `_BaseSeries.name`: the first text of `./c:tx//c:pt/c:v`.
+priv fn series_name(d: markitdown.xmldom.Doc, ser: u64) -> str {
+    for tx in d.children_named(ser, NS_C, "tx") {
+        for pt in d.descendants(tx, NS_C, "pt") {
+            for v in d.children_named(pt, NS_C, "v") {
+                for c in d.children(v) {
+                    if d.nodes[c].kind is .Text { return d.nodes[c].text.clone() }
+                }
+            }
+        }
+    }
+    ""
+}
+
+@derive(Copy)
+priv struct Ordered { ser: u64, order: i64 }
+
+/// `CT_PlotArea.sers`: each plot's series in `c:order` order, plots in document order.
+priv fn all_series(d: markitdown.xmldom.Doc, xcharts: Vec<u64>) -> Vec<u64> fails { markitdown.core.Error } {
+    let out: Vec<u64> = []
+    for x in xcharts {
+        let sers: Vec<Ordered> = []
+        for ser in d.children_named(x, NS_C, "ser") {
+            let o = req_child(d, ser, NS_C, "c:order")?
+            let .Some(v) = d.attr_ns(o, "", "val") else { fail missing_attr(d, o, "val") }
+            sers.push(Ordered { ser, order: py_int(v)? })
+        }
+        sers.sort_by { a, b => a.order.cmp(b.order) }
+        for s in sers { out.push(s.ser) }
+    }
+    out
+}
+
+/// The body of `_convert_chart_to_markdown`'s `try`, failing where python-pptx raises.
+priv fn chart_table(d: markitdown.xmldom.Doc) -> str fails { markitdown.core.Error } {
+    let md = "\n\n### Chart"
+    let chart = req_child(d, d.root, NS_C, "c:chart")?
+    if d.child(chart, NS_C, "title") is .Some(title) {
+        let rich: Option<u64> = .None
+        for tx in d.children_named(title, NS_C, "tx") {
+            if rich is .None { rich = d.child(tx, NS_C, "rich") }
+        }
+        if rich is .Some(r) {
+            md.push(": ")
+            md.push(frame_text(d, r)?)
+        }
+    }
+    md.push("\n\n")
+    let area = req_child(d, chart, NS_C, "c:plotArea")?
+    let xcharts = d.elements(area).filter { c => d.nodes[c].uri == NS_C && is_plot_tag(d.nodes[c].local) }
+    if xcharts.is_empty() { fail py("IndexError", "tuple index out of range") }
+    let first_local = d.nodes[xcharts[0]].local.clone()
+    if !plot_supported(first_local) { fail py("ValueError", "unsupported plot type {$NS_C}$first_local") }
+    let categories = category_labels(d, xcharts[0])?
+    let sers = all_series(d, xcharts)?
+    let kinds: Vec<bool> = []
+    for ser in sers {
+        let parent = d.nodes[ser].parent ?? 0
+        let local = d.nodes[parent].local.clone()
+        let .Some(xy) = series_kind(local) else { fail py("NotImplementedError", "series class for {$NS_C}$local not yet implemented") }
+        kinds.push(xy)
+    }
+    let header: Vec<str> = ["Category"]
+    for ser in sers { header.push(series_name(d, ser)) }
+    let values: Vec<Vec<Option<f64>>> = []
+    for i in 0..sers.len() { values.push(series_values(d, sers[i], kinds[i])?) }
+    let lines: Vec<str> = []
+    lines.push("| ${std.text.join(header, " | ")} |")
+    let sep: Vec<str> = []
+    for _ in 0..header.len() { sep.push("---") }
+    lines.push("|${std.text.join(sep, "|")}|")
+    for idx in 0..categories.len() {
+        let row: Vec<str> = [categories[idx].clone()]
+        for sv in values {
+            let cell = match sv.get_cloned(idx) {
+                .Some(.Some(x)) => float_repr(x),
+                _ => "None",
+            }
+            row.push(cell)
+        }
+        lines.push("| ${std.text.join(row, " | ")} |")
+    }
+    md.push(std.text.join(lines, "\n"))
+    md
+}
+
+/// `_convert_chart_to_markdown`. A `ValueError` that is not about the plot type makes the
+/// original return `None`, and its caller then fails adding `None` to a string.
+priv fn chart_markdown(d: markitdown.xmldom.Doc) -> str fails { markitdown.core.Error } {
+    let unsupported = "\n\n[unsupported chart]\n\n"
+    chart_table(d) catch {
+        markitdown.core.Error.Failed { kind, message } => {
+            if kind == "ValueError" {
+                if message.contains("unsupported plot type") { return unsupported }
+                fail py("TypeError", "can only concatenate str (not \"NoneType\") to str")
+            }
+            unsupported
+        },
+        e => fail e,
+    }
+}

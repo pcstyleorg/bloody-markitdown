@@ -1,0 +1,275 @@
+namespace markitdown.pptx
+
+// The Python built-ins whose exact behavior reaches the output: `int()`, `float()`, `repr` of a
+// float, `html.escape`, and the two regular expressions applied to alt text.
+
+/// Python's `repr` of a string, for exception messages.
+priv fn py_repr(s: str) -> str {
+    let quote: u8 = if s.contains("'") && !s.contains("\"") { '"' } else { '\'' }
+    let out = std.text.Builder.with_capacity(s.len() + 2)
+    out.push_byte(quote)
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        let c = d.c
+        if c == quote.to_u32() || c == '\\' {
+            out.push_byte('\\')
+            out.push_byte(c.to_u8())
+        } else if c == '\n' {
+            out.push_str("\\n")
+        } else if c == '\r' {
+            out.push_str("\\r")
+        } else if c == '\t' {
+            out.push_str("\\t")
+        } else if c < 0x20 || c == 0x7F || (c >= 0x80 && c < 0xA0) {
+            out.push_str("\\x")
+            push_hex(mut out, c, 2)
+        } else {
+            out.push_str(s[at..at + d.len])
+        }
+        at += d.len
+    }
+    out.push_byte(quote)
+    out.finish()
+}
+
+priv fn push_hex(mut out: std.text.Builder, c: u32, width: u64) {
+    let digits = "0123456789abcdef"
+    let i = width
+    while i > 0 {
+        i -= 1
+        let shift: u32 = (i * 4).to_u32()
+        out.push_byte(digits.byte(((c >> shift) & 15).to_u64()))
+    }
+}
+
+/// The digits of a Python numeric literal with `_` allowed between digits, or `.None`.
+priv fn strip_underscores(s: str) -> Option<str> {
+    if !s.contains("_") { return .Some(s.clone()) }
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '_' {
+            let before = i > 0 && s.byte(i - 1) >= '0' && s.byte(i - 1) <= '9'
+            let after = i + 1 < s.len() && s.byte(i + 1) >= '0' && s.byte(i + 1) <= '9'
+            if !before || !after { return .None }
+        } else {
+            out.push(s[i..i + 1])
+        }
+    }
+    .Some(out)
+}
+
+/// Python's `int(s)` for base 10, saturating at the ends of `i64` where Python would keep a
+/// bigger integer. Non-ASCII digits, which Python also accepts, are refused.
+priv fn py_int(s: str) -> i64 fails { markitdown.core.Error } {
+    let bad = markitdown.core.failed("ValueError", "invalid literal for int() with base 10: ${py_repr(s)}")
+    let t: str = markitdown.core.strip(s).clone()
+    let neg = false
+    let body: str = t.clone()
+    if t.starts_with("-") || t.starts_with("+") {
+        neg = t.starts_with("-")
+        body = t[1..].clone()
+    }
+    let .Some(digits) = strip_underscores(body) else { fail bad }
+    if digits.is_empty() { fail bad }
+    let v: i64 = 0
+    for i in 0..digits.len() {
+        let b = digits.byte(i)
+        if b < '0' || b > '9' { fail bad }
+        let d = (b - '0').to_i64()
+        if v > (std.i64.MAX - d) / 10 {
+            v = std.i64.MAX
+        } else {
+            v = v * 10 + d
+        }
+    }
+    if neg { if v == std.i64.MAX { std.i64.MIN } else { 0 - v } } else { v }
+}
+
+/// Python's `float(s)`. Non-ASCII digits, which Python also accepts, are refused.
+priv fn py_float(s: str) -> f64 fails { markitdown.core.Error } {
+    let bad = markitdown.core.failed("ValueError", "could not convert string to float: ${py_repr(s)}")
+    let t: str = markitdown.core.strip(s).clone()
+    let unsigned: str = if t.starts_with("-") || t.starts_with("+") { t[1..].clone() } else { t.clone() }
+    let word = std.text.lower(unsigned)
+    if word == "inf" || word == "infinity" || word == "nan" {
+        return std.num.parse_f64(t) catch { std.Malformed { .. } => fail bad }
+    }
+    let .Some(clean) = strip_underscores(t) else { fail bad }
+    // The grammar `[sign] (digits [. [digits]] | . digits) [(e|E) [sign] digits]`.
+    let at: u64 = 0
+    if at < clean.len() && (clean.byte(at) == '-' || clean.byte(at) == '+') { at += 1 }
+    let int_digits: u64 = 0
+    while at < clean.len() && clean.byte(at) >= '0' && clean.byte(at) <= '9' {
+        at += 1
+        int_digits += 1
+    }
+    let frac_digits: u64 = 0
+    if at < clean.len() && clean.byte(at) == '.' {
+        at += 1
+        while at < clean.len() && clean.byte(at) >= '0' && clean.byte(at) <= '9' {
+            at += 1
+            frac_digits += 1
+        }
+    }
+    if int_digits + frac_digits == 0 { fail bad }
+    if at < clean.len() && (clean.byte(at) == 'e' || clean.byte(at) == 'E') {
+        at += 1
+        if at < clean.len() && (clean.byte(at) == '-' || clean.byte(at) == '+') { at += 1 }
+        let exp_digits: u64 = 0
+        while at < clean.len() && clean.byte(at) >= '0' && clean.byte(at) <= '9' {
+            at += 1
+            exp_digits += 1
+        }
+        if exp_digits == 0 { fail bad }
+    }
+    if at != clean.len() { fail bad }
+    std.num.parse_f64(clean) catch { std.Malformed { .. } => fail bad }
+}
+
+/// Python's `repr(x)` of a float: the shortest text that reads back, fixed while the decimal
+/// exponent is in `-4..16`, else `d.ddde±XX`.
+priv fn float_repr(x: f64) -> str {
+    let s: str = ""
+    s.push_f64_shortest(x)
+    if s == "NaN" { return "nan" }
+    let .Some(e) = (try s.find("e")).ok() else { return s }
+    let mantissa: str = s[..e].clone()
+    let exp: str = s[e + 1..].clone()
+    let sign = if exp.starts_with("-") { "-" } else { "+" }
+    let digits: str = if exp.starts_with("-") || exp.starts_with("+") { exp[1..].clone() } else { exp.clone() }
+    let padded = if digits.len() < 2 { "0$digits" } else { digits }
+    "${mantissa}e$sign$padded"
+}
+
+/// Python's `round(x)` of a float to an integer, half to even, then `int()`. Saturates where
+/// Python would keep a bigger integer.
+priv fn py_round_int(x: f64) -> i64 fails { markitdown.core.Error } {
+    if x.is_nan() { fail markitdown.core.failed("ValueError", "cannot convert float NaN to integer") }
+    if x.is_infinite() { fail markitdown.core.failed("OverflowError", "cannot convert float infinity to integer") }
+    x.round_ties_even().to_i64()
+}
+
+/// `ST_Coordinate.convert_from_xml`: EMUs, or a universal measure such as `1.5in`.
+priv fn st_coordinate(s: str) -> i64 fails { markitdown.core.Error } {
+    if s.contains("i") || s.contains("m") || s.contains("p") {
+        // Python slices by characters: the last two are the unit.
+        let cut = s.len()
+        for _ in 0..2 {
+            if cut > 0 { cut = std.text.char_start_before(s, cut) }
+        }
+        let quantity = py_float(s[..cut])?
+        let unit: str = s[cut..].clone()
+        let multiplier: f64 = match unit {
+            "mm" => 36000.0,
+            "cm" => 360000.0,
+            "in" => 914400.0,
+            "pt" => 12700.0,
+            "pc" => 152400.0,
+            "pi" => 152400.0,
+            _ => fail markitdown.core.failed("KeyError", py_repr(unit)),
+        }
+        return py_round_int(quantity * multiplier)?
+    }
+    py_int(s)?
+}
+
+/// XPath's `number()` of an attribute, when it is a whole number that can index: `@idx=3`
+/// matches `"3"`, `" 03 "` and `"3.0"`.
+priv fn xpath_index(s: str) -> Option<u64> {
+    let start: u64 = 0
+    let end = s.len()
+    while start < end && is_xml_space(s.byte(start)) { start += 1 }
+    while end > start && is_xml_space(s.byte(end - 1)) { end -= 1 }
+    let t: str = s[start..end].clone()
+    if t.is_empty() { return .None }
+    let at: u64 = 0
+    let neg = t.byte(0) == '-'
+    if neg { at = 1 }
+    let whole: u64 = 0
+    let digits: u64 = 0
+    let overflow = false
+    while at < t.len() && t.byte(at) >= '0' && t.byte(at) <= '9' {
+        let d = (t.byte(at) - '0').to_u64()
+        if whole > (std.u64.MAX - d) / 10 { overflow = true } else { whole = whole * 10 + d }
+        at += 1
+        digits += 1
+    }
+    let frac_nonzero = false
+    if at < t.len() && t.byte(at) == '.' {
+        at += 1
+        while at < t.len() && t.byte(at) >= '0' && t.byte(at) <= '9' {
+            if t.byte(at) != '0' { frac_nonzero = true }
+            at += 1
+            digits += 1
+        }
+    }
+    if at != t.len() || digits == 0 || frac_nonzero || overflow { return .None }
+    if neg && whole != 0 { return .None }
+    .Some(whole)
+}
+
+priv fn is_xml_space(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' }
+
+/// Python's `html.escape(s)`.
+priv fn html_escape(s: str) -> str {
+    let out = std.text.Builder.with_capacity(s.len())
+    let at: u64 = 0
+    let from: u64 = 0
+    while at < s.len() {
+        let b = s.byte(at)
+        let rep = match b {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            '"' => "&quot;",
+            '\'' => "&#x27;",
+            _ => "",
+        }
+        if rep != "" {
+            out.push_str(s[from..at])
+            out.push_str(rep)
+            from = at + 1
+        }
+        at += 1
+    }
+    out.push_str(s[from..])
+    out.finish()
+}
+
+/// `re.sub(r"\W", "", s)`: keeps letters, digits and `_`.
+///
+/// Differs from Python for combining marks that Unicode counts as alphabetic, such as the
+/// Devanagari vowel signs: `std.text.is_alphanumeric` keeps them and Python's `\w` does not.
+priv fn word_chars(s: str) -> str {
+    let out = std.text.Builder.with_capacity(s.len())
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        if d.c == '_' || std.text.is_alphanumeric(d.c) { out.push_str(s[at..at + d.len]) }
+        at += d.len
+    }
+    out.finish()
+}
+
+/// `re.sub(r"\s+", " ", re.sub(r"[\r\n\[\]]", " ", s)).strip()`.
+priv fn clean_alt(s: str) -> str {
+    let out = std.text.Builder.with_capacity(s.len())
+    let at: u64 = 0
+    let in_space = false
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        let c = d.c
+        if c == '[' || c == ']' || markitdown.core.is_py_space(c) {
+            if !in_space { out.push_byte(' ') }
+            in_space = true
+        } else {
+            out.push_str(s[at..at + d.len])
+            in_space = false
+        }
+        at += d.len
+    }
+    let done = out.finish()
+    markitdown.core.strip(done).clone()
+}

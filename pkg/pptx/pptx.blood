@@ -21,6 +21,273 @@ pub fn convert_with_images<E>(
     image: ([u8], markitdown.core.StreamInfo) -> Option<str> fails E,
 ) -> markitdown.core.Converted needs { markitdown.core.Llm } fails { markitdown.core.Error, E } {
     budget.check()?
-    let _ = (markitdown.core.Llm.configured(), opts.keep_data_uris, image(data, info)?)
-    fail markitdown.core.failed("NotImplementedError", "PptxConverter is not ported yet")
+    let _ = info.extension
+    let pieces = read_deck(data, opts, mut budget)?
+    let md = ""
+    for piece in pieces {
+        match piece {
+            .Text(t) => md.push(t),
+            .Strip => md = markitdown.core.strip(md).clone(),
+            .Fail(e) => fail e.clone(),
+            .Picture(p) => md.push(picture_markdown<E>(p, opts, image)?),
+        }
+    }
+    markitdown.core.Converted { markdown: markitdown.core.strip(md).clone() }
+}
+
+/// What a picture needs once the deck has been read: `_get_image_info` and the shape's names.
+priv struct Pic {
+    blob: Option<Vec<u8>>
+    content_type: Option<str>
+    filename: Option<str>
+    descr: str
+    /// `shape.name`, or why reading it raised.
+    name: Result<str, markitdown.core.Error>
+}
+
+/// The converter's output in order. Pictures wait for the second pass, which may call the
+/// vision model and the image hook; `Fail` is where reading the deck raised.
+priv enum Piece {
+    Text(str)
+    Strip
+    Picture(Pic)
+    Fail(markitdown.core.Error)
+}
+
+/// Reads the whole deck. A Python exception stops it with a `Fail` piece, so that pictures
+/// before it still reach the hook as they do in the original; a resource limit fails at once.
+priv fn read_deck(data: [u8], opts: markitdown.core.Options, mut budget: markitdown.core.Budget) -> Vec<Piece> fails { markitdown.core.Error } {
+    let pieces: Vec<Piece> = []
+    let r = try walk_deck(data, opts, mut budget, mut pieces)
+    if r is .Err(e) {
+        if e is .Limit(_) { fail e.clone() }
+        pieces.push(.Fail(e.clone()))
+    }
+    pieces
+}
+
+priv fn walk_deck(data: [u8], opts: markitdown.core.Options, mut budget: markitdown.core.Budget, mut pieces: Vec<Piece>) fails { markitdown.core.Error } {
+    let pkg = open_package(data, mut budget)?
+    defer markitdown.archive.close(mut budget)
+    let prs = related_by(pkg.rels, "officeDocument")?
+    let ct = pkg.parts[prs].content_type.clone()
+    if ct != CT_PRS_MAIN && ct != CT_PRS_MACRO {
+        fail py("ValueError", "file '<_io.BytesIO object>' is not a PowerPoint file, content type is '$ct'")
+    }
+    let pd = pkg.docs[doc_of(pkg, prs)]
+    let ids: Vec<u64> = []
+    if pd.child(pd.root, NS_P, "sldIdLst") is .Some(lst) { ids = pd.children_named(lst, NS_P, "sldId") }
+    let n: u64 = 0
+    for sid in ids {
+        let .Some(rid) = pd.attr_ns(sid, NS_R, "id") else { fail missing_attr(pd, sid, "r:id") }
+        let slide = related_part(pkg.parts[prs].rels, rid)?
+        require_class(pkg, slide, "SlidePart", "slide")?
+        n += 1
+        pieces.push(.Text("\n\n<!-- Slide number: $n -->\n"))
+        let d = pkg.docs[doc_of(pkg, slide)]
+        let tree = sp_tree(d)?
+        let title = title_elm(d, tree)?
+        walk_shapes(pkg, slide, tree, true, title, opts, mut budget, mut pieces, 0)?
+        pieces.push(.Strip)
+        notes(pkg, slide, mut pieces)?
+    }
+}
+
+/// The deepest group nesting followed, where Python would hit its recursion limit.
+priv const MAX_GROUP_DEPTH: u64 = 300
+
+/// `get_shape_content` for each shape of `tree`, in position order.
+priv fn walk_shapes(pkg: Package, slide: u64, tree: u64, top_level: bool, title: Option<u64>, opts: markitdown.core.Options, mut budget: markitdown.core.Budget, mut pieces: Vec<Piece>, depth: u64) fails { markitdown.core.Error } {
+    if depth > MAX_GROUP_DEPTH { fail py("RecursionError", "maximum recursion depth exceeded") }
+    let d = pkg.docs[doc_of(pkg, slide)]
+    for s in sorted_shapes(pkg, slide, tree, top_level)? {
+        let st = shape_type(d, s.e, s.cls)?
+        if is_picture(pkg, slide, s.e, s.cls, st) {
+            pieces.push(.Picture(picture_info(pkg, slide, s.e, s.cls, mut budget)?))
+        }
+        if st is .Table { pieces.push(.Text(table_markdown(d, s.e, opts)?)) }
+        if s.cls is .Frame && st is .Chart {
+            let chart = chart_part(pkg, slide, s.e)?
+            pieces.push(.Text(chart_markdown(pkg.docs[doc_of(pkg, chart)])?))
+        } else if s.cls is .Shape | .SlidePh {
+            let text = shape_text(d, s.e)?
+            if title == Option.Some(s.e) {
+                if markitdown.core.strip(text) != "" { pieces.push(.Text("# ${markitdown.core.lstrip(text)}\n")) }
+            } else {
+                pieces.push(.Text("$text\n"))
+            }
+        }
+        if st is .Group { walk_shapes(pkg, slide, s.e, false, title, opts, mut budget, mut pieces, depth + 1)? }
+    }
+}
+
+/// `GraphicFrame.chart_part`.
+priv fn chart_part(pkg: Package, slide: u64, e: u64) -> u64 fails { markitdown.core.Error } {
+    let d = pkg.docs[doc_of(pkg, slide)]
+    let gd = graphic_data(d, e)?
+    let .Some(c) = d.child(gd, NS_C, "chart") else { fail py("ValueError", "this graphic frame does not contain a chart") }
+    let .Some(rid) = d.attr_ns(c, NS_R, "id") else { fail missing_attr(d, c, "r:id") }
+    let p = related_part(pkg.parts[slide].rels, rid)?
+    require_class(pkg, p, "ChartPart", "chart")?
+    p
+}
+
+/// `_convert_table_to_markdown`.
+priv fn table_markdown(d: markitdown.xmldom.Doc, e: u64, opts: markitdown.core.Options) -> str fails { markitdown.core.Error } {
+    let gd = graphic_data(d, e)?
+    let .Some(tbl) = d.child(gd, NS_A, "tbl") else { fail no_attribute("NoneType", "tr_lst") }
+    let html = "<html><body><table>"
+    let first = true
+    for tr in d.children_named(tbl, NS_A, "tr") {
+        html.push("<tr>")
+        for tc in d.children_named(tr, NS_A, "tc") {
+            let cell = html_escape(cell_text(d, tc)?)
+            if first { html.push("<th>$cell</th>") } else { html.push("<td>$cell</td>") }
+        }
+        html.push("</tr>")
+        first = false
+    }
+    html.push("</table></body></html>")
+    let md = markitdown.htmlmd.convert_string(html, opts)?.markdown
+    "${markitdown.core.strip(md)}\n"
+}
+
+/// `_find_svg_blip_part`: the part an `asvg:svgBlip` embeds, or `.None` where finding it raises.
+priv fn svg_part(pkg: Package, slide: u64, e: u64) -> Option<u64> {
+    let d = pkg.docs[doc_of(pkg, slide)]
+    for b in d.descendants(e, NS_ASVG, "svgBlip") {
+        let rid = d.attr_ns(b, NS_R, "embed") ?? ""
+        if rid == "" { continue }
+        return (try related_part(pkg.parts[slide].rels, rid)).ok()
+    }
+    .None
+}
+
+/// `Picture.image`, up to the image part it reads.
+priv fn image_part(pkg: Package, slide: u64, e: u64) -> u64 fails { markitdown.core.Error } {
+    let d = pkg.docs[doc_of(pkg, slide)]
+    let fill = req_child(d, e, NS_P, "p:blipFill")?
+    let rid: Option<str> = match d.child(fill, NS_A, "blip") {
+        .Some(blip) => d.attr_ns(blip, NS_R, "embed"),
+        .None => .None,
+    }
+    let .Some(id) = rid else { fail py("ValueError", "no embedded image") }
+    let p = related_part(pkg.parts[slide].rels, id)?
+    require_class(pkg, p, "ImagePart", "image")?
+    p
+}
+
+/// `_is_picture`.
+priv fn is_picture(pkg: Package, slide: u64, e: u64, cls: Cls, st: ShapeType) -> bool {
+    if st is .Picture { return true }
+    if !(st is .Placeholder) { return false }
+    if cls is .PhPicture | .Picture {
+        if (try image_part(pkg, slide, e)) is .Ok(_) { return true }
+    }
+    svg_part(pkg, slide, e) is .Some(_)
+}
+
+/// `_get_image_info`, plus the names `_convert_picture_to_markdown` reads.
+priv fn picture_info(pkg: Package, slide: u64, e: u64, cls: Cls, mut budget: markitdown.core.Budget) -> Pic fails { markitdown.core.Error } {
+    let d = pkg.docs[doc_of(pkg, slide)]
+    let pic = Pic { blob: .None, content_type: .None, filename: .None, descr: shape_descr(d, e), name: try shape_name(d, e) }
+    if cls is .PhPicture | .Picture {
+        let found = (try image_part(pkg, slide, e)).ok()
+        if found is .Some(p) {
+            let blob = part_blob(pkg, p, mut budget)?
+            if image_content_type(blob) is .Some(ct) {
+                pic.content_type = .Some(ct)
+                pic.filename = .Some("image.${partname_ext(pkg.parts[p].name)}")
+                pic.blob = .Some(blob)
+                return pic
+            }
+        }
+    }
+    if svg_part(pkg, slide, e) is .Some(p) {
+        let name: str = markitdown.core.basename(pkg.parts[p].name).clone()
+        pic.filename = if name == "" { .None } else { .Some(name) }
+        pic.blob = .Some(part_blob(pkg, p, mut budget)?)
+        pic.content_type = .Some("image/svg+xml")
+    }
+    pic
+}
+
+/// The notes of a slide that has a notes slide with text.
+priv fn notes(pkg: Package, slide: u64, mut pieces: Vec<Piece>) fails { markitdown.core.Error } {
+    let count = count_related(pkg.parts[slide].rels, "notesSlide")
+    if count == 0 { return }
+    let part = related_as(pkg, slide, "notesSlide", "NotesSlidePart", "notes_slide")?
+    let d = pkg.docs[doc_of(pkg, part)]
+    let text = ""
+    for s in shape_elms(d, sp_tree(d)?) {
+        let .Some(ph) = ph_elm(d, s)? else { continue }
+        if ph_type_of(d, ph)? != "body" { continue }
+        if local_of(d, s) != "sp" { fail no_attribute(base_class_name(base_class(d, s)), "text_frame") }
+        text = shape_text(d, s)?
+        break
+    }
+    if markitdown.core.strip(text) != "" {
+        pieces.push(.Text("\n\n### Notes:\n$text"))
+        pieces.push(.Strip)
+    }
+}
+
+/// `_convert_picture_to_markdown`, from the point where the deck no longer matters.
+priv fn picture_markdown<E>(p: Pic, opts: markitdown.core.Options, image: ([u8], markitdown.core.StreamInfo) -> Option<str> fails E) -> str needs { markitdown.core.Llm } fails { markitdown.core.Error, E } {
+    let info = markitdown.core.StreamInfo {
+        mimetype: p.content_type.clone()
+        extension: match p.filename {
+            .Some(f) => .Some(markitdown.core.splitext(f)),
+            .None => .None,
+        }
+        filename: p.filename.clone()
+    }
+    let caption = ""
+    if p.blob is .Some(blob) && markitdown.core.Llm.configured() {
+        let mime = p.content_type.clone() ?? "application/octet-stream"
+        let answer = try markitdown.core.llm_caption(blob, mime, opts.llm_prompt)
+        if answer is .Ok(.Some(text)) { caption = text.clone() }
+    }
+    if markitdown.core.strip(caption) == "" && p.blob is .Some(blob) {
+        let fragment = image(blob, info)?
+        if fragment is .Some(html) {
+            if image_html(html, opts)? is .Some(md) { return "\n$md\n" }
+        }
+    }
+    let texts: Vec<str> = []
+    if markitdown.core.strip(caption) != "" { texts.push(caption.clone()) }
+    if markitdown.core.strip(p.descr) != "" { texts.push(p.descr.clone()) }
+    let alt = std.text.join(texts, "\n")
+    if alt == "" {
+        alt = match p.name {
+            .Ok(n) => n.clone(),
+            .Err(e) => fail e.clone(),
+        }
+    }
+    alt = clean_alt(alt)
+    if opts.keep_data_uris && p.blob is .Some(blob) {
+        let ct = p.content_type.clone() ?? "image/png"
+        return "\n![$alt](data:$ct;base64,${std.enc.base64_str(blob, std.enc.Base64.Standard)})\n"
+    }
+    let name = match p.name {
+        .Ok(n) => n.clone(),
+        .Err(e) => fail e.clone(),
+    }
+    "\n![$alt](${word_chars(name)}.jpg)\n"
+}
+
+/// `_parse_image_html` and the `HtmlConverter` pass over the fragment it accepts.
+priv fn image_html(fragment: str, opts: markitdown.core.Options) -> Option<str> fails { markitdown.core.Error } {
+    if markitdown.core.strip(fragment) == "" { return .None }
+    let dom = markitdown.html.parse(fragment)
+    let doctype = false
+    let at = dom.next_in(markitdown.html.ROOT, markitdown.html.ROOT)
+    while at is .Some(n) {
+        if dom.nodes[n].kind is .Doctype { doctype = true }
+        at = dom.next_in(n, markitdown.html.ROOT)
+    }
+    if doctype || dom.find_all(markitdown.html.ROOT, ["html", "head", "body"]).len() > 0 {
+        fail py("ValueError", "_image_to_html must return a fragment, not a document")
+    }
+    .Some(markitdown.htmlmd.convert_string(dom.to_html(markitdown.html.ROOT), opts)?.markdown)
 }
