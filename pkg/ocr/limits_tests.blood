@@ -1,0 +1,40 @@
+namespace markitdown.ocr
+
+priv fn validated(data: [u8]) -> str {
+    let r = try validate_image(data, Limits {})
+    match r {
+        .Ok(mime) => mime,
+        .Err(e) => match e {
+            markitdown.core.Error.Limit(m) => "Limit: $m",
+            markitdown.core.Error.Failed { kind, message } => "$kind: $message",
+            _ => "other",
+        },
+    }
+}
+
+test "validate_image answers what the original does for each probe image" {
+    provide { std.sys.Host } { check_probe_images()? }
+}
+
+priv fn check_probe_images() needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, NotFound } {
+    let table = std.sys.Fs.read_text("pkg/ocr/testdata/images.tsv")?
+    let checked: u64 = 0
+    for line in table.lines() {
+        if line == "" { continue }
+        let tab = line.find("\t")?
+        let name = line[..tab]
+        let data = std.sys.Fs.read("pkg/ocr/testdata/images/$name")?
+        let got = validated(data)
+        let want = line[tab + 1..]
+        assert "$name $got" == "$name $want"
+        checked += 1
+    }
+    assert checked > 30
+}
+
+test "check_pixels fails on bad dimensions and over the limit" {
+    let l = Limits { max_image_pixels: 100 }
+    assert (try l.check_pixels(10.0, 10.0, 1.0)).is_ok()
+    assert (try l.check_pixels(10.0, 10.1, 1.0)).err() == .Some(markitdown.core.Error.Limit("OCR image pixel limit exceeded"))
+    assert (try l.check_pixels(0.0, 10.0, 1.0)).err() == .Some(markitdown.core.failed("ValueError", "Invalid OCR image dimensions"))
+}
