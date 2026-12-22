@@ -1,0 +1,125 @@
+namespace markitdown.html
+
+/// One line of `testdata/html/cases.jsonl`, which `testdata/html/generate.py` writes with bs4.
+@derive(std.Json)
+priv struct Case { source: str, tree: str, text: str, html: str }
+
+/// One line of `testdata/html/pages.jsonl`: SHA-256 digests of what bs4 makes of a fixture.
+@derive(std.Json)
+priv struct Page { file: str, text: str, html: str }
+
+/// The tree on one line, as `generate.py` writes it. Only for small trees: it recurses.
+priv fn outline(d: Dom, id: u64) -> str {
+    let kind = std.text.replace(std.text.show(d.nodes[id].kind), "Kind.", "")
+    if !(d.nodes[id].kind is .Element | .Document) { return "$kind\"${d.nodes[id].text}\"" }
+    let out = if id == ROOT { "[document]" } else { d.nodes[id].name.clone() }
+    for a in d.nodes[id].attrs { out.push(" ${a.name}=\"${a.value}\"") }
+    let parts: Vec<str> = []
+    for c in d.children(id) { parts.push(outline(d, c)) }
+    "$out(${std.text.join(parts, " ")})"
+}
+
+priv fn tree(source: str) -> str { outline(parse(source), ROOT) }
+
+priv fn digest(s: str) -> str { std.text.to_hex(std.slice.to_vec(std.crypto.sha256(s))) }
+
+test "malformed sources give the tree, text and output that bs4 gives" {
+    provide { std.sys.SystemFs } {
+        let wrong: Vec<str> = []
+        let n: u64 = 0
+        for line in std.sys.Fs.read_text("testdata/html/cases.jsonl")?.lines() {
+            let c = std.json.decode<Case>(line)?
+            let d = parse(c.source)
+            if outline(d, ROOT) != c.tree || d.get_text(ROOT, "|", true) != c.text || d.to_html(ROOT) != c.html { wrong.push(c.source.clone()) }
+            n += 1
+        }
+        assert n > 300
+        assert std.text.join(wrong, "\n") == ""
+    }
+}
+
+test "the HTML fixtures give the text and output that bs4 gives" {
+    provide { std.sys.SystemFs } {
+        for line in std.sys.Fs.read_text("testdata/html/pages.jsonl")?.lines() {
+            let p = std.json.decode<Page>(line)?
+            let d = parse_bytes(std.sys.Fs.read("testdata/files/${p.file}")?, .Some("utf-8"))
+            assert digest(d.get_text(ROOT, "\n", true)) == p.text
+            assert digest(d.to_html(ROOT)) == p.html
+        }
+    }
+}
+
+test "text after an unterminated reference or tag" {
+    // The second bad reference turns the rest of the page into text.
+    assert tree("&#;<b>x</b>&#;<b>y</b>;") == "[document](Text\"&#;\" b(Text\"x\") Text\"&#;<b>y</b>;\")"
+    assert tree("a<b c='d>e</b>") == "[document](Text\"a\")"
+    assert tree("&unknown; &amp;") == "[document](Text\"&unknown &\")"
+}
+
+test "get_text reads special strings only from their own element" {
+    let d = parse("<p>a<script>b</script><!--c--><template>d<i>e</i></template></p>")
+    let script = d.find(ROOT, "script") ?? 0
+    let template = d.find(ROOT, "template") ?? 0
+    assert d.get_text(ROOT, "|", false) == "a"
+    assert d.get_text(script, "|", false) == "b"
+    assert d.get_text(template, "|", false) == "d|e"
+    assert d.get_text(d.find(ROOT, "i") ?? 0, "|", false) == ""
+}
+
+test "get_text separates empty strings unless it strips" {
+    let d = parse("<pre>a<![CDATA[]]><b> </b></pre>")
+    assert d.get_text(ROOT, "|", false) == "a|| "
+    assert d.get_text(ROOT, "|", true) == "a"
+}
+
+test "string looks through single children only" {
+    let d = parse("<p><b><i>x</i></b></p><div><b>x</b>y</div><hr><u><!--c--></u>")
+    assert d.string(d.find(ROOT, "p") ?? 0) == Option.Some("x")
+    assert d.string(d.find(ROOT, "div") ?? 0) == Option<str>.None
+    assert d.string(d.find(ROOT, "hr") ?? 0) == Option<str>.None
+    assert d.string(d.find(ROOT, "u") ?? 0) == Option.Some("c")
+}
+
+test "to_html of a changed tree" {
+    let d = parse("<p>a<br></p>")
+    let p = d.find(ROOT, "p") ?? 0
+    let br = d.find(ROOT, "br") ?? 0
+    d.set_attr(p, "title", "\"<\"")
+    d.append(br, d.new_text("b"))
+    assert d.to_html(p) == "<p title='\"&lt;\"'>a<br>b</br></p>"
+    assert d.to_html(d.nodes[p].first_child ?? 0) == "a"
+}
+
+test "deep and wide pages do not recurse or slow down" {
+    let deep = std.text.repeat("<div>", 60000)
+    deep.push("x")
+    let d = parse(deep)
+    assert d.nodes.len() == 60002
+    assert d.get_text(ROOT, "", true) == "x"
+    assert d.string(ROOT) == Option.Some("x")
+    assert d.to_html(ROOT).len() == 660001
+    assert parse(std.text.repeat("<b></i>", 60000)).nodes.len() == 60001
+    assert parse(std.text.repeat("<!--", 60000)).nodes.len() == 2
+}
+
+test "a decimal reference too long for Python's int fails only when asked" {
+    let source = "&#${std.text.repeat("1", 4301)};"
+    let message = "Exceeds the limit (4300 digits) for integer string conversion: value has 4301 digits; use sys.set_int_max_str_digits() to increase the limit"
+    assert (try try_parse(source)).err() == Option.Some(markitdown.core.failed("ValueError", message))
+    assert parse(source).get_text(ROOT, "", false) == "\u{FFFD}"
+    assert try_parse("&#${std.text.repeat("0", 4298)}65;")?.get_text(ROOT, "", false) == "A"
+}
+
+test "charsets declared in a page" {
+    assert declared_charset(b"<META http-equiv=x content='text/html; charset=Latin-1'>") == Option.Some("latin-1")
+    assert declared_charset(b" <?xml version='1.0' encoding='KOI8-R' ?><meta charset=x>") == Option.Some("koi8-r")
+    assert declared_charset(b"<?xml encoding=''?><meta charset=x>") == Option<str>.None
+    assert declared_charset(b"<meta charset=a charset=b>") == Option.Some("b")
+    assert declared_charset(b"<meta charset=a charset>") == Option.Some("a")
+    assert declared_charset(b"<meta charset='abc") == Option<str>.None
+}
+
+test "a byte order mark is dropped" {
+    assert parse_bytes(b"\xEF\xBB\xBFa", .Some("utf-8")).get_text(ROOT, "", false) == "a"
+    assert parse_bytes(b"\xEF\xBB\xBFa", .None).get_text(ROOT, "", false) == "a"
+}

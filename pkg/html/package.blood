@@ -3,6 +3,7 @@ Package {
     name: "markitdown.html"
     src: "."
     caps: []
+    test_caps: [.Fs]
     deps: [
         Dep { name: "markitdown.core" }
         Dep { name: "markitdown.charset" }

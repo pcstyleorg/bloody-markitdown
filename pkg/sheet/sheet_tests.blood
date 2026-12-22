@@ -1,0 +1,190 @@
+namespace markitdown.sheet
+
+/// The table's text: a line for each row, cells split by `|`.
+priv fn grid(rows: Vec<Vec<Cell>>) -> str {
+    let html = Sheet { name: "S", rows: rows.clone() }.to_html()
+    let lines: Vec<str> = []
+    for row in html.split("<tr").slice(1, html.split("<tr").len()) {
+        let cells: Vec<str> = []
+        for cell in row.split("</t") {
+            let at = cell.find("<th>") ?? cell.find("<td>") ?? cell.len()
+            if at < cell.len() { cells.push(cell[at + 4..].clone()) }
+        }
+        lines.push(std.text.join(cells, "|"))
+    }
+    std.text.join(lines, "\n")
+}
+
+test "whole floats become integers, however large" {
+    let rows: Vec<Vec<Cell>> = [
+        [.Str("a"), .Str("b")],
+        [.Float(1.0), .Float(1e20)],
+        [.Int(2), .Str("x")],
+    ]
+    assert grid(rows) == "a|b\n1|100000000000000000000\n2|x"
+}
+
+test "floats share their decimals, and one extreme value changes the whole column" {
+    let rows: Vec<Vec<Cell>> = [
+        [.Str("a"), .Str("b"), .Str("c")],
+        [.Float(0.5), .Float(0.5), .Float(1.25)],
+        [.Int(2), .Float(1e-07), .Float(12345678.123)],
+        [.Float(3.125), .Empty, .Error("#N/A")],
+    ]
+    assert grid(rows) == "a|b|c\n0.500|5.000000e-01|1.250\n2.000|1.000000e-07|12345678.123\n3.125|NaN|NaN"
+}
+
+test "a tie in the seventh digit rounds to even" {
+    let rows: Vec<Vec<Cell>> = [
+        [.Str("a")],
+        [.Int(10000005)],
+        [.Int(10000015)],
+        [.Float(1e-07)],
+    ]
+    assert grid(rows) == "a\n1.000000e+07\n1.000002e+07\n1.000000e-07"
+}
+
+test "missing words, blanks and errors are NaN" {
+    let rows: Vec<Vec<Cell>> = [
+        [.Str("a"), .Str("b")],
+        [.Str("NA"), .Int(1)],
+        [.Str("None"), .Empty],
+        [.Str("x"), .Error("#N/A")],
+    ]
+    assert grid(rows) == "a|b\nNaN|1.0\nNaN|NaN\nx|NaN"
+}
+
+test "strings that are numbers make a number column" {
+    let rows: Vec<Vec<Cell>> = [
+        [.Str("a"), .Str("b"), .Str("c")],
+        [.Str("007"), .Str(" 12 "), .Str("1e5")],
+        [.Str("2"), .Str("+1.5"), .Str("inf")],
+    ]
+    assert grid(rows) == "a|b|c\n7|12.0|100000.0\n2|1.5|inf"
+}
+
+test "one word keeps a column of numbers as written" {
+    let rows: Vec<Vec<Cell>> = [
+        [.Str("a")],
+        [.Int(1)],
+        [.Float(2.5)],
+        [.Str("x")],
+        [.Float(1e-07)],
+        [.Bool(true)],
+    ]
+    assert grid(rows) == "a\n1\n2.5\nx\n0.0\nTrue"
+}
+
+test "bools stay bools only without numbers or blanks before them" {
+    let rows: Vec<Vec<Cell>> = [
+        [.Str("a"), .Str("b"), .Str("c"), .Str("d")],
+        [.Bool(true), .Bool(true), .Str("true"), .Bool(true)],
+        [.Bool(false), .Empty, .Empty, .Int(3)],
+    ]
+    assert grid(rows) == "a|b|c|d\nTrue|1.0|True|1\nFalse|NaN|NaN|3"
+}
+
+test "integers past 64 bits stay exact, and a later bool among them prints as None" {
+    let rows: Vec<Vec<Cell>> = [
+        [.Str("a"), .Str("b")],
+        [.BigInt("18446744073709551616"), .BigInt("9223372036854775808")],
+        [.Bool(true), .Int(-1)],
+    ]
+    assert grid(rows) == "a|b\n18446744073709551616|9223372036854775808\nNone|-1"
+}
+
+test "a column of dates shows times when any value has one" {
+    let rows: Vec<Vec<Cell>> = [
+        [.Str("a"), .Str("b"), .Str("c")],
+        [.DateTime(1577923200000000), .DateTime(1577923200000000), .DateTime(1577934245120000)],
+        [.Empty, .DateTime(946684740000000), .Empty],
+    ]
+    assert grid(rows) == "a|b|c\n2020-01-02|2020-01-02 00:00:00|2020-01-02 03:04:05.120\nNaT|1999-12-31 23:59:00|NaT"
+}
+
+test "dates beside other values print as Python prints them" {
+    let rows: Vec<Vec<Cell>> = [
+        [.Str("a"), .Str("b")],
+        [.DateTime(1577923200000000), .Time(3723000000)],
+        [.Str("x"), .Date(18690)],
+    ]
+    assert grid(rows) == "a|b\n2020-01-02 00:00:00|01:02:03\nx|2021-03-04"
+}
+
+test "durations" {
+    let rows: Vec<Vec<Cell>> = [
+        [.Str("a"), .Str("b"), .Str("c")],
+        [.Delta(86400000000), .Delta(93600000000), .Delta(93600000000)],
+        [.Delta(-172800000000), .Delta(-60000000), .Str("x")],
+    ]
+    assert grid(rows) == "a|b|c\n1 days|1 days 02:00:00|1 day, 2:00:00\n-2 days|-1 days +23:59:00|x"
+}
+
+test "repeated and missing headers" {
+    let rows: Vec<Vec<Cell>> = [
+        [.Str("a"), .Str("a"), .Str("a.1"), .Str(""), .Empty, .Str("Unnamed: 3")],
+        [.Int(1), .Int(2), .Int(3), .Int(4), .Int(5), .Int(6)],
+    ]
+    assert grid(rows) == "a|a.2|a.1|Unnamed: 3.1|Unnamed: 4|Unnamed: 3\n1|2|3|4|5|6"
+}
+
+test "header integers become floats beside a fraction, unless a repeat adds text" {
+    let rows: Vec<Vec<Cell>> = [
+        [.Int(1), .Float(2.5)],
+        [.Int(1), .Int(2)],
+    ]
+    assert grid(rows) == "1.0|2.5\n1|2"
+}
+
+test "in a header, True repeats 1" {
+    let rows: Vec<Vec<Cell>> = [
+        [.Int(1), .Bool(true), .Str("x")],
+        [.Int(1), .Int(2), .Int(3)],
+    ]
+    assert grid(rows) == "1|True.1|x\n1|2|3"
+}
+
+test "text is escaped, stripped and keeps double spaces" {
+    let rows: Vec<Vec<Cell>> = [
+        [.Str("<a>\nb")],
+        [.Str(" x  y ")],
+        [.Str("a\nb\t")],
+        [.Str("R&D <b>")],
+    ]
+    assert grid(rows) == "&lt;a&gt;\nb\nx&nbsp;&nbsp;y\na\\nb\\t\nR&amp;D &lt;b&gt;"
+}
+
+test "empty rows and columns at the end go, and those inside stay" {
+    let rows: Vec<Vec<Cell>> = [
+        [.Str("a"), .Empty, .Str("b"), .Empty],
+        [.Empty],
+        [.Int(1), .Empty, .Int(2), .Str("")],
+        [.Empty, .Empty],
+        [],
+    ]
+    assert grid(rows) == "a|Unnamed: 1|b\nNaN|NaN|NaN\n1.0|NaN|2.0"
+}
+
+test "a header alone gives an empty body" {
+    let rows: Vec<Vec<Cell>> = [
+        [.Str("a"), .Str("b")],
+    ]
+    assert grid(rows) == "a|b"
+}
+
+test "the whole table" {
+    let s = Sheet { name: "S", rows: [[.Str("a")], [.Int(1)]] }
+    assert s.to_html() == "<table border=\"1\" class=\"dataframe\">\n  <thead>\n    <tr style=\"text-align: right;\">\n      <th>a</th>\n    </tr>\n  </thead>\n  <tbody>\n    <tr>\n      <td>1</td>\n    </tr>\n  </tbody>\n</table>"
+    assert Sheet { name: "S", rows: [] }.to_html() == "<table border=\"1\" class=\"dataframe\">\n  <thead>\n    <tr style=\"text-align: right;\">\n    </tr>\n  </thead>\n  <tbody>\n  </tbody>\n</table>"
+}
+
+test "xlrd's blank edges stay" {
+    let rows: Vec<Vec<Cell>> = [[.Str("a"), .Empty], [.Int(1), .Empty], [.Empty, .Empty]]
+    let html = Sheet { name: "S", rows, keep_blank_edges: true }.to_html()
+    assert html.contains("<th>Unnamed: 1</th>") && html.split("<td>NaN</td>").len() == 4
+}
+
+test "a header pandas cannot read fails" {
+    let s = Sheet { name: "S", rows: [[.Str("\u{FEFF}\"a")]] }
+    assert (try s.try_to_html()) is .Err(_)
+}

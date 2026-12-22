@@ -1,0 +1,263 @@
+namespace markitdown.sheet
+
+/// The strings `pandas.read_csv` and `read_excel` take for a missing value.
+priv const NA_STRINGS: [str; 19] = [
+    "", "-1.#IND", "1.#QNAN", "1.#IND", "-1.#QNAN", "#N/A N/A", "#N/A", "N/A", "n/a", "NA", "<NA>", "#NA", "NULL",
+    "null", "NaN", "-NaN", "nan", "-nan", "None",
+]
+
+/// What `maybe_convert_numeric` makes of a column.
+priv enum Numbers {
+    /// Some value is not a number.
+    Refused
+    /// Every value is a number, but no numeric type holds them all: the column stays as it was.
+    Conflict
+    Floats(Vec<f64>)
+    /// A 64-bit integer column, signed or not, already printed.
+    Ints(Vec<str>)
+    /// Integers past 64 bits, kept as Python objects.
+    Objects(Vec<Val>)
+    Bools
+}
+
+/// One column's cells as `to_html` prints them: type inference, then formatting.
+priv fn column_texts(move vals: Vec<Val>, sheet: str) -> Vec<str> fails { markitdown.core.Error } {
+    if vals.is_empty() { return [] }
+    match read_numbers(vals, sheet)? {
+        .Floats(xs) => return float_texts(xs),
+        .Ints(texts) => return texts.clone(),
+        .Objects(ints) => {
+            // A bool leaves `None` here. In first place that reads as "not an int", and the column
+            // goes back to its values.
+            if !(ints[0] is .Nothing) { return object_texts(ints) }
+        },
+        .Refused => {
+            for v in mut vals {
+                if is_na(v) { v = .Nan }
+            }
+        },
+        .Conflict | .Bools => {},
+    }
+    // Python's `bool` is an `int` too.
+    if !(vals[0] is .Int(_) | .Big(_) | .Bool(_)) {
+        if bool_texts(vals) is .Some(texts) { return texts.clone() }
+    }
+    object_texts(vals)
+}
+
+priv fn is_na(v: Val) -> bool {
+    if v is .Str(text) {
+        for na in NA_STRINGS {
+            if text == na { return true }
+        }
+    }
+    false
+}
+
+/// `lib.maybe_convert_numeric` in pandas, with the flags of its `Seen`.
+priv fn read_numbers(vals: Vec<Val>, sheet: str) -> Numbers fails { markitdown.core.Error } {
+    let floats: Vec<f64> = Vec.with_capacity(vals.len())
+    let ints: Vec<Val> = Vec.with_capacity(vals.len())
+    let seen_null = false
+    let seen_float = false
+    let seen_int = false
+    let seen_negative = false
+    let seen_unsigned = false
+    let seen_overflow = false
+    let seen_bool = false
+    for v in vals {
+        let int: Val = .Nothing
+        if is_na(v) {
+            seen_null = true
+            seen_float = true
+            floats.push(std.f64.NAN)
+        } else {
+            match v {
+                .Nan => {
+                    seen_null = true
+                    seen_float = true
+                    floats.push(std.f64.NAN)
+                },
+                .Float(x) => {
+                    seen_float = true
+                    floats.push(x)
+                },
+                .Int(n) => {
+                    int = .Int(n)
+                    floats.push(n.to_f64())
+                },
+                .Big(digits) => {
+                    let x = std.num.parse_f64(digits) ?? 0.0
+                    if x.is_infinite() {
+                        fail markitdown.core.failed("OverflowError", "int too large to convert to float (sheet: $sheet)")
+                    }
+                    int = .Big(digits.clone())
+                    floats.push(x)
+                },
+                .Bool(b) => {
+                    seen_bool = true
+                    floats.push(if b { 1.0 } else { 0.0 })
+                },
+                .Str(text) => {
+                    let .Some(p) = parse_number(text) else { return .Refused }
+                    floats.push(p.value)
+                    if p.whole {
+                        let .Some(n) = parse_int(text) else { return .Refused }
+                        int = n
+                    } else {
+                        seen_float = true
+                    }
+                },
+                _ => return .Refused,
+            }
+        }
+        match int {
+            .Int(n) => {
+                seen_int = true
+                if n < 0 { seen_negative = true }
+            },
+            .Big(digits) => {
+                seen_int = true
+                if fits_u64(digits) { seen_unsigned = true } else { seen_overflow = true }
+            },
+            _ => {},
+        }
+        if seen_negative && seen_unsigned { seen_overflow = true }
+        ints.push(move int)
+    }
+    if seen_unsigned && (seen_null || seen_negative) { return .Conflict }
+    if seen_float { return .Floats(floats) }
+    if seen_int && seen_overflow { return .Objects(ints) }
+    if seen_int { return .Ints([int_text(ints[i], floats[i]) for i in 0..ints.len()]) }
+    if seen_bool { .Bools } else { .Refused }
+}
+
+/// An integer column's cell; a bool in it counts as 0 or 1.
+priv fn int_text(int: Val, x: f64) -> str {
+    match int {
+        .Int(n) => "$n",
+        .Big(digits) => digits.clone(),
+        _ => if x == 1.0 { "1" } else { "0" },
+    }
+}
+
+/// Python's `int(text)`, for text that `parse_number` took for a whole number. `.None` past
+/// Python's limit on the digits it converts.
+priv fn parse_int(text: str) -> Option<Val> {
+    let digits = std.text.trim_bytes(text, { b => is_c_space(b) })
+    let neg = digits.starts_with("-")
+    if neg || digits.starts_with("+") { digits = digits[1..].clone() }
+    if digits.len() > 4300 { return .None }
+    let lead: u64 = 0
+    while lead + 1 < digits.len() && digits.byte(lead) == '0' { lead += 1 }
+    let sign = if neg { "-" } else { "" }
+    .Some(int_val("$sign${digits[lead..]}"))
+}
+
+/// An integer written without leading zeros.
+priv fn int_val(digits: str) -> Val {
+    let n: Option<i64> = try std.num.parse_i64(digits)
+    if n is .Some(small) { .Int(small) } else { .Big(digits.clone()) }
+}
+
+priv fn fits_u64(digits: str) -> bool {
+    let n: Option<u64> = try std.num.parse_u64(digits)
+    n.is_some()
+}
+
+/// `ops.maybe_convert_bool`: the column printed as bools, when bools, the words for them and
+/// missing values are all it holds.
+priv fn bool_texts(vals: Vec<Val>) -> Option<Vec<str>> {
+    let out: Vec<str> = Vec.with_capacity(vals.len())
+    for v in vals {
+        match v {
+            .Bool(b) => out.push(if b { "True" } else { "False" }),
+            .Str("True") | .Str("TRUE") | .Str("true") => out.push("True"),
+            .Str("False") | .Str("FALSE") | .Str("false") => out.push("False"),
+            .Nan => out.push("NaN"),
+            _ => return .None,
+        }
+    }
+    .Some(out)
+}
+
+/// `FloatArrayFormatter`: six decimals with the shared trailing zeros cut, or scientific
+/// notation for the whole column when a value is too small or too large for that.
+priv fn float_texts(xs: Vec<f64>) -> Vec<str> {
+    let fixed: Vec<str> = [if x.is_nan() { "NaN" } else { fixed6(x) } for x in xs]
+    let cut: u64 = 6
+    for i in 0..xs.len() {
+        if !xs[i].is_finite() { continue }
+        let b: [u8] = fixed[i]
+        let zeros: u64 = 0
+        while zeros < cut && b[b.len - 1 - zeros] == '0' { zeros += 1 }
+        cut = zeros
+    }
+    if cut == 6 { cut = 5 }
+    let longest: u64 = 0
+    let large = false
+    let small = false
+    for i in 0..xs.len() {
+        if xs[i].is_finite() { fixed[i] = fixed[i][..fixed[i].len() - cut].clone() }
+        if fixed[i].len() > longest { longest = fixed[i].len() }
+        let size = xs[i].abs()
+        if size > 1e6 { large = true }
+        if size > 0.0 && size < 1e-6 { small = true }
+    }
+    if !small && !(large && longest > 12) { return fixed }
+    [if x.is_nan() { "NaN" } else { sci6(x) } for x in xs]
+}
+
+/// The column as objects, unless it holds only dates or only durations, which pandas gives their
+/// own types.
+priv fn object_texts(vals: Vec<Val>) -> Vec<str> {
+    let dates: Vec<Option<i64>> = []
+    let deltas: Vec<Option<i64>> = []
+    for v in vals {
+        match v {
+            .Nan => {
+                dates.push(.None)
+                deltas.push(.None)
+            },
+            .DateTime(t) => dates.push(.Some(t)),
+            .Delta(t) => deltas.push(.Some(t)),
+            _ => {},
+        }
+    }
+    if dates.len() == vals.len() { return datetime_texts(dates) }
+    if deltas.len() == vals.len() { return timedelta_texts(deltas) }
+    [object_text(v) for v in vals]
+}
+
+/// `_GenericArrayFormatter` for one value.
+priv fn object_text(v: Val) -> str {
+    match v {
+        .Nan => "NaN",
+        .Float(x) => {
+            let text = fixed6(x)
+            if !x.is_finite() { return text }
+            let end = text.len()
+            while text.byte(end - 1) == '0' && text.byte(end - 2) != '.' { end -= 1 }
+            text[..end].clone()
+        },
+        .Str(text) => text.replace("\t", "\\t").replace("\r", "\\r").replace("\n", "\\n"),
+        _ => py_str(v),
+    }
+}
+
+/// Python's `str` of a value.
+priv fn py_str(v: Val) -> str {
+    match v {
+        .Nan => "nan",
+        .Nothing => "None",
+        .Str(text) => text.clone(),
+        .Int(n) => "$n",
+        .Big(digits) => digits.clone(),
+        .Float(x) => float_repr(x),
+        .Bool(b) => if b { "True" } else { "False" },
+        .DateTime(t) => py_datetime(t),
+        .Date(d) => date_text(d),
+        .Time(t) => time_text(t),
+        .Delta(t) => py_timedelta(t),
+    }
+}

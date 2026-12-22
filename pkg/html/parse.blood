@@ -1,30 +1,629 @@
 namespace markitdown.html
 
-/// `BeautifulSoup(source, "html.parser")` for text.
-pub fn parse(source: str) -> Dom {
-    let _ = source
-    Dom.new()
+/// What `html.parser` treats as white space inside a tag.
+priv fn is_space(c: u8) -> bool { c == ' ' || c == '\n' || c == '\t' || c == '\r' || c == 12 }
+
+/// Elements that never have content. `</br>` and the like are ignored once for each one opened.
+const VOID: [str; 24] = [
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "keygen", "link", "menuitem", "meta",
+    "param", "source", "track", "wbr", "basefont", "bgsound", "command", "frame", "image", "isindex",
+    "nextid", "spacer",
+]
+
+priv fn void_index(name: str) -> Option<u64> {
+    for i in 0..VOID.len() {
+        if VOID[i] == name { return .Some(i) }
+    }
+    .None
 }
 
-/// `BeautifulSoup(data, "html.parser", from_encoding=charset)` for bytes.
-pub fn parse_bytes(data: [u8], charset: Option<str>) -> Dom {
-    parse(markitdown.charset.decode_lossy(data, charset.clone() ?? "utf-8"))
+/// The class bs4 gives to the strings inside an element with this name.
+priv fn container_kind(name: str) -> Option<Kind> {
+    if name == "script" { return .Some(.Script) }
+    if name == "style" { return .Some(.Style) }
+    if name == "template" { return .Some(.Template) }
+    if name == "rt" { return .Some(.RubyText) }
+    if name == "rp" { return .Some(.RubyParen) }
+    .None
+}
+
+priv fn preserves_space(name: str) -> bool { name == "pre" || name == "textarea" }
+
+/// Whether bs4 splits this attribute into a list of words.
+priv fn is_word_list(tag: str, attr: str) -> bool {
+    match attr {
+        "class" | "accesskey" | "dropzone" => true,
+        "rel" => tag == "a" || tag == "link" || tag == "area",
+        "rev" => tag == "a" || tag == "link",
+        "headers" => tag == "td" || tag == "th",
+        "accept-charset" => tag == "form",
+        "archive" => tag == "object",
+        "sizes" => tag == "icon",
+        "sandbox" => tag == "iframe",
+        "for" => tag == "output",
+        _ => false,
+    }
+}
+
+/// The words of `s`, split where Python's `\S+` splits, with one space between them.
+priv fn join_words(s: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    let at: u64 = 0
+    while at <= s.len() {
+        let len: u64 = 1
+        let space = true
+        if at < s.len() {
+            let d = std.text.decode_char(s, at)
+            len = d.len
+            space = markitdown.core.is_py_space(d.c)
+        }
+        if space {
+            if at > from {
+                if out.len() > 0 { out.push(" ") }
+                out.push(s[from..at])
+            }
+            from = at + len
+        }
+        at += len
+    }
+    out
+}
+
+/// Python's `source[from:to].lower()`, except that a capital sigma always becomes `σ`, never the
+/// final `ς`.
+priv fn py_lower(source: str, from: u64, to: u64) -> str {
+    let s = ""
+    s.push(source[from..to])
+    if std.bytes.is_ascii(s) { return std.text.ascii_lower_str(s) }
+    std.text.lower(s.replace("\u{130}", "i\u{307}"))
+}
+
+/// The BeautifulSoup object while the tokenizer feeds it.
+priv struct Builder {
+    dom: Dom
+    /// The open elements, outermost first, below the document itself.
+    open: Vec<u64>
+    /// How many open elements have each name.
+    open_names: std.BTreeMap<str, u64>
+    /// For each entry of `VOID`, how many end tags are still to be ignored.
+    ignore_end: Vec<u64>
+    /// How many open elements keep white space as it is.
+    preserving: u64
+    /// The string class of each open element that has one.
+    containers: Vec<Kind>
+    /// The text read since the last tag. An empty string that was added still makes a node.
+    data: str
+    has_data: bool
+    /// The message of the first exception Python would have raised.
+    error: Option<str>
+}
+
+priv fn Builder.new() -> Builder {
+    Builder {
+        dom: Dom.new()
+        open: []
+        open_names: std.BTreeMap.new()
+        ignore_end: Vec.filled(VOID.len(), 0)
+        preserving: 0
+        containers: []
+        data: ""
+        has_data: false
+        error: .None
+    }
+}
+
+priv fn Builder.current(b: Builder) -> u64 {
+    if b.open.is_empty() { ROOT } else { b.open[b.open.len() - 1] }
+}
+
+/// `handle_data`.
+priv fn Builder.text(mut b: Builder, s: str) {
+    b.data.push(s)
+    b.has_data = true
+}
+
+/// `endData`: makes the pending text a node. White space alone shrinks to one character, and an
+/// empty string to a space, unless an open element preserves it.
+priv fn Builder.end_text(mut b: Builder, kind: Kind) {
+    if !b.has_data { return }
+    let text = std.mem.take(mut b.data)
+    b.has_data = false
+    if b.preserving == 0 {
+        let blank = true
+        let newline = false
+        for c in std.bytes.of_str(text[..]) {
+            if !is_space(c) {
+                blank = false
+                break
+            }
+            if c == '\n' { newline = true }
+        }
+        if blank { text = if newline { "\n" } else { " " } }
+    }
+    let actual = if kind is .Text && !b.containers.is_empty() { b.containers[b.containers.len() - 1] } else { kind }
+    let parent = b.current()
+    let id = b.dom.add(Node { kind: actual, text })
+    b.dom.append(parent, id)
+}
+
+/// A comment, declaration or the like: a node of its own.
+priv fn Builder.special(mut b: Builder, kind: Kind, s: str) {
+    b.end_text(.Text)
+    b.text(s)
+    b.end_text(kind)
+}
+
+priv fn Builder.start_tag(mut b: Builder, name: str, move attrs: Vec<Attr>, self_closing: bool) {
+    b.end_text(.Text)
+    let parent = b.current()
+    let id = b.dom.add(Node { kind: .Element, name: name.clone(), attrs })
+    b.dom.append(parent, id)
+    if void_index(name) is .Some(i) {
+        if !self_closing { b.ignore_end[i] += 1 }
+        return
+    }
+    if self_closing { return }
+    b.open.push(id)
+    let count = b.open_names.get_cloned(name) ?? 0
+    b.open_names.insert(name.clone(), count + 1)
+    if preserves_space(name) { b.preserving += 1 }
+    if container_kind(name) is .Some(k) { b.containers.push(k) }
+}
+
+priv fn Builder.end_tag(mut b: Builder, name: str) {
+    if void_index(name) is .Some(i) {
+        if b.ignore_end[i] > 0 {
+            b.ignore_end[i] -= 1
+            return
+        }
+    }
+    b.end_text(.Text)
+    if (b.open_names.get_cloned(name) ?? 0) == 0 { return }
+    while (try b.open.pop()).ok() is .Some(id) {
+        let popped = b.dom.nodes[id].name.clone()
+        let count = b.open_names.get_cloned(popped) ?? 1
+        b.open_names.insert(popped.clone(), count - 1)
+        if preserves_space(popped) { b.preserving -= 1 }
+        if container_kind(popped) is .Some(_) { b.containers.truncate(b.containers.len() - 1) }
+        if popped == name { return }
+    }
+}
+
+/// Where an attribute's name and value are in the source. Both value offsets are equal when it is
+/// empty or missing.
+@derive(Copy)
+priv struct RawAttr { name: u64, name_end: u64, value: u64, value_end: u64 }
+
+@derive(Copy)
+priv struct RawTag {
+    name_end: u64
+    /// The offset after `>`.
+    end: u64
+    /// Whether it ends in `/>`.
+    self_closing: bool
+}
+
+/// Reads the tag whose name starts at `at`. `.None` when it does not end, which includes a quote
+/// that is never closed. This follows `locatetagend` and `attrfind_tolerant` step by step,
+/// including where those regular expressions backtrack.
+priv fn scan_tag(b: [u8], at: u64, mut attrs: Vec<RawAttr>) -> Option<RawTag> {
+    let n = b.len()
+    let p = at + 1
+    while p < n && !is_space(b[p]) && b[p] != '/' && b[p] != '>' { p += 1 }
+    let name_end = p
+    loop {
+        let gap = p
+        while p < n && (is_space(b[p]) || b[p] == '/') { p += 1 }
+        if p >= n { return .None }
+        if b[p] == '>' { return .Some(RawTag { name_end, end: p + 1, self_closing: p > gap && b[p - 1] == '/' }) }
+        let before = b[p - 1]
+        if !is_space(before) && before != '/' && before != '"' && before != '\'' { return .None }
+        let name = p
+        p += 1
+        while p < n && !is_space(b[p]) && b[p] != '/' && b[p] != '=' && b[p] != '>' { p += 1 }
+        let attr = RawAttr { name, name_end: p, value: p, value_end: p }
+        let q = p
+        while q < n && is_space(b[q]) { q += 1 }
+        if q < n && b[q] == '=' {
+            let v = q + 1
+            while v < n && is_space(b[v]) { v += 1 }
+            if v < n && (b[v] == '"' || b[v] == '\'') {
+                let close = std.bytes.find_byte(b, v + 1, n, b[v])
+                if close < n {
+                    attr.value = v + 1
+                    attr.value_end = close
+                    p = close + 1
+                } else if v > q + 1 {
+                    // The value is empty and the quote starts the next attribute's name.
+                    p = v - 1
+                }
+            } else {
+                p = v
+                while p < n && !is_space(b[p]) && b[p] != '>' { p += 1 }
+                attr.value = v
+                attr.value_end = p
+            }
+        }
+        attrs.push(attr)
+    }
+}
+
+/// The attributes as bs4 keeps them: a repeated name keeps its first place and its last value.
+priv fn read_attrs(source: str, tag: str, raw: Vec<RawAttr>, mut error: Option<str>) -> Vec<Attr> {
+    let out: Vec<Attr> = Vec.with_capacity(raw.len())
+    let places: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let many = raw.len() > 16
+    for r in raw {
+        let name = py_lower(source, r.name, r.name_end)
+        let value = unescape(source[r.value..r.value_end], mut error)
+        if is_word_list(tag, name) { value = join_words(value) }
+        let place = if many { places.get_cloned(name) } else { out.find_index { a => a.name == name } }
+        if place is .Some(i) {
+            out[i].value = value
+        } else {
+            if many { places.insert(name.clone(), out.len()) }
+            out.push(Attr { name, value })
+        }
+    }
+    out
+}
+
+/// How the text after a start tag is read until the matching end tag.
+@derive(Copy, Eq)
+priv enum Mode {
+    Normal
+    /// Only the end tag ends it: `script`, `style` and others.
+    Raw
+    /// As `Raw`, but character references count: `title` and `textarea`.
+    Escapable
+    /// Nothing ends it.
+    Plain
+}
+
+priv fn mode_after(tag: str) -> Mode {
+    match tag {
+        "script" | "style" | "xmp" | "iframe" | "noembed" | "noframes" => .Raw,
+        "textarea" | "title" => .Escapable,
+        "plaintext" => .Plain,
+        _ => .Normal,
+    }
+}
+
+/// `html.parser.HTMLParser` over a source that is fed whole.
+priv struct Tokenizer {
+    out: Builder
+    mode: Mode
+    /// The element whose end tag ends `Raw` or `Escapable`.
+    raw_name: str
+}
+
+/// `BeautifulSoup(source, "html.parser")` for text. A decimal character reference of more than 4300
+/// digits, where Python raises `ValueError`, reads as U+FFFD; `try_parse` fails there instead.
+pub fn parse(source: str) -> Dom {
+    let t = tokenize(source)
+    t.out.dom
+}
+
+/// `BeautifulSoup(data, "html.parser", from_encoding=charset)` for bytes. `.None` leaves the
+/// charset to the page and to detection; markitdown's own converters pass `utf-8` when they know
+/// no charset.
+pub fn parse_bytes(data: [u8], charset: Option<str>) -> Dom { parse(decode_page(data, charset)) }
+
+/// `parse`, failing where BeautifulSoup raises.
+pub fn try_parse(source: str) -> Dom fails { markitdown.core.Error } {
+    let t = tokenize(source)
+    if t.out.error is .Some(message) { fail markitdown.core.failed("ValueError", message) }
+    t.out.dom
+}
+
+/// `parse_bytes`, failing where BeautifulSoup raises.
+pub fn try_parse_bytes(data: [u8], charset: Option<str>) -> Dom fails { markitdown.core.Error } {
+    try_parse(decode_page(data, charset))?
+}
+
+/// Runs the whole source through the tokenizer: `feed`, `close`, and the last `endData`.
+priv fn tokenize(source: str) -> Tokenizer {
+    let t = Tokenizer { out: Builder.new(), mode: .Normal, raw_name: "" }
+    let rest = t.advance(source, 0, false)
+    let _ = t.advance(source, rest, true)
+    t.out.end_text(.Text)
+    t
+}
+
+/// `goahead`: reads from `at` as far as possible and answers where it stopped. Without `last` it
+/// stops at anything the end of the source cuts off; with `last` it reads that too.
+priv fn Tokenizer.advance(mut t: Tokenizer, source: str, at: u64, last: bool) -> u64 {
+    let b: [u8] = source
+    let n = b.len()
+    let i = at
+    while i < n {
+        let j = match t.mode {
+            .Normal => std.bytes.find_byte2(b, i, n, '<', '&'),
+            .Plain => n,
+            .Raw | .Escapable => t.find_raw_end(b, i),
+        }
+        if j == n && (t.mode is .Raw || t.mode is .Escapable) { break }
+        if i < j { t.out.text(source[i..j]) }
+        i = j
+        if i == n { break }
+        if b[i] == '<' {
+            if t.markup(source, i, last) is .Some(next) {
+                i = next
+            } else {
+                if !last { break }
+                t.unfinished(source, i)
+                i = n
+            }
+        } else if i + 1 < n && b[i + 1] == '#' {
+            if t.numeric(b, i) is .Some(next) {
+                i = next
+            } else {
+                // A quirk that decides real output: from the second bad reference on, everything up
+                // to the end of the source is text.
+                if std.bytes.find_byte(b, i, n, ';') < n {
+                    t.out.text("&#")
+                    i += 2
+                }
+                break
+            }
+        } else if i + 1 < n && std.text.is_ascii_alpha(b[i + 1]) {
+            if t.named(source, i) is .Some(next) {
+                i = next
+            } else {
+                if last && i + 2 == n { i += 1 }
+                break
+            }
+        } else if i + 1 < n {
+            t.out.text("&")
+            i += 1
+        } else {
+            break
+        }
+    }
+    if last && i < n {
+        t.out.text(source[i..])
+        i = n
+    }
+    i
+}
+
+/// Where the raw text from `at` ends: at the element's end tag, or at `&` when references count.
+priv fn Tokenizer.find_raw_end(t: Tokenizer, b: [u8], at: u64) -> u64 {
+    let n = b.len()
+    let name: [u8] = t.raw_name
+    let i = at
+    loop {
+        i = if t.mode is .Escapable { std.bytes.find_byte2(b, i, n, '<', '&') } else { std.bytes.find_byte(b, i, n, '<') }
+        if i == n || b[i] == '&' { return i }
+        let end = i + 2 + name.len()
+        if end < n && b[i + 1] == '/' && (is_space(b[end]) || b[end] == '/' || b[end] == '>') && same_letters(b[i + 2..end], name) { return i }
+        i += 1
+    }
+}
+
+/// Whether `a` is the lowercase ASCII text `b` in any case.
+priv fn same_letters(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if std.text.ascii_lower(a[i]) != b[i] { return false }
+    }
+    true
+}
+
+/// Reads the markup at `i`, a `<`. Answers where it ends, or `.None` when the source ends first.
+priv fn Tokenizer.markup(mut t: Tokenizer, source: str, i: u64, last: bool) -> Option<u64> {
+    let b: [u8] = source
+    let n = b.len()
+    if i + 1 == n {
+        if !last { return .None }
+        t.out.text("<")
+        return .Some(n)
+    }
+    let c = b[i + 1]
+    if std.text.is_ascii_alpha(c) { return t.start_tag(source, i) }
+    if c == '/' { return t.end_tag(source, i) }
+    if c == '?' {
+        let gt = std.bytes.find_byte(b, i + 2, n, '>')
+        if gt == n { return .None }
+        t.out.special(.Pi, source[i + 2..gt])
+        return .Some(gt + 1)
+    }
+    if c == '!' { return t.declaration(source, i) }
+    t.out.text("<")
+    .Some(i + 1)
+}
+
+priv fn Tokenizer.start_tag(mut t: Tokenizer, source: str, i: u64) -> Option<u64> {
+    let raw: Vec<RawAttr> = []
+    let .Some(tag) = scan_tag(source, i + 1, mut raw) else { return .None }
+    let name = py_lower(source, i + 1, tag.name_end)
+    let attrs = read_attrs(source, name, raw, mut t.out.error)
+    t.out.start_tag(name, move attrs, tag.self_closing)
+    if !tag.self_closing {
+        t.mode = mode_after(name)
+        t.raw_name = name
+    }
+    .Some(tag.end)
+}
+
+priv fn Tokenizer.end_tag(mut t: Tokenizer, source: str, i: u64) -> Option<u64> {
+    let b: [u8] = source
+    let n = b.len()
+    let gt = std.bytes.find_byte(b, i + 2, n, '>')
+    if gt == n { return .None }
+    if gt == i + 2 { return .Some(gt + 1) }
+    if !std.text.is_ascii_alpha(b[i + 2]) {
+        t.out.special(.Comment, source[i + 2..gt])
+        return .Some(gt + 1)
+    }
+    let ignored: Vec<RawAttr> = []
+    let .Some(tag) = scan_tag(b, i + 2, mut ignored) else { return .None }
+    t.out.end_tag(py_lower(source, i + 2, tag.name_end))
+    t.mode = .Normal
+    .Some(tag.end)
+}
+
+/// `parse_comment` and `parse_html_declaration`.
+priv fn Tokenizer.declaration(mut t: Tokenizer, source: str, i: u64) -> Option<u64> {
+    let b: [u8] = source
+    let n = b.len()
+    let rest = b[i..]
+    if rest.starts_with(b"<!--") {
+        let from = i + 4
+        let at = from
+        loop {
+            at = std.bytes.find(b, at, n, b"--")
+            if at == n { break }
+            let end = if at + 2 < n && b[at + 2] == '!' { at + 3 } else { at + 2 }
+            if end < n && b[end] == '>' {
+                t.out.special(.Comment, source[from..at])
+                return .Some(end + 1)
+            }
+            at += 1
+        }
+        let end = if from < n && b[from] == '-' { from + 1 } else { from }
+        if end < n && b[end] == '>' {
+            t.out.special(.Comment, "")
+            return .Some(end + 1)
+        }
+        return .None
+    }
+    if rest.starts_with(b"<![CDATA[") {
+        let end = std.bytes.find(b, i + 9, n, b"]]>")
+        if end == n { return .None }
+        t.unknown(source[i + 3..end])
+        return .Some(end + 3)
+    }
+    let doctype = is_doctype(rest)
+    let gt = std.bytes.find_byte(b, if doctype { i + 9 } else { i + 2 }, n, '>')
+    if gt == n { return .None }
+    if doctype {
+        t.doctype(source[i + 2..gt])
+    } else if b[i + 2] == '[' && b[gt - 1] == ']' {
+        t.unknown(source[i + 3..gt - 1])
+    } else {
+        t.out.special(.Comment, source[i + 2..gt])
+    }
+    .Some(gt + 1)
+}
+
+priv fn is_doctype(b: [u8]) -> bool { b.len() >= 9 && same_letters(b[..9], b"<!doctype") }
+
+/// `handle_decl`: drops the first eight characters, whatever the eighth is.
+priv fn Tokenizer.doctype(mut t: Tokenizer, decl: str) {
+    let from = if decl.len() > 7 { 7 + std.text.decode_char(decl, 7).len } else { decl.len() }
+    t.out.special(.Doctype, decl[from..])
+}
+
+/// `unknown_decl`: a CDATA section or another marked section.
+priv fn Tokenizer.unknown(mut t: Tokenizer, s: str) {
+    let b: [u8] = s
+    if b.len() >= 6 && same_letters(b[..6], b"cdata[") {
+        t.out.special(.Cdata, s[6..])
+    } else {
+        t.out.special(.Declaration, s)
+    }
+}
+
+/// The markup at `i` that the end of the source cuts off. Tags vanish; the rest become nodes.
+priv fn Tokenizer.unfinished(mut t: Tokenizer, source: str, i: u64) {
+    let b: [u8] = source
+    let n = b.len()
+    let rest = b[i..]
+    if std.text.is_ascii_alpha(b[i + 1]) { return }
+    if b[i + 1] == '/' {
+        if i + 2 == n {
+            t.out.text("</")
+        } else if !std.text.is_ascii_alpha(b[i + 2]) {
+            t.out.special(.Comment, source[i + 2..])
+        }
+    } else if rest.starts_with(b"<!--") {
+        let body = b[i + 4..]
+        let cut: u64 = 0
+        if body.ends_with(b"--!") {
+            cut = 3
+        } else if body.ends_with(b"--") {
+            cut = 2
+        } else if body.ends_with(b"-") {
+            cut = 1
+        }
+        t.out.special(.Comment, source[i + 4..n - cut])
+    } else if rest.starts_with(b"<![CDATA[") {
+        t.unknown(source[i + 3..])
+    } else if is_doctype(rest) {
+        t.doctype(source[i + 2..])
+    } else if b[i + 1] == '!' {
+        t.out.special(.Comment, source[i + 2..])
+    } else {
+        t.out.special(.Pi, source[i + 2..])
+    }
+}
+
+/// Reads the `&#` reference at `i` and answers where it ends. It needs a character after it that
+/// is not a hexadecimal digit, even when it is decimal.
+priv fn Tokenizer.numeric(mut t: Tokenizer, b: [u8], i: u64) -> Option<u64> {
+    let n = b.len()
+    let hex = i + 2 < n && b[i + 2] | 0x20 == 'x'
+    let from = if hex { i + 3 } else { i + 2 }
+    let to = from
+    while to < n && (if hex { std.text.is_ascii_hexdigit(b[to]) } else { std.text.is_ascii_digit(b[to]) }) { to += 1 }
+    if to == from || to == n || std.text.is_ascii_hexdigit(b[to]) { return .None }
+    t.out.text(text_char(number(b[from..to], hex, mut t.out.error)))
+    .Some(if b[to] == ';' { to + 1 } else { to })
+}
+
+/// Reads the `&name` reference at `i` and answers where it ends. The name may hold `-` and `.`,
+/// and a semicolon after an unknown name is lost.
+priv fn Tokenizer.named(mut t: Tokenizer, source: str, i: u64) -> Option<u64> {
+    let b: [u8] = source
+    let n = b.len()
+    let to = i + 2
+    while to < n && (std.text.is_ascii_alnum(b[to]) || b[to] == '-' || b[to] == '.') { to += 1 }
+    if to == n {
+        // Nothing follows the name, so it ends before its last `-` or `.`.
+        to -= 1
+        while to > i + 1 && std.text.is_ascii_alnum(b[to]) { to -= 1 }
+        if to == i + 1 { return .None }
+    }
+    if entity(b[i + 1..to], false) is .Some(text) { t.out.text(text) } else { t.out.text(source[i..to]) }
+    .Some(if b[to] == ';' { to + 1 } else { to })
 }
 
 /// `tag.get_text(separator, strip=strip)`.
 pub fn Dom.get_text(d: Dom, id: u64, separator: str, strip: bool) -> str {
-    let _ = (d.nodes.len(), id, separator.len(), strip)
-    ""
+    let wanted: Option<Kind> = if d.nodes[id].kind is .Element { container_kind(d.nodes[id].name) } else { .None }
+    let out = std.text.Builder.new()
+    let first = true
+    let at: Option<u64> = .Some(id)
+    while at is .Some(i) {
+        let kind = d.nodes[i].kind
+        let shown = if wanted is .Some(k) { kind == k } else { kind is .Text || kind is .Cdata }
+        if shown {
+            let text: view str = d.nodes[i].text
+            let stripped = if strip { markitdown.core.strip(text) } else { "" }
+            // Without `strip`, an empty string below a tag still gets its separator.
+            if if strip { stripped != "" } else { i != id || text != "" } {
+                if !first { out.push_str(separator) }
+                first = false
+                if strip { out.push_str(stripped) } else { out.push_str(text) }
+            }
+        }
+        at = d.next_in(i, id)
+    }
+    out.finish()
 }
 
 /// `tag.string`: the only string inside `id`, looking through single children.
 pub fn Dom.string(d: Dom, id: u64) -> Option<str> {
-    let _ = (d.nodes.len(), id)
-    .None
-}
-
-/// `str(tag)`, or the whole page for the document node.
-pub fn Dom.to_html(d: Dom, id: u64) -> str {
-    let _ = (d.nodes.len(), id)
-    ""
+    let at = id
+    loop {
+        if d.nodes[at].kind is .Element || d.nodes[at].kind is .Document {
+            let .Some(child) = d.nodes[at].first_child else { return .None }
+            if d.nodes[child].next is .Some(_) { return .None }
+            at = child
+        } else {
+            return .Some(d.nodes[at].text.clone())
+        }
+    }
 }
