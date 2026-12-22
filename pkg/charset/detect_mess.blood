@@ -1,0 +1,429 @@
+namespace markitdown.charset
+
+// charset_normalizer's `md.py`: how unlikely it is that a text was meant to look like this.
+
+/// The threshold `from_bytes` uses: a chunk with at least this much mess counts against its codec.
+priv const MESS_LIMIT: f64 = 0.2
+
+/// The `IS_*` flags of a character.
+priv fn char_flags(c: u32) -> u32 {
+    let block = (c >> 7).to_u64()
+    if block < CLASS_INDEX.len() {
+        let at = (CLASS_INDEX[block].to_u64() << 7) + (c & 127).to_u64()
+        return CLASS_FLAGS[CLASS_BLOCKS[at].to_u64()]
+    }
+    let run: u64 = 0
+    while run + 1 < CLASS_TAIL_STARTS.len() && CLASS_TAIL_STARTS[run + 1] <= c { run += 1 }
+    CLASS_FLAGS[CLASS_TAIL[run].to_u64()]
+}
+
+priv fn is_common_cjk(c: u32) -> bool {
+    if c < 0x4E00 || c >= 0xA000 { return false }
+    let at = (c - 0x4E00).to_u64()
+    COMMON_CJK[at >> 6] >> (at & 63) & 1 == 1
+}
+
+/// What an accented Latin letter is without its accent, and any other character unchanged.
+priv fn without_accent(c: u32) -> u32 {
+    let i = ACCENTED.partition_point { known => known < c }
+    if i < ACCENTED.len() && ACCENTED[i] == c { UNACCENTED[i].to_u32() } else { c }
+}
+
+/// The family of the Unicode range a character is in, or 0 outside every range.
+priv fn family_of(c: u32) -> u8 {
+    if c >= 32 && c < 128 { return FAMILIES[1] }
+    FAMILIES[FAMILY_STARTS.partition_point { start => start <= c } - 1]
+}
+
+/// `is_suspiciously_successive_range`, which only depends on the families of the two ranges.
+priv fn is_suspicious_pair(a: u8, b: u8) -> bool {
+    if a == 0 || b == 0 { return true }
+    if a == b { return false }
+    let ruled = FAMILY_COMPATIBLE.len()
+    if a < ruled && b < ruled { return FAMILY_COMPATIBLE[a.to_u64()] >> b & 1 == 0 }
+    let goes_with_any = (a >= ruled && a <= FAMILY_ANY_LAST) || (b >= ruled && b <= FAMILY_ANY_LAST)
+    !goes_with_any
+}
+
+/// Python's `round(x, places)` for `0 <= x < 1024`, where `10 ** places` is `odd << twos`: the
+/// exact value of `x` is rounded, and an exact half goes to the even digit.
+priv fn round_places(x: f64, odd: u64, twos: u64) -> f64 {
+    let bits = x.to_bits()
+    let exponent = bits >> 52 & 0x7FF
+    if exponent == 0 { return 0.0 }
+    let scaled = (bits & 0xF_FFFF_FFFF_FFFF | 1 << 52) * odd
+    let shift = 1075 - exponent - twos
+    if shift > 63 { return 0.0 }
+    let whole = scaled >> shift
+    let rest = scaled & ((1 << shift) - 1)
+    let half: u64 = 1 << (shift - 1)
+    if rest > half || (rest == half && whole & 1 == 1) { whole += 1 }
+    whole.to_f64() / (odd << twos).to_f64()
+}
+
+priv fn per(count: u64, all: u64) -> f64 { count.to_f64() / all.to_f64() }
+
+/// `TooManySymbolOrPunctuationPlugin`.
+@derive(Copy)
+priv struct SymbolMess { punctuation: u64 = 0, symbols: u64 = 0, seen: u64 = 0, last: u32 = 0xFFFF_FFFF }
+
+@inline
+priv fn SymbolMess.feed(mut m: SymbolMess, c: u32, flags: u32) {
+    m.seen += 1
+    if c != m.last && flags & IS_SAFE == 0 {
+        if flags & IS_PUNCT != 0 {
+            m.punctuation += 1
+        } else if flags & (IS_DIGIT | IS_SYM | IS_EMOTICON) == IS_SYM {
+            m.symbols += 2
+        }
+    }
+    m.last = c
+}
+
+priv fn SymbolMess.ratio(m: SymbolMess) -> f64 {
+    if m.seen == 0 { return 0.0 }
+    let ratio = per(m.punctuation + m.symbols, m.seen)
+    if ratio >= 0.3 { ratio } else { 0.0 }
+}
+
+/// `TooManyAccentuatedPlugin`.
+@derive(Copy)
+priv struct AccentMess { seen: u64 = 0, accented: u64 = 0 }
+
+priv fn AccentMess.ratio(m: AccentMess) -> f64 {
+    if m.seen < 8 { return 0.0 }
+    let ratio = per(m.accented, m.seen)
+    if ratio >= 0.35 { ratio } else { 0.0 }
+}
+
+/// `UnprintablePlugin`.
+@derive(Copy)
+priv struct UnprintableMess { unprintable: u64 = 0, seen: u64 = 0, escape: bool = false }
+
+@inline
+priv fn UnprintableMess.feed(mut m: UnprintableMess, c: u32, flags: u32) {
+    if c == 0x1B { m.escape = true }
+    if flags & (IS_PRINTABLE | IS_SPACE) == 0 && c != 0x1A && c != 0xFEFF { m.unprintable += 1 }
+    m.seen += 1
+}
+
+priv fn UnprintableMess.ratio(m: UnprintableMess) -> f64 {
+    if m.seen == 0 { return 0.0 }
+    if m.escape { return 1.0 }
+    per(m.unprintable * 8, m.seen)
+}
+
+/// `SuspiciousDuplicateAccentPlugin`. `last` is the last Latin letter if it had an accent, else 0.
+@derive(Copy)
+priv struct DuplicateAccentMess { successive: u64 = 0, seen: u64 = 0, last: u32 = 0, last_upper: bool = false }
+
+@inline
+priv fn DuplicateAccentMess.feed(mut m: DuplicateAccentMess, c: u32, flags: u32) {
+    m.seen += 1
+    if flags & IS_ACCENTUATED == 0 {
+        m.last = 0
+        return
+    }
+    let upper = flags & IS_UPPER != 0
+    if m.last != 0 {
+        if upper && m.last_upper { m.successive += 1 }
+        if without_accent(c) == without_accent(m.last) { m.successive += 1 }
+    }
+    m.last = c
+    m.last_upper = upper
+}
+
+priv fn DuplicateAccentMess.ratio(m: DuplicateAccentMess) -> f64 {
+    if m.seen == 0 { 0.0 } else { per(m.successive * 2, m.seen) }
+}
+
+/// `SuspiciousRange`.
+@derive(Copy)
+priv struct RangeMess { suspicious: u64 = 0, seen: u64 = 0, after_letter: bool = false, last_family: u8 = 0 }
+
+@inline
+priv fn RangeMess.feed(mut m: RangeMess, c: u32, flags: u32) {
+    m.seen += 1
+    if flags & (IS_SPACE | IS_PUNCT | IS_SAFE) != 0 {
+        m.after_letter = false
+        return
+    }
+    let family = family_of(c)
+    if m.after_letter && is_suspicious_pair(m.last_family, family) { m.suspicious += 1 }
+    m.after_letter = true
+    m.last_family = family
+}
+
+priv fn RangeMess.ratio(m: RangeMess) -> f64 {
+    if m.seen <= 13 { 0.0 } else { per(m.suspicious * 2, m.seen) }
+}
+
+/// The word `WordMess` is in the middle of.
+@derive(Copy)
+priv struct OpenWord {
+    length: u64 = 0
+    accents: u64 = 0
+    glyphs: u64 = 0
+    uppers: u64 = 0
+    first_lower: bool = false
+    non_ascii: bool = false
+    last_accented: bool = false
+    last_upper: bool = false
+    last_ligature: bool = false
+    internal_ligature: bool = false
+}
+
+/// `SuperWeirdWordPlugin`.
+@derive(Copy)
+priv struct WordMess {
+    words: u64 = 0
+    foreign_long: u64 = 0
+    invalid_words: u64 = 0
+    characters: u64 = 0
+    bad_characters: u64 = 0
+    word: OpenWord = OpenWord {}
+    word_bad: bool = false
+    word_invalid: bool = false
+    foreign_watch: bool = false
+}
+
+@inline
+priv fn WordMess.feed(mut m: WordMess, c: u32, flags: u32) {
+    if flags & IS_ALPHA != 0 {
+        m.feed_letter(c, flags)
+    } else if m.word.length != 0 {
+        m.feed_other(c, flags)
+    }
+}
+
+@inline
+priv fn WordMess.feed_letter(mut m: WordMess, c: u32, flags: u32) {
+    let accented = flags & IS_ACCENTUATED != 0
+    let upper = flags & IS_UPPER != 0
+    if m.word.last_ligature { m.word.internal_ligature = true }
+    m.word.last_ligature = flags & IS_LIGATURE != 0
+    if m.word.length == 0 { m.word.first_lower = flags & IS_LOWER != 0 }
+    m.word.length += 1
+    m.word.last_upper = upper
+    m.word.last_accented = accented
+    if upper { m.word.uppers += 1 }
+    if c >= 128 { m.word.non_ascii = true }
+    if accented { m.word.accents += 1 }
+    if flags & IS_GLYPH != 0 {
+        m.word.glyphs += 1
+    } else if accented || flags & IS_LATIN == 0 {
+        m.foreign_watch = true
+    }
+}
+
+priv fn WordMess.feed_other(mut m: WordMess, c: u32, flags: u32) {
+    if flags & IS_SENTENCE_OPEN_PUNCTUATION != 0 || (flags & IS_SUPERSCRIPT != 0 && m.word.internal_ligature) {
+        m.word_bad = true
+        m.word_invalid = true
+    }
+    if flags & (IS_SPACE | IS_PUNCT | IS_SEP) != 0 {
+        m.close_word()
+        return
+    }
+    let joins = match c {
+        '<' | '>' | '-' | '=' | '~' | '|' | '_' => true,
+        _ => false,
+    }
+    if !joins && flags & (IS_DIGIT | IS_SYM) == IS_SYM {
+        m.word_bad = true
+        m.word.length += 1
+        m.word.last_accented = false
+    }
+}
+
+priv fn WordMess.close_word(mut m: WordMess) {
+    let length = m.word.length
+    m.words += 1
+    m.characters += length
+    if length >= 4 {
+        if per(m.word.accents, length) >= 0.5 {
+            m.word_bad = true
+        } else if (m.word.last_accented && m.word.last_upper && m.word.uppers != length)
+            || m.word.glyphs == 1
+            || (m.word.non_ascii && m.word.first_lower && m.word.uppers == length - 1)
+        {
+            m.foreign_long += 1
+            m.word_bad = true
+        }
+    }
+    if length >= 24 && m.foreign_watch {
+        let camel_cased = m.word.uppers > 0 && per(m.word.uppers, length) <= 0.3
+        if !camel_cased {
+            m.foreign_long += 1
+            m.word_bad = true
+        }
+    }
+    if m.word_bad { m.bad_characters += length }
+    if m.word_invalid { m.invalid_words += 1 }
+    m.word_bad = false
+    m.word_invalid = false
+    m.foreign_watch = false
+    m.word = OpenWord {}
+}
+
+priv fn WordMess.ratio(m: WordMess) -> f64 {
+    if m.invalid_words != 0 { return 1.0 }
+    if m.words <= 10 && m.foreign_long == 0 { return 0.0 }
+    per(m.bad_characters, m.characters)
+}
+
+/// `CjkUncommonPlugin` and `SuspiciousKatakanaPlugin`. No character is both CJK and katakana.
+@derive(Copy)
+priv struct CjkMess { ideographs: u64 = 0, uncommon: u64 = 0, katakana: u64 = 0, halfwidth: u64 = 0 }
+
+@inline
+priv fn CjkMess.feed(mut m: CjkMess, c: u32, flags: u32) {
+    if flags & IS_CJK != 0 {
+        m.ideographs += 1
+        if !is_common_cjk(c) { m.uncommon += 1 }
+    } else if flags & IS_KATAKANA != 0 {
+        m.katakana += 1
+        if flags & IS_HALFWIDTH_KATAKANA != 0 { m.halfwidth += 1 }
+    }
+}
+
+priv fn CjkMess.uncommon_ratio(m: CjkMess) -> f64 {
+    if m.ideographs < 4 || 2 * m.uncommon <= m.ideographs { return 0.0 }
+    let floor: u64 = 16
+    per(2 * m.uncommon - m.ideographs, 5 * std.num.max(m.ideographs, floor))
+}
+
+priv fn CjkMess.katakana_ratio(m: CjkMess) -> f64 {
+    let garbage = m.halfwidth >= 4 && m.halfwidth == m.katakana && m.ideographs >= 3 && m.ideographs == m.uncommon
+    if garbage { 1.0 } else { 0.0 }
+}
+
+/// `ArchaicUpperLowerPlugin`.
+@derive(Copy)
+priv struct CaseMess {
+    flipped: bool = false
+    in_word: u64 = 0
+    alternations: u64 = 0
+    total: u64 = 0
+    seen: u64 = 0
+    last_upper: bool = false
+    last_lower: bool = false
+    non_ascii: bool = false
+}
+
+@inline
+priv fn CaseMess.feed(mut m: CaseMess, c: u32, flags: u32) {
+    let upper = flags & IS_UPPER != 0
+    let lower = flags & IS_LOWER != 0
+    m.seen += 1
+    if (flags & IS_ALPHA == 0 || upper == lower) && m.in_word > 0 {
+        if m.in_word <= 64 && flags & IS_DIGIT == 0 && m.non_ascii { m.total += m.alternations }
+        m.alternations = 0
+        m.in_word = 0
+        m.flipped = false
+        m.non_ascii = false
+        return
+    }
+    if c >= 128 { m.non_ascii = true }
+    if m.in_word > 0 {
+        let alternates = (upper && m.last_lower) || (lower && m.last_upper)
+        if alternates && m.flipped { m.alternations += 2 }
+        m.flipped = alternates && !m.flipped
+    }
+    m.in_word += 1
+    m.last_upper = upper
+    m.last_lower = lower
+}
+
+priv fn CaseMess.ratio(m: CaseMess) -> f64 {
+    if m.seen == 0 { 0.0 } else { per(m.total, m.seen) }
+}
+
+/// `ArabicIsolatedFormPlugin`.
+@derive(Copy)
+priv struct ArabicMess { seen: u64 = 0, isolated: u64 = 0 }
+
+priv fn ArabicMess.ratio(m: ArabicMess) -> f64 {
+    if m.seen < 8 { 0.0 } else { per(m.isolated, m.seen) }
+}
+
+/// Every detector.
+priv struct Mess {
+    /// No detector but the first three can fire on ASCII text.
+    ascii: bool
+    /// Whether every character is in a Latin range, so that no two ranges are suspicious together.
+    latin_ranges: bool
+    symbol: SymbolMess = SymbolMess {}
+    unprintable: UnprintableMess = UnprintableMess {}
+    word: WordMess = WordMess {}
+    accent: AccentMess = AccentMess {}
+    duplicate: DuplicateAccentMess = DuplicateAccentMess {}
+    range: RangeMess = RangeMess {}
+    cjk: CjkMess = CjkMess {}
+    case: CaseMess = CaseMess {}
+    arabic: ArabicMess = ArabicMess {}
+}
+
+@inline
+priv fn Mess.feed(mut m: Mess, c: u32) {
+    let flags = char_flags(c)
+    m.unprintable.feed(c, flags)
+    m.word.feed(c, flags)
+    if flags & IS_PRINTABLE != 0 {
+        m.symbol.feed(c, flags)
+        if !m.latin_ranges { m.range.feed(c, flags) }
+    }
+    if m.ascii { return }
+    m.case.feed(c, flags)
+    if flags & IS_ALPHA == 0 { return }
+    m.accent.seen += 1
+    if flags & IS_ACCENTUATED != 0 { m.accent.accented += 1 }
+    if flags & IS_LATIN != 0 { m.duplicate.feed(c, flags) }
+    m.cjk.feed(c, flags)
+    if flags & IS_ARABIC != 0 {
+        m.arabic.seen += 1
+        if flags & IS_ISOLATED != 0 { m.arabic.isolated += 1 }
+    }
+}
+
+/// Ends the last word, which the original does by feeding some of the detectors a newline.
+priv fn Mess.finish(mut m: Mess) {
+    let newline: u32 = '\n'
+    let flags = char_flags(newline)
+    m.word.feed(newline, flags)
+    if !m.ascii { m.case.feed(newline, flags) }
+    m.unprintable.feed(newline, flags)
+}
+
+/// The sum of the detectors, added in the original's order so that it rounds the same way.
+priv fn Mess.ratio(m: Mess) -> f64 {
+    m.symbol.ratio()
+        + m.accent.ratio()
+        + m.unprintable.ratio()
+        + m.duplicate.ratio()
+        + m.range.ratio()
+        + m.word.ratio()
+        + m.cjk.uncommon_ratio()
+        + m.cjk.katakana_ratio()
+        + m.case.ratio()
+        + m.arabic.ratio()
+}
+
+/// `mess_ratio`: 0 for clean text, 1 and up for garbage. It stops at the first block that takes
+/// it past `MESS_LIMIT`.
+priv fn mess_ratio(chars: [u32]) -> f64 {
+    let step: u64 = if chars.len() < 511 { 32 } else if chars.len() < 1024 { 64 } else { 128 }
+    let highest: u32 = 0
+    for c in chars { highest = std.num.max(highest, c) }
+    let mess = Mess { ascii: highest < 128, latin_ranges: highest < 0x250 }
+    let at: u64 = 0
+    while at < chars.len() {
+        let end = std.num.min(at + step, chars.len())
+        for c in chars[at..end] { mess.feed(c) }
+        let ratio = mess.ratio()
+        if ratio >= MESS_LIMIT { return round_places(ratio, 125, 3) }
+        at = end
+    }
+    mess.finish()
+    round_places(mess.ratio(), 125, 3)
+}
