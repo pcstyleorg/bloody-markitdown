@@ -13,14 +13,11 @@ priv fn ran(line: str, input: str) -> (u8, str, str) needs { std.sys.Clock, std.
 test "standard input converts to standard output or to a file" {
     provide { std.sys.Host } {
         assert ran("-x|html", "<html><body><h1>Test HTML</h1></body></html>")? == (0, "# Test HTML\n", "")
-        let dir = std.r#test.TempDir.with_prefix("markitdown-cli")?
-        let path = dir.join("out.md")?
-        let first = ran("-x|csv|-o|$path", "a,b\n1,2\n")?
-        let written = std.sys.Fs.read_text(path)?
-        let missing = ran("-x|csv|-o|$path/x", "a,b\n1,2\n")?
-        std.r#test.TempDir.close(move dir)?
-        assert first == (0, "", "") && written == "| a | b |\n| --- | --- |\n| 1 | 2 |"
-        assert missing == (1, "", "NotADirectoryError: [Errno 20] Not a directory: '$path/x'\n")
+        provide { std.sys.MemFs } {
+            assert ran("-x|csv|-o|out.md", "a,b\n1,2\n")? == (0, "", "")
+            assert std.sys.Fs.read_text("out.md")? == "| a | b |\n| --- | --- |\n| 1 | 2 |"
+            assert ran("-x|csv|-o|out.md/x", "a,b\n1,2\n")? == (1, "", "NotADirectoryError: [Errno 20] Not a directory: 'out.md/x'\n")
+        }
     }
 }
 
