@@ -79,8 +79,8 @@ priv fn parse_param(value: str) -> Vec<str> {
                 let key_part: str = s[start..i].clone()
                 let value_part: str = s[i + 1..stop].clone()
                 let key: str = markitdown.core.rstrip(key_part).clone()
-                let value: str = markitdown.core.lstrip(value_part).clone()
-                "${std.text.ascii_lower_str(key)}=$value"
+                let val: str = markitdown.core.lstrip(value_part).clone()
+                "${std.text.ascii_lower_str(key)}=$val"
             },
             .None => s[start..stop].clone(),
         }

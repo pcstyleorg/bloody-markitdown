@@ -184,7 +184,7 @@ test "urljoin resolves redirect targets as Python does" {
 priv fn reply(status: u16, names: [str], values: [str], body: [u8]) -> http.StubReply {
     let headers = http.ClientHeaders.new()
     for i in 0..names.len() {
-        headers.append_bytes(names[i], std.bytes.of_str(values[i])) catch { _ => () }
+        headers.append_bytes(names[i], std.bytes.of_str(values[i])) ?? ()
     }
     http.StubReply.Ok { status, headers, body: body.to_vec() }
 }
@@ -204,7 +204,7 @@ priv fn stub_site() -> http.ClientStubConfig {
     let latin1_name: Vec<u8> = std.bytes.of_str("inline; filename=\"caf")
     latin1_name.push_bytes(b"\xc3\xa9.txt\"")
     let cd2 = http.ClientHeaders.new()
-    cd2.append_bytes("Content-Disposition", latin1_name) catch { _ => () }
+    cd2.append_bytes("Content-Disposition", latin1_name) ?? ()
     http.ClientStubConfig.empty()
         .with_default_reply(reply(200, [], [], b"default"))
         .with_route(route("/plain", reply(200, ["Content-Type"], ["text/plain; charset=ISO-8859-1"], b"hello")))

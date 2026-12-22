@@ -54,7 +54,7 @@ pub fn read_local_hinted(path: str, hints: markitdown.core.StreamInfo, limits: m
     if path.contains("\u{0}") { fail Error.BadUri("embedded null byte") }
     let fd = std.sys.Fs.open(path, .Read) catch { e => fail io_error(e, path) }
     let res = try read_fd(fd, path, info, limits)
-    std.sys.Fs.close(move fd) catch { _ => () }
+    std.sys.Fs.close(move fd) ?? ()
     let data = match move res {
         .Ok(d) => d,
         .Err(e) => fail e,

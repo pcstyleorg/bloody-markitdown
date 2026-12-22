@@ -9,6 +9,7 @@ priv struct Decoded {
     overflow: bool = false
 }
 
+@derive(Copy)
 priv enum Coding { Gzip, Deflate, Brotli }
 
 /// `HTTPResponse._init_decoder`: which decoders run for a `Content-Encoding` value, in the order
@@ -90,6 +91,7 @@ priv fn gunzip(input: [u8], max_out: u64) -> Result<Decoded, str> {
     .Ok(Decoded { bytes: out })
 }
 
+@derive(Copy)
 priv enum MemberStep { Done(u64), Truncated, Overflow }
 
 @derive(Show)

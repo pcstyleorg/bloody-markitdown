@@ -39,7 +39,7 @@ priv fn fetch_http(uri: str, hints: markitdown.core.StreamInfo, limits: markitdo
         let (status, headers, body) = opened.into_parts()
         let location = header_raw(headers, "location")
         if location is .Some(loc) && is_redirect(status) {
-            http.Client.close_body(move body) catch { _ => () }
+            http.Client.close_body(move body) ?? ()
             if hops >= MAX_REDIRECTS { fail Error.Request("Exceeded $MAX_REDIRECTS redirects.") }
             let next = redirect_target(url, loc, mut fragment)?
             if auth is .Some(_) && should_strip_auth(url, next)? { auth = .None }
@@ -48,13 +48,13 @@ priv fn fetch_http(uri: str, hints: markitdown.core.StreamInfo, limits: markitdo
             continue
         }
         if status >= 400 && status < 600 {
-            http.Client.close_body(move body) catch { _ => () }
+            http.Client.close_body(move body) ?? ()
             let kind = if status < 500 { "Client" } else { "Server" }
             fail Error.Status { code: status.to_u64(), message: "$status $kind Error: ${http.reason(status)} for url: $url" }
         }
         let info_res = try response_stream_info(url, headers)
         let raw_res = try read_body(mut body, input_bound(limits) + 1)
-        http.Client.close_body(move body) catch { _ => () }
+        http.Client.close_body(move body) ?? ()
         let info = match move info_res {
             .Ok(i) => i.updated(hints),
             .Err(e) => fail e,
