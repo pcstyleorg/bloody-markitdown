@@ -52,11 +52,6 @@ priv fn read_part(p: Package, name: str, mut budget: markitdown.core.Budget) -> 
     }
 }
 
-/// A part that openpyxl hands to lxml.
-priv fn parse_part(data: [u8]) -> markitdown.xmldom.Doc fails { markitdown.core.Error } {
-    markitdown.xmldom.parse(data) catch { e => fail markitdown.core.failed("XMLSyntaxError", e.message) }
-}
-
 /// The last child element of `id` called `name`: when an element repeats, the last one counts.
 priv fn last_child(d: markitdown.xmldom.Doc, id: u64, name: str) -> Option<u64> {
     let at = d.nodes[id].last_child

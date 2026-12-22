@@ -99,12 +99,12 @@ priv fn is_main(d: markitdown.xmldom.Doc, id: u64, name: str) -> bool { d.nodes[
 /// `dimension` is not a range, and for XML that is broken before the end of the cells.
 priv fn check_dimension(s: Schema, data: [u8]) fails { markitdown.core.Error } {
     let wanted = ["dimension", "sheetData"]
-    let stream = new_stream()
+    let stream = new_stream(data)?
     let r = new_recorder()
     // The cells are passed over without keeping them.
     let cells: u64 = 0
     loop {
-        let e = next_event(mut stream, data, false, wanted)?
+        let e = next_event(mut stream, data)?
         if e is .End { return }
         if e is .Open(node) {
             if cells > 0 || (node.uri == "" && node.local == "sheetData") {
@@ -136,10 +136,10 @@ priv fn attribute(d: markitdown.xmldom.Doc, id: u64, name: str) -> Option<str> {
 /// `read_string_table`.
 priv fn read_strings(s: Schema, data: [u8]) -> Vec<str> fails { markitdown.core.Error } {
     let out: Vec<str> = []
-    let stream = new_stream()
+    let stream = new_stream(data)?
     let r = new_recorder()
     loop {
-        let e = next_event(mut stream, data, !r.open.is_empty(), ["si"])?
+        let e = next_event(mut stream, data)?
         if e is .End { return out }
         if record(mut r, move e, ["si"]) is .Some(id) {
             if is_main(r.doc, id, "si") {
@@ -179,10 +179,10 @@ priv struct Rows {
 /// The rows pandas gets from a worksheet: `OpenpyxlReader.get_sheet_data`.
 priv fn read_rows(c: Context, data: [u8]) -> Vec<Vec<markitdown.sheet.Cell>> fails { markitdown.core.Error } {
     let out = Rows {}
-    let stream = new_stream()
+    let stream = new_stream(data)?
     let r = new_recorder()
     loop {
-        let e = next_event(mut stream, data, !r.open.is_empty(), HANDLED)?
+        let e = next_event(mut stream, data)?
         if e is .End { break }
         if record(mut r, move e, HANDLED) is .Some(id) {
             if r.doc.nodes[id].uri == "" && names_one_of(HANDLED, r.doc.nodes[id].local) {
