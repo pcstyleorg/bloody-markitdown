@@ -23,13 +23,18 @@ priv struct CharGlyphs {
     entries: Vec<(u32, i64)>
     /// One more than a character's place in `entries`.
     places: Pages<u32>
-    writes: u64
+    writes: u64 = 0
+    /// Whether a character is past U+10FFFF. pdfminer trips over it after reading every table.
+    out_of_range: bool = false
 }
 
 priv fn CharGlyphs.set(mut g: CharGlyphs, c: u64, glyph: i64) fails { markitdown.core.Error } {
-    if c > 0x10FFFF { fail bad_chr() }
     g.writes += 1
     if g.writes > MAX_WRITES { fail map_too_large() }
+    if c > 0x10FFFF {
+        g.out_of_range = true
+        return
+    }
     let place = page_get(g.places, c)
     if place > 0 {
         g.entries[(place - 1).to_u64()].1 = glyph
@@ -46,7 +51,7 @@ priv fn truetype_unicode_map(data: [u8]) -> Option<UnicodeMap> fails { markitdow
     let count = take_u16(data, mut at)?
     let tables = take(data, mut at, count * 8)?
     let t: u64 = 0
-    let glyphs = CharGlyphs { entries: [], places: new_pages(0), writes: 0 }
+    let glyphs = CharGlyphs { entries: [], places: new_pages(0) }
     for _ in 0..count {
         let platform = take_u16(tables, mut t)?
         let encoding = take_u16(tables, mut t)?
@@ -63,6 +68,7 @@ priv fn truetype_unicode_map(data: [u8]) -> Option<UnicodeMap> fails { markitdow
             n => fail markitdown.core.failed("AssertionError", "('Unhandled', $n)"),
         }
     }
+    if glyphs.out_of_range { fail bad_chr() }
     if glyphs.entries.is_empty() { return .None }
     let map = new_unicode_map()
     for e in glyphs.entries {
