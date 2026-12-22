@@ -57,10 +57,7 @@ priv fn cached_font(mut cache: Cache, mut doc: markitdown.pdfdoc.Document, spec:
 
 priv fn add_font(mut cache: Cache, mut doc: markitdown.pdfdoc.Document, spec: markitdown.pdfdoc.Obj) -> u64 fails { markitdown.core.Error } {
     let dict = doc.dict_value(spec)?
-    let font = try markitdown.pdffont.load(mut doc, dict)
-    // Loading goes on past an object that makes pdfminer raise; that exception came first.
-    doc.check()?
-    cache.fonts.push((move font)?)
+    cache.fonts.push(markitdown.pdffont.load(mut doc, dict)?)
     cache.fonts.len() - 1
 }
 
