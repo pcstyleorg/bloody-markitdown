@@ -1,0 +1,70 @@
+namespace markitdown.docx
+
+// Expected HTML comes from the original's `_DocxImages.replace_images`, given the HTML mammoth
+// wrote for each document and the fragment the hook returned.
+
+priv fn replaced(html: str, fragment: str) -> str fails { markitdown.core.Error } {
+    let frags: Vec<markitdown.html.Dom> = []
+    if parse_image_html(.Some(fragment.clone()))? is .Some(dom) { frags.push(move dom) }
+    replace_images(html, move frags)?
+}
+
+test "inline fragments take the picture's place and blocks split the paragraph" {
+    let p = "<p>Before<img data-markitdown-image-0=\"0\" />After</p>"
+    assert replaced(p, "<strong>text</strong>")? == "<p>Before<strong>text</strong>After</p>"
+    assert replaced(p, "lead<p>block</p>tail")? == "<p>Beforelead</p><p>block</p><p>tailAfter</p>"
+    assert replaced(p, "<span>x<div>deep</div>y</span>")? == "<p>Before<span>x</span></p><div>deep</div><p><span>y</span>After</p>"
+}
+
+test "blocks stay in their table cell or list item, and links do not nest" {
+    let cell = "<table><tr><td><p>A</p></td><td><p><img data-markitdown-image-0=\"0\" /></p></td></tr></table>"
+    assert replaced(cell, "<p>Serial: 12345</p><p>Status: active</p>")? == "<table><tr><td><p>A</p></td><td><p>Serial: 12345</p><p>Status: active</p></td></tr></table>"
+    let item = "<ul><li><img data-markitdown-image-0=\"0\" /></li></ul>"
+    assert replaced(item, "<p>one</p><p>two</p>")? == "<ul><li><p>one</p><p>two</p></li></ul>"
+    let link = "<p><a href=\"#target\">Before<img data-markitdown-image-0=\"0\" />After</a></p>"
+    assert replaced(link, "<a href=\"https://example.test/new\">new</a>")? == "<p><a href=\"#target\">Before</a><a href=\"https://example.test/new\">new</a><a href=\"#target\">After</a></p>"
+}
+
+test "blank fragments keep the picture and whole documents are refused" {
+    assert parse_image_html(.None)? is .None
+    assert parse_image_html(.Some(" \n"))? is .None
+    assert (try parse_image_html(.Some("<body>content</body>"))) is .Err(_)
+    assert (try parse_image_html(.Some("<!DOCTYPE html><p>content</p>"))) is .Err(_)
+}
+
+/// `test.docx` with every local file header name in upper case, as the original's test makes it.
+priv fn upper_local_names(data: [u8]) -> Vec<u8> {
+    let out = data.to_vec()
+    let at: u64 = 0
+    while at + 30 <= out.len() && out[at..at + 4] == b"PK\x03\x04" {
+        let name_len = u16_at(out, at + 26)
+        let extra_len = u16_at(out, at + 28)
+        let size = u32_at(out, at + 18)
+        for i in at + 30..at + 30 + name_len {
+            if out[i] >= 'a' && out[i] <= 'z' { out[i] -= 32 }
+        }
+        at += 30 + name_len + extra_len + size
+    }
+    out
+}
+
+test "local names that differ from the directory only in case are repaired" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("testdata/files/test.docx")?
+        let broken = upper_local_names(data)
+        assert broken != data
+        assert fix_zip_filename_casing(broken) == data
+        let budget = markitdown.core.Budget.new()
+        let parts = pre_process_docx(broken, mut budget)?
+        assert parts.len() == 13
+        // Other bytes than case are not waved through.
+        assert fix_zip_filename_casing(b"PK\x05\x06") == b"PK\x05\x06".to_vec()
+    }
+}
+
+test "style maps join the caller's, the embedded one and the underline rule" {
+    let parts: Vec<markitdown.docxread.Part> = [markitdown.docxread.Part { name: "mammoth/style-map", data: std.bytes.of_str("u => em") }]
+    assert style_map(parts, markitdown.core.Options { style_map: .Some("u => strong") })? == "u => strong\nu => em\nu => u"
+    let none: Vec<markitdown.docxread.Part> = []
+    assert style_map(none, markitdown.core.Options { style_map: .Some("") })? == "u => u"
+}

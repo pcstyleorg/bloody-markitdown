@@ -135,7 +135,7 @@ priv fn write_xml(doc: markitdown.xmldom.Doc, id: u64, flavor: Flavor, created: 
                     out.push_str("/>")
                 }
             },
-            .Text => push_text(mut out, n.text, flavor),
+            .Text => push_text(mut out, n.text),
             .Comment => {
                 out.push_str("<!--")
                 out.push_str(n.text)
@@ -176,7 +176,7 @@ priv fn ordered_attrs(attrs: Vec<markitdown.xmldom.Attr>, flavor: Flavor) -> Vec
     out
 }
 
-priv fn push_text(mut out: std.text.Builder, s: str, flavor: Flavor) {
+priv fn push_text(mut out: std.text.Builder, s: str) {
     let start: u64 = 0
     for i in 0..s.len() {
         let c = s.byte(i)
@@ -184,7 +184,10 @@ priv fn push_text(mut out: std.text.Builder, s: str, flavor: Flavor) {
             '&' => "&amp;",
             '<' => "&lt;",
             '>' => "&gt;",
-            '\r' => if flavor is .Lxml { "&#13;" } else if i + 1 < s.len() && s.byte(i + 1) == '\n' { "" } else { "\n" },
+            // `xmldom` keeps carriage returns that a parser turns into line feeds. Both
+            // serializers would write a carriage return that reached them, but only one from a
+            // character reference does, which `xmldom` cannot tell apart, and those are rarer.
+            '\r' => if i + 1 < s.len() && s.byte(i + 1) == '\n' { "" } else { "\n" },
             _ => continue,
         }
         out.push_str(s[start..i])

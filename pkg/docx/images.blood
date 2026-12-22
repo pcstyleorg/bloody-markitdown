@@ -1,0 +1,119 @@
+namespace markitdown.docx
+
+// `converter_utils/docx/_images.py` and `converter_utils/_image.py`: fragments from the image
+// hook, put where mammoth wrote the pictures.
+
+/// Marks the `<img>` that stands for a fragment. The original adds a random suffix; mammoth's HTML
+/// cannot carry an attribute of its own choosing, so a fixed one is as safe.
+const IMAGE_ATTRIBUTE: str = "data-markitdown-image-0"
+
+/// `HTMLTreeBuilder.DEFAULT_BLOCK_ELEMENTS` and the six names `_images.py` adds.
+const BLOCK_ELEMENTS: [str; 41] = ["address", "article", "aside", "blockquote", "canvas", "dd", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "li", "main", "nav", "noscript", "ol", "output", "p", "pre", "section", "table", "tfoot", "ul", "video", "details", "dialog", "hgroup", "menu", "search", "summary"]
+
+/// Elements a block is lifted out of.
+const PHRASING_CONTAINERS: [str; 35] = ["a", "abbr", "b", "bdi", "bdo", "cite", "code", "data", "del", "dfn", "em", "i", "ins", "kbd", "label", "mark", "q", "s", "samp", "small", "span", "strong", "sub", "sup", "time", "u", "var", "p", "h1", "h2", "h3", "h4", "h5", "h6", "pre"]
+
+priv fn listed(names: [str], name: str) -> bool {
+    for n in names {
+        if n == name { return true }
+    }
+    false
+}
+
+/// `_parse_image_html`: `.None` for a missing or blank fragment, which keeps the picture.
+priv fn parse_image_html(fragment: Option<str>) -> Option<markitdown.html.Dom> fails { markitdown.core.Error } {
+    let .Some(text) = fragment else { return .None }
+    if markitdown.core.strip(text).is_empty() { return .None }
+    let dom = markitdown.html.try_parse(text)?
+    let at = dom.next_in(markitdown.html.ROOT, markitdown.html.ROOT)
+    while at is .Some(n) {
+        let node = dom.nodes[n]
+        let whole = node.kind is .Doctype || (node.kind is .Element && (node.name == "html" || node.name == "head" || node.name == "body"))
+        if whole { fail markitdown.core.failed("ValueError", "_image_to_html must return a fragment, not a document") }
+        at = dom.next_in(n, markitdown.html.ROOT)
+    }
+    .Some(dom)
+}
+
+/// `_DocxImages.replace_images`: each marked `<img>` gives way to its fragment.
+priv fn replace_images(html: str, move fragments: Vec<markitdown.html.Dom>) -> str fails { markitdown.core.Error } {
+    if fragments.is_empty() { return html.clone() }
+    let soup = markitdown.html.try_parse(html)?
+    let images: Vec<(u64, u64)> = []
+    for id in soup.find_all(markitdown.html.ROOT, ["img"]) {
+        let .Some(key) = soup.attr(id, IMAGE_ATTRIBUTE) else { continue }
+        let k = std.num.parse_u64(key) catch { std.Malformed { .. } => continue, std.Overflow { .. } => continue }
+        if k < fragments.len() { images.push((id, k)) }
+    }
+    for (image, k) in images {
+        let fragment = fragments[k]
+        // Copy the fragment's nodes into the page, remembering where its blocks and links went.
+        let blocks_from = fragment.find_all(markitdown.html.ROOT, BLOCK_ELEMENTS)
+        let links_from = fragment.find_all(markitdown.html.ROOT, ["a"])
+        let map: Vec<u64> = []
+        let base = soup.nodes.len()
+        for i in 0..fragment.nodes.len() {
+            let n = fragment.nodes[i]
+            map.push(base + i)
+            let _ = soup.add(markitdown.html.Node { kind: n.kind, name: n.name.clone(), text: n.text.clone(), attrs: n.attrs.clone() })
+        }
+        for i in 1..fragment.nodes.len() {
+            if fragment.nodes[i].parent is .Some(p) {
+                if p != markitdown.html.ROOT { soup.append(map[p], map[i]) }
+            }
+        }
+        for top in fragment.children(markitdown.html.ROOT) { soup.insert_before(image, map[top]) }
+        soup.extract(image)
+        for b in blocks_from {
+            let block = map[b]
+            while soup.nodes[block].parent is .Some(p) && is_phrasing(soup, p) { lift_out_of_parent(mut soup, block) }
+        }
+        for l in links_from {
+            let link = map[l]
+            let .Some(outer) = parent_link(soup, link) else { continue }
+            while soup.nodes[link].parent is .Some(p) && p != outer { lift_out_of_parent(mut soup, link) }
+            lift_out_of_parent(mut soup, link)
+        }
+    }
+    soup.to_html(markitdown.html.ROOT)
+}
+
+priv fn is_phrasing(soup: markitdown.html.Dom, id: u64) -> bool {
+    soup.nodes[id].kind is .Element && listed(PHRASING_CONTAINERS, soup.nodes[id].name)
+}
+
+/// `link.find_parent("a")`.
+priv fn parent_link(soup: markitdown.html.Dom, id: u64) -> Option<u64> {
+    let at = soup.nodes[id].parent
+    while at is .Some(p) {
+        if soup.is_element(p, "a") { return .Some(p) }
+        at = soup.nodes[p].parent
+    }
+    .None
+}
+
+/// `_lift_out_of_parent`: the parent is split around `node`, which ends up between the two
+/// halves. A half left empty is dropped, and `node` inherits the `id` of a parent it replaces.
+priv fn lift_out_of_parent(mut soup: markitdown.html.Dom, node: u64) {
+    let .Some(parent) = soup.nodes[node].parent else { return }
+    let before = soup.add(markitdown.html.Node { kind: .Element, name: soup.nodes[parent].name.clone(), attrs: soup.nodes[parent].attrs.clone() })
+    for sibling in soup.children(parent) {
+        if sibling == node { break }
+        soup.append(before, sibling)
+    }
+    if soup.nodes[before].first_child is .Some(_) {
+        soup.insert_before(parent, before)
+        let kept: Vec<markitdown.html.Attr> = []
+        for a in soup.nodes[parent].attrs {
+            if a.name != "id" { kept.push(a.clone()) }
+        }
+        soup.nodes[parent].attrs = kept
+    }
+    soup.insert_before(parent, node)
+    if soup.nodes[parent].first_child is .None {
+        if soup.attr(parent, "id") is .Some(id) {
+            if soup.attr(node, "id") is .None { soup.set_attr(node, "id", id) }
+        }
+        soup.extract(parent)
+    }
+}
