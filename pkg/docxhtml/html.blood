@@ -19,8 +19,25 @@ priv enum Node {
     ForceWrite
 }
 
+/// `depth` counts the elements on the longest path down from this one, itself included.
 @derive(Show)
-priv struct HtmlElement { tag: Tag, children: Vec<Node> }
+priv struct HtmlElement { tag: Tag, children: Vec<Node>, depth: u64 }
+
+priv fn new_element(move tag: Tag, move children: Vec<Node>) -> Node {
+    let depth = nodes_depth(children) + 1
+    Node.Element(HtmlElement { tag, children, depth })
+}
+
+/// The depth of the deepest element in `nodes`, or 0.
+priv fn nodes_depth(nodes: [Node]) -> u64 {
+    let depth: u64 = 0
+    for node in nodes {
+        if node is .Element(e) {
+            if e.depth > depth { depth = e.depth }
+        }
+    }
+    depth
+}
 
 /// `attrs[name] = value` on a sorted attribute list.
 priv fn set_attr(mut attrs: Vec<(str, str)>, name: str, value: str) {
@@ -53,12 +70,12 @@ priv fn get_attr(attrs: [(str, str)], name: str) -> Option<str> {
 
 /// `html.element(name, attrs, children)`: not collapsible.
 priv fn element(name: str, move attrs: Vec<(str, str)>, move children: Vec<Node>) -> Node {
-    Node.Element(HtmlElement { tag: Tag { names: [name.clone()], attrs }, children })
+    new_element(Tag { names: [name.clone()], attrs }, children)
 }
 
 /// `html.collapsible_element(name, attrs, children)`.
 priv fn collapsible_element(name: str, move attrs: Vec<(str, str)>, move children: Vec<Node>) -> Node {
-    Node.Element(HtmlElement { tag: Tag { names: [name.clone()], attrs, collapsible: true }, children })
+    new_element(Tag { names: [name.clone()], attrs, collapsible: true }, children)
 }
 
 priv fn is_void(e: HtmlElement) -> bool {
@@ -81,7 +98,7 @@ priv fn strip_empty(move nodes: Vec<Node>) -> Vec<Node> {
                 let void = is_void(e)
                 let children = strip_empty(e.children)
                 if !children.is_empty() || void {
-                    out.push(Node.Element(HtmlElement { tag: e.tag, children }))
+                    out.push(new_element(e.tag, children))
                 }
             },
         }
@@ -99,7 +116,7 @@ priv fn collapse(move nodes: Vec<Node>) -> Vec<Node> {
 
 priv fn collapse_node(move node: Node) -> Node {
     match move node {
-        .Element(e) => Node.Element(HtmlElement { tag: e.tag, children: collapse(e.children) }),
+        .Element(e) => new_element(e.tag, collapse(e.children)),
         .Text(t) => Node.Text(t),
         .ForceWrite => Node.ForceWrite,
     }
@@ -117,7 +134,7 @@ priv fn collapsing_add(mut collapsed: Vec<Node>, move added: Node) {
     let children = into.children
     if from.tag.separator is .Some(sep) { children.push(Node.Text(sep.clone())) }
     for child in move from.children { collapsing_add(mut children, child) }
-    collapsed.push(Node.Element(HtmlElement { tag: into.tag, children }))
+    collapsed.push(new_element(into.tag, children))
 }
 
 priv fn can_collapse(collapsed: Vec<Node>, node: Node) -> bool {

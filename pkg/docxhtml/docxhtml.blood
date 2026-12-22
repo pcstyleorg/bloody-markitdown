@@ -11,9 +11,11 @@ namespace markitdown.docxhtml
 /// external image, which mammoth drops. Only pictures that are rendered are opened: one in a
 /// paragraph or run mapped to `!` is not.
 ///
-/// Differs from mammoth: nesting deeper than 1000 elements fails with `RecursionError` (Python's
-/// limit comes from its stack and is lower), and comments that keep referencing comments stop
-/// with a limit error after 100000 where mammoth would loop forever.
+/// Differs from mammoth where mammoth's result depends on Python's stack: HTML nested deeper than
+/// 160 elements fails with `RecursionError` after every element is visited, as mammoth's
+/// `strip_empty` does at about that depth when markitdown calls it, and a document nested deeper
+/// than 200 elements fails with `RecursionError` at once. Comments that keep referencing
+/// comments stop with a limit error after 100000, where mammoth loops forever.
 pub fn convert<E>(
     doc: markitdown.docxread.Document,
     style_map: str,
@@ -21,13 +23,15 @@ pub fn convert<E>(
 ) -> str fails { markitdown.core.Error, E } {
     let c = Conv { styles: style_rules(style_map) }
     let nodes = visit_document<E>(mut c, doc, image)?
+    if c.depth_error { fail markitdown.core.failed("RecursionError", "maximum recursion depth exceeded") }
     if c.write_error is .Some(e) { fail e.clone() }
     let out = std.text.Builder.new()
     write_html(collapse(strip_empty(nodes)), mut out)
     out.finish()
 }
 
-const MAX_DEPTH: u64 = 1000
+const MAX_DEPTH: u64 = 200
+const MAX_HTML_DEPTH: u64 = 160
 const MAX_COMMENTS: u64 = 100_000
 const UP_ARROW: str = "↑"
 
@@ -38,6 +42,8 @@ priv struct Conv {
     comment_refs: Vec<(str, u64)> = []
     /// A failure mammoth would raise only when it writes the HTML, after every image is read.
     write_error: Option<markitdown.core.Error> = .None
+    /// The HTML got deeper than mammoth's `strip_empty` can recurse. The subtree was dropped.
+    depth_error: bool = false
     depth: u64 = 0
 }
 
@@ -97,7 +103,12 @@ priv fn visit_all<E>(
     if c.depth >= MAX_DEPTH { fail markitdown.core.failed("RecursionError", "maximum recursion depth exceeded") }
     c.depth += 1
     for el in elements {
-        out.append_move(visit<E>(mut c, doc, el, header, image)?)
+        let nodes = visit<E>(mut c, doc, el, header, image)?
+        if nodes_depth(nodes) > MAX_HTML_DEPTH {
+            c.depth_error = true
+        } else {
+            out.append_move(nodes)
+        }
     }
     c.depth -= 1
     out
@@ -117,7 +128,8 @@ priv fn visit<E>(
                 .None => HtmlPath.Elements([fresh_tag("p")]),
             }
             let .Elements(tags) = path else { return [] }
-            wrap(tags, visit_all<E>(mut c, doc, p.children, header, image)?)
+            let children = visit_all<E>(mut c, doc, p.children, header, image)?
+            wrap(mut c, tags, children)
         },
         .Run(r) => visit_run<E>(mut c, doc, r, header, image)?,
         .Text(t) => [Node.Text(t.clone())],
@@ -153,7 +165,8 @@ priv fn visit<E>(
                 .None => HtmlPath.Elements([fresh_tag("table")]),
             }
             let .Elements(tags) = path else { return [] }
-            wrap(tags, table_children<E>(mut c, doc, t, image)?)
+            let children = table_children<E>(mut c, doc, t, image)?
+            wrap(mut c, tags, children)
         },
         .Row(row) => {
             let children: Vec<Node> = [Node.ForceWrite]
@@ -174,7 +187,7 @@ priv fn visit<E>(
                 .None => if kind == .Line { HtmlPath.Elements([fresh_tag("br")]) } else { HtmlPath.Elements([]) },
             }
             let .Elements(tags) = path else { return [] }
-            wrap(tags, [])
+            wrap(mut c, tags, [])
         },
         .Image(img) => visit_image<E>(img, image)?,
         .Bookmark(name) => [collapsible_element("a", [("id", name.clone())], [Node.ForceWrite])],
@@ -197,7 +210,7 @@ priv fn visit<E>(
             let label = "[$initials${c.comment_refs.len() + 1}]"
             c.comment_refs.push((label.clone(), index))
             let attrs: Vec<(str, str)> = [("href", "#comment-$id"), ("id", "comment-ref-$id")]
-            wrap(tags, [element("a", attrs, [Node.Text(label)])])
+            wrap(mut c, tags, [element("a", attrs, [Node.Text(label)])])
         },
     }
 }
@@ -241,7 +254,7 @@ priv fn visit_run<E>(
     }
     let nodes = visit_all<E>(mut c, doc, r.children, header, image)?
     for p in paths {
-        if p is .Elements(tags) { nodes = wrap(tags, nodes) }
+        if p is .Elements(tags) { nodes = wrap(mut c, tags, nodes) }
     }
     nodes
 }
@@ -352,13 +365,17 @@ priv fn fresh_tag(name: str) -> Tag { Tag { names: [name.clone()] } }
 
 priv fn loose_tag(name: str) -> Tag { Tag { names: [name.clone()], collapsible: true } }
 
-/// `HtmlPath.wrap`: the last tag is the innermost.
-priv fn wrap(tags: [Tag], move nodes: Vec<Node>) -> Vec<Node> {
+/// `HtmlPath.wrap`: the last tag is the innermost. Nothing is built past `MAX_HTML_DEPTH`.
+priv fn wrap(mut c: Conv, tags: [Tag], move nodes: Vec<Node>) -> Vec<Node> {
+    if tags.len() + nodes_depth(nodes) > MAX_HTML_DEPTH {
+        c.depth_error = true
+        return []
+    }
     let out = nodes
     let i = tags.len()
     while i > 0 {
         i -= 1
-        out = [Node.Element(HtmlElement { tag: tags[i].clone(), children: out })]
+        out = [new_element(tags[i].clone(), out)]
     }
     out
 }
