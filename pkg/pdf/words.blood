@@ -181,7 +181,10 @@ pub fn form_content(words: [markitdown.pdfplumb.Word], page_width: f64, mut budg
     // Narrow columns, or more than ten to the inch, are dense text.
     if content_width / count < 30.0 { return .None }
     if count / (content_width / 72.0) > 10.0 { return .None }
-    let max_columns = std.num.max(15, (20.0 * (page_width / 612.0)).to_i64())
+    let scaled = 20.0 * (page_width / 612.0)
+    if scaled.is_nan() { fail markitdown.core.failed("ValueError", "cannot convert float NaN to integer") }
+    if scaled - scaled != 0.0 { fail markitdown.core.failed("OverflowError", "cannot convert float infinity to integer") }
+    let max_columns = std.num.max(15, scaled.to_i64())
     if columns.len().to_i64() > max_columns { return .None }
 
     // A row is a table row if its words line up with two or more of the columns.
