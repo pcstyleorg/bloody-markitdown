@@ -1,0 +1,109 @@
+namespace markitdown.docxhtml
+
+/// The characters whose uppercase in Python is more than one character (Unicode 15
+/// SpecialCasing), as `hex:hex.hex...` entries. Every other character takes its simple mapping.
+const SPECIAL_UPPER: str = "DF:53.53 149:2BC.4E 1F0:4A.30C 390:399.308.301 3B0:3A5.308.301 587:535.552 1E96:48.331 1E97:54.308 1E98:57.30A 1E99:59.30A 1E9A:41.2BE 1F50:3A5.313 1F52:3A5.313.300 1F54:3A5.313.301 1F56:3A5.313.342 1F80:1F08.399 1F81:1F09.399 1F82:1F0A.399 1F83:1F0B.399 1F84:1F0C.399 1F85:1F0D.399 1F86:1F0E.399 1F87:1F0F.399 1F88:1F08.399 1F89:1F09.399 1F8A:1F0A.399 1F8B:1F0B.399 1F8C:1F0C.399 1F8D:1F0D.399 1F8E:1F0E.399 1F8F:1F0F.399 1F90:1F28.399 1F91:1F29.399 1F92:1F2A.399 1F93:1F2B.399 1F94:1F2C.399 1F95:1F2D.399 1F96:1F2E.399 1F97:1F2F.399 1F98:1F28.399 1F99:1F29.399 1F9A:1F2A.399 1F9B:1F2B.399 1F9C:1F2C.399 1F9D:1F2D.399 1F9E:1F2E.399 1F9F:1F2F.399 1FA0:1F68.399 1FA1:1F69.399 1FA2:1F6A.399 1FA3:1F6B.399 1FA4:1F6C.399 1FA5:1F6D.399 1FA6:1F6E.399 1FA7:1F6F.399 1FA8:1F68.399 1FA9:1F69.399 1FAA:1F6A.399 1FAB:1F6B.399 1FAC:1F6C.399 1FAD:1F6D.399 1FAE:1F6E.399 1FAF:1F6F.399 1FB2:1FBA.399 1FB3:391.399 1FB4:386.399 1FB6:391.342 1FB7:391.342.399 1FBC:391.399 1FC2:1FCA.399 1FC3:397.399 1FC4:389.399 1FC6:397.342 1FC7:397.342.399 1FCC:397.399 1FD2:399.308.300 1FD3:399.308.301 1FD6:399.342 1FD7:399.308.342 1FE2:3A5.308.300 1FE3:3A5.308.301 1FE4:3A1.313 1FE6:3A5.342 1FE7:3A5.308.342 1FF2:1FFA.399 1FF3:3A9.399 1FF4:38F.399 1FF6:3A9.342 1FF7:3A9.342.399 1FFC:3A9.399 FB00:46.46 FB01:46.49 FB02:46.4C FB03:46.46.49 FB04:46.46.4C FB05:53.54 FB06:53.54 FB13:544.546 FB14:544.535 FB15:544.53B FB16:54E.546 FB17:544.53D"
+
+priv fn parse_hex(s: str) -> u32 {
+    let v: u32 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let d: u32 = if b >= 'A' { (b - 'A' + 10).to_u32() } else { (b - '0').to_u32() }
+        v = v * 16 + d
+    }
+    v
+}
+
+/// Python's `s.upper()`. The simple mappings are Blood's, which may follow another Unicode
+/// version than Python 3.12's 15.0.
+priv fn py_upper(s: str) -> str {
+    let ascii = true
+    for i in 0..s.len() {
+        if s.byte(i) >= 128 { ascii = false }
+    }
+    if ascii { return std.text.ascii_upper_str(s) }
+    let out = std.text.Builder.with_capacity(s.len())
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        at += d.len
+        if !push_special_upper(mut out, d.c) {
+            out.push_str(std.text.upper(s[at - d.len..at]))
+        }
+    }
+    out.finish()
+}
+
+priv fn push_special_upper(mut out: std.text.Builder, c: u32) -> bool {
+    if c < 0xDF { return false }
+    for entry in SPECIAL_UPPER.split(" ") {
+        let colon = entry.find(":") catch { NotFound { .. } => continue }
+        if parse_hex(entry[..colon]) != c { continue }
+        let rest: str = entry[colon + 1..].clone()
+        for part in rest.split(".") {
+            out.push_str(char_str(parse_hex(part)))
+        }
+        return true
+    }
+    false
+}
+
+/// The UTF-8 text of one scalar value.
+priv fn char_str(c: u32) -> str {
+    let b: Vec<u8> = []
+    if c < 0x80 {
+        b.push(c.to_u8())
+    } else if c < 0x800 {
+        b.push((0xC0 | (c >> 6)).to_u8())
+        b.push((0x80 | (c & 0x3F)).to_u8())
+    } else if c < 0x10000 {
+        b.push((0xE0 | (c >> 12)).to_u8())
+        b.push((0x80 | ((c >> 6) & 0x3F)).to_u8())
+        b.push((0x80 | (c & 0x3F)).to_u8())
+    } else {
+        b.push((0xF0 | (c >> 18)).to_u8())
+        b.push((0x80 | ((c >> 12) & 0x3F)).to_u8())
+        b.push((0x80 | ((c >> 6) & 0x3F)).to_u8())
+        b.push((0x80 | (c & 0x3F)).to_u8())
+    }
+    std.text.from_utf8_lossy(b)
+}
+
+/// Python's `repr(s)` for the text of a `KeyError`. Non-ASCII characters are kept as they are,
+/// which matches Python for printable ones.
+priv fn py_repr(s: str) -> str {
+    let quote: u8 = if s.contains("'") && !s.contains("\"") { '"' } else { '\'' }
+    let out = std.text.Builder.with_capacity(s.len() + 2)
+    out.push_byte(quote)
+    let start: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let plain = b >= 0x20 && b != 0x7F && b != '\\' && b != quote
+        if plain { continue }
+        out.push_str(s[start..i])
+        start = i + 1
+        if b == '\\' || b == quote {
+            out.push_byte('\\')
+            out.push_byte(b & 127)
+        } else if b == '\n' {
+            out.push_str("\\n")
+        } else if b == '\r' {
+            out.push_str("\\r")
+        } else if b == '\t' {
+            out.push_str("\\t")
+        } else {
+            out.push_str("\\x")
+            out.push_str(hex2(b))
+        }
+    }
+    out.push_str(s[start..])
+    out.push_byte(quote)
+    out.finish()
+}
+
+priv fn hex2(b: u8) -> str {
+    let digits = "0123456789abcdef"
+    let hi = (b >> 4).to_u64()
+    let lo = (b & 15).to_u64()
+    "${digits[hi..hi + 1]}${digits[lo..lo + 1]}"
+}
