@@ -1,0 +1,115 @@
+namespace markitdown.xlsx
+
+// openpyxl reads all parts but sheets and shared strings with lxml. `markitdown.xmldom` reads as
+// expat does, so this file adds what libxml2 does differently.
+
+/// How deep libxml2 lets elements nest.
+const MAX_DEPTH: u64 = 256
+
+/// A part that openpyxl hands to lxml.
+priv fn parse_part(data: [u8]) -> markitdown.xmldom.Doc fails { markitdown.core.Error } {
+    let recoded = without_label(data)?
+    let d = try {
+        if recoded is .Some(text) { markitdown.xmldom.parse(text)? } else { markitdown.xmldom.parse(data)? }
+    } catch { e => fail syntax_error(e.message) }
+    // How deep each node is; a parent comes before its children.
+    let depths: Vec<u64> = []
+    for n in d.nodes {
+        let depth = if n.parent is .Some(p) { depths[p] + 1 } else { 1 }
+        depths.push(depth)
+        if depth > MAX_DEPTH && n.kind is .Element { fail syntax_error("Excessive depth in document: 256, use XML_PARSE_HUGE option") }
+        for a in n.attrs {
+            if a.qname != "xmlns" && !a.qname.starts_with("xmlns:") { continue }
+            if !is_uri(a.value) { fail syntax_error("${a.qname}: '${a.value}' is not a valid URI") }
+        }
+    }
+    d
+}
+
+priv fn syntax_error(message: str) -> markitdown.core.Error { markitdown.core.failed("XMLSyntaxError", message) }
+
+/// The text of a part whose XML declaration names an encoding expat would not take, such as
+/// `utf8` or `gbk`, without that declaration. `.None` for all others.
+priv fn without_label(data: [u8]) -> Option<Vec<u8>> fails { markitdown.core.Error } {
+    let from: u64 = if data.len() >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF { 3 } else { 0 }
+    let declared = declared_encoding(data[from..]) catch { _ => fail syntax_error("malformed XML declaration") }
+    if std.bytes.starts_with(data[from..], b"<?xml ") {
+        let at = from + 5
+        if pseudo_attribute(data, mut at)? is .Some((_, version)) {
+            if !version.starts_with("1.") { fail syntax_error("Unsupported version '$version'") }
+        }
+    }
+    let .Some(label) = declared else { return .None }
+    let codec = match std.text.ascii_lower_str(label) {
+        "utf-8" | "iso-8859-1" | "us-ascii" | "utf-16" | "utf-16le" | "utf-16be" => return .None,
+        _ => markitdown.charset.lookup(label),
+    }
+    let .Some(name) = codec else { fail syntax_error("Unsupported encoding: $label") }
+    let text = markitdown.charset.decode(data[from..], name) catch { _ => fail syntax_error("input conversion failed due to input error") }
+    let end = text.find("?>") ?? 0
+    .Some(std.bytes.of_str(text[end + 2..]))
+}
+
+/// Whether libxml2's `xmlParseURIReference` takes `s`, which is RFC 3986 with small liberties.
+priv fn is_uri(s: str) -> bool {
+    let b: [u8] = s
+    let i: u64 = 0
+    if is_letter(byte_at(b, 0)) {
+        while is_letter(byte_at(b, i)) || is_digit(byte_at(b, i)) || byte_at(b, i) == '+' || byte_at(b, i) == '-' || byte_at(b, i) == '.' { i += 1 }
+    }
+    let scheme = i > 0 && byte_at(b, i) == ':'
+    i = if scheme { i + 1 } else { 0 }
+    if byte_at(b, i) == '/' && byte_at(b, i + 1) == '/' {
+        let .Some(end) = authority_end(b, i + 2) else { return false }
+        i = end
+        if i < b.len() && b[i] != '/' && b[i] != '?' && b[i] != '#' { return false }
+    } else if !scheme {
+        // Without a scheme, a colon in the first step of the path would look like one.
+        while path_step(b, i) > 0 && byte_at(b, i) != ':' { i += path_step(b, i) }
+        if byte_at(b, i) == ':' { return false }
+    }
+    while byte_at(b, i) == '/' || path_step(b, i) > 0 { i += if b[i] == '/' { 1 } else { path_step(b, i) } }
+    if byte_at(b, i) == '?' {
+        i += 1
+        while byte_at(b, i) == '/' || byte_at(b, i) == '?' || path_step(b, i) > 0 { i += std.num.max<u64>(path_step(b, i), 1) }
+    }
+    if byte_at(b, i) == '#' {
+        i += 1
+        while path_step(b, i) > 0 || is_one_of(byte_at(b, i), "/?[]") { i += std.num.max<u64>(path_step(b, i), 1) }
+    }
+    i == b.len()
+}
+
+/// Where `user@host:port` starting at `from` ends.
+priv fn authority_end(b: [u8], from: u64) -> Option<u64> {
+    let i = from
+    while path_step(b, i) > 0 && byte_at(b, i) != '@' { i += path_step(b, i) }
+    i = if byte_at(b, i) == '@' { i + 1 } else { from }
+    if byte_at(b, i) == '[' {
+        while i < b.len() && b[i] != ']' { i += 1 }
+        if i == b.len() { return .None }
+        i += 1
+    } else {
+        while path_step(b, i) > 0 && b[i] != '@' && b[i] != ':' { i += path_step(b, i) }
+    }
+    if byte_at(b, i) == ':' {
+        let digits = i + 1
+        i = digits
+        while is_digit(byte_at(b, i)) { i += 1 }
+        let port = std.num.parse_u64(std.text.from_utf8_lossy(b[digits..i])) ?? std.u64.MAX
+        if port > 2_147_483_647 { return .None }
+    }
+    .Some(i)
+}
+
+/// The length of the path character at `i`, or 0.
+priv fn path_step(b: [u8], i: u64) -> u64 {
+    let c = byte_at(b, i)
+    if is_letter(c) || is_digit(c) || is_one_of(c, "-._~!$&'()*+,;=:@") { return 1 }
+    if c == '%' && is_hex(byte_at(b, i + 1)) && is_hex(byte_at(b, i + 2)) { 3 } else { 0 }
+}
+
+priv fn is_one_of(c: u8, set: str) -> bool {
+    for x in std.bytes.of_str(set) { if x == c { return true } }
+    false
+}

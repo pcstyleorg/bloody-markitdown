@@ -181,7 +181,7 @@ priv fn read_sheets(p: Package, s: Schema, book: markitdown.xmldom.Doc, book_pat
 }
 
 /// `read_chartsheet`. A chartsheet gives no table, but one that openpyxl cannot read stops the
-/// conversion. The charts themselves are not checked, which the original does.
+/// conversion. Of its charts only the links are checked, where the original reads them whole.
 priv fn read_chartsheet(p: Package, s: Schema, name: str, path: str, mut budget: markitdown.core.Budget) fails { markitdown.core.Error } {
     let rels: Option<Vec<Relation>> = .None
     if has_part(p, rels_path(path)) { rels = .Some(read_relations(p, s, rels_path(path), mut budget)?) }
@@ -196,8 +196,52 @@ priv fn read_chartsheet(p: Package, s: Schema, name: str, path: str, mut budget:
     }
     let .Some(known) = rels else { fail markitdown.core.failed("AttributeError", "'list' object has no attribute 'find'") }
     for r in known {
-        if r.kind == "$REL_NS/drawing" { let _ = parse_part(read_part(p, r.target, mut budget)?)? }
+        if r.kind == "$REL_NS/drawing" { check_drawing(p, s, r.target, mut budget)? }
     }
+}
+
+/// `find_images`, as far as the charts and pictures of a drawing lead to other parts.
+priv fn check_drawing(p: Package, s: Schema, path: str, mut budget: markitdown.core.Budget) fails { markitdown.core.Error } {
+    let d = parse_part(read_part(p, path, mut budget)?)?
+    let rels: Option<Vec<Relation>> = .None
+    if has_part(p, rels_path(path)) { rels = .Some(read_relations(p, s, rels_path(path), mut budget)?) }
+    let charts: Vec<str> = []
+    let pictures: Vec<str> = []
+    for kind in ["absoluteAnchor", "oneCellAnchor", "twoCellAnchor"] {
+        for anchor in d.children_named(d.root, "", kind) {
+            if descend(d, anchor, ["graphicFrame", "graphic", "graphicData", "chart"]) is .Some(c) {
+                if d.attr_ns(c, REL_NS, "id") is .Some(id) { charts.push(id) }
+            }
+            if descend(d, anchor, ["pic", "blipFill", "blip"]) is .Some(b) {
+                let id = d.attr_ns(b, REL_NS, "embed") ?? ""
+                if id != "" { pictures.push(id) }
+            }
+        }
+    }
+    if charts.is_empty() && pictures.is_empty() { return }
+    let .Some(known) = rels else { fail markitdown.core.failed("AttributeError", "'list' object has no attribute 'get'") }
+    for id in charts {
+        let target = relation_named(known, id)?.target.clone()
+        let _ = parse_part(read_part(p, target, mut budget)?)?
+        if has_part(p, rels_path(target)) { let _ = read_relations(p, s, rels_path(target), mut budget)? }
+    }
+    for id in pictures {
+        let r = relation_named(known, id)?
+        if r.kind == "$REL_NS/image" { let _ = read_part(p, r.target, mut budget)? }
+    }
+}
+
+/// The last child called by the first name, its last child called by the second, and so on.
+priv fn descend(d: markitdown.xmldom.Doc, id: u64, path: [str]) -> Option<u64> {
+    let at = id
+    for name in path { at = last_child(d, at, name)? }
+    .Some(at)
+}
+
+/// `RelationshipList.get`: the first relation with this id.
+priv fn relation_named(rels: Vec<Relation>, id: str) -> Relation fails { markitdown.core.Error } {
+    for r in rels { if r.id is .Some(x) { if x == id { return r.clone() } } }
+    fail markitdown.core.failed("KeyError", repr("Unknown relationship: $id"))
 }
 
 /// Names that `is_reserved` knows by how they start.

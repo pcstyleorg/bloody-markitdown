@@ -3,9 +3,11 @@ Package {
     name: "markitdown.xlsx"
     src: "."
     caps: []
+    test_caps: [.Fs]
     deps: [
         Dep { name: "markitdown.core" }
         Dep { name: "markitdown.archive" }
+        Dep { name: "markitdown.charset" }
         Dep { name: "markitdown.xmldom" }
         Dep { name: "markitdown.sheet" }
         Dep { name: "markitdown.html" }

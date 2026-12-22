@@ -16,6 +16,8 @@ priv struct Scope { prefix: str, uri: str }
 
 priv struct Stream {
     scan: xml.Scanner
+    /// The data in UTF-8, if it was in another encoding.
+    recoded: Option<Vec<u8>>
     /// How much of the data the scanner has been given.
     fed: u64
     scopes: Vec<Scope>
@@ -24,19 +26,24 @@ priv struct Stream {
     started: bool = false
     /// The last tag was empty, so its end comes next.
     closing: bool = false
+    doctype: bool = false
+    /// No token has been read, so an XML declaration may still come.
+    fresh: bool = true
 }
 
 const CHUNK: u64 = 65_536
 
-priv fn new_stream() -> Stream {
-    Stream { scan: xml.Scanner.new(), fed: 0, scopes: [], open: [] }
+/// Fails where expat refuses the XML declaration or its encoding.
+priv fn new_stream(data: [u8]) -> Stream fails { markitdown.core.Error } {
+    Stream { scan: xml.Scanner.new(), recoded: as_utf8(data)?, fed: 0, scopes: [], open: [] }
 }
 
 priv fn parse_error(message: str) -> markitdown.core.Error { markitdown.core.failed("ParseError", message) }
 
-/// The next event in `data`, which has to be the same on every call. Attributes are read for
-/// elements of the main namespace that `wanted` names, or for all of them with `all`.
-priv fn next_event(mut s: Stream, data: [u8], all: bool, wanted: [str]) -> Event fails { markitdown.core.Error } {
+priv fn not_well_formed() -> markitdown.core.Error { parse_error("not well-formed (invalid token)") }
+
+/// The next event in `data`, which has to be the same on every call.
+priv fn next_event(mut s: Stream, data: [u8]) -> Event fails { markitdown.core.Error } {
     if s.closing {
         s.closing = false
         return .Close
@@ -56,16 +63,18 @@ priv fn next_event(mut s: Stream, data: [u8], all: bool, wanted: [str]) -> Event
             },
         }
         let buf = s.scan.buffer()
+        let first = s.fresh
+        s.fresh = false
         match token.kind {
             .StartTag | .EmptyTag => {
                 if s.open.is_empty() && s.started { fail parse_error("junk after document element") }
                 s.started = true
                 let mark = s.scopes.len()
-                read_scopes(token, buf, mut s.scopes)
+                read_scopes(token, buf, mut s.scopes)?
                 let uri = resolve(s.scopes, token.prefix(buf), true)?
-                let local = std.text.from_utf8_lossy(token.local(buf))
-                let attrs: Vec<markitdown.xmldom.Attr> = []
-                if all || (uri == "" && names_one_of(wanted, local)) { attrs = read_attrs(token, buf, s.scopes)? }
+                let local = utf8(token.local(buf))?
+                if byte_at(token.qualified(buf), 0) == ':' { fail not_well_formed() }
+                let attrs = read_attrs(token, buf, s.scopes)?
                 if token.kind is .StartTag {
                     s.open.push((std.text.from_utf8_lossy(token.qualified(buf)), mark))
                 } else {
@@ -82,18 +91,40 @@ priv fn next_event(mut s: Stream, data: [u8], all: bool, wanted: [str]) -> Event
             },
             .Text | .Cdata => {
                 let raw = token.content(buf)
-                let text = if token.kind is .Text { decode_text(raw)? } else { unix_lines(std.text.from_utf8_lossy(raw)) }
+                let text = if token.kind is .Text { decode_text(raw)? } else { unix_lines(utf8(raw)?) }
                 if !s.open.is_empty() { return .Text(text) }
-                if std.text.trim(text) != "" { fail parse_error("text outside the document element") }
-            },
-            .Comment | .Pi => {},
-            .Declaration => {
-                if std.text.from_utf8_lossy(token.content(buf)).contains("<!ENTITY") {
-                    fail markitdown.core.failed("EntitiesForbidden", "entity declarations are forbidden")
+                let blank = for b in raw { if !is_xml_space(b) { break false } } else { true }
+                if !blank || !(token.kind is .Text) {
+                    fail parse_error(if s.started { "junk after document element" } else { "syntax error" })
                 }
+            },
+            .Comment => { let _ = utf8(token.content(buf))? },
+            .Pi => {
+                let _ = utf8(token.content(buf))?
+                // `as_utf8` has read the declaration at the start.
+                let target = utf8(token.qualified(buf))?
+                if std.text.ascii_lower_str(target) == "xml" && (target != "xml" || !first) {
+                    fail parse_error("XML or text declaration not at start of entity")
+                }
+            },
+            .Declaration => {
+                if s.started || s.doctype { fail parse_error(if s.open.is_empty() && s.started { "junk after document element" } else { "syntax error" }) }
+                s.doctype = true
+                check_doctype(utf8(token.content(buf))?)?
             },
         }
     }
+}
+
+/// Reads a DOCTYPE as the parser for the smaller parts does, which refuses entities. Defaults it
+/// gives to attributes are not applied.
+priv fn check_doctype(content: str) fails { markitdown.core.Error } {
+    let _ = markitdown.xmldom.parse(std.bytes.of_str("<!$content><a/>")) catch { e => fail tree_error(e.message) }
+}
+
+/// What `defusedxml.ElementTree` raises where `markitdown.xmldom` says `message`.
+priv fn tree_error(message: str) -> markitdown.core.Error {
+    if std.text.ascii_lower_str(message).contains("forbidden") { markitdown.core.failed("EntitiesForbidden", message) } else { parse_error(message) }
 }
 
 priv fn names_one_of(names: [str], name: str) -> bool {
@@ -102,6 +133,13 @@ priv fn names_one_of(names: [str], name: str) -> bool {
 }
 
 priv fn Stream.feed(mut s: Stream, data: [u8]) {
+    if s.recoded is .Some(text) {
+        let to = std.num.min<u64>(s.fed + CHUNK, text.len())
+        if s.fed < to { s.scan.push(text[s.fed..to]) }
+        s.fed = to
+        if to == text.len() { s.scan.finish() }
+        return
+    }
     let from = if s.fed == 0 && data.len() >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF { 3 } else { s.fed }
     let to = std.num.min<u64>(from + CHUNK, data.len())
     if from < to { s.scan.push(data[from..to]) }
@@ -109,15 +147,27 @@ priv fn Stream.feed(mut s: Stream, data: [u8]) {
     if to == data.len() { s.scan.finish() }
 }
 
-/// Adds the namespaces a tag declares.
-priv fn read_scopes(token: xml.Token, buf: [u8], mut scopes: Vec<Scope>) {
+const XML_NS: str = "http://www.w3.org/XML/1998/namespace"
+
+/// Adds the namespaces a tag declares, by the rules of expat's `addBinding`.
+priv fn read_scopes(token: xml.Token, buf: [u8], mut scopes: Vec<Scope>) fails { markitdown.core.Error } {
     let it = token.attrs(buf)
     while it.next(buf) is .Some(a) {
         let q = a.qualified(buf)
         if q.len() < 5 || q[0] != 'x' || q[1] != 'm' { continue }
-        let name = std.text.from_utf8_lossy(q)
-        if name == "xmlns" { scopes.push(Scope { prefix: "", uri: a.value(buf) }) }
-        if name.starts_with("xmlns:") { scopes.push(Scope { prefix: name[6..].clone(), uri: a.value(buf) }) }
+        let name = utf8(q)?
+        if name != "xmlns" && !name.starts_with("xmlns:") { continue }
+        let prefix = if name == "xmlns" { "" } else { name[6..].clone() }
+        let uri = attribute_value(a.raw_value(buf))?
+        if prefix == "xmlns" { fail parse_error("reserved prefix (xmlns) must not be declared or undeclared") }
+        if prefix == "xml" && uri != XML_NS { fail parse_error("reserved prefix (xml) must not be undeclared or bound to another namespace name") }
+        if (prefix != "xml" && uri == XML_NS) || uri == "http://www.w3.org/2000/xmlns/" {
+            fail parse_error("prefix must not be bound to one of the reserved namespace names")
+        }
+        if prefix != "" && uri == "" { fail parse_error("must not undeclare prefix") }
+        // ElementTree has expat separate a namespace from a name with this character.
+        if uri.contains("}") { fail parse_error("syntax error") }
+        scopes.push(Scope { prefix, uri })
     }
 }
 
@@ -132,42 +182,52 @@ priv fn resolve(scopes: Vec<Scope>, prefix: [u8], element: bool) -> str fails { 
         }
     }
     if prefix.len() == 0 { return "?" }
-    if std.text.from_utf8_lossy(prefix) == "xml" { return "http://www.w3.org/XML/1998/namespace" }
+    if utf8(prefix)? == "xml" { return XML_NS }
     fail parse_error("unbound prefix")
 }
 
 priv fn read_attrs(token: xml.Token, buf: [u8], scopes: Vec<Scope>) -> Vec<markitdown.xmldom.Attr> fails { markitdown.core.Error } {
     let out: Vec<markitdown.xmldom.Attr> = []
+    // The full names of attributes with a prefix, which may repeat under another prefix.
+    let seen: std.BTreeMap<str, bool> = std.BTreeMap.new()
     let it = token.attrs(buf)
     while it.next(buf) is .Some(a) {
+        if byte_at(a.qualified(buf), 0) == ':' { fail not_well_formed() }
         let prefix = a.prefix(buf)
-        let local = std.text.from_utf8_lossy(a.local(buf))
+        let local = utf8(a.local(buf))?
         if prefix.len() == 0 && local == "xmlns" { continue }
         let uri = ""
         if prefix.len() > 0 {
-            if std.text.from_utf8_lossy(prefix) == "xmlns" { continue }
+            if utf8(prefix)? == "xmlns" { continue }
             uri = resolve(scopes, prefix, false)?
+            let full = "$uri}$local"
+            if seen.contains(full) { fail parse_error("duplicate attribute") }
+            seen.insert(full, true)
         }
-        let value = decode_text(a.raw_value(buf))?
-        if value.contains("\n") || value.contains("\t") { value = attribute_spaces(a.raw_value(buf))? }
-        out.push(markitdown.xmldom.Attr { qname: local.clone(), local, uri, value })
+        out.push(markitdown.xmldom.Attr { qname: local.clone(), local, uri, value: attribute_value(a.raw_value(buf))? })
     }
     out
 }
 
 /// White space written as such in an attribute reads as spaces; a character reference does not.
-priv fn attribute_spaces(raw: [u8]) -> str fails { markitdown.core.Error } {
-    let text = unix_lines(std.text.from_utf8_lossy(raw))
-    decode_text(std.bytes.of_str(text.replace("\n", " ").replace("\t", " ")))?
+priv fn attribute_value(raw: [u8]) -> str fails { markitdown.core.Error } {
+    let plain = for b in raw { if b == '\n' || b == '\t' || b == '\r' { break false } } else { true }
+    if plain { return decode_text(raw)? }
+    decode_text(std.bytes.of_str(unix_lines(utf8(raw)?).replace("\n", " ").replace("\t", " ")))?
 }
 
 /// Character data with its references replaced and its line ends as `\n`.
 priv fn decode_text(raw: [u8]) -> str fails { markitdown.core.Error } {
     let plain = for b in raw { if b == '&' || b == '\r' { break false } } else { true }
-    if plain { return std.text.from_utf8_lossy(raw) }
+    if plain { return utf8(raw)? }
     check_references(raw)?
-    let text = unix_lines(std.text.from_utf8_lossy(raw))
+    let text = unix_lines(utf8(raw)?)
     xml.decode(std.bytes.of_str(text))
+}
+
+/// Bytes that are not UTF-8 are "not well-formed" to expat.
+priv fn utf8(raw: [u8]) -> str fails { markitdown.core.Error } {
+    std.text.from_utf8_slice(raw) catch { _ => fail not_well_formed() }
 }
 
 priv fn unix_lines(text: str) -> str {
@@ -181,7 +241,7 @@ priv fn check_references(raw: [u8]) fails { markitdown.core.Error } {
         let end = i + 1
         while end < raw.len() && end < i + 12 && raw[end] != ';' { end += 1 }
         let name = std.text.from_utf8_lossy(raw[i + 1..end])
-        if byte_at(raw, end) != ';' { fail parse_error("not well-formed (invalid token)") }
+        if byte_at(raw, end) != ';' { fail not_well_formed() }
         match name {
             "amp" | "lt" | "gt" | "quot" | "apos" => {},
             _ => {

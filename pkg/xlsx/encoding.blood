@@ -1,0 +1,162 @@
+namespace markitdown.xlsx
+
+// How expat, as Python drives it, finds out which characters a part's bytes stand for.
+
+/// What the scanner should read instead of `data`: the same text in UTF-8, or `.None` when
+/// `data` is UTF-8 already. Where the input stops being readable, the text ends in a byte that
+/// is not UTF-8, so that reading fails there and not before. Fails for a bad XML declaration.
+priv fn as_utf8(data: [u8]) -> Option<Vec<u8>> fails { markitdown.core.Error } {
+    let wide: Option<Vec<u8>> = .None
+    let little = false
+    if data.len() >= 2 {
+        let a = data[0]
+        let b = data[1]
+        if a == 0xFE && b == 0xFF {
+            wide = .Some(from_utf16(data[2..], false))
+        } else if a == 0xFF && b == 0xFE {
+            little = true
+            wide = .Some(from_utf16(data[2..], true))
+        } else if a == 0 {
+            wide = .Some(from_utf16(data, false))
+        } else if b == 0 {
+            little = true
+            wide = .Some(from_utf16(data, true))
+        }
+    }
+    if wide is .Some(text) {
+        let .Some(name) = declared_encoding(text)? else { return .Some(text) }
+        let fits = match std.text.ascii_lower_str(name) {
+            "utf-16" => true,
+            "utf-16le" => little,
+            "utf-16be" => !little,
+            "utf-8" | "iso-8859-1" | "us-ascii" => false,
+            _ => {
+                // expat goes on with one byte to a character, and trips over the first NUL.
+                let _ = byte_table(name)?
+                fail not_well_formed()
+            },
+        }
+        if !fits { fail wrong_encoding() }
+        return .Some(text)
+    }
+    let from: u64 = if data.len() >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF { 3 } else { 0 }
+    let .Some(name) = declared_encoding(data[from..])? else { return .None }
+    match std.text.ascii_lower_str(name) {
+        "utf-8" => .None,
+        "utf-16" | "utf-16le" | "utf-16be" => fail wrong_encoding(),
+        _ => .Some(from_table(data[from..], byte_table(name)?)),
+    }
+}
+
+priv fn wrong_encoding() -> markitdown.core.Error { parse_error("encoding specified in XML declaration is incorrect") }
+
+/// The character for each byte in a one-byte encoding, `.None` where there is none. Python
+/// fills the table by decoding every byte at once, which rules out longer encodings.
+priv fn byte_table(name: str) -> Vec<Option<u32>> fails { markitdown.core.Error } {
+    let .Some(codec) = markitdown.charset.lookup(name) else { fail markitdown.core.failed("LookupError", "unknown encoding: $name") }
+    let all: Vec<u8> = []
+    for i in 0..256 { all.push(i.to_u8()) }
+    let table: Vec<Option<u32>> = []
+    for c in markitdown.charset.decode_lossy(all, codec).chars() { table.push(if c == 0xFFFD { .None } else { .Some(c) }) }
+    if table.len() != 256 { fail value_error("multi-byte encodings are not supported") }
+    table
+}
+
+priv fn from_table(data: [u8], table: Vec<Option<u32>>) -> Vec<u8> {
+    let out = ""
+    let whole = for b in data {
+        if table[b.to_u64()] is .Some(c) { out.push_scalar(c) } else { break false }
+    } else { true }
+    finish(out, whole)
+}
+
+priv fn from_utf16(data: [u8], little: bool) -> Vec<u8> {
+    let out = ""
+    let i: u64 = 0
+    while i + 1 < data.len() {
+        let c = utf16_unit(data, i, little)
+        i += 2
+        if c >= 0xD800 && c < 0xE000 {
+            if c >= 0xDC00 || i + 1 >= data.len() { return finish(out, false) }
+            // expat takes whatever follows for the other half.
+            c = 0x10000 + ((c - 0xD800) << 10) + (utf16_unit(data, i, little) & 0x3FF)
+            i += 2
+        }
+        out.push_scalar(c)
+    }
+    finish(out, i == data.len())
+}
+
+priv fn utf16_unit(data: [u8], i: u64, little: bool) -> u32 {
+    let a = data[i].to_u32()
+    let b = data[i + 1].to_u32()
+    if little { a | (b << 8) } else { (a << 8) | b }
+}
+
+priv fn finish(text: str, whole: bool) -> Vec<u8> {
+    let out = std.bytes.of_str(text)
+    if !whole { out.push(0xFF) }
+    out
+}
+
+/// The encoding named by the XML declaration `text` starts with, if it does: expat's
+/// `doParseXmlDecl`.
+priv fn declared_encoding(text: [u8]) -> Option<str> fails { markitdown.core.Error } {
+    if !std.bytes.starts_with(text, b"<?xml") { return .None }
+    if !is_xml_space(byte_at(text, 5)) && byte_at(text, 5) != '?' { return .None }
+    let end: u64 = 5
+    while byte_at(text, end) != '?' || byte_at(text, end + 1) != '>' {
+        end += 1
+        if end >= text.len() { fail parse_error("unclosed token") }
+    }
+    let i: u64 = 5
+    let encoding: Option<str> = .None
+    let step: u64 = 0
+    while pseudo_attribute(text[..end], mut i)? is .Some((name, value)) {
+        if step == 0 && name == "version" {
+            step = 1
+        } else if step == 1 && name == "encoding" && !is_digit(value.byte(0)) && value.byte(0) != '.' && value.byte(0) != '-' && value.byte(0) != '_' {
+            step = 2
+            encoding = .Some(value)
+        } else if (step == 1 || step == 2) && name == "standalone" && (value == "yes" || value == "no") {
+            step = 3
+        } else {
+            fail bad_declaration()
+        }
+    }
+    if step == 0 { fail bad_declaration() }
+    encoding
+}
+
+priv fn bad_declaration() -> markitdown.core.Error { parse_error("XML declaration not well-formed") }
+
+priv fn is_xml_space(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' }
+
+/// expat's `parsePseudoAttribute`: the next `name="value"` from `i`, or `.None` at the end. A
+/// value is never empty.
+priv fn pseudo_attribute(text: [u8], mut i: u64) -> Option<(str, str)> fails { markitdown.core.Error } {
+    if i == text.len() { return .None }
+    if !is_xml_space(text[i]) { fail bad_declaration() }
+    while is_xml_space(byte_at(text, i)) { i += 1 }
+    if i == text.len() { return .None }
+    let start = i
+    while i < text.len() && text[i] != '=' && !is_xml_space(text[i]) { i += 1 }
+    let name = std.text.from_utf8_lossy(text[start..i])
+    while is_xml_space(byte_at(text, i)) { i += 1 }
+    if byte_at(text, i) != '=' { fail bad_declaration() }
+    i += 1
+    while is_xml_space(byte_at(text, i)) { i += 1 }
+    let quote = byte_at(text, i)
+    if quote != '"' && quote != '\'' { fail bad_declaration() }
+    i += 1
+    let from = i
+    while is_encoding_byte(byte_at(text, i)) { i += 1 }
+    if i == from || byte_at(text, i) != quote { fail bad_declaration() }
+    let value = std.text.from_utf8_lossy(text[from..i])
+    i += 1
+    .Some((name, value))
+}
+
+priv fn is_encoding_byte(b: u8) -> bool {
+    is_digit(b) || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '.' || b == '-' || b == '_'
+}

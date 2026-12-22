@@ -11,6 +11,7 @@ const MAX_PART_BYTES: u64 = 1_073_741_824
 
 /// The archive as openpyxl sees it: any member by name, without MarkItDown's own limits.
 priv struct Package {
+    data: Vec<u8>
     zip: markitdown.archive.Reader
     index: std.BTreeMap<str, u64>
 }
@@ -34,7 +35,7 @@ priv fn open_package(data: [u8]) -> Package fails { markitdown.core.Error } {
     let index: std.BTreeMap<str, u64> = std.BTreeMap.new()
     // When names repeat, the last one wins.
     for i in 0..zip.members.len() { index.insert(zip.members[i].name.clone(), i) }
-    Package { zip, index }
+    Package { data: data.to_vec(), zip, index }
 }
 
 priv fn has_part(p: Package, name: str) -> bool { p.index.contains(name) }
@@ -47,14 +48,41 @@ priv fn read_part(p: Package, name: str, mut budget: markitdown.core.Budget) -> 
     if p.zip.members[i].size > MAX_PART_BYTES { fail budget.exceeded("Workbook part size limit exceeded: ${repr(name)}") }
     let free = unmetered()
     p.zip.read_at(i, mut free) catch {
-        markitdown.core.Error.Limit(message) => fail markitdown.core.failed("BadZipFile", message),
-        _ => ?,
+        e => {
+            let m = p.zip.members[i].clone()
+            // A header that is wrong stops both readers.
+            let about_data = match e {
+                .Limit(_) => true,
+                .Failed { message, .. } => message.starts_with("Bad CRC-32"),
+                _ => false,
+            }
+            if !about_data { fail e }
+            if m.method != 0 && m.method != 8 { fail markitdown.core.failed("NotImplementedError", "That compression method is not supported") }
+            let .Some(part) = plain_read(p.data, m) else { fail e }
+            if std.hash.crc32(part) != m.crc { fail markitdown.core.failed("BadZipFile", "Bad CRC-32 for file ${repr(name)}") }
+            part
+        },
     }
 }
 
-/// A part that openpyxl hands to lxml.
-priv fn parse_part(data: [u8]) -> markitdown.xmldom.Doc fails { markitdown.core.Error } {
-    markitdown.xmldom.parse(data) catch { e => fail markitdown.core.failed("XMLSyntaxError", e.message) }
+/// What `ZipFile.read` gets from a member whose directory entry is off, which MarkItDown's own
+/// reader refuses: the data, cut at the size the entry gives. `.None` where that fails too.
+priv fn plain_read(data: [u8], m: markitdown.archive.Member) -> Option<Vec<u8>> {
+    if m.header_offset < 0 { return .None }
+    let h = m.header_offset.to_u64()
+    if h > data.len() || data.len() - h < 30 || !has_at(data, h, b"PK\x03\x04") { return .None }
+    let from = h + 30 + data[h + 26].to_u64() + data[h + 27].to_u64() * 256 + data[h + 28].to_u64() + data[h + 29].to_u64() * 256
+    if from > data.len() || m.compressed_size > data.len() - from { return .None }
+    let packed = data[from..from + m.compressed_size]
+    let out: Vec<u8> = []
+    if m.method == 0 { out = packed.to_vec() } else {
+        // Damage past the size still counts, so read on a little.
+        let options = std.compress.deflate.Options { max_out: std.num.min<u64>(m.size, MAX_PART_BYTES) + 65_536 }
+        let read = try std.compress.deflate.inflate_prefix_into(packed, options, 32_768, mut out)
+        if read is .Err(_) { return .None }
+    }
+    out.truncate(std.num.min<u64>(m.size, out.len()))
+    .Some(out)
 }
 
 /// The last child element of `id` called `name`: when an element repeats, the last one counts.
