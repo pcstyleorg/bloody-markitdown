@@ -320,5 +320,39 @@ def main():
     print("wrote", out, os.path.getsize(out), "bytes")
 
 
+def testdata():
+    """testdata/decode.txt: `label, input, strict result, replace result` in hex, one case a line.
+    The strict result is `S` and the UTF-8 text, or `E` and the exception's message."""
+    import random
+    from charset_normalizer.constant import IANA_SUPPORTED
+
+    rnd = random.Random(1)
+    lines = []
+    for name in sorted(set(IANA_SUPPORTED)) + ["utf_8_sig"]:
+        pool = sorted({ch for b in range(256) for ch in (dec(name, bytes([b, rnd.randrange(256)])) or "")})
+        if name.startswith("utf") or not pool:
+            pool = [chr(rnd.randrange(0x20, 0x3000)) for _ in range(200)] + ["\U0001F600"]
+        for k in range(6):
+            text = "".join(rnd.choice(pool) for _ in range(rnd.randint(1, 12)))
+            try:
+                data = bytearray(text.encode(name))
+            except UnicodeEncodeError:
+                continue
+            for _ in range(k % 3):
+                data.insert(rnd.randint(0, len(data)), rnd.randrange(128, 256))
+            data = bytes(data)
+            try:
+                strict = "S" + data.decode(name).encode().hex()
+            except UnicodeDecodeError as e:
+                strict = "E" + str(e).encode().hex()
+            lines.append("\t".join([name, data.hex(), strict, data.decode(name, "replace").encode().hex()]))
+    out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "testdata", "decode.txt")
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    with open(out, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    print("wrote", out, len(lines), "cases")
+
+
 if __name__ == "__main__":
     main()
+    testdata()

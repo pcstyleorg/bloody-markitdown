@@ -1,0 +1,27 @@
+namespace markitdown.charset
+
+// testdata/decode.txt holds what Python 3.12 decodes, strictly and with errors="replace", for
+// six texts in every codec charset-normalizer tries, some with stray bytes. generate.py writes it.
+
+priv fn check_case(line: str) -> bool fails { NotFound, std.Malformed } {
+    let fields = line.split("\t")
+    let label = fields.get(0)?
+    let data = std.text.from_hex(fields.get(1)?)?
+    let strict = fields.get(2)?
+    let got_strict: str = try { "S${std.text.to_hex(std.bytes.of_str(decode(data, label)?))}" } catch {
+        e => if e is markitdown.core.Error.Failed { message, .. } { "E${std.text.to_hex(std.bytes.of_str(message))}" } else { std.text.show(e) },
+    }
+    let got_lossy = std.text.to_hex(std.bytes.of_str(decode_lossy(data, label)))
+    got_strict == strict && got_lossy == fields.get(3)?
+}
+
+test "every codec decodes as Python does" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("pkg/charset/testdata/decode.txt")?
+        let wrong: Vec<str> = []
+        for line in text.lines() {
+            if !line.is_empty() && !check_case(line)? { wrong.push(line.clone()) }
+        }
+        assert wrong == []
+    }
+}
