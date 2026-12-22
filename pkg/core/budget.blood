@@ -1,0 +1,51 @@
+namespace markitdown.core
+
+/// Limits on ZIP members read during one conversion, nested archives included.
+@derive(Eq, Show)
+pub struct ArchiveLimits {
+    pub max_member_bytes: u64 = 33_554_432
+    pub max_total_bytes: u64 = 134_217_728
+    pub max_entries: u64 = 10_000
+    pub max_depth: u64 = 16
+    /// Uncompressed bytes per compressed byte. Members up to `ratio_grace_bytes` are exempt.
+    pub max_compression_ratio: f64 = 100.0
+    pub ratio_grace_bytes: u64 = 1_048_576
+}
+
+/// Limits on PDF input, character creation and extracted text during one conversion.
+@derive(Eq, Show)
+pub struct PdfLimits {
+    pub max_input_bytes: u64 = 134_217_728
+    pub max_chars_per_page: u64 = 100_000
+    pub max_total_chars: u64 = 2_000_000
+    /// Counted in Unicode characters, not bytes.
+    pub max_output_chars: u64 = 10_000_000
+}
+
+/// What one conversion has spent. Nested conversions share it, and a limit once hit stays hit.
+@derive(Show)
+pub struct Budget {
+    pub archive: ArchiveLimits
+    pub pdf: PdfLimits
+    pub archive_bytes: u64 = 0
+    pub archive_entries: u64 = 0
+    pub archive_depth: u64 = 0
+    pub pdf_chars: u64 = 0
+    /// The first limit that was hit.
+    pub failure: Option<str> = .None
+}
+
+/// A budget with the default limits.
+pub fn Budget.new() -> Budget { Budget { archive: ArchiveLimits {}, pdf: PdfLimits {} } }
+
+/// Fails again if a limit was already hit.
+pub fn Budget.check(b: Budget) fails { Error } {
+    if b.failure is .Some(message) { fail Error.Limit(message.clone()) }
+}
+
+/// Records that a limit was hit and answers the error to raise:
+/// `fail budget.exceeded("PDF input byte limit exceeded")`.
+pub fn Budget.exceeded(mut b: Budget, message: str) -> Error {
+    b.failure = .Some(message.clone())
+    Error.Limit(message.clone())
+}

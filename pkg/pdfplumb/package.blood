@@ -1,0 +1,10 @@
+/// `markitdown.pdfplumb`: pdfplumber's words, text and tables.
+Package {
+    name: "markitdown.pdfplumb"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "markitdown.core" }
+        Dep { name: "markitdown.pdfinterp" }
+    ]
+}

@@ -1,0 +1,111 @@
+namespace markitdown.docxread
+
+/// mammoth's document tree (`mammoth/documents.py`).
+@derive(Show)
+pub enum Element {
+    Paragraph(Paragraph)
+    Run(Run)
+    Text(str)
+    Tab
+    Hyperlink(Hyperlink)
+    Checkbox(bool)
+    Table(Table)
+    Row(TableRow)
+    Cell(TableCell)
+    Break(BreakKind)
+    Image(Image)
+    /// The bookmark's name.
+    Bookmark(str)
+    NoteReference(NoteKey)
+    /// The comment's id.
+    CommentReference(str)
+}
+
+@derive(Copy, Eq, Show)
+pub enum BreakKind { Line, Page, Column }
+
+@derive(Copy, Eq, Show)
+pub enum VerticalAlignment { Baseline, Superscript, Subscript }
+
+@derive(Eq, Show)
+pub struct NumberingLevel { pub level_index: str, pub is_ordered: bool }
+
+@derive(Show)
+pub struct Paragraph {
+    pub children: Vec<Element>
+    pub style_id: Option<str> = .None
+    pub style_name: Option<str> = .None
+    pub numbering: Option<NumberingLevel> = .None
+    pub alignment: Option<str> = .None
+}
+
+@derive(Show)
+pub struct Run {
+    pub children: Vec<Element>
+    pub style_id: Option<str> = .None
+    pub style_name: Option<str> = .None
+    pub is_bold: bool = false
+    pub is_italic: bool = false
+    pub is_underline: bool = false
+    pub is_strikethrough: bool = false
+    pub is_all_caps: bool = false
+    pub is_small_caps: bool = false
+    pub vertical_alignment: VerticalAlignment = .Baseline
+    pub font: Option<str> = .None
+    pub highlight: Option<str> = .None
+}
+
+@derive(Show)
+pub struct Hyperlink {
+    pub children: Vec<Element>
+    pub href: Option<str> = .None
+    pub anchor: Option<str> = .None
+    pub target_frame: Option<str> = .None
+}
+
+@derive(Show)
+pub struct Table {
+    pub children: Vec<Element>
+    pub style_id: Option<str> = .None
+    pub style_name: Option<str> = .None
+}
+
+@derive(Show)
+pub struct TableRow { pub children: Vec<Element>, pub is_header: bool = false }
+
+@derive(Show)
+pub struct TableCell { pub children: Vec<Element>, pub colspan: u64 = 1, pub rowspan: u64 = 1 }
+
+/// An embedded picture. `data` is empty and `missing` says why when its part cannot be read;
+/// mammoth raises that when it renders the image.
+@derive(Show)
+pub struct Image {
+    pub alt_text: Option<str> = .None
+    pub content_type: Option<str> = .None
+    pub data: Vec<u8> = []
+    pub missing: Option<str> = .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum NoteKind { Footnote, Endnote }
+
+@derive(Eq, Show)
+pub struct NoteKey { pub kind: NoteKind, pub id: str }
+
+@derive(Show)
+pub struct Note { pub key: NoteKey, pub body: Vec<Element> }
+
+@derive(Show)
+pub struct Comment {
+    pub id: str
+    pub body: Vec<Element>
+    pub author_name: Option<str> = .None
+    pub author_initials: Option<str> = .None
+}
+
+@derive(Show)
+pub struct Document {
+    pub children: Vec<Element>
+    pub notes: Vec<Note> = []
+    pub comments: Vec<Comment> = []
+}

@@ -1,0 +1,10 @@
+/// `markitdown.pdffont`: PDF fonts: encodings, glyph names, CMaps and widths, as pdfminer resolves them.
+Package {
+    name: "markitdown.pdffont"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "markitdown.core" }
+        Dep { name: "markitdown.pdfdoc" }
+    ]
+}

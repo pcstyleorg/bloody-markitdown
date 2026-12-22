@@ -1,0 +1,6 @@
+namespace markitdown.mcp
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.eprintln("the MCP server is not ported yet")
+    1
+}

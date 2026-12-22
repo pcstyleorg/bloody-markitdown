@@ -1,0 +1,7 @@
+/// `markitdown.core`: the types every converter shares, plus the Python string rules the
+/// original's output depends on.
+Package {
+    name: "markitdown.core"
+    src: "."
+    caps: []
+}

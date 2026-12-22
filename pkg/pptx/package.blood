@@ -1,0 +1,13 @@
+/// `markitdown.pptx`: the .pptx converter.
+Package {
+    name: "markitdown.pptx"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "markitdown.core" }
+        Dep { name: "markitdown.archive" }
+        Dep { name: "markitdown.xmldom" }
+        Dep { name: "markitdown.html" }
+        Dep { name: "markitdown.htmlmd" }
+    ]
+}

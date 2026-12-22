@@ -1,0 +1,9 @@
+/// `markitdown.cfb`: a reader for OLE compound files, the container of .msg and .xls.
+Package {
+    name: "markitdown.cfb"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "markitdown.core" }
+    ]
+}

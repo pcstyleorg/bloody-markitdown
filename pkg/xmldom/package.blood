@@ -1,0 +1,9 @@
+/// `markitdown.xmldom`: a namespace-aware XML tree over the `xml` token scanner.
+Package {
+    name: "markitdown.xmldom"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "xml", source: .Blood }
+    ]
+}

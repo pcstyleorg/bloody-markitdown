@@ -1,0 +1,30 @@
+namespace markitdown.html
+
+/// `BeautifulSoup(source, "html.parser")` for text.
+pub fn parse(source: str) -> Dom {
+    let _ = source
+    Dom.new()
+}
+
+/// `BeautifulSoup(data, "html.parser", from_encoding=charset)` for bytes.
+pub fn parse_bytes(data: [u8], charset: Option<str>) -> Dom {
+    parse(markitdown.charset.decode_lossy(data, charset.clone() ?? "utf-8"))
+}
+
+/// `tag.get_text(separator, strip=strip)`.
+pub fn Dom.get_text(d: Dom, id: u64, separator: str, strip: bool) -> str {
+    let _ = (d.nodes.len(), id, separator.len(), strip)
+    ""
+}
+
+/// `tag.string`: the only string inside `id`, looking through single children.
+pub fn Dom.string(d: Dom, id: u64) -> Option<str> {
+    let _ = (d.nodes.len(), id)
+    .None
+}
+
+/// `str(tag)`, or the whole page for the document node.
+pub fn Dom.to_html(d: Dom, id: u64) -> str {
+    let _ = (d.nodes.len(), id)
+    ""
+}

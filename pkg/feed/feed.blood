@@ -1,0 +1,14 @@
+namespace markitdown.feed
+
+/// Whether RssConverter should be tried.
+pub fn accepts(data: [u8], info: markitdown.core.StreamInfo) -> bool {
+    let _ = data
+    info.matches([".rss", ".atom", ".xml"], ["application/rss", "application/atom", "text/xml", "application/xml"])
+}
+
+/// `RssConverter.convert`.
+pub fn convert(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options) -> markitdown.core.Converted fails { markitdown.core.Error } {
+    let _ = (data.len(), opts.keep_data_uris)
+    let _ = info.url.is_some()
+    fail markitdown.core.failed("NotImplementedError", "RssConverter is not ported yet")
+}

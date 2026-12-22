@@ -1,0 +1,11 @@
+/// `markitdown.pdfinterp`: the content stream interpreter: a page's characters, lines, rectangles, curves, images and figures.
+Package {
+    name: "markitdown.pdfinterp"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "markitdown.core" }
+        Dep { name: "markitdown.pdfdoc" }
+        Dep { name: "markitdown.pdffont" }
+    ]
+}

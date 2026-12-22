@@ -1,0 +1,10 @@
+/// `markitdown.html`: the tree BeautifulSoup builds with Python's `html.parser`.
+Package {
+    name: "markitdown.html"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "markitdown.core" }
+        Dep { name: "markitdown.charset" }
+    ]
+}

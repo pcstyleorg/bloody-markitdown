@@ -1,0 +1,10 @@
+/// `markitdown.docxhtml`: mammoth's style maps and its conversion of a document to HTML.
+Package {
+    name: "markitdown.docxhtml"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "markitdown.core" }
+        Dep { name: "markitdown.docxread" }
+    ]
+}

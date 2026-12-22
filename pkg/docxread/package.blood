@@ -1,0 +1,11 @@
+/// `markitdown.docxread`: mammoth's document model and the reader that fills it from a .docx.
+Package {
+    name: "markitdown.docxread"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "markitdown.core" }
+        Dep { name: "markitdown.archive" }
+        Dep { name: "markitdown.xmldom" }
+    ]
+}

@@ -1,0 +1,9 @@
+/// `markitdown.sheet`: the worksheet model, and pandas' reading and HTML rendering of it.
+Package {
+    name: "markitdown.sheet"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "markitdown.core" }
+    ]
+}

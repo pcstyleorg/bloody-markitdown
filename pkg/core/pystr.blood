@@ -1,0 +1,96 @@
+namespace markitdown.core
+
+/// Whether Python's `str.isspace` holds for this character. `std.text.trim` strips ASCII
+/// whitespace only; Python also strips the Unicode spaces and the four ASCII separators, and the
+/// original's output depends on it.
+pub fn is_py_space(c: u32) -> bool {
+    if c < 128 { return (c >= 9 && c <= 13) || (c >= 28 && c <= 32) }
+    if c >= 0x2000 && c <= 0x200A { return true }
+    match c {
+        0x85 | 0xA0 | 0x1680 | 0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000 => true,
+        _ => false,
+    }
+}
+
+/// The byte offset of the first character that is not whitespace, or the length.
+priv fn space_prefix(s: str) -> u64 {
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        if !is_py_space(d.c) { return at }
+        at += d.len
+    }
+    at
+}
+
+/// The byte offset after the last character that is not whitespace, or `from`.
+priv fn space_suffix(s: str, from: u64) -> u64 {
+    let end = s.len()
+    while end > from {
+        let start = end - 1
+        while start > from && s.byte(start) & 0xC0 == 0x80 { start -= 1 }
+        if !is_py_space(std.text.decode_char(s, start).c) { return end }
+        end = start
+    }
+    end
+}
+
+/// Python's `s.strip()`.
+pub fn strip(s: str) -> str {
+    let from = space_prefix(s)
+    let to = space_suffix(s, from)
+    s[from..to]
+}
+
+/// Python's `s.lstrip()`.
+pub fn lstrip(s: str) -> str { s[space_prefix(s)..] }
+
+/// Python's `s.rstrip()`.
+pub fn rstrip(s: str) -> str { s[..space_suffix(s, 0)] }
+
+/// Python's `len(s)`: characters, not bytes.
+pub fn char_len(s: str) -> u64 {
+    let n: u64 = 0
+    for b in std.bytes.of_str(s) {
+        if b & 0xC0 != 0x80 { n += 1 }
+    }
+    n
+}
+
+/// Python's `os.path.basename` on POSIX.
+pub fn basename(path: str) -> str {
+    let at = (std.text.rfind(path, "/") catch { NotFound { .. } => return path.clone() }) + 1
+    path[at..]
+}
+
+/// Python's `os.path.splitext(path)[1]`: the extension with its dot, or `""`. Leading dots of
+/// the last component do not start an extension.
+pub fn splitext(path: str) -> str {
+    let name = basename(path)
+    let dot = std.text.rfind(name, ".") catch { NotFound { .. } => return "" }
+    for i in 0..dot {
+        if name.byte(i) != '.' { return name[dot..].clone() }
+    }
+    ""
+}
+
+/// The cleanup every finished conversion gets: trailing whitespace goes from each line, line
+/// endings become `\n`, and runs of three or more newlines become two.
+pub fn normalize_output(text: str) -> str {
+    let out = std.text.Builder.with_capacity(text.len())
+    let newlines: u64 = 0
+    let first = true
+    for line in text.split("\n") {
+        if !first { newlines += 1 }
+        first = false
+        let end = space_suffix(line, 0)
+        if end == 0 { continue }
+        let gap = if newlines > 2 { 2 } else { newlines }
+        for _ in 0..gap { out.push_byte('\n') }
+        newlines = 0
+        out.push_str(line[..end])
+    }
+    let gap = if newlines > 2 { 2 } else { newlines }
+    for _ in 0..gap { out.push_byte('\n') }
+    out.finish()
+}

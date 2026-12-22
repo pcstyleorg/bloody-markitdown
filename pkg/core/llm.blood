@@ -1,0 +1,32 @@
+namespace markitdown.core
+
+/// The picture and question sent to a vision model.
+@derive(Show)
+pub struct CaptionRequest {
+    pub image: Vec<u8>
+    pub mimetype: str
+    pub prompt: str
+}
+
+/// A vision model. `Llm.None` stands for "no client configured": converters then skip captions,
+/// as the original does without `llm_client` and `llm_model`.
+pub shareable service Llm default Llm.None {
+    fn configured() -> bool
+    /// The model's answer. `.None` when it returned no text.
+    fn caption(req: CaptionRequest) -> Option<str> fails { Error }
+}
+
+pub layer Llm.None: Llm {
+    fn configured() -> bool { false }
+    fn caption(req: CaptionRequest) -> Option<str> {
+        let _ = req.prompt
+        .None
+    }
+}
+
+/// `llm_caption`: asks for a caption, with the original's default prompt when `prompt` is blank.
+pub fn llm_caption(image: [u8], mimetype: str, prompt: Option<str>) -> Option<str> needs { Llm } fails { Error } {
+    let asked = prompt.clone() ?? ""
+    let text = if strip(asked) == "" { "Write a detailed caption for this image." } else { asked }
+    Llm.caption(CaptionRequest { image: image.to_vec(), mimetype: mimetype.clone(), prompt: text })?
+}

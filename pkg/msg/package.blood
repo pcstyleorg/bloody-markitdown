@@ -1,0 +1,13 @@
+/// `markitdown.msg`: the Outlook message converter.
+Package {
+    name: "markitdown.msg"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "markitdown.core" }
+        Dep { name: "markitdown.cfb" }
+        Dep { name: "markitdown.charset" }
+        Dep { name: "markitdown.html" }
+        Dep { name: "markitdown.htmlmd" }
+    ]
+}

@@ -1,0 +1,31 @@
+namespace markitdown.azure
+
+/// The arguments of `DocumentIntelligenceConverter`.
+@derive(Show)
+pub struct DocIntel {
+    pub endpoint: str
+    pub credential: Credential = .Default
+    pub api_version: str = "2024-07-31-preview"
+    pub model_id: str = "prebuilt-layout"
+    /// `DocumentIntelligenceFileType` values. `.None` takes the original's default list.
+    pub file_types: Option<Vec<str>> = .None
+    pub features: Vec<str> = []
+    pub query_fields: Vec<str> = []
+}
+
+/// The checks `DocumentIntelligenceConverter.__init__` makes on its arguments.
+pub fn DocIntel.validate(c: DocIntel) fails { markitdown.core.Error } {
+    let _ = c.endpoint.len()
+}
+
+/// Whether DocumentIntelligenceConverter should be tried.
+pub fn DocIntel.accepts(c: DocIntel, data: [u8], info: markitdown.core.StreamInfo) -> bool {
+    let _ = (c.endpoint.len(), data.len(), info.url.is_some())
+    false
+}
+
+/// `DocumentIntelligenceConverter.convert`.
+pub fn DocIntel.convert(c: DocIntel, data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options) -> markitdown.core.Converted needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error } {
+    let _ = (c.endpoint.len(), data.len(), info.url.is_some(), opts.strict, std.sys.Clock.now())
+    fail markitdown.core.failed("NotImplementedError", "DocumentIntelligenceConverter is not ported yet")
+}

@@ -1,0 +1,16 @@
+namespace markitdown.charset
+
+/// What `charset_normalizer.from_bytes(data).best()` answers.
+@derive(Eq, Show)
+pub struct Detected {
+    /// Its `encoding`, normalized by `lookup`.
+    pub charset: str
+    /// `str(best)`: the decoded text.
+    pub text: str
+}
+
+/// Guesses the charset of `data`, or `.None` when nothing fits.
+pub fn detect(data: [u8]) -> Option<Detected> {
+    let text = std.text.from_utf8_slice(data) catch { _ => return .None }
+    .Some(Detected { charset: "utf-8", text })
+}

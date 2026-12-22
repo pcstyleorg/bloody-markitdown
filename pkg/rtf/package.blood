@@ -1,0 +1,9 @@
+/// `markitdown.rtf`: the RTF converter, ported from the sample plugin.
+Package {
+    name: "markitdown.rtf"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "markitdown.core" }
+    ]
+}

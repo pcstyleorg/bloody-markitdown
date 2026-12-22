@@ -1,0 +1,46 @@
+namespace markitdown.core
+
+test "an update keeps fields it does not set" {
+    let base = StreamInfo { extension: .Some(".PDF"), url: .Some("u") }
+    let next = base.updated(StreamInfo { extension: .Some(".txt"), charset: .Some("utf-8") })
+    assert next == StreamInfo { extension: .Some(".txt"), url: .Some("u"), charset: .Some("utf-8") }
+}
+
+test "a converter matches on extension or MIME type prefix, in any case" {
+    let exts: [str; 1] = [".csv"]
+    let mimes: [str; 1] = ["text/csv"]
+    assert (StreamInfo { extension: .Some(".CSV") }).matches(exts, mimes)
+    assert (StreamInfo { mimetype: .Some("Text/CSV; header=present") }).matches(exts, mimes)
+    assert !(StreamInfo { extension: .Some("csv") }).matches(exts, mimes)
+}
+
+test "strip follows Python's idea of whitespace" {
+    assert strip("\u{A0}\u{3000} a b \u{1c}\u{2028}\n") == "a b"
+    assert strip("\u{200B}a") == "\u{200B}a"
+    assert lstrip(" \u{85}é ") == "é "
+    assert rstrip(" é\u{A0}") == " é"
+    assert strip(" \n ") == ""
+    assert char_len("aé日😀") == 4
+}
+
+test "paths split the way os.path does" {
+    assert splitext("a/b.tar.gz") == ".gz"
+    assert splitext("a.b/c") == ""
+    assert splitext("..rc") == "" && splitext(".rc") == ""
+    assert splitext("x.") == "."
+    assert basename("a/b/") == "" && basename("b") == "b"
+}
+
+test "output cleanup trims lines and collapses blank runs" {
+    assert normalize_output("a \r\n\r\n \u{A0}\r\n\nb\t\nc") == "a\n\nb\nc"
+    assert normalize_output("\n\n\n\na\n\n\n") == "\n\na\n\n"
+    assert normalize_output("") == ""
+}
+
+test "a limit once hit fails every later check" {
+    let b = Budget.new()
+    b.check()?
+    let e = b.exceeded("too big")
+    assert e == Error.Limit("too big")
+    assert (try b.check()) is .Err(_)
+}

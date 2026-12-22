@@ -1,0 +1,18 @@
+/// `markitdown.ocr`: converters that read the text in pictures with a vision model, ported from markitdown-ocr.
+Package {
+    name: "markitdown.ocr"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "markitdown.core" }
+        Dep { name: "markitdown.docx" }
+        Dep { name: "markitdown.pptx" }
+        Dep { name: "markitdown.xlsx" }
+        Dep { name: "markitdown.pdf" }
+        Dep { name: "markitdown.pdfdoc" }
+        Dep { name: "markitdown.pdfinterp" }
+        Dep { name: "markitdown.pdflayout" }
+        Dep { name: "markitdown.pdfplumb" }
+        Dep { name: "image", source: .Blood }
+    ]
+}

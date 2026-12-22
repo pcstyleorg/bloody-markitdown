@@ -1,0 +1,10 @@
+/// `markitdown.azure`: Azure credentials, and the Document Intelligence and Content Understanding converters.
+Package {
+    name: "markitdown.azure"
+    src: "."
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "markitdown.core" }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

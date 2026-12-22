@@ -1,0 +1,6 @@
+namespace markitdown.cli
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("markitdown ${markitdown.VERSION}\n")?
+    0
+}

@@ -1,0 +1,11 @@
+/// `markitdown.net`: file, data and HTTP addresses, and what a response says about its body.
+Package {
+    name: "markitdown.net"
+    src: "."
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "markitdown.core" }
+        Dep { name: "markitdown.pdf" }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

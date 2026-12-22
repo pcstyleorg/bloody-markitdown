@@ -1,0 +1,274 @@
+namespace markitdown.xmldom
+
+/// The input is not well-formed XML, or uses a feature that is refused on purpose, such as entity
+/// declarations.
+@derive(Eq, Show)
+pub struct Error { pub message: str }
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Element, Text, Comment, Pi }
+
+/// One attribute. `qname` is as written (`r:id`); `uri` is the namespace its prefix is bound to,
+/// `""` for an unprefixed attribute. Namespace declarations are kept as attributes too.
+@derive(Eq, Show)
+pub struct Attr {
+    pub qname: str
+    pub local: str
+    pub uri: str
+    pub value: str
+}
+
+/// One node. Nodes are addressed by their index in `Doc.nodes`.
+@derive(Show)
+pub struct Node {
+    pub kind: Kind
+    pub qname: str = ""
+    pub local: str = ""
+    pub uri: str = ""
+    /// The decoded text of a text or comment node. CDATA sections are text nodes.
+    pub text: str = ""
+    pub attrs: Vec<Attr> = []
+    pub parent: Option<u64> = .None
+    pub first_child: Option<u64> = .None
+    pub last_child: Option<u64> = .None
+    pub prev: Option<u64> = .None
+    pub next: Option<u64> = .None
+}
+
+/// A parsed document. `nodes[root]` is the document element.
+@derive(Show)
+pub struct Doc {
+    pub nodes: Vec<Node>
+    pub root: u64
+}
+
+priv struct Binding { prefix: str, uri: str }
+
+const XML_URI: str = "http://www.w3.org/XML/1998/namespace"
+
+/// Parses a whole document. Namespace prefixes that are not bound are an error.
+pub fn parse(data: [u8]) -> Doc fails { Error } {
+    let s = xml.Scanner.new()
+    s.push(data[bom_len(data)..])
+    s.finish()
+    let doc = Doc { nodes: [], root: 0 }
+    let open: Vec<u64> = []
+    let scopes: Vec<Binding> = [Binding { prefix: "xml", uri: XML_URI }]
+    let marks: Vec<u64> = []
+    let have_root = false
+    loop {
+        let step = s.next() catch { e => fail Error { message: "$e" } }
+        let token = match step {
+            .Token { token } => token,
+            .NeedMore | .Eof => break,
+        }
+        let buf = s.buffer()
+        match token.kind {
+            .StartTag | .EmptyTag => {
+                if open.is_empty() && have_root { fail Error { message: "junk after document element" } }
+                let mark = scopes.len()
+                let node = element(token, buf, mut scopes)?
+                let id = doc.append(top(open), move node)
+                if !have_root { doc.root = id }
+                have_root = true
+                if token.kind is .StartTag {
+                    open.push(id)
+                    marks.push(mark)
+                } else {
+                    scopes.truncate(mark)
+                }
+            },
+            .EndTag => {
+                let id = open.pop() catch { NotFound { .. } => fail Error { message: "mismatched tag" } }
+                if token.qualified(buf) != std.bytes.of_str(doc.nodes[id].qname) { fail Error { message: "mismatched tag" } }
+                scopes.truncate(marks.pop() ?? 1)
+            },
+            .Text | .Cdata => {
+                let raw = token.content(buf)
+                let text = if token.kind is .Text { xml.decode(raw) } else { std.text.from_utf8_lossy(raw) }
+                if open.is_empty() {
+                    if std.text.trim(text) != "" { fail Error { message: "text outside the document element" } }
+                } else {
+                    doc.append_text(open[open.len() - 1], text)
+                }
+            },
+            .Comment => {
+                if !open.is_empty() {
+                    let text = std.text.from_utf8_lossy(token.content(buf))
+                    let _ = doc.append(top(open), Node { kind: .Comment, text })
+                }
+            },
+            .Pi => {},
+            .Declaration => {
+                if std.text.from_utf8_lossy(token.content(buf)).contains("<!ENTITY") { fail Error { message: "entity declarations are forbidden" } }
+            },
+        }
+    }
+    if !have_root { fail Error { message: "no element found" } }
+    if !open.is_empty() { fail Error { message: "no element found: the document ends inside an element" } }
+    doc
+}
+
+priv fn bom_len(data: [u8]) -> u64 {
+    if data.len() >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF { 3 } else { 0 }
+}
+
+priv fn top(open: Vec<u64>) -> Option<u64> {
+    if open.is_empty() { .None } else { .Some(open[open.len() - 1]) }
+}
+
+priv fn element(token: xml.Token, buf: [u8], mut scopes: Vec<Binding>) -> Node fails { Error } {
+    let attrs: Vec<Attr> = []
+    let it = token.attrs(buf)
+    while it.next(buf) is .Some(a) {
+        let qname = std.text.from_utf8_lossy(a.qualified(buf))
+        let local = std.text.from_utf8_lossy(a.local(buf))
+        let value = a.value(buf)
+        if qname == "xmlns" {
+            scopes.push(Binding { prefix: "", uri: value.clone() })
+        } else if qname.starts_with("xmlns:") {
+            scopes.push(Binding { prefix: local.clone(), uri: value.clone() })
+        }
+        attrs.push(Attr { qname, local, uri: "", value })
+    }
+    for a in mut attrs {
+        if a.qname.contains(":") && !a.qname.starts_with("xmlns:") {
+            let prefix = a.qname[..a.qname.len() - a.local.len() - 1]
+            a.uri = lookup(scopes, prefix)?
+        }
+    }
+    let prefix = std.text.from_utf8_lossy(token.prefix(buf))
+    let uri = if prefix == "" { lookup(scopes, "") ?? "" } else { lookup(scopes, prefix)? }
+    Node {
+        kind: .Element
+        qname: std.text.from_utf8_lossy(token.qualified(buf))
+        local: std.text.from_utf8_lossy(token.local(buf))
+        uri
+        attrs
+    }
+}
+
+priv fn lookup(scopes: Vec<Binding>, prefix: str) -> str fails { Error } {
+    let i = scopes.len()
+    while i > 0 {
+        i -= 1
+        if scopes[i].prefix == prefix { return scopes[i].uri.clone() }
+    }
+    fail Error { message: "unbound prefix" }
+}
+
+/// Adds a node as the last child of `parent` and answers its index.
+pub fn Doc.append(mut d: Doc, parent: Option<u64>, move node: Node) -> u64 {
+    let id = d.nodes.len()
+    node.parent = parent
+    if parent is .Some(p) {
+        node.prev = d.nodes[p].last_child
+        if d.nodes[p].last_child is .Some(last) {
+            d.nodes[last].next = .Some(id)
+        } else {
+            d.nodes[p].first_child = .Some(id)
+        }
+        d.nodes[p].last_child = .Some(id)
+    }
+    d.nodes.push(move node)
+    id
+}
+
+/// Adds text at the end of `parent`, joining it to a text node already there.
+pub fn Doc.append_text(mut d: Doc, parent: u64, text: str) {
+    if d.nodes[parent].last_child is .Some(last) {
+        if d.nodes[last].kind is .Text {
+            d.nodes[last].text.push(text)
+            return
+        }
+    }
+    let _ = d.append(.Some(parent), Node { kind: .Text, text: text.clone() })
+}
+
+/// Whether node `id` is the element `{uri}local`. An empty `uri` matches any namespace.
+pub fn Doc.is_named(d: Doc, id: u64, uri: str, local: str) -> bool {
+    let n = d.nodes.get_view(id)
+    if n is .Some(x) { x.kind is .Element && x.local == local && (uri == "" || x.uri == uri) } else { false }
+}
+
+/// The attribute written `qname`, such as `val` or `w:val`.
+pub fn Doc.attr(d: Doc, id: u64, qname: str) -> Option<str> {
+    for a in d.nodes[id].attrs {
+        if a.qname == qname { return .Some(a.value.clone()) }
+    }
+    .None
+}
+
+/// The attribute `{uri}local`. An empty `uri` means an attribute without a namespace.
+pub fn Doc.attr_ns(d: Doc, id: u64, uri: str, local: str) -> Option<str> {
+    for a in d.nodes[id].attrs {
+        if a.local == local && a.uri == uri { return .Some(a.value.clone()) }
+    }
+    .None
+}
+
+/// Every child node, text and comments included.
+pub fn Doc.children(d: Doc, id: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at = d.nodes[id].first_child
+    while at is .Some(c) {
+        out.push(c)
+        at = d.nodes[c].next
+    }
+    out
+}
+
+/// The child elements.
+pub fn Doc.elements(d: Doc, id: u64) -> Vec<u64> {
+    d.children(id).filter { c => d.nodes[c].kind is .Element }
+}
+
+/// The child elements named `{uri}local`. An empty `uri` matches any namespace.
+pub fn Doc.children_named(d: Doc, id: u64, uri: str, local: str) -> Vec<u64> {
+    d.children(id).filter { c => d.is_named(c, uri, local) }
+}
+
+/// The first child element named `{uri}local`. An empty `uri` matches any namespace.
+pub fn Doc.child(d: Doc, id: u64, uri: str, local: str) -> Option<u64> {
+    let at = d.nodes[id].first_child
+    while at is .Some(c) {
+        if d.is_named(c, uri, local) { return .Some(c) }
+        at = d.nodes[c].next
+    }
+    .None
+}
+
+/// The node after `id` in document order that is still inside `within`.
+pub fn Doc.next_in(d: Doc, id: u64, within: u64) -> Option<u64> {
+    if d.nodes[id].first_child is .Some(c) { return .Some(c) }
+    let at = id
+    while at != within {
+        if d.nodes[at].next is .Some(n) { return .Some(n) }
+        let .Some(p) = d.nodes[at].parent else { return .None }
+        at = p
+    }
+    .None
+}
+
+/// Every element named `{uri}local` below `id`, in document order. An empty `uri` matches any
+/// namespace. `id` itself is not included.
+pub fn Doc.descendants(d: Doc, id: u64, uri: str, local: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at = d.next_in(id, id)
+    while at is .Some(n) {
+        if d.is_named(n, uri, local) { out.push(n) }
+        at = d.next_in(n, id)
+    }
+    out
+}
+
+/// All text below `id`, in document order.
+pub fn Doc.text(d: Doc, id: u64) -> str {
+    let out = ""
+    let at: Option<u64> = .Some(id)
+    while at is .Some(n) {
+        if d.nodes[n].kind is .Text { out.push(d.nodes[n].text) }
+        at = d.next_in(n, id)
+    }
+    out
+}

@@ -1,0 +1,30 @@
+namespace markitdown.sniff
+
+/// One of magika's content types.
+@derive(Eq, Show)
+pub struct Kind {
+    pub label: str
+    pub mime_type: str
+    /// Without dots, best first.
+    pub extensions: Vec<str>
+    pub is_text: bool
+}
+
+/// `magika.identify_bytes(data).prediction.output`. `.None` stands for a status other than `ok`.
+/// The label is `unknown`, `empty`, `txt` and so on exactly as magika reports it.
+pub fn identify(data: [u8]) -> Option<Kind> {
+    let _ = data
+    .None
+}
+
+/// `mimetypes.guess_type("placeholder" + extension, strict=False)[0]`.
+pub fn guess_type(extension: str) -> Option<str> {
+    let _ = extension
+    .None
+}
+
+/// The first of `mimetypes.guess_all_extensions(mime, strict=False)`, with its dot.
+pub fn guess_extension(mime: str) -> Option<str> {
+    let _ = mime
+    .None
+}

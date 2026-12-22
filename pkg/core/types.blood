@@ -1,0 +1,103 @@
+namespace markitdown.core
+
+/// What is known about the bytes being converted. Every field is optional: which ones are set
+/// depends on where the bytes came from.
+@derive(Eq, Show, Default)
+pub struct StreamInfo {
+    pub mimetype: Option<str> = .None
+    /// With its leading dot, such as `.pdf`.
+    pub extension: Option<str> = .None
+    pub charset: Option<str> = .None
+    pub filename: Option<str> = .None
+    pub local_path: Option<str> = .None
+    pub url: Option<str> = .None
+}
+
+/// `base` with every field that `over` sets replaced.
+pub fn StreamInfo.updated(base: StreamInfo, over: StreamInfo) -> StreamInfo {
+    StreamInfo {
+        mimetype: first_some(over.mimetype, base.mimetype)
+        extension: first_some(over.extension, base.extension)
+        charset: first_some(over.charset, base.charset)
+        filename: first_some(over.filename, base.filename)
+        local_path: first_some(over.local_path, base.local_path)
+        url: first_some(over.url, base.url)
+    }
+}
+
+priv fn first_some(a: Option<str>, b: Option<str>) -> Option<str> {
+    if a is .Some(_) { a.clone() } else { b.clone() }
+}
+
+/// The lowercased extension, or `""`.
+pub fn StreamInfo.ext_lower(info: StreamInfo) -> str {
+    match info.extension {
+        .Some(e) => std.text.lower(e),
+        .None => "",
+    }
+}
+
+/// The lowercased MIME type, or `""`.
+pub fn StreamInfo.mime_lower(info: StreamInfo) -> str {
+    match info.mimetype {
+        .Some(m) => std.text.lower(m),
+        .None => "",
+    }
+}
+
+/// The acceptance rule most converters share: a known extension, or a known MIME type prefix.
+pub fn StreamInfo.matches(info: StreamInfo, extensions: [str], mime_prefixes: [str]) -> bool {
+    let ext = info.ext_lower()
+    for e in extensions {
+        if ext == e { return true }
+    }
+    let mime = info.mime_lower()
+    for p in mime_prefixes {
+        if mime.starts_with(p) { return true }
+    }
+    false
+}
+
+/// The Markdown a converter produced.
+@derive(Eq, Show)
+pub struct Converted {
+    pub markdown: str
+    pub title: Option<str> = .None
+}
+
+/// Why a conversion stopped.
+@derive(Eq, Show)
+pub enum Error {
+    /// This converter could not read the input. The dispatcher records it and tries the next one.
+    /// `kind` is the original's exception name, such as `ValueError`; reports print it.
+    Failed { kind: str, message: str }
+    /// A resource limit was hit. No other converter may be tried.
+    Limit(str)
+    /// The input, or one archive member, is in a format nothing here reads.
+    Unsupported(str)
+    /// Every converter that accepted the input failed. The text lists each attempt.
+    AllFailed(str)
+}
+
+/// `Error.Failed`, as an expression: `fail core.failed("ValueError", "bad header")`.
+pub fn failed(kind: str, message: str) -> Error {
+    Error.Failed { kind: kind.clone(), message: message.clone() }
+}
+
+/// Options a caller passes for one conversion.
+@derive(Eq, Show)
+pub struct Options {
+    /// Keep `data:` URIs whole. They are cut to `data:<type>;base64...` by default.
+    pub keep_data_uris: bool = false
+    /// Extra mammoth style map rules for `.docx`.
+    pub style_map: Option<str> = .None
+    pub exiftool_path: Option<str> = .None
+    pub llm_prompt: Option<str> = .None
+    /// Raise instead of falling back to plain text for HTML nested too deeply.
+    pub strict: bool = false
+    /// The transcript languages to try for YouTube, best first.
+    pub youtube_languages: Vec<str> = []
+}
+
+/// The options with nothing set.
+pub fn Options.default() -> Options { Options {} }

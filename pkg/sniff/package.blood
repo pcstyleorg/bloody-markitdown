@@ -1,0 +1,6 @@
+/// `markitdown.sniff`: magika's file type model, and Python's `mimetypes` tables.
+Package {
+    name: "markitdown.sniff"
+    src: "."
+    caps: []
+}

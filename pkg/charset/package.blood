@@ -1,0 +1,9 @@
+/// `markitdown.charset`: Python's codec names, decoders, and charset-normalizer's detection.
+Package {
+    name: "markitdown.charset"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "markitdown.core" }
+    ]
+}

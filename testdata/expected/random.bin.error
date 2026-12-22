@@ -1,0 +1,2 @@
+UnsupportedFormatException
+Could not convert stream to Markdown. No converter attempted a conversion, suggesting that the filetype is simply not supported.

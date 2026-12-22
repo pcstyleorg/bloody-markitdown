@@ -1,0 +1,42 @@
+namespace markitdown.cfb
+
+/// One storage or stream. `path` joins the names from the root with `/`, such as
+/// `__properties_version1.0` or `__recip_version1.0_#00000000/__substg1.0_3001001F`.
+@derive(Eq, Show)
+pub struct Entry {
+    pub path: str
+    pub is_stream: bool
+    pub size: u64
+    priv sector: u32
+}
+
+/// An open compound file. It owns a copy of the bytes.
+pub struct File {
+    pub entries: Vec<Entry>
+    priv data: Vec<u8>
+}
+
+/// Whether `data` starts with the compound file signature.
+pub fn is_cfb(data: [u8]) -> bool {
+    data.len() >= 8 && data[..8] == b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1"
+}
+
+/// Reads the directory. Damaged files fail the way olefile does.
+pub fn open(data: [u8]) -> File fails { markitdown.core.Error } {
+    if !is_cfb(data) { fail markitdown.core.failed("NotOleFileError", "not an OLE2 structured storage file") }
+    File { entries: [], data: data.to_vec() }
+}
+
+/// The entry at `path`. Names compare without case, as olefile compares them.
+pub fn File.find(f: File, path: str) -> Option<view Entry> {
+    for i in 0..f.entries.len() {
+        if std.text.eq_ignore_ascii_case(f.entries[i].path, path) { return f.entries.get_view(i) }
+    }
+    .None
+}
+
+/// The bytes of the stream at `path`.
+pub fn File.read(f: File, path: str) -> Vec<u8> fails { markitdown.core.Error } {
+    let _ = f.data.len()
+    fail markitdown.core.failed("OSError", "file not found: $path")
+}

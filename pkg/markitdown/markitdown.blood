@@ -1,0 +1,4 @@
+namespace markitdown
+
+/// The version of the original this port follows.
+pub const VERSION: str = "0.1.10"

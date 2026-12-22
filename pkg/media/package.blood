@@ -1,0 +1,11 @@
+/// `markitdown.media`: the image and audio converters, exiftool, and speech transcription.
+Package {
+    name: "markitdown.media"
+    src: "."
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "markitdown.core" }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "flac", source: .Blood }
+    ]
+}

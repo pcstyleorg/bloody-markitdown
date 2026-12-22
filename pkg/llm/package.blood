@@ -1,0 +1,10 @@
+/// `markitdown.llm`: the OpenAI-compatible client behind `markitdown.core.Llm`.
+Package {
+    name: "markitdown.llm"
+    src: "."
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "markitdown.core" }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

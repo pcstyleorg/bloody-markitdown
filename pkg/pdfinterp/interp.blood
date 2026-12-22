@@ -1,0 +1,13 @@
+namespace markitdown.pdfinterp
+
+/// Runs one page's content streams. Each character is charged to `budget` before it is made.
+pub fn run_page(
+    mut doc: markitdown.pdfdoc.Document,
+    page: markitdown.pdfdoc.PageRef,
+    number: u64,
+    mut budget: markitdown.core.Budget,
+) -> Page fails { markitdown.core.Error } {
+    budget.check()?
+    let _ = (doc.trailer.entries.len(), page.rotate, number)
+    fail markitdown.core.failed("NotImplementedError", "pdfinterp is not ported yet")
+}

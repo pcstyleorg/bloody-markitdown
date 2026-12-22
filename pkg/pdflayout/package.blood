@@ -1,0 +1,10 @@
+/// `markitdown.pdflayout`: pdfminer's layout analysis and its plain text output.
+Package {
+    name: "markitdown.pdflayout"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "markitdown.core" }
+        Dep { name: "markitdown.pdfinterp" }
+    ]
+}

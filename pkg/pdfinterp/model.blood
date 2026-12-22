@@ -1,0 +1,83 @@
+namespace markitdown.pdfinterp
+
+/// A box in PDF coordinates, whose origin is the bottom left corner.
+@derive(Copy, Eq, Show)
+pub struct Box { pub x0: f64, pub y0: f64, pub x1: f64, pub y1: f64 }
+
+@derive(Copy, Eq, Show)
+pub struct Matrix { pub a: f64, pub b: f64, pub c: f64, pub d: f64, pub e: f64, pub f: f64 }
+
+/// pdfminer's `LTChar`.
+@derive(Eq, Show)
+pub struct Char {
+    pub bbox: Box
+    pub text: str
+    pub fontname: str
+    pub size: f64
+    pub adv: f64
+    pub upright: bool
+    pub matrix: Matrix
+    /// Whether the font writes vertically.
+    pub vertical: bool = false
+    /// Marked content, as pdfplumber records it.
+    pub mcid: Option<i64> = .None
+    pub tag: Option<str> = .None
+    pub ncs: Option<str> = .None
+    pub stroking_color: Vec<f64> = []
+    pub non_stroking_color: Vec<f64> = []
+}
+
+/// pdfminer's `LTCurve`, `LTLine` and `LTRect`.
+@derive(Eq, Show)
+pub struct Path {
+    pub bbox: Box
+    pub pts: Vec<(f64, f64)>
+    pub linewidth: f64
+    pub stroke: bool
+    pub fill: bool
+    pub evenodd: bool
+    pub stroking_color: Vec<f64> = []
+    pub non_stroking_color: Vec<f64> = []
+}
+
+/// pdfminer's `LTImage`.
+@derive(Eq, Show)
+pub struct Image {
+    pub bbox: Box
+    pub name: str
+    pub stream: markitdown.pdfdoc.Stream
+    /// The resolved `Width` and `Height`.
+    pub srcsize: (Option<f64>, Option<f64>)
+}
+
+/// One laid-out object, in drawing order.
+@derive(Eq, Show)
+pub enum Item {
+    Char(Char)
+    Line(Path)
+    Rect(Path)
+    Curve(Path)
+    Image(Image)
+    Figure(Figure)
+}
+
+/// pdfminer's `LTFigure`: a form XObject or inline image.
+@derive(Eq, Show)
+pub struct Figure {
+    pub bbox: Box
+    pub name: str
+    pub matrix: Matrix
+    pub items: Vec<Item>
+}
+
+/// pdfminer's `LTPage` before layout analysis.
+@derive(Eq, Show)
+pub struct Page {
+    /// From 1.
+    pub number: u64
+    pub bbox: Box
+    pub rotate: i64
+    pub mediabox: Box
+    pub cropbox: Box
+    pub items: Vec<Item>
+}

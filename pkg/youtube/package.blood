@@ -1,0 +1,12 @@
+/// `markitdown.youtube`: the YouTube converter and the transcript client.
+Package {
+    name: "markitdown.youtube"
+    src: "."
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "markitdown.core" }
+        Dep { name: "markitdown.html" }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "regex", source: .Blood }
+    ]
+}

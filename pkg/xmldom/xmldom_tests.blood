@@ -1,0 +1,29 @@
+namespace markitdown.xmldom
+
+test "names resolve through nested namespace declarations" {
+    let doc = parse(b"<?xml version=\"1.0\"?><a xmlns=\"u1\" xmlns:p=\"u2\" p:k=\"v&amp;w\" k=\"x\"><p:b/><c xmlns=\"u3\"><d/></c><e/></a>")?
+    assert doc.nodes[doc.root].uri == "u1"
+    assert doc.attr_ns(doc.root, "u2", "k") == Option.Some("v&w")
+    assert doc.attr_ns(doc.root, "", "k") == Option.Some("x")
+    assert doc.attr(doc.root, "p:k") == Option.Some("v&w")
+    assert doc.child(doc.root, "u2", "b") is .Some(_)
+    assert doc.descendants(doc.root, "u3", "d").len() == 1
+    assert doc.children_named(doc.root, "u1", "e").len() == 1
+}
+
+test "text joins across CDATA and stops at the subtree" {
+    let doc = parse(b"<a>1<b>2<![CDATA[<3>]]>&#52;</b><!-- no --><c/>5</a>")?
+    let .Some(b) = doc.child(doc.root, "", "b") else { return }
+    assert doc.text(b) == "2<3>4"
+    assert doc.text(doc.root) == "12<3>45"
+    assert doc.children(b).len() == 1
+}
+
+test "documents that are not well-formed are refused" {
+    assert (try parse(b"<a><b></a>")) is .Err(_)
+    assert (try parse(b"<a>")) is .Err(_)
+    assert (try parse(b"")) is .Err(_)
+    assert (try parse(b"<a/><b/>")) is .Err(_)
+    assert (try parse(b"<p:a/>")) is .Err(_)
+    assert (try parse(b"<!DOCTYPE a [<!ENTITY x \"y\">]><a>&x;</a>")) is .Err(_)
+}

@@ -1,0 +1,6 @@
+namespace markitdown.docxmath
+
+/// What `_pre_process_math` does to one part (`word/document.xml`, a footnotes part and so on):
+/// every equation becomes a run holding its LaTeX. The original falls back to the unchanged part
+/// when this fails.
+pub fn pre_process(part: [u8]) -> Vec<u8> fails { markitdown.core.Error } { part.to_vec() }

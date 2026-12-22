@@ -1,0 +1,15 @@
+namespace markitdown.epub
+
+/// Whether EpubConverter should be tried.
+pub fn accepts(data: [u8], info: markitdown.core.StreamInfo) -> bool {
+    let _ = data
+    info.matches([".epub"], ["application/epub", "application/epub+zip", "application/x-epub+zip"])
+}
+
+/// `EpubConverter.convert`.
+pub fn convert(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options, mut budget: markitdown.core.Budget) -> markitdown.core.Converted fails { markitdown.core.Error } {
+    budget.check()?
+    let _ = (data.len(), opts.keep_data_uris)
+    let _ = info.url.is_some()
+    fail markitdown.core.failed("NotImplementedError", "EpubConverter is not ported yet")
+}

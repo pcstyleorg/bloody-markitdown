@@ -1,0 +1,19 @@
+namespace markitdown.llm
+
+/// Where to send requests, and as whom.
+@derive(Show)
+pub struct Config {
+    /// Such as `https://api.openai.com/v1`.
+    pub base_url: str = "https://api.openai.com/v1"
+    pub api_key: str
+    pub model: str
+}
+
+/// Sends `chat.completions` requests with the picture as a data URI.
+pub layer Live(config: Config): markitdown.core.Llm needs { http.Client } {
+    fn configured() -> bool { true }
+    fn caption(req: markitdown.core.CaptionRequest) -> Option<str> fails { markitdown.core.Error } {
+        let _ = (config.model.len(), req.prompt.len())
+        fail markitdown.core.failed("NotImplementedError", "the LLM client is not ported yet")
+    }
+}

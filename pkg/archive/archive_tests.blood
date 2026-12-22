@@ -1,0 +1,13 @@
+namespace markitdown.archive
+
+test "members read back and charge the budget" {
+    let z = zip.Archive.new()
+    z.put("a.txt", b"hello", .Deflated)?
+    let b = markitdown.core.Budget.new()
+    let r = open(z.to_bytes(), mut b)?
+    assert r.read("a.txt", mut b)? == b"hello"
+    assert b.archive_bytes == 5 && b.archive_entries == 1 && b.archive_depth == 1
+    close(mut b)
+    assert b.archive_depth == 0
+    assert (try r.read("b.txt", mut b)) is .Err(_)
+}

@@ -1,0 +1,12 @@
+/// `markitdown.web`: the Wikipedia and Bing results converters.
+Package {
+    name: "markitdown.web"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "markitdown.core" }
+        Dep { name: "markitdown.html" }
+        Dep { name: "markitdown.htmlmd" }
+        Dep { name: "regex", source: .Blood }
+    ]
+}

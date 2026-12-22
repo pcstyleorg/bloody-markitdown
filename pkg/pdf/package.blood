@@ -1,0 +1,14 @@
+/// `markitdown.pdf`: the PDF converter.
+Package {
+    name: "markitdown.pdf"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "markitdown.core" }
+        Dep { name: "markitdown.pdfdoc" }
+        Dep { name: "markitdown.pdfinterp" }
+        Dep { name: "markitdown.pdflayout" }
+        Dep { name: "markitdown.pdfplumb" }
+        Dep { name: "regex", source: .Blood }
+    ]
+}

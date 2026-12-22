@@ -1,0 +1,12 @@
+namespace markitdown.docxread
+
+/// One part of the package after pre-processing. `docx` rewrites some parts before mammoth reads
+/// them, so the reader takes parts, not the archive.
+@derive(Show)
+pub struct Part { pub name: str, pub data: Vec<u8> }
+
+/// `mammoth.docx.read(...).value`.
+pub fn read(parts: Vec<Part>) -> Document fails { markitdown.core.Error } {
+    let _ = parts.len()
+    fail markitdown.core.failed("NotImplementedError", "docxread is not ported yet")
+}

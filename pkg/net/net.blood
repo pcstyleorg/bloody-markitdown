@@ -1,0 +1,39 @@
+namespace markitdown.net
+
+/// Bytes to convert, and what their address or response said about them.
+@derive(Show)
+pub struct Fetched { pub data: Vec<u8>, pub info: markitdown.core.StreamInfo }
+
+/// Why an address could not be read. The MCP server words each case differently.
+@derive(Eq, Show)
+pub enum Error {
+    /// Python's `ValueError`: a URI that cannot be used, in the original's words.
+    BadUri(str)
+    /// `requests.HTTPError`.
+    Status { code: u64, message: str }
+    /// Any other `requests.RequestException`.
+    Request(str)
+    /// `OSError`, with its errno and `str(exc)`.
+    Io { errno: Option<i64>, message: str }
+    /// The input is over `PdfLimits.max_input_bytes`.
+    Limit(str)
+}
+
+/// The scheme of a source, lowercased, when `convert` should treat it as a URI: one of `http`,
+/// `https`, `file` and `data`.
+pub fn uri_scheme(source: str) -> Option<str> {
+    let _ = source
+    .None
+}
+
+/// Reads a local file and describes it as `convert_local` does.
+pub fn read_local(path: str, limits: markitdown.core.PdfLimits) -> Fetched needs { std.sys.Fs } fails { Error } {
+    let _ = (path.len(), limits.max_input_bytes)
+    fail Error.BadUri("net is not ported yet")
+}
+
+/// Reads any supported URI and describes it as `convert_uri` does.
+pub fn fetch(uri: str, limits: markitdown.core.PdfLimits) -> Fetched needs { std.sys.Fs, http.Client } fails { Error } {
+    let _ = (uri.len(), limits.max_input_bytes)
+    fail Error.BadUri("net is not ported yet")
+}

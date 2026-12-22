@@ -1,0 +1,13 @@
+namespace markitdown.media
+
+/// Whether AudioConverter should be tried.
+pub fn accepts_audio(data: [u8], info: markitdown.core.StreamInfo) -> bool {
+    let _ = data
+    info.matches([".wav", ".mp3", ".m4a", ".mp4"], ["audio/x-wav", "audio/mpeg", "video/mp4"])
+}
+
+/// `AudioConverter.convert`.
+pub fn convert_audio(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options) -> markitdown.core.Converted needs { http.Client, std.sys.Process, std.sys.Fs, std.sys.Env } fails { markitdown.core.Error } {
+    let _ = (data.len(), info.url.is_some(), opts.strict)
+    fail markitdown.core.failed("NotImplementedError", "AudioConverter is not ported yet")
+}

@@ -1,0 +1,186 @@
+namespace markitdown.html
+
+/// What a node is. BeautifulSoup gives strings inside some elements their own class, and
+/// `get_text` skips those unless asked from inside that element.
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    Document
+    Element
+    Text
+    Cdata
+    Comment
+    Doctype
+    Declaration
+    Pi
+    Script
+    Style
+    Template
+    RubyText
+    RubyParen
+}
+
+/// One attribute. A valueless attribute has the value `""`.
+@derive(Eq, Show)
+pub struct Attr { pub name: str, pub value: str }
+
+/// One node, addressed by its index in `Dom.nodes`.
+@derive(Show)
+pub struct Node {
+    pub kind: Kind
+    /// The lowercased tag name of an element.
+    pub name: str = ""
+    /// The text of any node that is not an element or the document.
+    pub text: str = ""
+    pub attrs: Vec<Attr> = []
+    pub parent: Option<u64> = .None
+    pub first_child: Option<u64> = .None
+    pub last_child: Option<u64> = .None
+    pub prev: Option<u64> = .None
+    pub next: Option<u64> = .None
+}
+
+/// A parsed page. `nodes[0]` is the document itself.
+@derive(Show)
+pub struct Dom { pub nodes: Vec<Node> }
+
+/// The document node's index.
+pub const ROOT: u64 = 0
+
+/// A document with nothing in it.
+pub fn Dom.new() -> Dom { Dom { nodes: [Node { kind: .Document }] } }
+
+/// Adds a detached node and answers its index.
+pub fn Dom.add(mut d: Dom, move node: Node) -> u64 {
+    d.nodes.push(move node)
+    d.nodes.len() - 1
+}
+
+/// Adds a detached element without attributes and answers its index.
+pub fn Dom.new_element(mut d: Dom, name: str) -> u64 { d.add(Node { kind: .Element, name: name.clone() }) }
+
+/// Adds a detached text node and answers its index.
+pub fn Dom.new_text(mut d: Dom, text: str) -> u64 { d.add(Node { kind: .Text, text: text.clone() }) }
+
+/// Moves `id` to the end of `parent`'s children.
+pub fn Dom.append(mut d: Dom, parent: u64, id: u64) {
+    d.extract(id)
+    d.nodes[id].parent = .Some(parent)
+    d.nodes[id].prev = d.nodes[parent].last_child
+    if d.nodes[parent].last_child is .Some(last) {
+        d.nodes[last].next = .Some(id)
+    } else {
+        d.nodes[parent].first_child = .Some(id)
+    }
+    d.nodes[parent].last_child = .Some(id)
+}
+
+/// Moves `id` to just before `before`, which must have a parent.
+pub fn Dom.insert_before(mut d: Dom, before: u64, id: u64) {
+    d.extract(id)
+    d.nodes[id].parent = d.nodes[before].parent
+    d.nodes[id].next = .Some(before)
+    d.nodes[id].prev = d.nodes[before].prev
+    if d.nodes[before].prev is .Some(p) {
+        d.nodes[p].next = .Some(id)
+    } else if d.nodes[before].parent is .Some(parent) {
+        d.nodes[parent].first_child = .Some(id)
+    }
+    d.nodes[before].prev = .Some(id)
+}
+
+/// Takes `id` and everything below it out of the tree.
+pub fn Dom.extract(mut d: Dom, id: u64) {
+    let prev = d.nodes[id].prev
+    let next = d.nodes[id].next
+    let .Some(parent) = d.nodes[id].parent else { return }
+    if prev is .Some(p) { d.nodes[p].next = next } else { d.nodes[parent].first_child = next }
+    if next is .Some(n) { d.nodes[n].prev = prev } else { d.nodes[parent].last_child = prev }
+    d.nodes[id].parent = .None
+    d.nodes[id].prev = .None
+    d.nodes[id].next = .None
+}
+
+/// Whether `id` is an element called `name`.
+pub fn Dom.is_element(d: Dom, id: u64, name: str) -> bool {
+    d.nodes[id].kind is .Element && d.nodes[id].name == name
+}
+
+/// The value of an attribute, by its lowercased name.
+pub fn Dom.attr(d: Dom, id: u64, name: str) -> Option<str> {
+    for a in d.nodes[id].attrs {
+        if a.name == name { return .Some(a.value.clone()) }
+    }
+    .None
+}
+
+/// Sets or adds an attribute.
+pub fn Dom.set_attr(mut d: Dom, id: u64, name: str, value: str) {
+    for a in mut d.nodes[id].attrs {
+        if a.name == name {
+            a.value = value.clone()
+            return
+        }
+    }
+    d.nodes[id].attrs.push(Attr { name: name.clone(), value: value.clone() })
+}
+
+/// Whether the space-separated `class` attribute contains `class`.
+pub fn Dom.has_class(d: Dom, id: u64, class: str) -> bool {
+    let .Some(value) = d.attr(id, "class") else { return false }
+    let words = std.text.replace(std.text.replace(value, "\n", " "), "\t", " ")
+    for w in words.split(" ") {
+        if w == class { return true }
+    }
+    false
+}
+
+/// The children of `id`.
+pub fn Dom.children(d: Dom, id: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at = d.nodes[id].first_child
+    while at is .Some(c) {
+        out.push(c)
+        at = d.nodes[c].next
+    }
+    out
+}
+
+/// The node after `id` in document order that is still below `within`.
+pub fn Dom.next_in(d: Dom, id: u64, within: u64) -> Option<u64> {
+    if d.nodes[id].first_child is .Some(c) { return .Some(c) }
+    let at = id
+    while at != within {
+        if d.nodes[at].next is .Some(n) { return .Some(n) }
+        let .Some(p) = d.nodes[at].parent else { return .None }
+        at = p
+    }
+    .None
+}
+
+/// Every element below `id` with one of these names, in document order.
+pub fn Dom.find_all(d: Dom, id: u64, names: [str]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at = d.next_in(id, id)
+    while at is .Some(n) {
+        if d.nodes[n].kind is .Element {
+            for name in names {
+                if d.nodes[n].name == name {
+                    out.push(n)
+                    break
+                }
+            }
+        }
+        at = d.next_in(n, id)
+    }
+    out
+}
+
+/// The first element below `id` called `name`.
+pub fn Dom.find(d: Dom, id: u64, name: str) -> Option<u64> {
+    let at = d.next_in(id, id)
+    while at is .Some(n) {
+        if d.is_element(n, name) { return .Some(n) }
+        at = d.next_in(n, id)
+    }
+    .None
+}

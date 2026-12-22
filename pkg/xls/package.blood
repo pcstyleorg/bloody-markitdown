@@ -1,0 +1,13 @@
+/// `markitdown.xls`: the .xls converter.
+Package {
+    name: "markitdown.xls"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "markitdown.core" }
+        Dep { name: "markitdown.cfb" }
+        Dep { name: "markitdown.charset" }
+        Dep { name: "markitdown.sheet" }
+        Dep { name: "markitdown.htmlmd" }
+    ]
+}

@@ -1,0 +1,38 @@
+namespace markitdown.pdffont
+
+/// One character code of a shown string.
+@derive(Eq, Show)
+pub struct Glyph {
+    pub cid: u64
+    /// `font.to_unichr(cid)`, or `.None` where pdfminer raises `PDFUnicodeNotDefined`; the
+    /// interpreter then writes `(cid:N)`.
+    pub text: Option<str>
+    /// `font.char_width(cid)`: already multiplied by the font's scale (usually 0.001).
+    pub width: f64
+    /// `font.char_disp(cid)` of a vertical font: the x displacement (`.None` for the default) and
+    /// the y displacement.
+    pub disp: Option<(Option<f64>, f64)> = .None
+}
+
+/// A loaded font.
+@derive(Show)
+pub struct Font {
+    pub name: str
+    pub vertical: bool = false
+    pub multibyte: bool = false
+    /// `get_ascent()` and `get_descent()`, already scaled.
+    pub ascent: f64 = 0.0
+    pub descent: f64 = 0.0
+}
+
+/// `PDFResourceManager.get_font` for a resolved font dictionary.
+pub fn load(mut doc: markitdown.pdfdoc.Document, spec: markitdown.pdfdoc.Dict) -> Font fails { markitdown.core.Error } {
+    let _ = doc.lookup(spec, "BaseFont")
+    fail markitdown.core.failed("NotImplementedError", "pdffont is not ported yet")
+}
+
+/// Splits a shown string into its glyphs.
+pub fn Font.decode(f: Font, bytes: [u8]) -> Vec<Glyph> {
+    let _ = (f.vertical, bytes.len())
+    []
+}

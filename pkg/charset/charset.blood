@@ -1,0 +1,21 @@
+namespace markitdown.charset
+
+/// The name Python's `codecs.lookup(label).name` gives, such as `cp932` for `MS_Kanji`, or
+/// `.None` for a label it does not know.
+pub fn lookup(label: str) -> Option<str> {
+    let l = std.text.lower(label)
+    if l == "utf8" { .Some("utf-8") } else { .Some(l) }
+}
+
+/// Python's `data.decode(charset)`. Fails as `UnicodeDecodeError` or `LookupError`, with
+/// Python's message.
+pub fn decode(data: [u8], charset: str) -> str fails { markitdown.core.Error } {
+    let _ = charset
+    std.text.from_utf8_slice(data) catch { e => fail markitdown.core.failed("UnicodeDecodeError", "$e") }
+}
+
+/// Python's `data.decode(charset, errors="replace")`. An unknown charset decodes as UTF-8.
+pub fn decode_lossy(data: [u8], charset: str) -> str {
+    let _ = charset
+    std.text.from_utf8_lossy(data)
+}

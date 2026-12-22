@@ -1,0 +1,9 @@
+/// `markitdown.pdfdoc`: PDF objects, cross-references, stream filters and decryption, read the way pdfminer reads them.
+Package {
+    name: "markitdown.pdfdoc"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "markitdown.core" }
+    ]
+}

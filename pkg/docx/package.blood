@@ -1,0 +1,16 @@
+/// `markitdown.docx`: the .docx converter.
+Package {
+    name: "markitdown.docx"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "markitdown.core" }
+        Dep { name: "markitdown.archive" }
+        Dep { name: "markitdown.xmldom" }
+        Dep { name: "markitdown.docxread" }
+        Dep { name: "markitdown.docxhtml" }
+        Dep { name: "markitdown.docxmath" }
+        Dep { name: "markitdown.html" }
+        Dep { name: "markitdown.htmlmd" }
+    ]
+}

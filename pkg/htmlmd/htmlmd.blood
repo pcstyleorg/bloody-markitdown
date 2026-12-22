@@ -1,0 +1,24 @@
+namespace markitdown.htmlmd
+
+/// `_CustomMarkdownify(**options).convert_soup(tag)`.
+pub fn convert_node(dom: markitdown.html.Dom, id: u64, opts: markitdown.core.Options) -> str fails { markitdown.core.Error } {
+    let _ = opts.keep_data_uris
+    dom.get_text(id, "", false)
+}
+
+/// Whether this input is HTML.
+pub fn accepts(data: [u8], info: markitdown.core.StreamInfo) -> bool {
+    let _ = data
+    info.matches([".html", ".htm"], ["text/html", "application/xhtml"])
+}
+
+/// `HtmlConverter.convert`.
+pub fn convert(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options) -> markitdown.core.Converted fails { markitdown.core.Error } {
+    let dom = markitdown.html.parse_bytes(data, info.charset)
+    markitdown.core.Converted { markdown: convert_node(dom, markitdown.html.ROOT, opts)? }
+}
+
+/// `HtmlConverter.convert_string`: for converters that make HTML on the way to Markdown.
+pub fn convert_string(source: str, opts: markitdown.core.Options) -> markitdown.core.Converted fails { markitdown.core.Error } {
+    convert(std.bytes.of_str(source), markitdown.core.StreamInfo { charset: .Some("utf-8") }, opts)?
+}

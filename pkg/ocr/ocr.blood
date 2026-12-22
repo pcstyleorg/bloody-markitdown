@@ -1,0 +1,24 @@
+namespace markitdown.ocr
+
+/// `OCRLimits`.
+@derive(Eq, Show)
+pub struct Limits {
+    pub max_image_bytes: u64 = 20_971_520
+}
+
+/// The formats this package has a converter for.
+@derive(Copy, Eq, Show)
+pub enum Format { Pdf, Docx, Pptx, Xlsx }
+
+/// Whether the OCR converter for `format` should be tried.
+pub fn accepts(format: Format, data: [u8], info: markitdown.core.StreamInfo) -> bool {
+    let _ = (format, data.len(), info.url.is_some())
+    false
+}
+
+/// The `convert` method of the OCR converter for `format`.
+pub fn convert(format: Format, data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options, limits: Limits, mut budget: markitdown.core.Budget) -> markitdown.core.Converted needs { markitdown.core.Llm } fails { markitdown.core.Error } {
+    budget.check()?
+    let _ = (format, data.len(), info.url.is_some(), opts.strict, limits.max_image_bytes, markitdown.core.Llm.configured())
+    fail markitdown.core.failed("NotImplementedError", "the OCR converters are not ported yet")
+}

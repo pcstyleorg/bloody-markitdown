@@ -1,0 +1,16 @@
+namespace markitdown.docxhtml
+
+/// `mammoth.convert_to_html(..., style_map=style_map, include_embedded_style_map=False).value`
+/// for a document that is already read. The default style map applies after `style_map`'s rules.
+///
+/// `image` renders a picture: `.None` keeps mammoth's `<img src="data:...">`, and `.Some(attrs)`
+/// gives the attributes of the `<img>` element to write instead.
+pub fn convert<E>(
+    doc: markitdown.docxread.Document,
+    style_map: str,
+    image: markitdown.docxread.Image -> Option<Vec<(str, str)>> fails E,
+) -> str fails { markitdown.core.Error, E } {
+    let _ = (doc.children.len(), style_map.len())
+    let _ = image(markitdown.docxread.Image {})?
+    fail markitdown.core.failed("NotImplementedError", "docxhtml is not ported yet")
+}

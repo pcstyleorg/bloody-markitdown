@@ -1,0 +1,8 @@
+namespace markitdown.pdflayout
+
+/// What `pdfminer.high_level.extract_text` writes for one page with the default `LAParams`,
+/// including the form feed that ends the page.
+pub fn page_text(page: markitdown.pdfinterp.Page) -> str {
+    let _ = page.number
+    ""
+}

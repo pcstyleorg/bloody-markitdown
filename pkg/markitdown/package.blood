@@ -1,0 +1,30 @@
+/// `markitdown`: the library: it guesses what the input is and picks the converter.
+Package {
+    name: "markitdown"
+    src: "."
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "markitdown.core" }
+        Dep { name: "markitdown.archive" }
+        Dep { name: "markitdown.azure", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "markitdown.charset" }
+        Dep { name: "markitdown.docx" }
+        Dep { name: "markitdown.epub" }
+        Dep { name: "markitdown.feed" }
+        Dep { name: "markitdown.htmlmd" }
+        Dep { name: "markitdown.media", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "markitdown.msg" }
+        Dep { name: "markitdown.net", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "markitdown.ocr" }
+        Dep { name: "markitdown.pdf" }
+        Dep { name: "markitdown.pptx" }
+        Dep { name: "markitdown.rtf" }
+        Dep { name: "markitdown.sniff" }
+        Dep { name: "markitdown.text" }
+        Dep { name: "markitdown.web" }
+        Dep { name: "markitdown.xls" }
+        Dep { name: "markitdown.xlsx" }
+        Dep { name: "markitdown.youtube", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

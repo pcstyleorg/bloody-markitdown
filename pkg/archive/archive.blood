@@ -1,0 +1,71 @@
+namespace markitdown.archive
+
+/// One central directory entry, in archive order.
+@derive(Eq, Show)
+pub struct Member {
+    pub name: str
+    /// The raw ZIP method number: 0 is stored, 8 is deflated.
+    pub method: u16
+    pub size: u64
+    pub compressed_size: u64
+}
+
+/// An open archive. Only stored and deflated members can be read.
+pub struct Reader {
+    pub members: Vec<Member>
+    priv zip: zip.Archive
+}
+
+/// Reads the directory, and charges its entries and one level of nesting to `budget`. Call
+/// `close` when done with the archive, so that its siblings do not count as nested in it.
+pub fn open(data: [u8], mut budget: markitdown.core.Budget) -> Reader fails { markitdown.core.Error } {
+    budget.check()?
+    if budget.archive_depth >= budget.archive.max_depth { fail budget.exceeded("Archive nesting depth limit exceeded") }
+    let opts = options(budget)
+    let parsed = zip.Archive.from_bytes_with(data, opts) catch { e => fail bad_zip("$e") }
+    let members: Vec<Member> = []
+    for e in parsed.entries() {
+        let method: u16 = if e.method is .Stored { 0 } else { 8 }
+        members.push(Member { name: e.path.clone(), method, size: e.uncompressed_size, compressed_size: e.raw_compressed.len() })
+    }
+    budget.archive_entries += members.len()
+    if budget.archive_entries > budget.archive.max_entries { fail budget.exceeded("Archive entry count limit exceeded") }
+    budget.archive_depth += 1
+    Reader { members, zip: parsed }
+}
+
+/// Leaves the nesting level `open` entered.
+pub fn close(mut budget: markitdown.core.Budget) { budget.archive_depth -= 1 }
+
+priv fn options(budget: markitdown.core.Budget) -> zip.Options {
+    zip.Options { max_entries: 1_000_000, max_entry_bytes: std.u64.MAX, max_inflated_bytes: std.u64.MAX, max_inflate_bytes: budget.archive.max_member_bytes }
+}
+
+priv fn bad_zip(message: str) -> markitdown.core.Error { markitdown.core.failed("BadZipFile", message) }
+
+/// The index of the member called `name`.
+pub fn Reader.find(r: Reader, name: str) -> Option<u64> {
+    for i in 0..r.members.len() {
+        if r.members[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+/// Reads one member by name. A missing name fails as Python's `KeyError`.
+pub fn Reader.read(r: Reader, name: str, mut budget: markitdown.core.Budget) -> Vec<u8> fails { markitdown.core.Error } {
+    let .Some(i) = r.find(name) else { fail markitdown.core.failed("KeyError", "\"There is no item named '$name' in the archive\"") }
+    r.read_at(i, mut budget)?
+}
+
+/// Reads one member by its index in `members`.
+pub fn Reader.read_at(r: Reader, i: u64, mut budget: markitdown.core.Budget) -> Vec<u8> fails { markitdown.core.Error } {
+    budget.check()?
+    let m = r.members.get_view(i)
+    if m is .Some(x) {
+        if x.size > budget.archive.max_member_bytes { fail budget.exceeded("Archive member size limit exceeded: '${x.name}'") }
+        if budget.archive_bytes + x.size > budget.archive.max_total_bytes { fail budget.exceeded("Archive total expansion limit exceeded") }
+    }
+    let out = r.zip.bytes_at(i, options(budget)) catch { e => fail bad_zip("$e") }
+    budget.archive_bytes += out.len()
+    out
+}

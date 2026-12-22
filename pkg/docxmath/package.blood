@@ -1,0 +1,10 @@
+/// `markitdown.docxmath`: Office Math to LaTeX, and the rewriting of .docx parts before mammoth reads them.
+Package {
+    name: "markitdown.docxmath"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "markitdown.core" }
+        Dep { name: "markitdown.xmldom" }
+    ]
+}

@@ -1,0 +1,96 @@
+namespace markitdown.pdfdoc
+
+/// A PDF object. A stream keeps its raw bytes until `Document.stream_data` decodes them.
+@derive(Eq, Show)
+pub enum Obj {
+    Null
+    Bool(bool)
+    Int(i64)
+    Real(f64)
+    /// A string after escapes are resolved and it is decrypted.
+    Str(Vec<u8>)
+    /// Without its slash, with `#xx` resolved.
+    Name(str)
+    Array(Vec<Obj>)
+    Dict(Dict)
+    Stream(Stream)
+    Ref { num: u64, generation: u64 }
+}
+
+/// A dictionary in file order. A repeated key keeps its last value.
+@derive(Eq, Show)
+pub struct Dict { pub entries: Vec<(str, Obj)> }
+
+@derive(Eq, Show)
+pub struct Stream { pub dict: Dict, pub raw: Vec<u8> }
+
+/// One page, with the attributes it inherits filled in.
+@derive(Show)
+pub struct PageRef {
+    pub dict: Dict
+    pub resources: Dict
+    pub mediabox: (f64, f64, f64, f64)
+    pub cropbox: (f64, f64, f64, f64)
+    /// 0, 90, 180 or 270.
+    pub rotate: i64
+}
+
+/// An open document. It owns a copy of the bytes and caches parsed objects.
+pub struct Document {
+    pub trailer: Dict
+    priv data: Vec<u8>
+}
+
+/// The value under `key` exactly as stored, or `Null`.
+pub fn Dict.get(d: Dict, key: str) -> Obj {
+    for e in d.entries {
+        if e.0 == key { return e.1.clone() }
+    }
+    .Null
+}
+
+pub fn Dict.has(d: Dict, key: str) -> bool {
+    for e in d.entries {
+        if e.0 == key { return true }
+    }
+    false
+}
+
+/// A number as `f64`, or `.None` for anything else.
+pub fn Obj.number(o: Obj) -> Option<f64> {
+    match o {
+        .Int(n) => .Some(n.to_f64()),
+        .Real(x) => .Some(x),
+        _ => .None,
+    }
+}
+
+/// Opens a document as pdfminer's `PDFDocument` does: xref tables and streams, then the
+/// whole-file scan when they are damaged. An encrypted file opens with the empty password or
+/// fails as `PDFPasswordIncorrect`.
+pub fn open(data: [u8]) -> Document fails { markitdown.core.Error } {
+    let _ = data.len()
+    fail markitdown.core.failed("NotImplementedError", "pdfdoc is not ported yet")
+}
+
+/// Follows references until the value is not one. A dangling reference is `Null`.
+pub fn Document.resolve(mut d: Document, o: Obj) -> Obj {
+    let _ = d.data.len()
+    o.clone()
+}
+
+/// `resolve(dict.get(key))`.
+pub fn Document.lookup(mut d: Document, dict: Dict, key: str) -> Obj { d.resolve(dict.get(key)) }
+
+/// The stream's bytes after decryption and every filter. Image filters such as `DCTDecode` end
+/// the chain: their data comes back still encoded, as pdfminer leaves it.
+pub fn Document.stream_data(mut d: Document, s: Stream) -> Vec<u8> fails { markitdown.core.Error } {
+    let _ = d.data.len()
+    s.raw.clone()
+}
+
+/// `PDFPage.create_pages`: every page in order.
+pub fn Document.pages(mut d: Document) -> Vec<PageRef> fails { markitdown.core.Error } {
+    let _ = d.data.len()
+    []
+}

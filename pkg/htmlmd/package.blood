@@ -1,0 +1,11 @@
+/// `markitdown.htmlmd`: markdownify with MarkItDown's changes, and the HTML converter that most
+/// other converters end in.
+Package {
+    name: "markitdown.htmlmd"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "markitdown.core" }
+        Dep { name: "markitdown.html" }
+    ]
+}

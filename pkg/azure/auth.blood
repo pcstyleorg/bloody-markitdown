@@ -1,0 +1,22 @@
+namespace markitdown.azure
+
+/// How to sign in to an Azure endpoint.
+@derive(Eq, Show)
+pub enum Credential {
+    /// `AzureKeyCredential`.
+    Key(str)
+    /// A bearer token the caller already has.
+    Token(str)
+    /// `DefaultAzureCredential`, limited to what works without a browser.
+    Default
+}
+
+/// The header that authenticates a request for `scope`.
+pub fn auth_header(credential: Credential, scope: str) -> (str, str) needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error } {
+    let _ = scope
+    match credential {
+        .Key(k) => ("Ocp-Apim-Subscription-Key", k.clone()),
+        .Token(t) => ("Authorization", "Bearer $t"),
+        .Default => fail markitdown.core.failed("ClientAuthenticationError", "DefaultAzureCredential is not ported yet"),
+    }
+}

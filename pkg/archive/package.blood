@@ -1,0 +1,10 @@
+/// `markitdown.archive`: ZIP reading that charges every member to the conversion's budget.
+Package {
+    name: "markitdown.archive"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "markitdown.core" }
+        Dep { name: "zip", source: .Blood }
+    ]
+}
