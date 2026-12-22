@@ -11,9 +11,9 @@ pub struct Table {
 }
 
 /// The settings pdfplumber uses when a caller gives none.
-const TOLERANCE: f64 = 3.0
-const MIN_LENGTH: f64 = 3.0
-const MIN_LENGTH_BEFORE_MERGE: f64 = 1.0
+priv const TOLERANCE: f64 = 3.0
+priv const MIN_LENGTH: f64 = 3.0
+priv const MIN_LENGTH_BEFORE_MERGE: f64 = 1.0
 
 /// `page.extract_tables()`: each table's rows, with `.None` for a cell that does not exist.
 pub fn Page.extract_tables(p: Page) -> Vec<Vec<Vec<Option<str>>>> {
@@ -22,6 +22,9 @@ pub fn Page.extract_tables(p: Page) -> Vec<Vec<Vec<Option<str>>>> {
 
 /// `page.find_tables()` with the default settings: tables ruled by lines, rects and the straight
 /// parts of curves. The search is quadratic in the number of rulings, as the original's is.
+///
+/// It can differ from the original when a ruling has an infinite coordinate. Snapping then yields
+/// NaN, and where Python's sort leaves a NaN depends on the rest of the list; here it goes last.
 pub fn Page.find_tables(p: Page) -> Vec<Table> {
     let edges = p.edges(true)
     edges.append_move(p.edges(false))

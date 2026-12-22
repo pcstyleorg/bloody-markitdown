@@ -1,8 +1,8 @@
 namespace markitdown.pdfplumb
 
 /// `page.within_bbox(bbox)`: a page holding only the objects that lie entirely inside `bbox`. Fails
-/// with `ValueError` when `bbox` is empty or reaches outside the page. Nothing but that check and
-/// the new `bbox` matters to the OCR converter, so it can call `check_crop` instead.
+/// with `ValueError` when `bbox` is empty or reaches outside the page. `check_crop` makes the same
+/// check without copying any object.
 pub fn Page.within_bbox(p: Page, bbox: BBox) -> Page fails { markitdown.core.Error } {
     p.check_crop(bbox)?
     Page {
