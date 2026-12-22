@@ -248,3 +248,94 @@ test "the image callback gives attributes" {
     assert convert<Never>(doc, "", { img => if (img.alt_text ?? "").starts_with("custom") { .Some([("data-k", (img.alt_text ?? "").clone()), ("src", "x.png")]) } else { .None } })? == "<p><img data-k=\"custom1\" src=\"x.png\" /><img alt=\"plain\" src=\"data:image/png;base64,iVBORw==\" /></p>"
 }
 
+test "a link with no target fails only if written" {
+    let doc = markitdown.docxread.Document { children: [.Paragraph(markitdown.docxread.Paragraph { children: [.Hyperlink(markitdown.docxread.Hyperlink { children: [.Run(markitdown.docxread.Run { children: [.Text("")] })] })] }), .Paragraph(markitdown.docxread.Paragraph { children: [.Run(markitdown.docxread.Run { children: [.Text("y")] })] })] }
+    assert convert<Never>(doc, "", { _ => .None })? == "<p>y</p>"
+}
+
+test "a link with no target and text fails" {
+    let doc = markitdown.docxread.Document { children: [.Paragraph(markitdown.docxread.Paragraph { children: [.Hyperlink(markitdown.docxread.Hyperlink { children: [.Run(markitdown.docxread.Run { children: [.Text("x")] })] })] })] }
+    let r = try convert<Never>(doc, "", { _ => .None })
+    assert r == .Err(markitdown.core.failed("AttributeError", "'NoneType' object has no attribute 'replace'"))
+}
+
+test "more invalid lines" {
+    let doc = markitdown.docxread.Document { children: [.Paragraph(markitdown.docxread.Paragraph { children: [.Run(markitdown.docxread.Run { children: [.Text("x")] })], style_id: .Some("A") }), .Paragraph(markitdown.docxread.Paragraph { children: [.Run(markitdown.docxread.Run { children: [.Text("y")] })], style_name: .Some("Überschrift") })] }
+    assert convert<Never>(doc, "p.A => h1 extra\np.A => 'h2'\np:ordered-list(x) => ol\nhighlight[color=yellow] => mark\nbr => hr\nbr[type='other'] => hr\np[style-name='x => p\np.Überschrift => h1\np[style-name='Überschrift'] => h5\np.A => h6", { _ => .None })? == "<h6>x</h6><h5>y</h5>"
+}
+
+test "matchers with ids, names and numbering together" {
+    let doc = markitdown.docxread.Document { children: [.Paragraph(markitdown.docxread.Paragraph { children: [.Run(markitdown.docxread.Run { children: [.Text("a")] })], style_id: .Some("X"), style_name: .Some("Y"), numbering: .Some(markitdown.docxread.NumberingLevel { level_index: "1", is_ordered: false }) }), .Paragraph(markitdown.docxread.Paragraph { children: [.Run(markitdown.docxread.Run { children: [.Text("b")] })], style_id: .Some("X"), style_name: .Some("Z") }), .Paragraph(markitdown.docxread.Paragraph { children: [.Run(markitdown.docxread.Run { children: [.Text("c")] })], style_id: .Some("X"), style_name: .Some("Y") })] }
+    assert convert<Never>(doc, "p.X[style-name='Y']:unordered-list(2) => li.n\np.X[style-name='Z'] => h2\np.X => h3", { _ => .None })? == "<li class=\"n\">a</li><h2>b</h2><h3>c</h3>"
+}
+
+test "collapsible paragraphs merge" {
+    let doc = markitdown.docxread.Document { children: [.Paragraph(markitdown.docxread.Paragraph { children: [.Run(markitdown.docxread.Run { children: [.Text("a")] })], style_id: .Some("A") }), .Paragraph(markitdown.docxread.Paragraph { children: [.Run(markitdown.docxread.Run { children: [.Text("b")] })], style_id: .Some("A") }), .Paragraph(markitdown.docxread.Paragraph { children: [.Run(markitdown.docxread.Run { children: [.Text("c")] })], style_id: .Some("B") }), .Paragraph(markitdown.docxread.Paragraph { children: [.Run(markitdown.docxread.Run { children: [.Text("d")] })], style_id: .Some("A") })] }
+    assert convert<Never>(doc, "p.A => p\np.B => p.b", { _ => .None })? == "<p>ab</p><p class=\"b\">c</p><p>d</p>"
+}
+
+test "normal and heading paragraphs with numbering" {
+    let doc = markitdown.docxread.Document { children: [.Paragraph(markitdown.docxread.Paragraph { children: [.Run(markitdown.docxread.Run { children: [.Text("a")] })], style_name: .Some("Normal"), numbering: .Some(markitdown.docxread.NumberingLevel { level_index: "0", is_ordered: false }) }), .Paragraph(markitdown.docxread.Paragraph { children: [.Run(markitdown.docxread.Run { children: [.Text("b")] })], style_id: .Some("Heading1"), style_name: .Some("heading 1"), numbering: .Some(markitdown.docxread.NumberingLevel { level_index: "0", is_ordered: true }) }), .Paragraph(markitdown.docxread.Paragraph { children: [.Run(markitdown.docxread.Run { children: [.Text("c")] })], style_name: .Some("Normal") })] }
+    assert convert<Never>(doc, "", { _ => .None })? == "<ul><li>a</li></ul><h1>b</h1><p>c</p>"
+}
+
+test "adjacent bookmarks with one name merge" {
+    let doc = markitdown.docxread.Document { children: [.Paragraph(markitdown.docxread.Paragraph { children: [.Bookmark("a"), .Bookmark("a"), .Bookmark("b")] })] }
+    assert convert<Never>(doc, "", { _ => .None })? == "<p><a id=\"a\"></a><a id=\"b\"></a></p>"
+}
+
+test "control separators split tokens" {
+    let doc = markitdown.docxread.Document { children: [.Paragraph(markitdown.docxread.Paragraph { children: [.Run(markitdown.docxread.Run { children: [.Text("x")] })], style_id: .Some("A") })] }
+    assert convert<Never>(doc, "p.A=>h2", { _ => .None })? == "<h2>x</h2>"
+}
+
+test "comment labels without initials" {
+    let doc = markitdown.docxread.Document { children: [.Paragraph(markitdown.docxread.Paragraph { children: [.CommentReference("1"), .CommentReference("2"), .CommentReference("1")] })], comments: [markitdown.docxread.Comment { id: "1", body: [], author_initials: .Some("") }, markitdown.docxread.Comment { id: "2", body: [.Paragraph(markitdown.docxread.Paragraph { children: [.Run(markitdown.docxread.Run { children: [.Text("two")] })] })] }, markitdown.docxread.Comment { id: "1", body: [.Paragraph(markitdown.docxread.Paragraph { children: [.Run(markitdown.docxread.Run { children: [.Text("dup")] })] })], author_initials: .Some("Z") }] }
+    assert convert<Never>(doc, "comment-reference => sup", { _ => .None })? == "<p><sup><a href=\"#comment-1\" id=\"comment-ref-1\">[Z1]</a><a href=\"#comment-2\" id=\"comment-ref-2\">[2]</a><a href=\"#comment-1\" id=\"comment-ref-1\">[Z3]</a></sup></p><dl><dt id=\"comment-1\">Comment [Z1]</dt><dd><p>dup <a href=\"#comment-ref-1\">↑</a></p></dd><dt id=\"comment-2\">Comment [2]</dt><dd><p>two <a href=\"#comment-ref-2\">↑</a></p></dd><dt id=\"comment-1\">Comment [Z3]</dt><dd><p>dup <a href=\"#comment-ref-1\">↑</a></p></dd></dl>"
+}
+
+test "table that starts with a paragraph" {
+    let doc = markitdown.docxread.Document { children: [.Table(markitdown.docxread.Table { children: [.Paragraph(markitdown.docxread.Paragraph { children: [.Run(markitdown.docxread.Run { children: [.Text("odd")] })] }), .Row(markitdown.docxread.TableRow { children: [.Cell(markitdown.docxread.TableCell { children: [.Checkbox(true)] })], is_header: true })] })] }
+    assert convert<Never>(doc, "", { _ => .None })? == "<table><p>odd</p><tr><td><input checked=\"checked\" type=\"checkbox\" /></td></tr></table>"
+}
+
+test "runs with mapped attributes collapse only when equal" {
+    let doc = markitdown.docxread.Document { children: [.Paragraph(markitdown.docxread.Paragraph { children: [.Run(markitdown.docxread.Run { children: [.Text("a")], style_id: .Some("A") }), .Run(markitdown.docxread.Run { children: [.Text("b")], style_id: .Some("A") }), .Run(markitdown.docxread.Run { children: [.Text("c")], style_id: .Some("B") }), .Run(markitdown.docxread.Run { children: [.Text("d")], style_id: .Some("C") }), .Run(markitdown.docxread.Run { children: [.Text("e")], style_id: .Some("C") })] })] }
+    assert convert<Never>(doc, "r.A => span.x\nr.B => span.y\nr.C => span.x", { _ => .None })? == "<p><span class=\"x\">ab</span><span class=\"y\">c</span><span class=\"x\">de</span></p>"
+}
+
+test "separators in nested collapses" {
+    let doc = markitdown.docxread.Document { children: [.Paragraph(markitdown.docxread.Paragraph { children: [.Run(markitdown.docxread.Run { children: [.Text("1")] })], style_id: .Some("A") }), .Paragraph(markitdown.docxread.Paragraph { children: [.Run(markitdown.docxread.Run { children: [.Text("2")] })], style_id: .Some("A") }), .Paragraph(markitdown.docxread.Paragraph { children: [.Run(markitdown.docxread.Run { children: [.Text("3")] })], style_id: .Some("B") })] }
+    assert convert<Never>(doc, "p.A => div.box > pre:separator('|')\np.B => div.box > pre:separator(' + ')", { _ => .None })? == "<div class=\"box\"><pre>1|2 + 3</pre></div>"
+}
+
+test "image inside a hyperlink" {
+    let doc = markitdown.docxread.Document { children: [.Paragraph(markitdown.docxread.Paragraph { children: [.Hyperlink(markitdown.docxread.Hyperlink { children: [.Run(markitdown.docxread.Run { children: [.Image(markitdown.docxread.Image { alt_text: .Some("q\"uote"), content_type: .Some("image/png"), data: [137, 80, 78, 71] })] })], href: .Some("http://x/?a=1&b=2") })] })] }
+    assert convert<Never>(doc, "", { _ => .None })? == "<p><a href=\"http://x/?a=1&amp;b=2\"><img alt=\"q&quot;uote\" src=\"data:image/png;base64,iVBORw==\" /></a></p>"
+}
+
+test "whitespace-only text survives" {
+    let doc = markitdown.docxread.Document { children: [.Paragraph(markitdown.docxread.Paragraph { children: [.Run(markitdown.docxread.Run { children: [.Text(" ")] })] }), .Paragraph(markitdown.docxread.Paragraph { children: [.Run(markitdown.docxread.Run { children: [.Text("\n")] })] })] }
+    assert convert<Never>(doc, "", { _ => .None })? == "<p> </p><p>\n</p>"
+}
+
+test "fresh wrapper over collapsible list items" {
+    let doc = markitdown.docxread.Document { children: [.Paragraph(markitdown.docxread.Paragraph { children: [.Run(markitdown.docxread.Run { children: [.Text("a")] })], numbering: .Some(markitdown.docxread.NumberingLevel { level_index: "0", is_ordered: true }) }), .Paragraph(markitdown.docxread.Paragraph { children: [.Run(markitdown.docxread.Run { children: [.Text("b")] })], style_id: .Some("Plain") }), .Paragraph(markitdown.docxread.Paragraph { children: [.Run(markitdown.docxread.Run { children: [.Text("c")] })], numbering: .Some(markitdown.docxread.NumberingLevel { level_index: "0", is_ordered: true }) })] }
+    assert convert<Never>(doc, "p.Plain => ol > li > p", { _ => .None })? == "<ol><li>a<p>b</p></li><li>c</li></ol>"
+}
+
+test "ignored comment reference never looks the comment up" {
+    let doc = markitdown.docxread.Document { children: [.Paragraph(markitdown.docxread.Paragraph { children: [.Run(markitdown.docxread.Run { children: [.Text("a")] }), .CommentReference("nope")] })] }
+    assert convert<Never>(doc, "", { _ => .None })? == "<p>a</p>"
+}
+
+test "note references inside table headers" {
+    let doc = markitdown.docxread.Document { children: [.Table(markitdown.docxread.Table { children: [.Row(markitdown.docxread.TableRow { children: [.Cell(markitdown.docxread.TableCell { children: [.Paragraph(markitdown.docxread.Paragraph { children: [.NoteReference(markitdown.docxread.NoteKey { kind: .Footnote, id: "1" })] })] })], is_header: true })] })], notes: [markitdown.docxread.Note { key: markitdown.docxread.NoteKey { kind: .Footnote, id: "1" }, body: [.Paragraph(markitdown.docxread.Paragraph { children: [.Run(markitdown.docxread.Run { children: [.Text("n")] })] })] }] }
+    assert convert<Never>(doc, "", { _ => .None })? == "<table><thead><tr><th><p><sup><a href=\"#footnote-1\" id=\"footnote-ref-1\">[1]</a></sup></p></th></tr></thead></table><ol><li id=\"footnote-1\"><p>n <a href=\"#footnote-ref-1\">↑</a></p></li></ol>"
+}
+
+test "duplicate notes keep the last" {
+    let doc = markitdown.docxread.Document { children: [.Paragraph(markitdown.docxread.Paragraph { children: [.NoteReference(markitdown.docxread.NoteKey { kind: .Footnote, id: "1" })] })], notes: [markitdown.docxread.Note { key: markitdown.docxread.NoteKey { kind: .Footnote, id: "1" }, body: [.Paragraph(markitdown.docxread.Paragraph { children: [.Run(markitdown.docxread.Run { children: [.Text("first")] })] })] }, markitdown.docxread.Note { key: markitdown.docxread.NoteKey { kind: .Footnote, id: "1" }, body: [.Paragraph(markitdown.docxread.Paragraph { children: [.Run(markitdown.docxread.Run { children: [.Text("second")] })] })] }] }
+    assert convert<Never>(doc, "", { _ => .None })? == "<p><sup><a href=\"#footnote-1\" id=\"footnote-ref-1\">[1]</a></sup></p><ol><li id=\"footnote-1\"><p>second <a href=\"#footnote-ref-1\">↑</a></p></li></ol>"
+}
+
