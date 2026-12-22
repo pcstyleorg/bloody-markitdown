@@ -1,0 +1,413 @@
+namespace markitdown.media
+
+/// What `pydub.AudioSegment` holds after `from_file` and what its `export(format="wav")` writes:
+/// interleaved little-endian frames, with 8-bit audio unsigned again.
+@derive(Eq, Show)
+pub struct Segment {
+    pub channels: u64
+    pub sample_width: u64
+    pub frame_rate: u64
+    pub data: Vec<u8>
+}
+
+/// `AudioSegment.from_file(stream, format=...)` for a stream with no file name, then `export`
+/// to WAV: `ffprobe` (or `avprobe`) reads the stream from stdin to pick a PCM codec, and
+/// `ffmpeg` (or `avconv`) decodes it to WAV on stdout.
+pub fn pydub_from_file(data: [u8], format: str) -> Segment needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { markitdown.core.Error } {
+    let prober = if pydub_which("avprobe") { "avprobe" } else { "ffprobe" }
+    let converter = if pydub_which("avconv") { "avconv" } else { "ffmpeg" }
+    let probe: Vec<str> = [prober.clone(), "-of", "json", "-v", "info", "-show_format", "-show_streams"]
+    if prober == "ffprobe" {
+        probe.push("-read_ahead_limit")
+        probe.push("-1")
+        probe.push("cache:pipe:0")
+    } else {
+        probe.push("-")
+    }
+    let probed = run_piped(probe, data) catch { e => fail spawn_failed(e, prober) }
+    let info = py_json_loads(decode_ignore(probed.stdout))?
+    let acodec: Option<str> = .None
+    if truthy_value(info) {
+        acodec = .Some(pick_acodec(info, decode_ignore(probed.stderr))?)
+    }
+    let argv: Vec<str> = [converter.clone(), "-y", "-f", format.clone()]
+    if converter == "ffmpeg" {
+        argv.push("-read_ahead_limit")
+        argv.push("-1")
+        argv.push("-i")
+        argv.push("cache:pipe:0")
+    } else {
+        argv.push("-i")
+        argv.push("-")
+    }
+    if acodec is .Some(codec) {
+        argv.push("-acodec")
+        argv.push(codec)
+    }
+    argv.push("-vn")
+    argv.push("-f")
+    argv.push("wav")
+    argv.push("-")
+    let decoded = run_piped(argv, data) catch { e => fail spawn_failed(e, converter) }
+    let rc = returncode(decoded.exit)
+    if rc != 0 || decoded.stdout.len() == 0 {
+        fail markitdown.core.failed("CouldntDecodeError", "Decoding failed. ffmpeg returned error code: $rc\n\nOutput from ffmpeg/avlib:\n\n${decode_ignore(decoded.stderr)}")
+    }
+    let wav = decoded.stdout
+    fix_wav_headers(mut wav)?
+    segment_from_wav(wav)?
+}
+
+priv fn spawn_failed(e: std.sys.IoError, program: str) -> markitdown.core.Error {
+    markitdown.core.failed(py_oserror_name(e.kind), py_oserror_text(e, program))
+}
+
+/// `pydub.utils.which`: the current directory, then each `PATH` entry.
+priv fn pydub_which(name: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let dirs: Vec<str> = ["."]
+    if std.sys.Env.var("PATH") is .Some(path) {
+        for d in path.split(":") { dirs.push(d.clone()) }
+    }
+    for d in dirs {
+        let p = if d == "" { name.clone() } else if d.ends_with("/") { "$d$name" } else { "$d/$name" }
+        if is_executable_file(p) { return true }
+    }
+    false
+}
+
+/// `bytes.decode("utf-8", "ignore")`: invalid bytes are dropped.
+pub fn decode_ignore(b: [u8]) -> str {
+    let out = std.text.Builder.with_capacity(b.len())
+    let at: u64 = 0
+    while at < b.len() {
+        let c = b[at]
+        let need: u64 = if c < 0x80 { 0 } else if c >= 0xC2 && c <= 0xDF { 1 } else if c >= 0xE0 && c <= 0xEF { 2 } else if c >= 0xF0 && c <= 0xF4 { 3 } else { 99 }
+        if need == 99 {
+            at += 1
+            continue
+        }
+        let ok = true
+        let k: u64 = 1
+        while k <= need {
+            if at + k >= b.len() {
+                ok = false
+                break
+            }
+            let n = b[at + k]
+            let lo: u8 = if k == 1 && c == 0xE0 { 0xA0 } else if k == 1 && c == 0xF0 { 0x90 } else { 0x80 }
+            let hi: u8 = if k == 1 && c == 0xED { 0x9F } else if k == 1 && c == 0xF4 { 0x8F } else { 0xBF }
+            if n < lo || n > hi {
+                ok = false
+                break
+            }
+            k += 1
+        }
+        if ok {
+            out.push_utf8(b[at..(at + need + 1)]) catch { _ => {} }
+            at += need + 1
+        } else {
+            at += k
+        }
+    }
+    out.finish()
+}
+
+priv fn truthy_value(v: std.json.Value) -> bool {
+    match v {
+        .Null => false,
+        .Bool { value } => value,
+        .Number { value } => (std.num.parse_f64(value.text) ?? 1.0) != 0.0,
+        .Str { value } => value.len() > 0,
+        .List { items } => items.len() > 0,
+        .Object { keys, .. } => keys.len() > 0,
+    }
+}
+
+/// `info["streams"]` filtered to `codec_type == "audio"`, with Python's exceptions.
+priv fn audio_streams(info: std.json.Value) -> Vec<std.json.Value> fails { markitdown.core.Error } {
+    let .Object { .. } = info else {
+        fail markitdown.core.failed("TypeError", "list indices must be integers or slices, not str")
+    }
+    let streams = info.get_view("streams") ?? fail markitdown.core.failed("KeyError", "'streams'")
+    let .List { items } = streams else {
+        fail markitdown.core.failed("TypeError", "string indices must be integers, not 'str'")
+    }
+    let out: Vec<std.json.Value> = []
+    for i in 0..items.len() {
+        let s = items.get(i)
+        let .Object { .. } = s else {
+            fail markitdown.core.failed("TypeError", "'${py_type_name(s)}' object is not subscriptable")
+        }
+        let kind = s.get_view("codec_type") ?? fail markitdown.core.failed("KeyError", "'codec_type'")
+        if kind is .Str { value } && value == "audio" { out.push(s.clone()) }
+    }
+    out
+}
+
+/// Whether a stream property counts as unset for `set_property`: absent, or equal to `0`.
+priv fn unset(v: Option<std.json.Value>) -> bool {
+    match v {
+        .None => true,
+        .Some(x) => match x {
+            .Number { value } => (std.num.parse_f64(value.text) ?? 1.0) == 0.0,
+            .Bool { value } => !value,
+            _ => false,
+        },
+    }
+}
+
+/// `v[key]` as an owned value, or `.None`.
+priv fn owned_field(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    if v.get_view(key) is .Some(x) { .Some(x.to_owned()) } else { .None }
+}
+
+priv fn number(n: u64) -> std.json.Value { std.json.Value.from_u64(n) }
+
+/// The `-acodec` `from_file` passes: `mediainfo_json`'s stream, amended from `ffprobe`'s
+/// stderr, gives `pcm_u8` or `pcm_s<bits>le`, with 16 bits for float MP3 and AAC.
+priv fn pick_acodec(info: std.json.Value, stderr: str) -> str fails { markitdown.core.Error } {
+    let audio = audio_streams(info)?
+    if audio.len() == 0 { fail markitdown.core.failed("IndexError", "list index out of range") }
+    let stream = audio[0].clone()
+    let index = stream.get_view("index") ?? fail markitdown.core.failed("KeyError", "'index'")
+    let id = match index {
+        .Number { value } => std.num.parse_u64(value.text) ?? std.u64.MAX,
+        _ => std.u64.MAX,
+    }
+    let extra = extra_info(stderr)
+    let tokens: Vec<str> = []
+    let found = false
+    for e in extra {
+        if e.0 == id {
+            tokens = e.1.clone()
+            found = true
+        }
+    }
+    if !found { fail markitdown.core.failed("KeyError", py_str(index)) }
+    let sample_fmt: Option<std.json.Value> = owned_field(stream, "sample_fmt")
+    let bits: Option<std.json.Value> = owned_field(stream, "bits_per_sample")
+    for t in tokens {
+        if sample_token_bits(t) is .Some((fmt, b)) {
+            if unset(sample_fmt) { sample_fmt = .Some(std.json.Value.Str { value: fmt }) }
+            if unset(bits) { bits = .Some(number(b)) }
+        } else if float_token(t, "flt") {
+            if unset(sample_fmt) { sample_fmt = .Some(std.json.Value.Str { value: t.clone() }) }
+            if unset(bits) { bits = .Some(number(32)) }
+        } else if float_token(t, "dbl") {
+            if unset(sample_fmt) { sample_fmt = .Some(std.json.Value.Str { value: t.clone() }) }
+            if unset(bits) { bits = .Some(number(64)) }
+        }
+    }
+    let codec = stream.get_view("codec_name")
+    let fltp = sample_fmt is .Some(.Str { value }) && value == "fltp"
+    let lossy = codec is .Some(.Str { value }) && (value == "mp3" || value == "mp4" || value == "aac" || value == "webm" || value == "ogg")
+    let depth: i64 = if fltp && lossy {
+        16
+    } else {
+        let .Some(b) = bits else { fail markitdown.core.failed("KeyError", "'bits_per_sample'") }
+        match b {
+            .Number { value } => if value.text.contains(".") || value.text.contains("e") || value.text.contains("E") {
+                (std.num.parse_f64(value.text) ?? 0.0).to_i64()
+            } else {
+                std.num.parse_i64(value.text) ?? 0
+            },
+            .Bool { value } => if value { 1 } else { 0 },
+            _ => fail markitdown.core.failed("TypeError", "%d format: a real number is required, not ${py_type_name(b)}"),
+        }
+    }
+    if depth == 8 { "pcm_u8" } else { "pcm_s${depth}le" }
+}
+
+/// The `[su]NN[p] (MM bit)` and `[su]NN[p][ (default)]` tokens: the sample format and its bits.
+priv fn sample_token_bits(t: str) -> Option<(str, u64)> {
+    if t.len() < 2 || (t.byte(0) != 's' && t.byte(0) != 'u') { return .None }
+    let at: u64 = 1
+    while at < t.len() && at < 3 && t.byte(at) >= '0' && t.byte(at) <= '9' { at += 1 }
+    if at == 1 { return .None }
+    let bits = std.num.parse_u64(t[1..at]) ?? 0
+    if at < t.len() && t.byte(at) == 'p' { at += 1 }
+    let fmt: str = t[..at].clone()
+    let rest: str = t[at..].clone()
+    if rest == "" || rest == " (default)" { return .Some((fmt, bits)) }
+    if rest.starts_with(" (") && rest.ends_with(" bit)") {
+        let digits: str = rest[2..(rest.len() - 5)].clone()
+        if digits.len() >= 1 && digits.len() <= 2 && (std.num.parse_u64(digits) ?? 100) < 100 {
+            return .Some((fmt, bits))
+        }
+    }
+    .None
+}
+
+priv fn float_token(t: str, name: str) -> bool {
+    if !t.starts_with(name) { return false }
+    let rest: str = t[name.len()..].clone()
+    if rest.starts_with("p") { rest = rest[1..].clone() }
+    rest == "" || rest == " (default)"
+}
+
+/// `pydub.utils.get_extra_info`: for every `Stream #0:N` line of `stderr`, its fields split on
+/// `:` and `,`, joined with the next line when that line is indented at least as deeply and is
+/// not another stream.
+priv fn extra_info(stderr: str) -> Vec<(u64, Vec<str>)> {
+    let lines = stderr.split("\n")
+    let out: Vec<(u64, Vec<str>)> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = lines[i].clone()
+        let at = line.find(" Stream #0") catch { NotFound { .. } => {
+            i += 1
+            continue
+        } }
+        let lead = at + 1
+        let first_space = lead
+        while first_space > 0 && line.byte(first_space - 1) == ' ' { first_space -= 1 }
+        let space_start = lead - first_space
+        let p = lead + 9
+        if p >= line.len() || (line.byte(p) != ':' && line.byte(p) != '.') {
+            i += 1
+            continue
+        }
+        let d = p + 1
+        let e = d
+        while e < line.len() && line.byte(e) >= '0' && line.byte(e) <= '9' { e += 1 }
+        if e == line.len() && e > d + 1 { e -= 1 }
+        if e == d || e == line.len() {
+            i += 1
+            continue
+        }
+        let id = std.num.parse_u64(line[d..e]) ?? 0
+        let content: str = line[e..].clone()
+        let next_used = false
+        if i + 1 < lines.len() {
+            let next = lines[i + 1].clone()
+            let sp: u64 = 0
+            while sp < next.len() && next.byte(sp) == ' ' { sp += 1 }
+            let is_stream = next[sp..].starts_with("Stream")
+            if !is_stream && sp > 0 && sp < next.len() {
+                next_used = true
+                if space_start <= sp {
+                    content.push(",")
+                    content.push(next[sp..])
+                }
+            }
+        }
+        let tokens: Vec<str> = []
+        let piece = ""
+        for ch in content.chars() {
+            if ch == ':' || ch == ',' {
+                if piece != "" { tokens.push(markitdown.core.strip(piece).clone()) }
+                piece = ""
+            } else {
+                let b = std.text.Builder.new()
+                let _ = b.push_scalar(ch)
+                piece.push(b.finish())
+            }
+        }
+        if piece != "" { tokens.push(markitdown.core.strip(piece).clone()) }
+        out.push((id, tokens))
+        i += if next_used { 2 } else { 1 }
+    }
+    out
+}
+
+/// One `WavSubChunk`: its id, where its header starts, and the size it declares.
+@derive(Copy)
+priv struct SubChunk {
+    id: u32
+    pos: u64
+    size: u64
+}
+
+priv fn u32_at(d: [u8], at: u64) -> u64 {
+    d[at].to_u64() | (d[at + 1].to_u64() << 8) | (d[at + 2].to_u64() << 16) | (d[at + 3].to_u64() << 24)
+}
+
+priv fn tag(s: [u8]) -> u32 { s[0].to_u32() | (s[1].to_u32() << 8) | (s[2].to_u32() << 16) | (s[3].to_u32() << 24) }
+
+/// `extract_wav_headers`: at most ten chunks after the RIFF header, stopping at `data`.
+priv fn wav_headers(d: [u8]) -> Vec<SubChunk> {
+    let out: Vec<SubChunk> = []
+    let pos: u64 = 12
+    while pos + 8 <= d.len() && out.len() < 10 {
+        let c = SubChunk { id: tag(d[pos..(pos + 4)]), pos, size: u32_at(d, pos + 4) }
+        out.push(c)
+        if c.id == tag(b"data") { break }
+        pos += c.size + 8
+    }
+    out
+}
+
+/// `fix_wav_headers`: sets the RIFF and data sizes to what `ffmpeg` actually wrote.
+priv fn fix_wav_headers(mut d: Vec<u8>) fails { markitdown.core.Error } {
+    let headers = wav_headers(d)
+    if headers.len() == 0 || headers[headers.len() - 1].id != tag(b"data") { return }
+    if d.len() > 4_294_967_296 { fail markitdown.core.failed("CouldntDecodeError", "Unable to process >4GB files") }
+    put_u32(mut d, 4, d.len() - 8)
+    let pos = headers[headers.len() - 1].pos
+    put_u32(mut d, pos + 4, d.len() - pos - 8)
+}
+
+priv fn put_u32(mut d: Vec<u8>, at: u64, v: u64) {
+    d[at] = v.to_u8()
+    d[at + 1] = (v >> 8).to_u8()
+    d[at + 2] = (v >> 16).to_u8()
+    d[at + 3] = (v >> 24).to_u8()
+}
+
+/// `AudioSegment(wav_bytes)` (`read_wav_audio`, the 8-bit sign flip and the 24-to-32-bit
+/// widening) followed by the checks `export(format="wav")` makes as it writes the header.
+priv fn segment_from_wav(d: [u8]) -> Segment fails { markitdown.core.Error } {
+    let headers = wav_headers(d)
+    let fmt_found = false
+    let fmt = SubChunk { id: 0, pos: 0, size: 0 }
+    for h in headers {
+        if !fmt_found && h.id == tag(b"fmt ") {
+            fmt = h
+            fmt_found = true
+        }
+    }
+    if !fmt_found || fmt.size < 16 { fail markitdown.core.failed("CouldntDecodeError", "Couldn't find fmt header in wav data") }
+    let p = fmt.pos + 8
+    if p + 16 > d.len() { fail markitdown.core.failed("error", "unpack_from requires a buffer of at least 2 bytes for unpacking 2 bytes at offset 0 (actual buffer size is 0)") }
+    let audio_format = d[p].to_u64() | (d[p + 1].to_u64() << 8)
+    if audio_format != 1 && audio_format != 0xFFFE {
+        let hex = ""
+        let digits: [u8; 16] = b"0123456789ABCDEF"
+        let started = false
+        for i in 0..4 {
+            let nib = (audio_format >> ((3 - i) * 4)) & 15
+            if nib != 0 || started || i == 3 {
+                started = true
+                let b = std.text.Builder.new()
+                b.push_byte(digits[nib])
+                hex.push(b.finish())
+            }
+        }
+        fail markitdown.core.failed("CouldntDecodeError", "Unknown audio format 0x$hex in wav data")
+    }
+    let channels = d[p + 2].to_u64() | (d[p + 3].to_u64() << 8)
+    let rate = u32_at(d, p + 4)
+    let bits = d[p + 14].to_u64() | (d[p + 15].to_u64() << 8)
+    let last = headers[headers.len() - 1]
+    if last.id != tag(b"data") { fail markitdown.core.failed("CouldntDecodeError", "Couldn't find data header in wav data") }
+    let start = std.num.min(last.pos + 8, d.len())
+    let end = std.num.min(start + last.size, d.len())
+    let width = bits / 8
+    let raw: Vec<u8> = d[start..end].to_vec()
+    if width == 3 {
+        if raw.len() == 0 { fail markitdown.core.failed("IndexError", "index out of range") }
+        let wide = std.bytes.Bytes.with_capacity(raw.len() / 3 * 4)
+        let i: u64 = 0
+        while i + 3 <= raw.len() {
+            wide.push_byte(if raw[i + 2] > 0x7F { 0xFF } else { 0x00 })
+            wide.push_bytes(raw[i..(i + 3)])
+            i += 3
+        }
+        raw = std.bytes.Bytes.into_vec(move wide)
+        width = 4
+    }
+    if channels < 1 { fail markitdown.core.failed("Error", "bad # of channels") }
+    if width < 1 || width > 4 { fail markitdown.core.failed("Error", "bad sample width") }
+    if rate == 0 { fail markitdown.core.failed("Error", "bad frame rate") }
+    Segment { channels, sample_width: width, frame_rate: rate, data: raw }
+}
