@@ -38,7 +38,12 @@ priv fn convert_pdf(data: [u8], info: markitdown.core.StreamInfo, opts: markitdo
     budget.check()?
     match (try convert_bounded(data, opts, limits, mut budget)) {
         .Ok(markdown) => markitdown.core.Converted { markdown },
-        .Err(e) => fail markitdown.pdf.terminal(e, budget),
+        .Err(e) => {
+            let t = markitdown.pdf.terminal(e, budget)
+            // A picture's own limit, raised outside the budget, stops the conversion too.
+            if t is markitdown.core.Error.Limit(m) { fail budget.exceeded(m) }
+            fail t
+        },
     }
 }
 
@@ -342,7 +347,7 @@ priv fn error_text(e: markitdown.core.Error) -> str {
 }
 
 /// One page of `_ocr_full_pages`: its covering picture, read by the model.
-priv fn full_page(mut pages: markitdown.pdf.Pages, i: u64, encrypted: bool, prompt: str, limits: Limits, mut budget: markitdown.core.Budget) -> OcrResult needs { markitdown.core.Llm } fails { markitdown.core.Error } {
+priv fn full_page(mut pages: markitdown.pdf.Pages, i: u64, encrypted: bool, prompt: str, limits: Limits, mut budget: markitdown.core.Budget) -> Reading needs { markitdown.core.Llm } fails { markitdown.core.Error } {
     let page = markitdown.pdfinterp.run_page(mut pages.doc, pages.refs[i], i + 1, mut budget)?
     let plumb = markitdown.pdfplumb.page_at(page, pages.geometries[i], pages.doctops[i])
     check_render(plumb, plumb.bbox, 300.0, limits)?

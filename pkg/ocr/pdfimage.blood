@@ -19,8 +19,13 @@ pub fn picture_bytes(mut doc: markitdown.pdfdoc.Document, s: markitdown.pdfdoc.S
     let w = dim(mut doc, s.dict, "Width", "W")?
     let h = dim(mut doc, s.dict, "Height", "H")?
     limits.check_pixels(w.to_f64(), h.to_f64(), 1.0)?
-    let data = doc.stream_data(s)?
-    if last == "DCTDecode" || last == "DCT" {
+    let jpeg = last == "DCTDecode" || last == "DCT"
+    let mask = bool_entry(mut doc, s.dict, "ImageMask", "IM")
+    let bpc: u64 = if mask { 1 } else { int_entry(mut doc, s.dict, "BitsPerComponent", "BPC") ?? 8 }
+    let space = if mask || jpeg { Space { comps: 1 } } else { color_space(mut doc, entry(mut doc, s.dict, "ColorSpace", "CS"), 0)? }
+    let row_bytes = (w * space.comps * bpc + 7) / 8
+    let data = if jpeg { doc.stream_data(s)? } else { samples(mut doc, s, filters, row_bytes * h)? }
+    if jpeg {
         if keep_jpeg {
             limits.check_bytes(data.len())?
             return (data, "image/jpeg")
@@ -31,14 +36,10 @@ pub fn picture_bytes(mut doc: markitdown.pdfdoc.Document, s: markitdown.pdfdoc.S
         }
         return (png_bytes(decoded, limits)?, "image/png")
     }
-    let mask = bool_entry(mut doc, s.dict, "ImageMask", "IM")
-    let bpc: u64 = if mask { 1 } else { int_entry(mut doc, s.dict, "BitsPerComponent", "BPC") ?? 8 }
     if !(bpc == 1 || bpc == 2 || bpc == 4 || bpc == 8 || bpc == 16) {
         fail markitdown.core.failed("ValueError", "unsupported BitsPerComponent $bpc")
     }
-    let space = if mask { Space { comps: 1 } } else { color_space(mut doc, entry(mut doc, s.dict, "ColorSpace", "CS"), 0)? }
     let decode = decode_array(mut doc, s.dict, space, bpc, mask)
-    let row_bytes = (w * space.comps * bpc + 7) / 8
     if data.len() / row_bytes < h { fail markitdown.core.failed("ValueError", "image data is shorter than its size") }
     let max = (1u64 << bpc) - 1
     let pixels: Vec<u8> = Vec.with_capacity(w * h * 4)
@@ -70,6 +71,22 @@ priv fn png_bytes(picture: image.Image, limits: Limits) -> Vec<u8> fails { marki
     }
     limits.check_bytes(png.len())?
     png
+}
+
+/// The first `needed` bytes of the picture's samples. A stream that is unfiltered or only
+/// `FlateDecode`d is inflated no further than that, as PDFium reads no more of it than the picture
+/// needs; other filter chains, and encrypted documents, go through `Document.stream_data`.
+priv fn samples(mut doc: markitdown.pdfdoc.Document, s: markitdown.pdfdoc.Stream, filters: Vec<str>, needed: u64) -> Vec<u8> fails { markitdown.core.Error } {
+    let params = entry(mut doc, s.dict, "DecodeParms", "DP")
+    let plain = !doc.encrypted() && params is .Null
+    if plain && filters.is_empty() { return s.raw.view_of()[..std.num.min<u64>(needed, s.raw.len())].to_vec() }
+    if plain && filters.len() == 1 && (filters[0] == "FlateDecode" || filters[0] == "Fl") {
+        let out: Vec<u8> = []
+        let opts = std.compress.deflate.Options { max_out: needed, max_blocks: std.u64.MAX, size_hint: std.num.min<u64>(needed, 16_777_216) }
+        let r = try std.compress.deflate.inflate_zlib_prefix_into(s.raw, opts, mut out)
+        if r is .Ok(.Complete { .. }) || r is .Ok(.PrefixReached { .. }) { return out }
+    }
+    doc.stream_data(s)?
 }
 
 /// A color space reduced to what turning samples into RGB needs.

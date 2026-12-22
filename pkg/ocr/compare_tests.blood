@@ -117,3 +117,34 @@ test "the PDF converter takes a PDF extension or MIME type unless the bytes are 
     assert !accepts(.Pdf, zip, upper)
     assert !accepts(.Pdf, pdf, none)
 }
+
+/// Answers 200 `x`s, as the original's limit tests do.
+layer markitdown.core.Llm.OcrLong: markitdown.core.Llm {
+    fn configured() -> bool { true }
+    fn caption(req: markitdown.core.CaptionRequest) -> Option<str> {
+        let _ = req.image.len()
+        let out = std.text.Builder.new()
+        for _ in 0..200 { out.push_byte('x') }
+        .Some(out.finish())
+    }
+}
+
+priv fn pdf_with_limits(pdf: markitdown.core.PdfLimits) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data = std.sys.Fs.read("pkg/ocr/testdata/ocr/pdf_image_start.pdf")?
+    let budget = markitdown.core.Budget { archive: markitdown.core.ArchiveLimits {}, pdf: pdf.clone() }
+    let info = markitdown.core.StreamInfo { extension: .Some(".pdf") }
+    let r = provide { markitdown.core.Llm.OcrLong } { try convert(.Pdf, data, info, markitdown.core.Options {}, Limits {}, mut budget) }
+    match r {
+        .Ok(c) => "OK ${markitdown.core.char_len(c.markdown)}",
+        .Err(e) => if e is markitdown.core.Error.Limit(m) && budget.failure == .Some(m.clone()) { "Limit: $m" } else { "other" },
+    }
+}
+
+test "the PDF character and output limits stop the conversion where the original's do" {
+    provide { std.sys.Host } {
+        assert pdf_with_limits(markitdown.core.PdfLimits { max_total_chars: 150 })? == "Limit: PDF total character limit exceeded"
+        assert pdf_with_limits(markitdown.core.PdfLimits { max_total_chars: 250 })? == "OK 352"
+        assert pdf_with_limits(markitdown.core.PdfLimits { max_output_chars: 100 })? == "Limit: PDF output character limit exceeded"
+        assert pdf_with_limits(markitdown.core.PdfLimits { max_output_chars: 300 })? == "Limit: PDF output character limit exceeded"
+    }
+}

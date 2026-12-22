@@ -33,6 +33,29 @@ def jpeg(mode, size):
     return b.getvalue()
 
 
+def one_image_pdf(image_dict, data, text=b"A small picture with a big stream"):
+    content = b"BT /F1 12 Tf 72 700 Td (" + text + b") Tj ET\nq 100 0 0 100 72 500 cm /I Do Q\n"
+    objs = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> /XObject << /I 5 0 R >> >> /Contents 6 0 R >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        image_dict + b" /Length %d >>stream\n" % len(data) + data + b"\nendstream",
+        b"<< /Length %d >>stream\n" % len(content) + content + b"\nendstream",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for i, body in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % i + body + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1)
+    for o in offsets:
+        out += b"%010d 00000 n \n" % o
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, xref)
+    return bytes(out)
+
+
 def mixed_pdf():
     """Text around pictures: a JPEG sent as it is, one reaching past the page's edge, one with a
     soft mask, one with a Decode array, and a Flate gray picture inside a form, on a 90-degree
@@ -96,6 +119,10 @@ def made_fixtures():
     a.save(os.path.join(here, "gen_two_pages.pdf"), save_all=True, append_images=[b])
     with open(os.path.join(here, "gen_mixed.pdf"), "wb") as f:
         f.write(mixed_pdf())
+    # A 10 by 10 picture whose stream inflates to 64 MB: only its first 100 bytes may be read.
+    bomb = zlib.compress(bytes(64 * 1024 * 1024), 9)
+    with open(os.path.join(here, "gen_big_stream.pdf"), "wb") as f:
+        f.write(one_image_pdf(b"<< /Type /XObject /Subtype /Image /Width 10 /Height 10 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode", bomb))
     # Damaged and odd input.
     for name, data in (("edge_empty.pdf", b""), ("edge_garbage.pdf", b"%PDF-1.4\nnot really a pdf\n")):
         with open(os.path.join(here, name), "wb") as f:
@@ -167,7 +194,9 @@ for name in sorted(os.listdir(here)):
             rows.append(f"{name}\timage/jpeg\t{zlib.crc32(s.get_data()):08x}")
             continue
         w, h = s["Width"], s["Height"]
-        if name.startswith("gen_"):
+        if name == "gen_big_stream.pdf":
+            rgb = bytes(10 * 10 * 3)
+        elif name.startswith("gen_"):
             kind = name[4:-4]
             mode = {"bw": "1", "pal": "P", "rgb": "RGB", "gray": "L", "cmyk": "CMYK"}.get(kind)
             rgb = picture(mode, (160, 90)).convert("RGB").tobytes()

@@ -44,3 +44,24 @@ test "picture_bytes turns each PDF picture into the pixels the PDF describes" {
     let n = provide { std.sys.Host } { check_pictures()? }
     assert n >= 12
 }
+
+priv fn full_pages_of(name: str) -> str needs { std.sys.Fs, markitdown.core.Llm } fails { std.sys.IoError } {
+    let data = std.sys.Fs.read("pkg/ocr/testdata/ocr/$name")?
+    let budget = markitdown.core.Budget.new()
+    markitdown.core.normalize_output((try ocr_full_pages(data, DEFAULT_PROMPT, Limits {}, mut budget)).ok() ?? "failed")
+}
+
+// The page markers are the original's; what is sent for a page is the port's own stand-in for a
+// rendering, so there is no output of the original to compare with.
+test "a scanned page is sent as its picture and any other page is an error line" {
+    provide { std.sys.Host, markitdown.core.Llm.OcrPdf } {
+        let two = full_pages_of("gen_two_pages.pdf")?
+        assert two == "## Page 1\n\n*[Image OCR]\nOCR image/jpeg 1618 f77763a8\nline2 <&> é\n[End OCR]*\n\n## Page 2\n\n*[Image OCR]\nOCR image/jpeg 884 f1680d20\nline2 <&> é\n[End OCR]*"
+        let pal = full_pages_of("gen_pal.pdf")?
+        assert pal == "## Page 1\n\n*[Image OCR]\nOCR image/png\nline2 <&> é\n[End OCR]*"
+        let text = full_pages_of("pdf_image_start.pdf")?
+        assert text == "## Page 1\n\n*[Error processing page 1: page 1 is not one scanned picture, and Blood cannot render PDF pages]*"
+        let none = full_pages_of("edge_garbage.pdf")?
+        assert none == "*[Error: Could not process scanned PDF]*"
+    }
+}
