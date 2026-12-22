@@ -1,0 +1,28 @@
+{
+ "name": "id_workload",
+ "env": {
+  "AZURE_TENANT_ID": "tid",
+  "AZURE_CLIENT_ID": "cid",
+  "AZURE_FEDERATED_TOKEN_FILE": "TOKFILE"
+ },
+ "az": null,
+ "responses": [
+  {
+   "status": 200,
+   "headers": {},
+   "body": "{\"token_type\": \"Bearer\", \"expires_in\": 3599, \"ext_expires_in\": 3599, \"access_token\": \"aad-token\"}"
+  }
+ ],
+ "token": "aad-token",
+ "requests": [
+  {
+   "method": "POST",
+   "url": "https://login.microsoftonline.com/tid/oauth2/v2.0/token",
+   "headers": {
+    "content-type": "application/x-www-form-urlencoded"
+   },
+   "body": "client_assertion=federated-jwt%0A&client_assertion_type=urn%3Aietf%3Aparams%3Aoauth%3Aclient-assertion-type%3Ajwt-bearer&client_id=cid&grant_type=client_credentials&scope=https%3A%2F%2Fcognitiveservices.azure.com%2F.default"
+  }
+ ],
+ "sleeps": []
+}

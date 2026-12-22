@@ -1,0 +1,29 @@
+{
+ "name": "id_cli_ok",
+ "env": {},
+ "az": "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$AZ_LOG\"\npwd >> \"$AZ_LOG\"\necho \"NO_COLOR=$AZURE_CORE_NO_COLOR\" >> \"$AZ_LOG\"\necho '{\"accessToken\": \"cli-token\", \"expiresOn\": \"2030-01-01 00:00:00.000000\", \"expires_on\": 1893456000, \"subscription\": \"s\", \"tenant\": \"t\", \"tokenType\": \"Bearer\"}'\n",
+ "responses": [
+  "CONNFAIL",
+  "CONNFAIL",
+  "CONNFAIL",
+  "CONNFAIL",
+  "CONNFAIL",
+  "CONNFAIL"
+ ],
+ "token": "cli-token",
+ "requests": [
+  {
+   "method": "GET",
+   "url": "http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=https://cognitiveservices.azure.com",
+   "headers": {},
+   "body": ""
+  }
+ ],
+ "sleeps": [],
+ "az_log": "account\nget-access-token\n--output\njson\n--resource\nhttps://cognitiveservices.azure.com\n/usr/bin\nNO_COLOR=true\n",
+ "az_result": {
+  "code": 0,
+  "stdout": "{\"accessToken\": \"cli-token\", \"expiresOn\": \"2030-01-01 00:00:00.000000\", \"expires_on\": 1893456000, \"subscription\": \"s\", \"tenant\": \"t\", \"tokenType\": \"Bearer\"}\n",
+  "stderr": ""
+ }
+}
