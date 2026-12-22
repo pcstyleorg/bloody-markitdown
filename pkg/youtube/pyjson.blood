@@ -82,10 +82,8 @@ pub fn py_first(v: std.json.Value) -> std.json.Value fails { markitdown.core.Err
             let d = std.text.decode_char(value, 0)
             std.json.Value.Str { value: value[..d.len].clone() }
         },
-        .Object { .. } => match v.get_view("0") {
-            // JSON keys are strings, so the integer key 0 is never there.
-            _ => fail markitdown.core.failed("KeyError", "0"),
-        },
+        // JSON keys are strings, so the integer key 0 is never there.
+        .Object { .. } => fail markitdown.core.failed("KeyError", "0"),
         _ => fail markitdown.core.failed("TypeError", "'${py_type(v)}' object is not subscriptable"),
     }
 }

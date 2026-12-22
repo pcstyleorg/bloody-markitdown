@@ -68,7 +68,7 @@ pub struct TranscriptList {
 }
 
 /// One timed line of a transcript.
-@derive(Show)
+@derive(Eq, Show)
 pub struct Snippet {
     pub text: str
     pub start: f64
@@ -76,7 +76,7 @@ pub struct Snippet {
 }
 
 /// `FetchedTranscript`.
-@derive(Show)
+@derive(Eq, Show)
 pub struct FetchedTranscript {
     pub snippets: Vec<Snippet> = []
     pub video_id: str

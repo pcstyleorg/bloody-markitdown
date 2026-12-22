@@ -1,0 +1,99 @@
+namespace markitdown.youtube
+
+// Expected values come from running the original (Python 3.12, requests 2.34.2).
+
+test "video IDs come from the URL forms the original reads" {
+    assert video_id("https://www.youtube.com/watch?v=V2qZ_lgxTzg") == .Some("V2qZ_lgxTzg")
+    assert video_id("https://youtu.be/V2qZ_lgxTzg") == .Some("V2qZ_lgxTzg")
+    assert video_id("https://www.youtube.com/shorts/V2qZ_lgxTzg") == .Some("V2qZ_lgxTzg")
+    assert video_id("https://www.youtube.com/embed/V2qZ_lgxTzg") == .Some("V2qZ_lgxTzg")
+    assert video_id("https://m.youtube.com/watch?v=abc") == .Some("abc")
+    assert video_id("https://www.youtube.com/watch?v=") == .None
+    assert video_id("https://www.youtube.com/watch?x=1&v=a+b%20c&v=second") == .Some("a b c")
+    assert video_id("https://youtu.be/") == .None
+    assert video_id("https://youtu.be/abc;params?x") == .Some("abc")
+    assert video_id("https://www.youtube.com/shorts/") == .None
+    assert video_id("https://WWW.YOUTUBE.COM/embed/X1") == .Some("X1")
+    assert video_id("https://www.youtube.com:443/watch?v=a") == .None
+    assert video_id("  https://youtu.be/sp") == .Some("sp")
+    assert video_id("https://you\ttu.be/tab") == .Some("tab")
+    assert video_id("youtu.be/x") == .None
+    assert video_id("//youtu.be/x") == .Some("x")
+    assert video_id("https://www.youtube.com/watch/?v=q") == .Some("q")
+    assert video_id("https://www.youtube.com/watch?v=a#frag") == .Some("a")
+    assert video_id("https://www.youtube.com/watch;p?v=a") == .Some("a")
+}
+
+test "accepts HTML from a YouTube video URL only" {
+    let html = markitdown.core.StreamInfo { extension: .Some(".html") }
+    assert accepts([], markitdown.core.StreamInfo { url: .Some("https://www.youtube.com/watch?v=V2qZ_lgxTzg"), ..html.clone() })
+    assert accepts([], markitdown.core.StreamInfo { url: .Some("https://youtu.be/V2qZ_lgxTzg"), ..html.clone() })
+    assert accepts([], markitdown.core.StreamInfo { url: .Some("https://www.youtube.com/shorts/V2qZ_lgxTzg"), ..html.clone() })
+    assert accepts([], markitdown.core.StreamInfo { url: .Some("https%3A%2F%2Fwww.youtube.com%2Fwatch%5C%3Fv%5C%3Dabc"), ..html.clone() })
+    assert accepts([], markitdown.core.StreamInfo { url: .Some("https://www.youtube.com/watch?v=a"), mimetype: .Some("TEXT/HTML; charset=x") })
+    assert accepts([], markitdown.core.StreamInfo { url: .Some("https://www.youtube.com/watch?v=a"), extension: .Some(".HTM") })
+    assert !accepts([], markitdown.core.StreamInfo { url: .Some("https://www.youtube.com/watch?v=a"), extension: .Some(".txt"), mimetype: .Some("text/plain") })
+    assert !accepts([], markitdown.core.StreamInfo { url: .Some("https://example.com/watch?v=a"), ..html.clone() })
+    assert !accepts([], html)
+}
+
+test "html_unescape follows html.unescape" {
+    assert html_unescape("a &amp; b") == "a & b"
+    assert html_unescape("&#39;x&#x27;") == "'x'"
+    assert html_unescape("&amp;amp;") == "&amp;"
+    assert html_unescape("&notit;") == "\u{ac}it;"
+    assert html_unescape("&notin;") == "\u{2209}"
+    assert html_unescape("&#0;") == "\u{fffd}"
+    assert html_unescape("&#128;") == "\u{20ac}"
+    assert html_unescape("&#x110000;") == "\u{fffd}"
+    assert html_unescape("&#55296;") == "\u{fffd}"
+    assert html_unescape("&#1;") == ""
+    assert html_unescape("&ampx") == "&x"
+    assert html_unescape("&; & x &#; &#xZ &bogus;") == "&; & x &#; &#xZ &bogus;"
+    assert html_unescape("&Eacute") == "\u{c9}"
+    assert html_unescape("&eacute;s") == "\u{e9}s"
+    assert html_unescape("&AMP") == "&"
+    assert html_unescape("&#99999999999999999999;") == "\u{fffd}"
+}
+
+test "py_float_repr follows repr(float)" {
+    assert py_float_repr(1.0) == "1.0"
+    assert py_float_repr(0.1) == "0.1"
+    assert py_float_repr(1e16) == "1e+16"
+    assert py_float_repr(1e15) == "1000000000000000.0"
+    assert py_float_repr(1.5e-7) == "1.5e-07"
+    assert py_float_repr(0.0001) == "0.0001"
+    assert py_float_repr(0.00001) == "1e-05"
+    assert py_float_repr(123456789012345680.0) == "1.2345678901234568e+17"
+    assert py_float_repr(-0.0) == "-0.0"
+    assert py_float_repr(1e300) == "1e+300"
+    assert py_float_repr(2.5e-5) == "2.5e-05"
+}
+
+test "prepare_url follows requests" {
+    assert prepare_url("https://www.youtube.com/watch?v=a b")? == "https://www.youtube.com/watch?v=a%20b"
+    assert prepare_url("https://www.youtube.com/watch?v=caf\u{e9}")? == "https://www.youtube.com/watch?v=caf%C3%A9"
+    assert prepare_url("https://www.youtube.com/watch?v=a%41%zz%7e")? == "https://www.youtube.com/watch?v=a%2541%25zz%257E"
+    assert prepare_url("https://www.youtube.com/watch?v=a\"<>{}|\\^`")? == "https://www.youtube.com/watch?v=a%22%3C%3E%7B%7D%7C%5C%5E%60"
+    assert prepare_url("https://www.youtube.com/watch?v=a#b c")? == "https://www.youtube.com/watch?v=a#b%20c"
+    assert prepare_url("https://WWW.YouTube.com/api/../x?y=1")? == "https://www.youtube.com/x?y=1"
+    assert prepare_url("https://www.youtube.com")? == "https://www.youtube.com/"
+    assert prepare_url("https://www.youtube.com/watch?v=%")? == "https://www.youtube.com/watch?v=%25"
+    assert prepare_url("https://www.youtube.com/watch?v=a%2fb%41")? == "https://www.youtube.com/watch?v=a%2FbA"
+    let missing = try prepare_url("www.youtube.com/x")
+    assert missing == .Err(markitdown.core.failed("MissingSchema", "Invalid URL 'www.youtube.com/x': No scheme supplied. Perhaps you meant https://www.youtube.com/x?"))
+    let no_host = try prepare_url("https:///x")
+    assert no_host == .Err(markitdown.core.failed("InvalidURL", "Invalid URL 'https:///x': No host supplied"))
+}
+
+test "parse_transcript keeps elements with text and fails as Python does" {
+    let got = parse_transcript("<transcript><text start=\"1_0\" dur=\" 2. \">a &amp;lt;i&amp;gt;b</text><text start=\"x\"/></transcript>")?
+    assert got.len() == 1
+    assert got[0].text == "a b"
+    assert got[0].start == 10.0
+    assert got[0].duration == 2.0
+    assert (try parse_transcript("")) == .Err(markitdown.core.failed("ParseError", "no element found: line 1, column 0"))
+    assert (try parse_transcript(" \n  ")) == .Err(markitdown.core.failed("ParseError", "no element found: line 2, column 2"))
+    assert (try parse_transcript("<t><text start=\"1__0\">a</text></t>")) == .Err(markitdown.core.failed("ValueError", "could not convert string to float: '1__0'"))
+    assert (try parse_transcript("<t><text>a</text></t>")) == .Err(markitdown.core.failed("KeyError", "'start'"))
+}

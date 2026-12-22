@@ -226,8 +226,9 @@ priv fn encode_invalid(component: str, path: bool) -> str {
     let i: u64 = 0
     while i < n {
         let b = component.byte(i)
-        if b == '%' && encoded {
-            out.push("%")
+        let escape = b == '%' && i + 2 < n && std.text.is_ascii_hexdigit(component.byte(i + 1)) && std.text.is_ascii_hexdigit(component.byte(i + 2))
+        if escape {
+            out.push(if encoded { "%" } else { "%25" })
             out.push(std.text.ascii_upper_str(component[i + 1..i + 3].clone()))
             i += 3
             continue
@@ -375,6 +376,7 @@ priv fn inflate_any(data: [u8]) -> Vec<u8> fails { std.compress.deflate.Error } 
 priv fn header_encoding(headers: http.ClientHeaders) -> Option<str> {
     let .Some(ct) = headers.get("Content-Type") else { return .None }
     let parts = ct.split(";")
+    if parts.is_empty() { return .None }
     let kind = std.text.trim(parts[0])
     for i in 1..parts.len() {
         let p = std.text.trim(parts[i])
