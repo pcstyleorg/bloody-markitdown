@@ -16,7 +16,7 @@ priv struct OpenFigure { name: str, bbox: Box, matrix: Matrix, below: Vec<Item> 
 
 /// One `PDFPageInterpreter`: a page's contents or a form.
 priv struct Frame {
-    content: Content
+    content: markitdown.pdfdoc.ContentParser
     /// The object numbers of its content streams.
     ids: Vec<u64>
     /// An index into `Cache.resources`.
@@ -68,21 +68,22 @@ pub fn run_page_cached(
     if cache.resources.is_empty() { cache.resources.push(move resources) } else { cache.resources[0] = move resources }
     let streams: Vec<markitdown.pdfdoc.Stream> = []
     let ids: Vec<u64> = []
-    let contents = doc.lookup(page.dict, "Contents")
+    let contents = doc.try_resolve(page.dict.get("Contents"))?
     let parts: Vec<markitdown.pdfdoc.Obj> = if contents is .Array(v) { v.clone() } else { [move contents] }
     for part in parts {
-        if part is .Ref { num, .. } {
-            match move doc.resolve(part) {
-                .Stream(s) => {
+        match move doc.try_resolve(part)? {
+            .Stream(s) => {
+                // Only a stream that is an object of its own runs.
+                if s.num is .Some(n) {
+                    ids.push(n)
                     streams.push(move s)
-                    ids.push(num)
-                },
-                _ => {},
-            }
+                }
+            },
+            _ => {},
         }
     }
-    let dev = Device { ctm }
-    let frames: Vec<Frame> = [new_frame(open_content(move streams), move ids, 0, ctm)]
+    let dev = Device { ctm, images: Set.new() }
+    let frames: Vec<Frame> = [new_frame(markitdown.pdfdoc.ContentParser.new(move streams), move ids, 0, ctm)]
     let drawn: u64 = 0
     while !frames.is_empty() {
         let top = frames.len() - 1
@@ -112,7 +113,7 @@ pub fn run_page_cached(
 }
 
 /// `init_state`.
-priv fn new_frame(move content: Content, move ids: Vec<u64>, resources: u64, ctm: Matrix) -> Frame {
+priv fn new_frame(move content: markitdown.pdfdoc.ContentParser, move ids: Vec<u64>, resources: u64, ctm: Matrix) -> Frame {
     let gray = ColorSpace { name: "DeviceGray", n: .Int(1) }
     let graphics = Graphics { scolor: Color { parts: [0.0] }, ncolor: Color { parts: [0.0] }, scs: gray.clone(), ncs: gray }
     Frame { content, ids, resources, ctm, text: TextState {}, graphics }
@@ -135,7 +136,7 @@ priv fn open_form(call: Call, frames: Vec<Frame>, mut dev: Device, mut doc: mark
     for f in frames {
         if f.ids.contains(form.id) { running = true }
     }
-    let content = if running { open_content([]) } else { decoded_content(move form.data) }
+    let content = if running { markitdown.pdfdoc.ContentParser.new([]) } else { markitdown.pdfdoc.ContentParser.from_data(move form.data) }
     let next = new_frame(move content, if running { [] } else { [form.id] }, resources, ctm)
     next.figure = .Some(move figure)
     next
@@ -154,8 +155,14 @@ priv fn close_figure(mut dev: Device, move open: OpenFigure) {
     dev.items.push(.Figure(Figure { name, bbox, matrix, items }))
 }
 
-/// `render_image` in a figure of its own.
-priv fn draw_image(mut dev: Device, name: str, move s: markitdown.pdfdoc.Stream, mut doc: markitdown.pdfdoc.Document) {
+/// `render_image` in a figure of its own. `id` is the image's object number, if it has one.
+priv fn draw_image(mut dev: Device, name: str, move s: markitdown.pdfdoc.Stream, id: Option<u64>, mut doc: markitdown.pdfdoc.Document) {
+    if id is .Some(n) {
+        if !dev.images.insert(n) {
+            dev.copied += s.raw.len()
+            if dev.copied > MAX_IMAGE_COPIES { s.raw = [] }
+        }
+    }
     let open = open_figure(mut dev, name, IDENTITY, Box { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 })
     let width = first_of(s.dict, "W", "Width")
     let height = first_of(s.dict, "H", "Height")
@@ -163,11 +170,17 @@ priv fn draw_image(mut dev: Device, name: str, move s: markitdown.pdfdoc.Stream,
         bbox: open.bbox
         name: name.clone()
         stream: s
-        srcsize: (number(doc.resolve(width)), number(doc.resolve(height)))
+        srcsize: (size_of(mut doc, width), size_of(mut doc, height))
         mcid: dev.mcid
         tag: dev.tag.clone()
     }))
     close_figure(mut dev, move open)
+}
+
+/// A size as a number. pdfminer leaves a reference as it is, so one it cannot follow is no error here.
+priv fn size_of(mut doc: markitdown.pdfdoc.Document, o: markitdown.pdfdoc.Obj) -> Option<f64> {
+    let r = try doc.try_resolve(o)
+    if r is .Ok(v) { number(v) } else { .None }
 }
 
 /// `PDFStream.get_any`.
@@ -202,9 +215,10 @@ priv fn Frame.run(
     mut budget: markitdown.core.Budget,
 ) -> Option<Call> fails { markitdown.core.Error } {
     loop {
-        match move next_step(mut f.content, mut doc)? {
-            .Operand(o) => f.args.push(move o),
-            .Operator(name) => {
+        let .Some(step) = f.content.next(mut doc)? else { return .None }
+        match move step {
+            .Obj(o) => f.args.push(move o),
+            .Keyword(name) => {
                 let op = name.replace("*", "_a").replace("\"", "_w").replace("'", "_q")
                 let .Some(n) = arity(op) else { continue }
                 let have = f.args.len()
@@ -220,13 +234,12 @@ priv fn Frame.run(
                     f.do_text(op, args, mut dev, mut doc, mut cache, mut budget)?
                 } else if op == "EI" {
                     if args[0] is .Stream(s) {
-                        if s.dict.has("W") && s.dict.has("H") { draw_image(mut dev, "inline", s.clone(), mut doc) }
+                        if s.dict.has("W") && s.dict.has("H") { draw_image(mut dev, "inline", s.clone(), .None, mut doc) }
                     }
                 } else {
                     f.do_state(op, args, cache.resources[f.resources], mut dev)?
                 }
             },
-            .End => return .None,
         }
     }
 }
@@ -237,23 +250,23 @@ priv fn Frame.do_object(mut f: Frame, arg: markitdown.pdfdoc.Obj, mut dev: Devic
     let .Some(entry) = cache.resources[f.resources].xobjects.lookup(name) else { return .None }
     let .Ref { num, .. } = entry else { return .None }
     if cache.forms.contains(num) { return .Some(Call { name, form: num }) }
-    let .Stream(s) = doc.resolve(entry) else { return .None }
+    let .Stream(s) = doc.try_resolve(entry)? else { return .None }
     // The subtype is not resolved: pdfminer ignores an XObject that has it in another object.
     let .Name(subtype) = s.dict.get("Subtype") else { return .None }
     if subtype == "Form" && s.dict.has("BBox") {
         let own = s.dict.get("Resources")
         let form = Form {
-            id: num
-            bbox: list_value(mut doc, s.dict.get("BBox"))
-            matrix: if s.dict.has("Matrix") { .Some(list_value(mut doc, s.dict.get("Matrix"))) } else { .None }
-            own: if is_true(own) { .Some(dict_value(mut doc, own)) } else { .None }
+            id: s.num ?? num
+            bbox: doc.list_value(s.dict.get("BBox"))?
+            matrix: if s.dict.has("Matrix") { .Some(doc.list_value(s.dict.get("Matrix"))?) } else { .None }
+            own: if is_true(own) { .Some(doc.dict_value(own)?) } else { .None }
             data: doc.stream_data(s)?
         }
         cache.forms.insert(num, move form)
         return .Some(Call { name, form: num })
     }
     if subtype == "Image" && s.dict.has("Width") && s.dict.has("Height") {
-        draw_image(mut dev, name, move s, mut doc)
+        draw_image(mut dev, name, move s, .Some(num), mut doc)
     }
     .None
 }
