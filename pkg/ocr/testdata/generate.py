@@ -27,11 +27,75 @@ def picture(mode, size):
     return im.convert(mode)
 
 
+def jpeg(mode, size):
+    b = io.BytesIO()
+    picture(mode, size).save(b, format="JPEG")
+    return b.getvalue()
+
+
+def mixed_pdf():
+    """Text around pictures: a JPEG sent as it is, one reaching past the page's edge, one with a
+    soft mask, one with a Decode array, and a Flate gray picture inside a form, on a 90-degree
+    page and an upright one."""
+    rgb, gray = jpeg("RGB", (120, 60)), jpeg("L", (90, 40))
+    mask = zlib.compress(bytes([128]) * (120 * 60))
+    flate = zlib.compress(picture("L", (64, 32)).tobytes())
+    objs = []
+
+    def add(body):
+        objs.append(body)
+        return len(objs)
+
+    def stream(d, data):
+        return d.encode() + b" /Length %d >>stream\n" % len(data) + data + b"\nendstream"
+
+    font = add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    im_rgb = add(stream("<< /Type /XObject /Subtype /Image /Width 120 /Height 60 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode", rgb))
+    im_gray = add(stream("<< /Type /XObject /Subtype /Image /Width 90 /Height 40 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode", gray))
+    smask = add(stream("<< /Type /XObject /Subtype /Image /Width 120 /Height 60 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode", mask))
+    im_masked = add(stream(f"<< /Type /XObject /Subtype /Image /Width 120 /Height 60 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /SMask {smask} 0 R", rgb))
+    im_decode = add(stream("<< /Type /XObject /Subtype /Image /Width 90 /Height 40 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode /Decode [1 0]", gray))
+    im_flate = add(stream("<< /Type /XObject /Subtype /Image /Width 64 /Height 32 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode", flate))
+    form = add(stream(f"<< /Type /XObject /Subtype /Form /BBox [0 0 200 100] /Resources << /XObject << /F {im_flate} 0 R >> >>", b"q 128 0 0 64 10 10 cm /F Do Q"))
+    xobjects = f"/XObject << /A {im_rgb} 0 R /B {im_gray} 0 R /C {im_masked} 0 R /D {im_decode} 0 R /G {form} 0 R >>"
+    res = f"<< /Font << /F1 {font} 0 R >> {xobjects} >>"
+    c1 = (b"BT /F1 14 Tf 72 740 Td (Text before the pictures) Tj ET\n"
+          b"q 240 0 0 120 72 600 cm /A Do Q\n"
+          b"BT /F1 12 Tf 72 560 Td (Between pictures) Tj ET\n"
+          b"q 180 0 0 80 500 480 cm /B Do Q\n"
+          b"q 120 0 0 60 72 380 cm /C Do Q\n"
+          b"BT /F1 12 Tf 72 360 Td (After the masked one) Tj 0 -14 Td (and a second line) Tj ET\n"
+          b"q 90 0 0 40 72 280 cm /D Do Q\n"
+          b"q 1 0 0 1 300 150 cm /G Do Q\n"
+          b"BT /F1 10 Tf 72 100 Td (The end) Tj ET\n")
+    c2 = b"BT /F1 12 Tf 72 500 Td (Turned page) Tj ET\nq 240 0 0 120 72 300 cm /A Do Q\n"
+    s1 = add(stream("<<", c1))
+    s2 = add(stream("<<", c2))
+    pages_num = len(objs) + 4
+    p1 = add(f"<< /Type /Page /Parent {pages_num} 0 R /MediaBox [0 0 612 792] /Resources {res} /Contents {s1} 0 R >>".encode())
+    p2 = add(f"<< /Type /Page /Parent {pages_num} 0 R /MediaBox [0 0 612 792] /Rotate 90 /Resources {res} /Contents {s2} 0 R >>".encode())
+    cat = add(f"<< /Type /Catalog /Pages {pages_num} 0 R >>".encode())
+    assert add(f"<< /Type /Pages /Kids [{p1} 0 R {p2} 0 R] /Count 2 >>".encode()) == pages_num
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for i, body in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % i + body + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1)
+    for o in offsets:
+        out += b"%010d 00000 n \n" % o
+    out += b"trailer\n<< /Size %d /Root %d 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, cat, xref)
+    return bytes(out)
+
+
 def made_fixtures():
     for mode, name in (("RGB", "rgb"), ("L", "gray"), ("1", "bw"), ("P", "pal"), ("CMYK", "cmyk")):
         picture(mode, (160, 90)).save(os.path.join(here, f"gen_{name}.pdf"))
     a, b = picture("RGB", (100, 60)), picture("L", (80, 50))
     a.save(os.path.join(here, "gen_two_pages.pdf"), save_all=True, append_images=[b])
+    with open(os.path.join(here, "gen_mixed.pdf"), "wb") as f:
+        f.write(mixed_pdf())
     # Damaged and odd input.
     for name, data in (("edge_empty.pdf", b""), ("edge_garbage.pdf", b"%PDF-1.4\nnot really a pdf\n")):
         with open(os.path.join(here, name), "wb") as f:
