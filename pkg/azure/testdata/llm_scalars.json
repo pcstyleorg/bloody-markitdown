@@ -1,0 +1,169 @@
+{
+ "name": "llm_scalars",
+ "result": {
+  "contents": [
+   {
+    "kind": "document",
+    "mimeType": "",
+    "category": "letter",
+    "metadata": {
+     "author": "Zoë",
+     "pages": "3"
+    },
+    "markdown": "",
+    "fields": {
+     "yes": {
+      "type": "string",
+      "valueString": "yes"
+     },
+     "num": {
+      "type": "string",
+      "valueString": "12"
+     },
+     "date": {
+      "type": "string",
+      "valueString": "2026-01-01x"
+     },
+     "dash": {
+      "type": "string",
+      "valueString": "-x"
+     },
+     "colon": {
+      "type": "string",
+      "valueString": "a: b"
+     },
+     "hash": {
+      "type": "string",
+      "valueString": "a # b"
+     },
+     "quote": {
+      "type": "string",
+      "valueString": "it's"
+     },
+     "multi": {
+      "type": "string",
+      "valueString": "line one\n---\nline: three"
+     },
+     "empty": {
+      "type": "string",
+      "valueString": ""
+     },
+     "big": {
+      "type": "number",
+      "valueNumber": 1e+20
+     },
+     "huge": {
+      "type": "number",
+      "valueNumber": 1.5e+300
+     },
+     "half": {
+      "type": "number",
+      "valueNumber": 2.5
+     },
+     "tiny": {
+      "type": "number",
+      "valueNumber": 1e-07
+     },
+     "neg": {
+      "type": "number",
+      "valueNumber": -3.0
+     },
+     "int": {
+      "type": "integer",
+      "valueInteger": -42
+     },
+     "bool": {
+      "type": "boolean",
+      "valueBoolean": false
+     },
+     "when": {
+      "type": "date",
+      "valueDate": "2026-03-15"
+     },
+     "time": {
+      "type": "time",
+      "valueTime": "09:05"
+     },
+     "json": {
+      "type": "json",
+      "valueJson": {
+       "a": [
+        1,
+        2.0,
+        {
+         "b": null
+        }
+       ],
+       "c": {},
+       "d": [],
+       "e": "x: y"
+      }
+     },
+     "jsonlist": {
+      "type": "json",
+      "valueJson": [
+       [
+        1,
+        "a"
+       ],
+       {},
+       [],
+       "s"
+      ]
+     },
+     "jsonnull": {
+      "type": "json",
+      "valueJson": null
+     },
+     "objnull": {
+      "type": "object",
+      "valueObject": {
+       "a": {
+        "type": "string"
+       }
+      }
+     },
+     "objempty": {
+      "type": "object",
+      "valueObject": {}
+     },
+     "arrnested": {
+      "type": "array",
+      "valueArray": [
+       {
+        "type": "array",
+        "valueArray": [
+         {
+          "type": "string",
+          "valueString": "x"
+         },
+         {
+          "type": "integer",
+          "valueInteger": 1
+         }
+        ]
+       }
+      ]
+     },
+     "arrnull": {
+      "type": "array",
+      "valueArray": [
+       {
+        "type": "string"
+       }
+      ]
+     },
+     "unknown": {
+      "type": "weird",
+      "valueString": "hidden"
+     },
+     "Key: odd": {
+      "type": "string",
+      "valueString": "@at"
+     }
+    }
+   }
+  ]
+ },
+ "markdown": "---\nmimeType: unknown\nmetadata:\n  author: Zoë\n  pages: '3'\ncategory: letter\nfields:\n  'yes': 'yes'\n  num: '12'\n  date: '2026-01-01x'\n  dash: '-x'\n  colon: 'a: b'\n  hash: 'a # b'\n  quote: it's\n  multi: 'line one\n    ---\n    line: three'\n  empty: ''\n  big: 100000000000000000000\n  huge: 1500000000000000078757140382806630373056702871662238732373781173267703686983362293679557062620671796065556665749325817265413784853040645863467188277180060474272580801389863705606745350692182135089053429852456199917621678558451461320111979114170213741868888183230085264257173504208294580298189100810240\n  half: 2.5\n  tiny: 1e-07\n  neg: -3\n  int: -42\n  bool: false\n  when: '2026-03-15'\n  time: 09:05:00\n  json:\n    a:\n    - 1\n    - 2\n    - b: null\n    c: {}\n    d: []\n    e: 'x: y'\n  jsonlist:\n  - '[1, ''a'']'\n  - '[]'\n  - s\n  objnull: {}\n  arrnested:\n  - '[''x'', 1]'\n  'Key: odd': '@at'\n---"
+}

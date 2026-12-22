@@ -1,0 +1,578 @@
+namespace markitdown.azure
+
+// `azure.ai.contentunderstanding.to_llm_input` (`_patch_llm_input.py` in 1.2.0b3) with its
+// defaults: fields and Markdown included, no custom metadata.
+
+const PAGE_MARKER_PREFIX: str = "<!-- InputPageNumber:"
+const PAGE_BREAK: str = "<!-- PageBreak -->"
+
+/// How the SDK model classes a content item by its `kind`.
+@derive(Copy, Eq)
+priv enum ContentKind { Document, AudioVisual, Other }
+
+priv fn content_kind(c: PyVal) -> ContentKind {
+    match py_get(c, "kind") {
+        .Some(.Str(k)) => if k == "document" { .Document } else if k == "audioVisual" { .AudioVisual } else { .Other },
+        _ => .Other,
+    }
+}
+
+/// `to_llm_input(result)`. `result` is the `result` object of the operation's last response;
+/// `.None` is the original's `None`, which it refuses.
+pub fn to_llm_input(result: PyVal) -> str fails { markitdown.core.Error } {
+    if !(result is .Dict { .. }) {
+        fail markitdown.core.failed("TypeError", "Expected AnalysisResult, got ${py_type_name(result)}")
+    }
+    let contents: Vec<PyVal> = match py_attr(result, "contents") {
+        .Some(.List(items)) => items.clone(),
+        _ => [],
+    }
+    if contents.is_empty() { return "" }
+    let renderable = renderable_contents(contents)
+    if renderable.is_empty() { return "" }
+    let av_count: u64 = 0
+    for c in renderable {
+        if content_kind(c) is .AudioVisual { av_count += 1 }
+    }
+    let warnings: PyVal = py_value(result, "warnings")
+    let blocks: Vec<str> = []
+    for c in renderable {
+        if !(c is .Dict { .. }) {
+            fail markitdown.core.failed("AttributeError", "'${py_type_name(c)}' object has no attribute 'mime_type'")
+        }
+        let block = render_block(c, warnings, av_count > 1)?
+        if !block.is_empty() { blocks.push(block) }
+    }
+    std.text.join(blocks, "\n\n*****\n\n")
+}
+
+/// `_get_renderable_contents`: classification parents expanded into one item per segment,
+/// unless a routed item already stands for the segment.
+priv fn renderable_contents(contents: Vec<PyVal>) -> Vec<PyVal> {
+    let routed: Vec<str> = []
+    for c in contents {
+        if content_kind(c) is .Document && py_truthy(py_value(c, "category")) && py_truthy(py_value(c, "path")) {
+            routed.push(py_str(py_value(c, "path")))
+        }
+    }
+    let out: Vec<PyVal> = []
+    let expanded = false
+    for c in contents {
+        let segments = py_value(c, "segments")
+        if !(content_kind(c) is .Document && py_truthy(segments) && !py_truthy(py_value(c, "category"))) {
+            out.push(c.clone())
+            continue
+        }
+        expanded = true
+        let parent_path: str = match py_attr(c, "path") {
+            .Some(p) => py_str(p),
+            .None => "",
+        }
+        let .List(segs) = segments else { continue }
+        for seg in segs {
+            let seg_id = py_value(seg, "segmentId")
+            if py_truthy(seg_id) && routed.contains("$parent_path/${py_str(seg_id)}") { continue }
+            let md: PyVal = .None
+            let markdown = py_value(c, "markdown")
+            let span = py_value(seg, "span")
+            if py_truthy(markdown) && py_truthy(span) {
+                let offset = py_int_or(py_value(span, "offset"), 0)
+                let length = py_int_or(py_value(span, "length"), 0)
+                md = .Str(py_slice(py_str(markdown), offset, offset + length))
+            }
+            let keys: Vec<str> = ["kind", "mimeType", "startPageNumber", "endPageNumber", "markdown", "category"]
+            let vals: Vec<PyVal> = [
+                .Str("document"),
+                py_value(c, "mimeType"),
+                py_value(seg, "startPageNumber"),
+                py_value(seg, "endPageNumber"),
+                md,
+                py_value(seg, "category"),
+            ]
+            out.push(.Dict { keys, vals })
+        }
+    }
+    if expanded {
+        // A stable insertion sort by start page, as Python's `list.sort` keeps ties in order.
+        let i: u64 = 1
+        while i < out.len() {
+            let j = i
+            while j > 0 && sort_key(out[j - 1]) > sort_key(out[j]) {
+                out.swap(j - 1, j)
+                j -= 1
+            }
+            i += 1
+        }
+    }
+    out
+}
+
+priv fn sort_key(c: PyVal) -> i64 {
+    if content_kind(c) is .Document && py_attr(c, "startPageNumber") is .Some(v) { return py_int_or(v, 0) }
+    0
+}
+
+/// An `int`-typed attribute as a number, or `default` when it is missing or not a number.
+priv fn py_int_or(v: PyVal, default: i64) -> i64 {
+    match as_py_int(v) {
+        .Int(t) => std.num.parse_i64(t) ?? default,
+        _ => default,
+    }
+}
+
+/// Python's `s[start:end]` in characters, negative indices counting from the end.
+pub fn py_slice(s: str, start: i64, end: i64) -> str {
+    let n = markitdown.core.char_len(s).to_i64()
+    let a = if start < 0 { std.num.max<i64>(n + start, 0) } else { std.num.min<i64>(start, n) }
+    let b = if end < 0 { std.num.max<i64>(n + end, 0) } else { std.num.min<i64>(end, n) }
+    if a >= b { return "" }
+    s[char_offset(s, a.to_u64())..char_offset(s, b.to_u64())].clone()
+}
+
+/// The byte offset of character `idx`, or the length.
+priv fn char_offset(s: str, idx: u64) -> u64 {
+    let at: u64 = 0
+    let count: u64 = 0
+    while at < s.len() && count < idx {
+        at += std.text.decode_char(s, at).len
+        count += 1
+    }
+    at
+}
+
+/// `_render_content_block`: YAML front matter, then the Markdown with page markers.
+priv fn render_block(c: PyVal, warnings: PyVal, multi: bool) -> str fails { markitdown.core.Error } {
+    let kind = content_kind(c)
+    let keys: Vec<str> = []
+    let vals: Vec<PyVal> = []
+    let mime = py_value(c, "mimeType")
+    keys.push("mimeType")
+    vals.push(if py_truthy(mime) { mime } else { .Str("unknown") })
+    if py_attr(c, "metadata") is .Some(m) {
+        keys.push("metadata")
+        vals.push(m.to_owned())
+    }
+    if kind is .AudioVisual && multi {
+        if py_attr(c, "startTimeMs") is .Some(s) && py_attr(c, "endTimeMs") is .Some(e) {
+            keys.push("timeRange")
+            vals.push(.Str("${format_ms(py_int_or(s, 0))} \u{2013} ${format_ms(py_int_or(e, 0))}"))
+        }
+    }
+    let category = py_value(c, "category")
+    if py_truthy(category) {
+        keys.push("category")
+        vals.push(category)
+    }
+    if kind is .Document {
+        let pages = format_pages(c)
+        if !(pages is .None) {
+            keys.push("pages")
+            vals.push(pages)
+        }
+    }
+    let fields = py_value(c, "fields")
+    if py_truthy(fields) {
+        let resolved = resolve_fields(fields)?
+        if py_truthy(resolved) {
+            keys.push("fields")
+            vals.push(resolved)
+        }
+    }
+    if py_truthy(warnings) {
+        let list = format_warnings(warnings)
+        if py_truthy(list) {
+            keys.push("warnings")
+            vals.push(list)
+        }
+    }
+    let lines: Vec<str> = ["---"]
+    emit_mapping(mut lines, keys, vals, 0)
+    lines.push("---")
+    let front = std.text.join(lines, "\n")
+    let markdown = py_value(c, "markdown")
+    if !py_truthy(markdown) { return front }
+    let md = py_str(markdown)
+    if kind is .Document { md = add_page_markers(c, md) }
+    "$front\n$md"
+}
+
+/// `_format_time_range`'s `MM:SS`, with Python's floor division.
+priv fn format_ms(ms: i64) -> str {
+    let total = floor_div(ms, 1000)
+    let minutes = floor_div(total, 60)
+    let seconds = total - minutes * 60
+    "${pad2(minutes)}:${pad2(seconds)}"
+}
+
+priv fn floor_div(a: i64, b: i64) -> i64 {
+    let q = a / b
+    if (a % b != 0) && ((a < 0) != (b < 0)) { q - 1 } else { q }
+}
+
+/// `f"{n:02d}"`.
+priv fn pad2(n: i64) -> str {
+    if n >= 0 && n < 10 { return "0$n" }
+    if n < 0 && n > -10 { return "-0${-n}" }
+    "$n"
+}
+
+/// `_format_pages`: the page numbers as `1`, `"1-3"` or `"2-3, 5"`, or `.None`.
+priv fn format_pages(c: PyVal) -> PyVal {
+    if py_attr(c, "pages") is .Some(.List(pages)) && !pages.is_empty() {
+        let nums: Vec<i64> = []
+        for p in pages {
+            if py_attr(p, "pageNumber") is .Some(n) { nums.push(py_int_or(n, 0)) }
+        }
+        if !nums.is_empty() {
+            nums.sort()
+            return compress_pages(nums)
+        }
+    }
+    let .Some(start) = py_attr(c, "startPageNumber") else { return .None }
+    let .Some(end) = py_attr(c, "endPageNumber") else { return .None }
+    let s = as_py_int(start)
+    let e = as_py_int(end)
+    if py_repr(s) == py_repr(e) { return s }
+    .Str("${py_str(s)}-${py_str(e)}")
+}
+
+priv fn compress_pages(nums: Vec<i64>) -> PyVal {
+    if nums.len() == 1 { return .Int("${nums[0]}") }
+    let ranges: Vec<str> = []
+    let start = nums[0]
+    let prev = nums[0]
+    for i in 1..nums.len() {
+        let n = nums[i]
+        if n == prev + 1 {
+            prev = n
+        } else {
+            ranges.push(if start == prev { "$start" } else { "$start-$prev" })
+            start = n
+            prev = n
+        }
+    }
+    ranges.push(if start == prev { "$start" } else { "$start-$prev" })
+    .Str(std.text.join(ranges, ", "))
+}
+
+/// `_resolve_fields`.
+priv fn resolve_fields(fields: PyVal) -> PyVal fails { markitdown.core.Error } {
+    let keys: Vec<str> = []
+    let vals: Vec<PyVal> = []
+    if fields is .Dict { keys: names, vals: values } {
+        for i in 0..names.len() {
+            let v = resolve_field_value(values[i])?
+            if v is .None { continue }
+            keys.push(names[i].clone())
+            vals.push(v)
+        }
+    }
+    .Dict { keys, vals }
+}
+
+/// `_resolve_field_value`: objects and arrays resolved recursively, a leaf through `.value`.
+priv fn resolve_field_value(f: PyVal) -> PyVal fails { markitdown.core.Error } {
+    if f is .None {
+        fail markitdown.core.failed("AttributeError", "'NoneType' object has no attribute 'value'")
+    }
+    let kind: str = match py_get(f, "type") {
+        .Some(.Str(t)) => t.clone(),
+        _ => "",
+    }
+    if kind == "object" {
+        let obj = py_value(f, "valueObject")
+        return if py_truthy(obj) { resolve_fields(obj)? } else { .None }
+    }
+    if kind == "array" {
+        let .List(items) = py_value(f, "valueArray") else { return .None }
+        if items.is_empty() { return .None }
+        let out: Vec<PyVal> = []
+        for item in items {
+            let r = resolve_field_value(item)?
+            if !(r is .None) { out.push(r) }
+        }
+        return if out.is_empty() { .None } else { .List(out) }
+    }
+    let (attr, coerce): (str, str) = match kind {
+        "string" => ("valueString", "str"),
+        "integer" => ("valueInteger", "int"),
+        "number" => ("valueNumber", "float"),
+        "boolean" => ("valueBoolean", "raw"),
+        "date" => ("valueDate", "date"),
+        "time" => ("valueTime", "time"),
+        "json" => ("valueJson", "raw"),
+        _ => return .None,
+    }
+    let .Some(v) = py_attr(f, attr) else { return .None }
+    match coerce {
+        "str" => as_py_str(v),
+        "int" => as_py_int(v),
+        "float" => as_py_float(v),
+        "date" => as_py_date(v),
+        "time" => as_py_time(v),
+        _ => v.to_owned(),
+    }
+}
+
+/// `_format_warnings`: each warning's code, message and target, leaving out telemetry.
+priv fn format_warnings(warnings: PyVal) -> PyVal {
+    let out: Vec<PyVal> = []
+    let .List(items) = warnings else { return .List(out) }
+    for w in items {
+        // The SDK builds an `ODataV4Format`, which needs a code or a message; anything else stays
+        // a plain dict whose attributes all read as `None`.
+        let obj: PyVal = w.clone()
+        if py_get(w, "error") is .Some(inner) { obj = inner.to_owned() }
+        let code = py_value(obj, "code")
+        let message = py_value(obj, "message")
+        if !py_truthy(code) && !py_truthy(message) { continue }
+        if py_truthy(message) && markitdown.core.lstrip(py_str(message)).starts_with("LLMStats:") { continue }
+        let keys: Vec<str> = []
+        let vals: Vec<PyVal> = []
+        if py_truthy(code) { keys.push("code"); vals.push(code) }
+        if py_truthy(message) { keys.push("message"); vals.push(message) }
+        let target = py_value(obj, "target")
+        if py_truthy(target) { keys.push("target"); vals.push(target) }
+        if !keys.is_empty() { out.push(.Dict { keys, vals }) }
+    }
+    .List(out)
+}
+
+/// `_add_page_markers`.
+priv fn add_page_markers(c: PyVal, markdown: str) -> str {
+    if markdown.contains(PAGE_MARKER_PREFIX) { return markdown.clone() }
+    if py_attr(c, "pages") is .Some(.List(pages)) && !pages.is_empty() {
+        if markers_from_spans(markdown, pages) is .Some(r) { return r }
+    }
+    markers_from_breaks(markdown, c)
+}
+
+/// The matches of `\n*<!-- PageBreak -->\n*`, as byte ranges.
+priv fn page_breaks(s: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let last: u64 = 0
+    loop {
+        let at = std.text.find_from(s, PAGE_BREAK, last) catch { NotFound { .. } => break }
+        let start = at
+        while start > last && s.byte(start - 1) == '\n' { start -= 1 }
+        let end = at + PAGE_BREAK.len()
+        while end < s.len() && s.byte(end) == '\n' { end += 1 }
+        out.push((start, end))
+        last = end
+    }
+    out
+}
+
+/// `_page_markers_from_spans`, or `.None` when no page has a span. Offsets count characters.
+priv fn markers_from_spans(markdown: str, pages: Vec<PyVal>) -> Option<str> {
+    let markers: Vec<(i64, str)> = []
+    for page in pages {
+        if py_attr(page, "spans") is .Some(.List(spans)) && !spans.is_empty() {
+            let offset = py_int_or(py_value(spans[0], "offset"), 0)
+            markers.push((offset, py_str(py_value(page, "pageNumber"))))
+        }
+    }
+    if markers.is_empty() { return .None }
+    let i: u64 = 1
+    while i < markers.len() {
+        let j = i
+        while j > 0 && markers[j - 1].0 > markers[j].0 {
+            markers.swap(j - 1, j)
+            j -= 1
+        }
+        i += 1
+    }
+    let breaks = page_breaks(markdown)
+    let cleaned: str = ""
+    let shifts: Vec<(i64, i64)> = []
+    let last: u64 = 0
+    for (start, end) in breaks {
+        cleaned.push(markdown[last..start])
+        cleaned.push("\n\n")
+        shifts.push((char_count(markdown, start).to_i64(), (end - start).to_i64() - 2))
+        last = end
+    }
+    cleaned.push(markdown[last..])
+    let out: str = ""
+    let prev: i64 = 0
+    for (offset, page) in markers {
+        let total: i64 = 0
+        for (pos, delta) in shifts {
+            if offset > pos { total += delta }
+        }
+        let adj = offset - total
+        out.push(py_slice(cleaned, prev, adj))
+        out.push("$PAGE_MARKER_PREFIX $page -->\n\n")
+        prev = adj
+    }
+    out.push(py_slice(cleaned, prev, std.i64.MAX))
+    .Some(out)
+}
+
+/// The number of characters in `s[..byte_end]`.
+priv fn char_count(s: str, byte_end: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..byte_end {
+        if s.byte(i) & 0xC0 != 0x80 { n += 1 }
+    }
+    n
+}
+
+/// `_page_markers_from_breaks`: one marker per non-blank chunk between page breaks.
+priv fn markers_from_breaks(markdown: str, c: PyVal) -> str {
+    let start_page: i64 = match py_attr(c, "startPageNumber") {
+        .Some(v) => py_int_or(v, 1),
+        .None => 1,
+    }
+    let chunks: Vec<str> = []
+    let last: u64 = 0
+    for (start, end) in page_breaks(markdown) {
+        chunks.push(markdown[last..start].clone())
+        last = end
+    }
+    chunks.push(markdown[last..].clone())
+    let parts: Vec<str> = []
+    for i in 0..chunks.len() {
+        let text = markitdown.core.strip(chunks[i])
+        if !text.is_empty() {
+            parts.push("$PAGE_MARKER_PREFIX ${start_page + i.to_i64()} -->\n\n$text")
+        }
+    }
+    std.text.join(parts, "\n\n")
+}
+
+/// `_yaml_scalar` of `to_llm_input`.
+pub fn cu_yaml_scalar(v: PyVal, continuation_indent: u64) -> str {
+    let s: str = match v {
+        .None => return "null",
+        .Bool(b) => return if b { "true" } else { "false" },
+        .Int(t) => return t.clone(),
+        .Float(x) => {
+            if x != x || x == 1.0 / 0.0 || x == -1.0 / 0.0 { return float_repr(x) }
+            if x == x.floor() { return if x == 0.0 { "0" } else { float_int_text(x) } }
+            return float_repr(x)
+        },
+        _ => py_str(v),
+    }
+    let serialized = if cu_needs_quote(s) { "'${std.text.replace(s, "'", "''")}'" } else { s }
+    if continuation_indent > 0 && serialized.contains("\n") {
+        let pad: str = "\n"
+        for _ in 0..continuation_indent { pad.push("  ") }
+        serialized = std.text.replace(serialized, "\n", pad)
+    }
+    serialized
+}
+
+priv fn cu_needs_quote(s: str) -> bool {
+    if s.is_empty() { return true }
+    let low = std.text.ascii_lower_str(s)
+    for w in ["true", "false", "yes", "no", "on", "off", "null"] {
+        if low == w { return true }
+    }
+    if is_yaml_number(s) { return true }
+    if s.len() >= 10 && is_digits(s[0..4]) && s.byte(4) == '-' && is_digits(s[5..7]) && s.byte(7) == '-' && is_digits(s[8..10]) {
+        return true
+    }
+    let first = s.byte(0)
+    for b in std.bytes.of_str("-?:,[]{}#&*!|>'\"%@`") {
+        if first == b { return true }
+    }
+    s.contains(": ") || s.contains("# ") || s.contains("\n") || s.contains("\r")
+}
+
+priv fn is_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        if !std.text.is_ascii_digit(s.byte(i)) { return false }
+    }
+    true
+}
+
+/// `^[+\-]?(\d+\.?\d*|\.\d+)([eE][+\-]?\d+)?$`. Python's `$` also matches before a final
+/// newline, so `"12\n"` counts.
+priv fn is_yaml_number(text: str) -> bool {
+    let s: view str = if text.ends_with("\n") { text[..text.len() - 1] } else { text[..] }
+    let at: u64 = 0
+    if at < s.len() && (s.byte(at) == '+' || s.byte(at) == '-') { at += 1 }
+    let int_digits: u64 = 0
+    while at < s.len() && std.text.is_ascii_digit(s.byte(at)) { at += 1; int_digits += 1 }
+    if int_digits > 0 {
+        if at < s.len() && s.byte(at) == '.' {
+            at += 1
+            while at < s.len() && std.text.is_ascii_digit(s.byte(at)) { at += 1 }
+        }
+    } else {
+        if at >= s.len() || s.byte(at) != '.' { return false }
+        at += 1
+        let frac: u64 = 0
+        while at < s.len() && std.text.is_ascii_digit(s.byte(at)) { at += 1; frac += 1 }
+        if frac == 0 { return false }
+    }
+    if at < s.len() && (s.byte(at) == 'e' || s.byte(at) == 'E') {
+        at += 1
+        if at < s.len() && (s.byte(at) == '+' || s.byte(at) == '-') { at += 1 }
+        let exp: u64 = 0
+        while at < s.len() && std.text.is_ascii_digit(s.byte(at)) { at += 1; exp += 1 }
+        if exp == 0 { return false }
+    }
+    at == s.len()
+}
+
+priv fn indent_of(indent: u64) -> str {
+    let pad: str = ""
+    for _ in 0..indent { pad.push("  ") }
+    pad
+}
+
+/// `_emit_mapping`.
+priv fn emit_mapping(mut lines: Vec<str>, keys: Vec<str>, vals: Vec<PyVal>, indent: u64) {
+    let prefix = indent_of(indent)
+    for i in 0..keys.len() {
+        let key = cu_yaml_scalar(.Str(keys[i].clone()), 0)
+        match vals[i] {
+            .Dict { keys: ks, vals: vs } => {
+                if ks.is_empty() {
+                    lines.push("$prefix$key: {}")
+                } else {
+                    lines.push("$prefix$key:")
+                    emit_mapping(mut lines, ks.clone(), vs.clone(), indent + 1)
+                }
+            },
+            .List(items) => {
+                if items.is_empty() {
+                    lines.push("$prefix$key: []")
+                } else {
+                    lines.push("$prefix$key:")
+                    emit_sequence(mut lines, items.clone(), indent)
+                }
+            },
+            _ => lines.push("$prefix$key: ${cu_yaml_scalar(vals[i], indent + 1)}"),
+        }
+    }
+}
+
+/// `_emit_sequence`.
+priv fn emit_sequence(mut lines: Vec<str>, items: Vec<PyVal>, indent: u64) {
+    let prefix = indent_of(indent)
+    for item in items {
+        if item is .Dict { keys, vals } {
+            for i in 0..keys.len() {
+                let tag = if i == 0 { "$prefix- " } else { "$prefix  " }
+                let k = cu_yaml_scalar(.Str(keys[i].clone()), 0)
+                match vals[i] {
+                    .Dict { keys: ks, vals: vs } if !ks.is_empty() => {
+                        lines.push("$tag$k:")
+                        emit_mapping(mut lines, ks.clone(), vs.clone(), indent + 2)
+                    },
+                    .List(sub) if !sub.is_empty() => {
+                        lines.push("$tag$k:")
+                        emit_sequence(mut lines, sub.clone(), indent + 2)
+                    },
+                    _ => lines.push("$tag$k: ${cu_yaml_scalar(vals[i], indent + 1)}"),
+                }
+            }
+        } else {
+            lines.push("$prefix- ${cu_yaml_scalar(item, indent + 1)}")
+        }
+    }
+}

@@ -1,0 +1,46 @@
+{
+ "name": "llm_warnings_unknown_kind",
+ "result": {
+  "contents": [
+   {
+    "kind": "somethingNew",
+    "mimeType": "text/plain",
+    "markdown": "new kind\n<!-- PageBreak -->\nkept",
+    "category": "c1",
+    "fields": {
+     "F": {
+      "type": "string",
+      "valueString": "v"
+     }
+    }
+   }
+  ],
+  "warnings": [
+   {
+    "code": "X",
+    "message": "LLMStats: 1"
+   },
+   {
+    "code": "C",
+    "message": "Hate",
+    "target": "t"
+   },
+   {
+    "foo": 1
+   },
+   {
+    "message": " LLMStats: z"
+   },
+   {
+    "code": "Only"
+   },
+   {
+    "error": {
+     "code": "Nested",
+     "message": "inner"
+    }
+   }
+  ]
+ },
+ "markdown": "---\nmimeType: text/plain\ncategory: c1\nfields:\n  F: v\nwarnings:\n- code: C\n  message: Hate\n  target: t\n- code: Only\n- code: Nested\n  message: inner\n---\nnew kind\n<!-- PageBreak -->\nkept"
+}

@@ -226,3 +226,38 @@ test "Document Intelligence sends the requests the SDK sends and reads the same 
         }
     }
 }
+
+test "Content Understanding sends the requests the SDK sends and formats the same answers" {
+    provide { std.sys.SystemFs } {
+        for name in [
+            "cu_pdf_key", "cu_mp4_token", "cu_wav_alias_mime", "cu_empty_result", "cu_retry_after_polling",
+            "cu_failed_operation", "cu_initial_400", "cu_custom_analyzer_doc", "cu_custom_analyzer_audio_pdf",
+            "cu_custom_analyzer_missing", "cu_known_prebuilt", "cu_heic_ext_mime", "cu_restricted_types",
+            "cu_weird_analyzer",
+        ] {
+            assert replay(name) == ""
+        }
+    }
+}
+
+/// Formats `testdata/<name>.json`'s `result` and returns `""`, or the difference.
+priv fn llm_case(name: str) -> str needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("pkg/azure/testdata/$name.json") catch { _ => return "cannot read $name" }
+    let v = py_from_json(std.json.Value.parse(text) catch { _ => return "bad json $name" })
+    let got = to_llm_input(py_value(v, "result")) catch { e => return "$name: ${std.text.show(e)}" }
+    let want = td_str(v, "markdown")
+    if got != want { return "$name:\n$got\n!=\n$want" }
+    ""
+}
+
+test "to_llm_input formats every recorded result as the SDK does" {
+    provide { std.sys.SystemFs } {
+        for name in [
+            "llm_page_spans", "llm_page_spans_none", "llm_existing_marker", "llm_classification",
+            "llm_av_segments", "llm_av_single", "llm_scalars", "llm_pages_list", "llm_warnings_unknown_kind",
+            "llm_empty_contents", "llm_no_contents", "llm_parent_only",
+        ] {
+            assert llm_case(name) == ""
+        }
+    }
+}

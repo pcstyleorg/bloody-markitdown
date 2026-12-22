@@ -1,0 +1,68 @@
+{
+ "name": "llm_classification",
+ "result": {
+  "contents": [
+   {
+    "kind": "document",
+    "mimeType": "application/pdf",
+    "path": "input1",
+    "startPageNumber": 1,
+    "endPageNumber": 4,
+    "markdown": "ÄÖÜ invoice part\n<!-- PageBreak -->\nreceipt part\n<!-- PageBreak -->\nother",
+    "segments": [
+     {
+      "segmentId": "segment1",
+      "category": "invoice",
+      "startPageNumber": 1,
+      "endPageNumber": 1,
+      "span": {
+       "offset": 0,
+       "length": 16
+      }
+     },
+     {
+      "segmentId": "segment2",
+      "category": "receipt",
+      "startPageNumber": 3,
+      "endPageNumber": 4,
+      "span": {
+       "offset": 36,
+       "length": 12
+      }
+     },
+     {
+      "segmentId": "segment3",
+      "category": "other",
+      "startPageNumber": 2,
+      "endPageNumber": 2,
+      "span": {
+       "offset": 68,
+       "length": 5
+      }
+     },
+     {
+      "category": "nospan",
+      "startPageNumber": 4,
+      "endPageNumber": 4
+     }
+    ]
+   },
+   {
+    "kind": "document",
+    "mimeType": "application/pdf",
+    "path": "input1/segment2",
+    "category": "receipt",
+    "startPageNumber": 3,
+    "endPageNumber": 4,
+    "markdown": "receipt routed",
+    "fields": {
+     "Total": {
+      "type": "number",
+      "valueNumber": 12.0
+     }
+    }
+   }
+  ]
+ },
+ "markdown": "---\nmimeType: application/pdf\ncategory: invoice\npages: 1\n---\n<!-- InputPageNumber: 1 -->\n\nÄÖÜ invoice part\n\n*****\n\n---\nmimeType: application/pdf\ncategory: other\npages: 2\n---\n<!-- InputPageNumber: 2 -->\n\nother\n\n*****\n\n---\nmimeType: application/pdf\ncategory: receipt\npages: 3-4\nfields:\n  Total: 12\n---\n<!-- InputPageNumber: 3 -->\n\nreceipt routed\n\n*****\n\n---\nmimeType: application/pdf\ncategory: nospan\npages: 4\n---"
+}

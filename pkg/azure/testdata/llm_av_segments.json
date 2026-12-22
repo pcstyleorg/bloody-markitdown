@@ -1,0 +1,32 @@
+{
+ "name": "llm_av_segments",
+ "result": {
+  "contents": [
+   {
+    "kind": "audioVisual",
+    "mimeType": "audio/mpeg",
+    "startTimeMs": 0,
+    "endTimeMs": 999,
+    "markdown": "a"
+   },
+   {
+    "kind": "audioVisual",
+    "mimeType": "audio/mpeg",
+    "startTimeMs": 59999,
+    "endTimeMs": 6000000,
+    "markdown": "b"
+   },
+   {
+    "kind": "audioVisual",
+    "mimeType": "audio/mpeg",
+    "startTimeMs": 1000
+   },
+   {
+    "kind": "document",
+    "mimeType": "image/png",
+    "markdown": "doc among av"
+   }
+  ]
+ },
+ "markdown": "---\nmimeType: audio/mpeg\ntimeRange: 00:00 – 00:00\n---\na\n\n*****\n\n---\nmimeType: audio/mpeg\ntimeRange: 00:59 – 100:00\n---\nb\n\n*****\n\n---\nmimeType: audio/mpeg\n---\n\n*****\n\n---\nmimeType: image/png\n---\n<!-- InputPageNumber: 1 -->\n\ndoc among av"
+}
