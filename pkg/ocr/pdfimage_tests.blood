@@ -1,0 +1,46 @@
+namespace markitdown.ocr
+
+/// The first image XObject of the first page.
+priv fn first_picture(mut doc: markitdown.pdfdoc.Document) -> Option<markitdown.pdfdoc.Stream> fails { markitdown.core.Error } {
+    let pages = doc.pages()?
+    let .Some(page) = pages.get_view(0) else { return .None }
+    let .Dict(xobjects) = doc.lookup(page.resources, "XObject") else { return .None }
+    for e in xobjects.entries {
+        if doc.resolve(e.1) is .Stream(s) { return .Some(s.clone()) }
+    }
+    .None
+}
+
+/// The MIME type and the CRC-32 of the JPEG, or of the RGB pixels of the PNG.
+priv fn picture_digest(data: [u8]) -> str fails { markitdown.core.Error, image.Error } {
+    let mut_doc = markitdown.pdfdoc.open(data)?
+    let .Some(s) = first_picture(mut mut_doc)? else { return "none" }
+    let (bytes, mime) = picture_bytes(mut mut_doc, s, Limits {}, true)?
+    if mime == "image/jpeg" { return "$mime\t${crc_hex(bytes)}" }
+    let img = image.decode(bytes, image.Caps.default())?
+    let rgb: Vec<u8> = Vec.with_capacity(img.pixels.len() / 4 * 3)
+    for i in 0..img.pixels.len() {
+        if i % 4 != 3 { rgb.push(img.pixels[i]) }
+    }
+    "$mime\t${crc_hex(rgb)}"
+}
+
+priv fn check_pictures() -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, NotFound } {
+    let table = std.sys.Fs.read_text("pkg/ocr/testdata/pictures.tsv")?
+    let checked: u64 = 0
+    for line in table.lines() {
+        if line == "" { continue }
+        let tab = line.find("\t")?
+        let name = line[..tab]
+        let data = std.sys.Fs.read("pkg/ocr/testdata/ocr/$name")?
+        let got = (try picture_digest(data)).ok() ?? "failed"
+        assert "$name\t$got" == line
+        checked += 1
+    }
+    checked
+}
+
+test "picture_bytes turns each PDF picture into the pixels the PDF describes" {
+    let n = provide { std.sys.Host } { check_pictures()? }
+    assert n == 12
+}

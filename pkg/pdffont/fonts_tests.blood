@@ -54,3 +54,18 @@ test "every kind of font loads as in pdfminer" {
         }
     }
 }
+
+test "decoding stops at the caller's limit" {
+    provide { std.sys.Host } {
+        let doc = markitdown.pdfdoc.open(std.sys.Fs.read("pkg/pdffont/testdata/fonts.pdf")?)?
+        // Helvetica, Identity-H and 90ms-RKSJ-H.
+        for num in [30u64, 37, 39] {
+            let .Dict(spec) = doc.resolve(.Ref { num, generation: 0 }) else { fail damaged() }
+            let font = load(mut doc, spec)?
+            let all = font.decode(b"AAAAAA")
+            for limit in 0..all.len() + 2 {
+                assert font.decode_up_to(b"AAAAAA", limit) == all.view_of()[..std.num.min(limit, all.len())]
+            }
+        }
+    }
+}

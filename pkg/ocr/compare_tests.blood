@@ -1,0 +1,105 @@
+namespace markitdown.ocr
+
+// The fixtures in testdata/ocr against what the original printed for each with the same fake
+// model (testdata/generate.py).
+
+/// "OCR <mime type> <byte count> <crc32>" and a line that needs escaping.
+layer markitdown.core.Llm.OcrBytes: markitdown.core.Llm {
+    fn configured() -> bool { true }
+    fn caption(req: markitdown.core.CaptionRequest) -> Option<str> {
+        if req.prompt.starts_with("Write a detailed caption") { return .Some("") }
+        .Some("OCR ${req.mimetype} ${req.image.len()} ${crc_hex(req.image)}\nline2 <&> é")
+    }
+}
+
+/// `OcrBytes`, without the byte count and checksum of PNG pictures, which the original renders.
+layer markitdown.core.Llm.OcrPdf: markitdown.core.Llm {
+    fn configured() -> bool { true }
+    fn caption(req: markitdown.core.CaptionRequest) -> Option<str> {
+        if req.mimetype == "image/png" { return .Some("OCR image/png\nline2 <&> é") }
+        .Some("OCR ${req.mimetype} ${req.image.len()} ${crc_hex(req.image)}\nline2 <&> é")
+    }
+}
+
+priv fn crc_hex(data: [u8]) -> str {
+    let b = std.text.Builder.new()
+    b.push_hex(std.hash.crc32(data).to_u64(), 8, .Lower)
+    b.finish()
+}
+
+priv fn format_of(name: str) -> Format {
+    if name.ends_with(".pdf") { .Pdf } else if name.ends_with(".docx") { .Docx } else if name.ends_with(".pptx") { .Pptx } else { .Xlsx }
+}
+
+priv fn converted(name: str, data: [u8]) -> str needs { markitdown.core.Llm } {
+    let format = format_of(name)
+    let ext = name[name.len() - (if format is .Pdf { 4 } else { 5 })..]
+    let info = markitdown.core.StreamInfo { extension: .Some(ext.clone()), filename: .Some(name.clone()) }
+    let budget = markitdown.core.Budget.new()
+    let r = try convert(format, data, info, markitdown.core.Options {}, Limits {}, mut budget)
+    match r {
+        .Ok(c) => markitdown.core.normalize_output(c.markdown),
+        .Err(e) => match e {
+            markitdown.core.Error.Failed { kind, message } => "ERROR $kind: $message",
+            markitdown.core.Error.Limit(m) => "ERROR Limit: $m",
+            _ => "ERROR other",
+        },
+    }
+}
+
+/// Whether the converter this one builds on is still a stub on this branch: its plain conversion
+/// fails saying it is not ported yet.
+priv fn base_stubbed(name: str, data: [u8]) -> bool {
+    let format = format_of(name)
+    let info = markitdown.core.StreamInfo {}
+    let budget = markitdown.core.Budget.new()
+    let opts = markitdown.core.Options {}
+    let r = provide { markitdown.core.Llm.None } {
+        match format {
+            .Pdf => try markitdown.pdf.convert(data, info, opts, mut budget),
+            .Docx => try markitdown.docx.convert(data, info, opts, mut budget),
+            .Pptx => try markitdown.pptx.convert(data, info, opts, mut budget),
+            .Xlsx => try markitdown.xlsx.convert(data, info, opts, mut budget),
+        }
+    }
+    if r.err() is .Some(markitdown.core.Error.Failed { message, .. }) { return message.contains("not ported yet") }
+    false
+}
+
+/// The names of the fixtures whose Markdown differs from the original's. Fixtures whose base
+/// converter is still a stub are left out and counted in `stubbed`.
+priv fn mismatches(mut stubbed: u64) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let dir = "pkg/ocr/testdata/ocr"
+    let bad: Vec<str> = []
+    let names: Vec<str> = []
+    for e in std.sys.Fs.list(dir)? {
+        if !e.name.ends_with(".md") { names.push(e.name.clone()) }
+    }
+    names.sort()
+    for name in names {
+        let data = std.sys.Fs.read("$dir/$name")?
+        if base_stubbed(name, data) {
+            dbg("left out, its base converter is a stub: $name")
+            stubbed += 1
+            continue
+        }
+        let want = std.sys.Fs.read_text("$dir/$name.md")?
+        let got = if name.ends_with(".pdf") {
+            provide { markitdown.core.Llm.OcrPdf } { converted(name, data) }
+        } else {
+            provide { markitdown.core.Llm.OcrBytes } { converted(name, data) }
+        }
+        if got != want {
+            dbg("$name\n--- got\n$got\n--- want\n$want")
+            bad.push(name.clone())
+        }
+    }
+    bad
+}
+
+test "every OCR fixture converts as the original converts it" {
+    let stubbed: u64 = 0
+    let bad = provide { std.sys.Host } { mismatches(mut stubbed)? }
+    dbg("OCR fixtures left out because their base converter is a stub: $stubbed")
+    assert bad == []
+}

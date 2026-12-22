@@ -3,14 +3,14 @@ namespace markitdown.ocr
 // A PDF image XObject as a picture file, standing in for the page rendering the original does.
 
 /// A PDF picture as bytes the model reads, with their MIME type: `DCTDecode` data as the JPEG it
-/// is, and samples (unfiltered, after `FlateDecode` and the other general filters, or after
+/// is when `keep_jpeg` holds, and otherwise decoded and turned into PNG, and samples (unfiltered, after `FlateDecode` and the other general filters, or after
 /// `CCITTFaxDecode`) as PNG, with the color space and the `Decode` array applied and any mask
 /// left out, over white. `JPXDecode`, `JBIG2Decode` and color spaces other than the device,
 /// calibrated, ICC-based and indexed ones fail as `NotImplementedError`.
 ///
 /// The original renders the picture's area of the page with PDFium and sends that PNG; this
 /// differs from it wherever the page draws over or around the picture, and in the bytes sent.
-pub fn picture_bytes(mut doc: markitdown.pdfdoc.Document, s: markitdown.pdfdoc.Stream, limits: Limits) -> (Vec<u8>, str) fails { markitdown.core.Error } {
+pub fn picture_bytes(mut doc: markitdown.pdfdoc.Document, s: markitdown.pdfdoc.Stream, limits: Limits, keep_jpeg: bool) -> (Vec<u8>, str) fails { markitdown.core.Error } {
     let filters = filter_names(mut doc, s.dict)
     let last = if filters.is_empty() { "" } else { filters[filters.len() - 1].clone() }
     if last == "JPXDecode" || last == "JBIG2Decode" {
@@ -21,8 +21,15 @@ pub fn picture_bytes(mut doc: markitdown.pdfdoc.Document, s: markitdown.pdfdoc.S
     limits.check_pixels(w.to_f64(), h.to_f64(), 1.0)?
     let data = doc.stream_data(s)?
     if last == "DCTDecode" || last == "DCT" {
-        limits.check_bytes(data.len())?
-        return (data, "image/jpeg")
+        if keep_jpeg {
+            limits.check_bytes(data.len())?
+            return (data, "image/jpeg")
+        }
+        let caps = image.Caps { max_pixels: limits.max_image_pixels }
+        let decoded = image.decode(data, caps) catch {
+            _ => fail markitdown.core.failed("OSError", "the JPEG picture could not be decoded")
+        }
+        return (png_bytes(decoded, limits)?, "image/png")
     }
     let mask = bool_entry(mut doc, s.dict, "ImageMask", "IM")
     let bpc: u64 = if mask { 1 } else { int_entry(mut doc, s.dict, "BitsPerComponent", "BPC") ?? 8 }
@@ -53,11 +60,16 @@ pub fn picture_bytes(mut doc: markitdown.pdfdoc.Document, s: markitdown.pdfdoc.S
             pixels.push(255)
         }
     }
-    let png = image.png_encode(image.Image { w: w.to_u32(), h: h.to_u32(), pixels }) catch {
+    (png_bytes(image.Image { w: w.to_u32(), h: h.to_u32(), pixels }, limits)?, "image/png")
+}
+
+/// `image_to_png`: PNG bytes, held to the byte limit.
+priv fn png_bytes(picture: image.Image, limits: Limits) -> Vec<u8> fails { markitdown.core.Error } {
+    let png = image.png_encode(picture) catch {
         _ => fail markitdown.core.failed("ValueError", "the picture could not be encoded as PNG")
     }
     limits.check_bytes(png.len())?
-    (png, "image/png")
+    png
 }
 
 /// A color space reduced to what turning samples into RGB needs.

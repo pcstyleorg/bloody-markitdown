@@ -27,7 +27,7 @@ test "every predefined CMap and collection gives the ids and characters pdfminer
                 assert is_vertical == vertical
                 let .Table(table) = split else { fail damaged() }
                 got.push(" ${f[2]}")
-                for cid in table.decode(std.text.from_hex(f[2])?) { got.push(" ${cid.to_u64()}") }
+                for cid in table.decode(std.text.from_hex(f[2])?, 100) { got.push(" ${cid.to_u64()}") }
             }
             assert got == line
             count += 1
@@ -39,6 +39,6 @@ test "every predefined CMap and collection gives the ids and characters pdfminer
 test "an unknown CMap shows nothing and an unknown collection has no text" {
     let (split, vertical) = find_cmap("NoSuch-V")?
     let .Table(table) = split else { fail damaged() }
-    assert !vertical && table.decode(b"abc").is_empty()
+    assert !vertical && table.decode(b"abc", 100).is_empty()
     assert collection_map("Adobe-KR", false)? is .None
 }
