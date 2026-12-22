@@ -67,7 +67,7 @@ priv fn load(move p: Package, mut action: str, mut budget: markitdown.core.Budge
     action = "read worksheets"
     let sheets = read_sheets(p, s, book, book_path, mut budget)?
     action = "assign names"
-    check_print_titles(book, sheets.len())?
+    check_defined_names(book, sheets)?
     let epoch = if mac { MAC_EPOCH } else { WINDOWS_EPOCH }
     Workbook { package: move p, context: Context { schema: move s, strings: move strings, styles: move styles, epoch }, sheets: move sheets }
 }
@@ -200,24 +200,39 @@ priv fn read_chartsheet(p: Package, s: Schema, name: str, path: str, mut budget:
     }
 }
 
-/// `assign_names`: of all defined names, only a sheet's print titles are looked at.
-priv fn check_print_titles(book: markitdown.xmldom.Doc, sheets: u64) fails { markitdown.core.Error } {
+/// Names that `is_reserved` knows by how they start.
+const RESERVED_NAMES: [str; 7] = [
+    "_xlnm.Print_Area", "_xlnm.Print_Titles", "_xlnm.Criteria", "_xlnm._FilterDatabase", "_xlnm.Extract",
+    "_xlnm.Consolidate_Area", "_xlnm.Sheet_Title",
+]
+
+/// `assign_names`: the names that belong to a sheet. Print titles have to make sense, and a
+/// chartsheet cannot hold names of its own.
+priv fn check_defined_names(book: markitdown.xmldom.Doc, sheets: Vec<Part>) fails { markitdown.core.Error } {
     let .Some(list) = last_child(book, book.root, "definedNames") else { return }
-    // For each sheet the last name of its kind counts.
-    let titles: std.BTreeMap<(i64, str), Option<str>> = std.BTreeMap.new()
+    // For each sheet, the last name of its kind counts.
+    let names: std.BTreeMap<(i64, str), Option<str>> = std.BTreeMap.new()
     for e in book.children_named(list, "", "definedName") {
-        let name = attribute(book, e, "name") ?? ""
-        if !name.starts_with("_xlnm.Print_Titles") { continue }
         let .Some(n) = parse_int(attribute(book, e, "localSheetId") ?? "") else { continue }
-        titles.insert((order_of(n), name), node_text(book, e, .Lxml))
+        names.insert((order_of(n), attribute(book, e, "name") ?? ""), node_text(book, e, .Lxml))
     }
-    for entry in titles.entries_cloned() {
-        let n = entry.0.0
-        let size = sheets.to_i64()
+    let size = sheets.len().to_i64()
+    for entry in names.entries_cloned() {
+        let (n, name) = entry.0
         if n >= size || n < -size { continue }
-        let .Some(text) = entry.1 else { fail type_error("expected string or bytes-like object, got 'NoneType'") }
-        check_print_title(text)?
+        let at = if n < 0 { n + size } else { n }
+        if name.starts_with("_xlnm.Print_Titles") {
+            let .Some(text) = entry.1 else { fail type_error("expected string or bytes-like object, got 'NoneType'") }
+            check_print_title(text)?
+        } else if sheets[at.to_u64()] is .Chartsheet && !starts_with_one_of(name, RESERVED_NAMES) {
+            fail markitdown.core.failed("AttributeError", "'Chartsheet' object has no attribute 'defined_names'")
+        }
     }
+}
+
+priv fn starts_with_one_of(name: str, starts: [str]) -> bool {
+    for s in starts { if name.starts_with(s) { return true } }
+    false
 }
 
 /// `PrintTitles.from_string`: every part of `'Sheet'!$1:$2,Sheet!$A:$B` that the original's

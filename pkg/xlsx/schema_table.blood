@@ -246,7 +246,7 @@ ContentType=s
 PartName=s
 = openpyxl.packaging.relationship.Relationship
 ( Id Type type Target TargetMode
-> Type Target TargetMode Id
+> type>Type Type Target TargetMode Id
 Id=s?
 Target=s
 TargetMode=s?

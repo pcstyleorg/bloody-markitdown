@@ -549,11 +549,11 @@ priv fn check_datetime(class: Class, f: Field, v: Val) fails { markitdown.core.E
     fail type_error("<class '${class.path}'>.${f.name} should be <class 'datetime.datetime'> but value is <class '$made'>")
 }
 
+/// Whether `MultiCellRange(text)` succeeds: the original turns every failure into its own.
 priv fn all_cell_ranges(text: str) -> bool {
     for part in py_split(text) {
-        let bad = false
-        check_cell_range(part) catch { _ => { bad = true } }
-        if bad { return false }
+        let checked = try check_cell_range(part)
+        if checked is .Err(_) { return false }
     }
     true
 }

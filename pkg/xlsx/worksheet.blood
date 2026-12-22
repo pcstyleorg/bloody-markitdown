@@ -245,6 +245,7 @@ priv fn read_row(c: Context, d: markitdown.xmldom.Doc, id: u64, mut out: Rows) f
         let blank = is_empty_cell(cells[i])
         if place >= row.len() {
             if blank { continue }
+            row.reserve(place + 1 - row.len())
             while row.len() < place { row.push(.Empty) }
             row.push(cells[i].clone())
         } else {
