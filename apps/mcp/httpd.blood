@@ -81,7 +81,7 @@ priv const SHUTDOWN: str = "INFO:     Waiting for application shutdown.\nStreama
 /// Serves MCP over HTTP on `host:port` until the process is stopped. Returns 3, as uvicorn does,
 /// when it cannot listen. The log lines are uvicorn's, without its per-request access lines and
 /// without the frames of the traceback an out-of-range port prints.
-priv fn serve_http(host: str, port: i64) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Process, std.tasks.Tasks } {
+priv fn serve_http(host: str, port: i64) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Process, http.Client, markitdown.core.Llm, std.tasks.Tasks } {
     let plugins = plugins_enabled()
     err_text(STARTUP.replace("PID", "${std.sys.Process.pid()}"))
     let listener = open_listener(host, port) catch {
@@ -130,7 +130,7 @@ priv fn serve_http(host: str, port: i64) -> u8 needs { std.sys.Stdio, std.sys.Fs
     1
 }
 
-priv fn http_worker(jobs: std.sync.Channel<HttpJob>, done: std.sync.Channel<Done>, waker: std.sys.Waker, plugins: bool) needs { std.sys.Fs } {
+priv fn http_worker(jobs: std.sync.Channel<HttpJob>, done: std.sync.Channel<Done>, waker: std.sys.Waker, plugins: bool) needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
     loop {
         let job: HttpJob = jobs.recv() catch { std.sync.ChannelClosed { .. } => break }
         let outcome = run_tool(job.call.uri, plugins)
@@ -158,6 +158,18 @@ priv fn open_listener(host: str, port: i64) -> std.os.Fd needs { std.sys.Net, st
         fail StartError { message: "could not make the listening socket non-blocking" }
     }
     fd
+}
+
+/// The errno behind `kind`, as Python's `OSError` reports it.
+priv fn errno_of(kind: std.sys.IoKind) -> i64 {
+    match kind {
+        .NotFound => 2,
+        .Denied => 13,
+        .Exists => 17,
+        .Invalid => 22,
+        .Other { code } => code.to_i64(),
+        _ => 5,
+    }
 }
 
 priv fn close_fd(fd: i32) needs { std.sys.Net } {

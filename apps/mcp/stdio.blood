@@ -20,7 +20,7 @@ priv struct Outbox {
 }
 
 /// Serves MCP over standard input and output: one JSON-RPC message per line each way.
-priv fn serve_stdio() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.tasks.Tasks } {
+priv fn serve_stdio() -> u8 needs { std.sys.Stdio, std.sys.Env, http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     let plugins = plugins_enabled()
     let outbox: std.sync.Mutex<Outbox> = std.sync.Mutex.new(Outbox {})
     let jobs: std.sync.Channel<StdioJob> = std.sync.Channel.new<StdioJob>(0)
@@ -38,7 +38,7 @@ priv fn serve_stdio() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.
     0
 }
 
-priv fn stdio_worker(jobs: std.sync.Channel<StdioJob>, outbox: std.sync.Mutex<Outbox>, plugins: bool) needs { std.sys.Stdio, std.sys.Fs } {
+priv fn stdio_worker(jobs: std.sync.Channel<StdioJob>, outbox: std.sync.Mutex<Outbox>, plugins: bool) needs { std.sys.Stdio, http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
     loop {
         let job: StdioJob = jobs.recv() catch { std.sync.ChannelClosed { .. } => break }
         let outcome = run_tool(job.call.uri, plugins)

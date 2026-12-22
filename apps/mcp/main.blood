@@ -1,6 +1,6 @@
 namespace markitdown.mcp
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Process } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Process, std.sys.TlsRoots } {
     let args = parse_args(std.os.args()) catch {
         Exit.Help(text) => {
             let _ = try std.sys.Stdio.write_out(std.bytes.of_str(text))
@@ -16,7 +16,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net,
         err_text("${USAGE}$PROG: error: Host and port arguments are only valid when using streamable HTTP or SSE transport (see: --http).\n")
         return 2
     }
-    provide { std.tasks.PoolTasks } {
+    provide { std.sys.Env.Snapshot, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(markitdown.net.client_config()), markitdown.core.Llm.None } {
         if use_http {
             let host = if args.host != "" { args.host.clone() } else { "127.0.0.1" }
             if args.host != "" && args.host != "127.0.0.1" && args.host != "localhost" {
