@@ -43,6 +43,13 @@ const MAX_DESCENDANTS: u64 = 100
 /// Where pdfminer keeps a value of the wrong type and raises `TypeError` once a character needs it
 /// (a `DW` that is not a number), the value counts as 0 here.
 pub fn load(mut doc: markitdown.pdfdoc.Document, spec: markitdown.pdfdoc.Dict) -> Font fails { markitdown.core.Error } {
+    let font = load_kind(mut doc, spec)?
+    // A reference that could not be followed ends the conversion in pdfminer.
+    doc.check()?
+    font
+}
+
+priv fn load_kind(mut doc: markitdown.pdfdoc.Document, spec: markitdown.pdfdoc.Dict) -> Font fails { markitdown.core.Error } {
     let current = spec.clone()
     for _ in 0..MAX_DESCENDANTS {
         let subtype = if present(current, "Subtype") { literal(current.get("Subtype")) } else { "Type1" }
