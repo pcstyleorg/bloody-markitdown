@@ -1,21 +1,555 @@
 namespace markitdown.charset
 
 /// The name Python's `codecs.lookup(label).name` gives, such as `cp932` for `MS_Kanji`, or
-/// `.None` for a label it does not know.
+/// `.None` for a label it does not know. Like Python, it answers for the codecs that are not text
+/// encodings too, such as `base64`.
 pub fn lookup(label: str) -> Option<str> {
-    let l = std.text.lower(label)
-    if l == "utf8" { .Some("utf-8") } else { .Some(l) }
+    let .Some(c) = find_codec(label) else { return .None }
+    .Some(c.name)
 }
 
 /// Python's `data.decode(charset)`. Fails as `UnicodeDecodeError` or `LookupError`, with
-/// Python's message.
+/// Python's message. The port differs where Python's result holds a lone surrogate, which only
+/// `utf-7` can produce and a `str` cannot hold: each one becomes U+FFFD. `idna`, `punycode`,
+/// `unicode_escape` and `raw_unicode_escape` are not ported and fail as `LookupError`.
 pub fn decode(data: [u8], charset: str) -> str fails { markitdown.core.Error } {
-    let _ = charset
-    std.text.from_utf8_slice(data) catch { e => fail markitdown.core.failed("UnicodeDecodeError", "$e") }
+    run(data, charset, .Strict)?
 }
 
 /// Python's `data.decode(charset, errors="replace")`. An unknown charset decodes as UTF-8.
 pub fn decode_lossy(data: [u8], charset: str) -> str {
-    let _ = charset
-    std.text.from_utf8_lossy(data)
+    run(data, charset, .Replace) ?? run(data, "utf-8", .Replace) ?? std.text.from_utf8_lossy(data)
+}
+
+/// Python's `data.decode(charset, errors="ignore")`, which charset-normalizer uses. Fails only as
+/// `LookupError`, like `decode`.
+pub fn decode_ignore(data: [u8], charset: str) -> str fails { markitdown.core.Error } {
+    run(data, charset, .Ignore)?
+}
+
+/// `charset_normalizer.constant.IANA_SUPPORTED`: the codecs charset-normalizer tries, in its
+/// order, by module name (`utf_8`, `cp1252`, ...). `koi8_r` appears twice, as in the original.
+pub fn supported() -> Vec<str> {
+    SUPPORTED.split(",")
+}
+
+// --- names -------------------------------------------------------------------------------------
+
+priv struct Codec {
+    name: str
+    text: bool
+}
+
+/// `codecs.lookup` through `encodings.search_function`: the label is lower-cased, every run of
+/// characters other than ASCII letters, digits and `.` becomes one `_` (none at either end),
+/// and the result is looked up as an alias and then as a module name.
+priv fn find_codec(label: str) -> Option<Codec> {
+    let norm = normalize(label)
+    let alias = entry(ALIASES, norm)
+    if alias.is_none() && norm.contains(".") { alias = entry(ALIASES, norm.replace(".", "_")) }
+    if alias is .Some(at) {
+        let m = field(ALIASES, at)
+        if module_codec(m) is .Some(c) { return .Some(c) }
+    }
+    if norm.is_empty() || norm.contains(".") { return .None }
+    module_codec(norm)
+}
+
+priv fn normalize(label: str) -> str {
+    let out = std.text.Builder.with_capacity(label.len())
+    let punct = false
+    for i in 0..label.len() {
+        let c = label.byte(i)
+        let alnum = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+        if alnum || c == '.' {
+            if punct && !out.is_empty() { out.push_byte('_') }
+            punct = false
+            out.push_byte(std.text.ascii_lower(c) & 127)
+        } else {
+            punct = true
+        }
+    }
+    out.finish()
+}
+
+priv fn module_codec(module: str) -> Option<Codec> {
+    let .Some(at) = entry(MODULES, module) else { return .None }
+    let name = field(MODULES, at)
+    let flag = at + name.len() + 1
+    .Some(Codec { name, text: MODULES.byte(flag) == '1' })
+}
+
+/// In a table of `key:value...|` records, the offset just past `key:`.
+priv fn entry(table: str, key: str) -> Option<u64> {
+    let at: u64 = 0
+    while at < table.len() {
+        let colon = table.find_from(":", at) catch { NotFound { .. } => return .None }
+        let k: view str = table[at..colon]
+        if k == key { return .Some(colon + 1) }
+        let bar = table.find_from("|", colon) catch { NotFound { .. } => return .None }
+        at = bar + 1
+    }
+    .None
+}
+
+/// The field starting at `at`, up to the next `:` or `|`.
+priv fn field(table: str, at: u64) -> str {
+    let end = at
+    while end < table.len() && table.byte(end) != ':' && table.byte(end) != '|' { end += 1 }
+    table[at..end]
+}
+
+// --- decoding ----------------------------------------------------------------------------------
+
+/// Python's error handlers.
+@derive(Copy, Eq)
+priv enum Mode {
+    Strict
+    Replace
+    Ignore
+}
+
+/// The decoded text so far, and the first error when the mode is strict.
+priv struct Dec {
+    out: std.text.Builder
+    mode: Mode
+    /// The codec name Python's `UnicodeDecodeError` gives, such as `utf-16-le`.
+    codec: str
+    failed: bool
+    message: str
+    /// A multibyte decoder hit a state CPython reports as "internal codec error".
+    internal: bool = false
+}
+
+/// Python's handling of a decoding error over `data[start..end]`: replace and ignore record it
+/// and go on; strict keeps the `UnicodeDecodeError` message. Answers whether to stop.
+priv fn report(mut d: Dec, data: [u8], start: u64, end: u64, reason: str) -> bool {
+    match d.mode {
+        .Replace => {
+            let _ = d.out.push_scalar(0xFFFD)
+            false
+        }
+        .Ignore => false,
+        .Strict => {
+            let codec = d.codec.clone()
+            d.message = if end == start + 1 && start < data.len() {
+                let byte = std.text.fmt_hex_u64(data[start].to_u64(), 2)
+                "'$codec' codec can't decode byte 0x$byte in position $start: $reason"
+            } else {
+                "'$codec' codec can't decode bytes in position $start-${end - 1}: $reason"
+            }
+            d.failed = true
+            true
+        }
+    }
+}
+
+priv fn push(mut d: Dec, cp: u32) {
+    let _ = d.out.push_scalar(cp)
+}
+
+priv fn run(data: [u8], charset: str, mode: Mode) -> str fails { markitdown.core.Error } {
+    let .Some(c) = find_codec(charset) else {
+        fail markitdown.core.failed("LookupError", "unknown encoding: $charset")
+    }
+    if !c.text {
+        fail markitdown.core.failed(
+            "LookupError",
+            "'$charset' is not a text encoding; use codecs.decode() to handle arbitrary codecs",
+        )
+    }
+    let d = Dec { out: std.text.Builder.with_capacity(data.len()), mode, codec: c.name.clone(), failed: false, message: "" }
+    if !dispatch(data, c.name, mut d) {
+        if c.name == "undefined" { fail markitdown.core.failed("UnicodeError", "undefined encoding") }
+        fail markitdown.core.failed("LookupError", "not ported: ${c.name}")
+    }
+    if d.internal { fail markitdown.core.failed("RuntimeError", "internal codec error") }
+    if d.failed { fail markitdown.core.failed("UnicodeDecodeError", d.message) }
+    d.out.finish()
+}
+
+/// Decodes with the codec `name`; false when the port has no such decoder.
+priv fn dispatch(data: [u8], name: str, mut d: Dec) -> bool {
+    match name {
+        "utf-8" => utf8(data, mut d),
+        "utf-8-sig" => {
+            d.codec = "utf-8"
+            let bom = data.len() >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF
+            if bom { utf8(data[3..], mut d) } else { utf8(data, mut d) }
+        }
+        "ascii" => ascii(data, mut d),
+        "iso8859-1" => {
+            for b in data { push(mut d, b.to_u32()) }
+        }
+        "utf-16" => utf16(data, mut d, 0),
+        "utf-16-le" => utf16(data, mut d, -1),
+        "utf-16-be" => utf16(data, mut d, 1),
+        "utf-32" => utf32(data, mut d, 0),
+        "utf-32-le" => utf32(data, mut d, -1),
+        "utf-32-be" => utf32(data, mut d, 1),
+        "utf-7" => {
+            d.codec = "utf7"
+            utf7(data, mut d)
+        }
+        _ => {
+            if single_byte(data, name, mut d) { return true }
+            return cjk(data, name, mut d)
+        }
+    }
+    true
+}
+
+// --- table digits ------------------------------------------------------------------------------
+
+priv fn b64(c: u8) -> u32 {
+    if c >= 'A' && c <= 'Z' { return (c - 'A').to_u32() }
+    if c >= 'a' && c <= 'z' { return (c - 'a').to_u32() + 26 }
+    if c >= '0' && c <= '9' { return (c - '0').to_u32() + 52 }
+    if c == '+' { 62 } else { 63 }
+}
+
+priv fn fixed3(s: str, at: u64) -> u32 {
+    (b64(s.byte(at)) << 12) | (b64(s.byte(at + 1)) << 6) | b64(s.byte(at + 2))
+}
+
+// --- single-byte codecs ------------------------------------------------------------------------
+
+const UNDEFINED: u32 = 0xFFFFFFFF
+
+/// The 256 code points of a charmap codec, `UNDEFINED` where Python's table has none.
+priv fn single_byte_table(name: str) -> Option<Vec<u32>> {
+    let .Some(start) = entry(SINGLE_BYTE, name) else { return .None }
+    let table: Vec<u32> = Vec.with_capacity(256)
+    let at = start
+    let next: u32 = 0
+    while table.len() < 256 {
+        let len: u64 = 0
+        let shift: u64 = 0
+        loop {
+            let v = b64(SINGLE_BYTE.byte(at))
+            at += 1
+            len |= (v & 31).to_u64() << shift
+            shift += 5
+            if v < 32 { break }
+        }
+        let code: u32 = 0
+        let cshift: u32 = 0
+        loop {
+            let v = b64(SINGLE_BYTE.byte(at))
+            at += 1
+            code |= (v & 31) << cshift
+            cshift += 5
+            if v < 32 { break }
+        }
+        if code == 0 {
+            for _ in 0..len { table.push(UNDEFINED) }
+        } else {
+            let z = code - 1
+            let first = if z & 1 == 0 { next + (z >> 1) } else { next - ((z + 1) >> 1) }
+            for k in 0..len { table.push(first + k.to_u32()) }
+            next = first + len.to_u32()
+        }
+    }
+    .Some(table)
+}
+
+priv fn single_byte(data: [u8], name: str, mut d: Dec) -> bool {
+    let .Some(table) = single_byte_table(name) else { return false }
+    d.codec = "charmap"
+    for i in 0..data.len() {
+        let cp = table[data[i].to_u64()]
+        if cp == UNDEFINED {
+            if report(mut d, data, i, i + 1, "character maps to <undefined>") { return true }
+        } else {
+            push(mut d, cp)
+        }
+    }
+    true
+}
+
+// --- ascii and the UTF codecs ------------------------------------------------------------------
+
+priv fn ascii(data: [u8], mut d: Dec) {
+    for i in 0..data.len() {
+        let b = data[i]
+        if b < 0x80 {
+            push(mut d, b.to_u32())
+        } else if report(mut d, data, i, i + 1, "ordinal not in range(128)") {
+            return
+        }
+    }
+}
+
+priv fn is_cont(b: u8) -> bool { b >= 0x80 && b < 0xC0 }
+
+/// CPython's `unicode_decode_utf8`: an error covers the longest prefix of a valid sequence, and
+/// a valid but cut-off sequence at the end is one "unexpected end of data".
+priv fn utf8(data: [u8], mut d: Dec) {
+    let n = data.len()
+    let s: u64 = 0
+    while s < n {
+        let ch = data[s]
+        if ch < 0x80 {
+            push(mut d, ch.to_u32())
+            s += 1
+            continue
+        }
+        // `bad` bytes fail with `why`; `bad == 0` with `why` set means the data ended.
+        let bad: u64 = 0
+        let why = ""
+        let len: u64 = 0
+        let left = n - s
+        if ch < 0xC2 {
+            bad = 1
+            why = "invalid start byte"
+        } else if ch < 0xE0 {
+            if left < 2 {
+                why = "unexpected end of data"
+            } else if !is_cont(data[s + 1]) {
+                bad = 1
+                why = "invalid continuation byte"
+            } else {
+                len = 2
+            }
+        } else if ch < 0xF0 {
+            if left < 3 {
+                why = "unexpected end of data"
+                if left >= 2 {
+                    let c2 = data[s + 1]
+                    let low = if c2 < 0xA0 { ch == 0xE0 } else { ch == 0xED }
+                    if !is_cont(c2) || low {
+                        bad = 1
+                        why = "invalid continuation byte"
+                    }
+                }
+            } else {
+                let c2 = data[s + 1]
+                why = "invalid continuation byte"
+                if !is_cont(c2) || (ch == 0xE0 && c2 < 0xA0) || (ch == 0xED && c2 >= 0xA0) {
+                    bad = 1
+                } else if !is_cont(data[s + 2]) {
+                    bad = 2
+                } else {
+                    len = 3
+                }
+            }
+        } else if ch < 0xF5 {
+            if left < 4 {
+                why = "unexpected end of data"
+                if left >= 2 {
+                    let c2 = data[s + 1]
+                    let low = if c2 < 0x90 { ch == 0xF0 } else { ch == 0xF4 }
+                    if !is_cont(c2) || low {
+                        bad = 1
+                        why = "invalid continuation byte"
+                    } else if left >= 3 && !is_cont(data[s + 2]) {
+                        bad = 2
+                        why = "invalid continuation byte"
+                    }
+                }
+            } else {
+                let c2 = data[s + 1]
+                why = "invalid continuation byte"
+                if !is_cont(c2) || (ch == 0xF0 && c2 < 0x90) || (ch == 0xF4 && c2 >= 0x90) {
+                    bad = 1
+                } else if !is_cont(data[s + 2]) {
+                    bad = 2
+                } else if !is_cont(data[s + 3]) {
+                    bad = 3
+                } else {
+                    len = 4
+                }
+            }
+        } else {
+            bad = 1
+            why = "invalid start byte"
+        }
+        if len > 0 {
+            let cp: u32 = match len {
+                2 => ((ch.to_u32() & 0x1F) << 6) | (data[s + 1].to_u32() & 0x3F),
+                3 => ((ch.to_u32() & 0x0F) << 12) | ((data[s + 1].to_u32() & 0x3F) << 6) | (data[s + 2].to_u32() & 0x3F),
+                _ => ((ch.to_u32() & 0x07) << 18) | ((data[s + 1].to_u32() & 0x3F) << 12) | ((data[s + 2].to_u32() & 0x3F) << 6) | (data[s + 3].to_u32() & 0x3F),
+            }
+            push(mut d, cp)
+            s += len
+            continue
+        }
+        let end = if bad == 0 { n } else { s + bad }
+        if report(mut d, data, s, end, why) { return }
+        s = end
+    }
+}
+
+/// CPython's `PyUnicode_DecodeUTF16Stateful`. `order` is 0 to read a byte order mark (little
+/// endian without one), -1 for little endian, 1 for big endian.
+priv fn utf16(data: [u8], mut d: Dec, order: i64) {
+    let n = data.len()
+    let q: u64 = 0
+    let bo = order
+    if bo == 0 && n >= 2 {
+        let bom = (data[1].to_u32() << 8) | data[0].to_u32()
+        if bom == 0xFEFF {
+            q = 2
+            bo = -1
+        } else if bom == 0xFFFE {
+            q = 2
+            bo = 1
+        }
+    }
+    let le = bo <= 0
+    d.codec = if le { "utf-16-le" } else { "utf-16-be" }
+    while q < n {
+        if n - q < 2 {
+            let _ = report(mut d, data, q, n, "truncated data")
+            return
+        }
+        let ch = unit16(data, q, le)
+        q += 2
+        if ch < 0xD800 || ch > 0xDFFF {
+            push(mut d, ch)
+        } else if ch >= 0xDC00 {
+            if report(mut d, data, q - 2, q, "illegal encoding") { return }
+        } else if n - q < 2 {
+            let _ = report(mut d, data, q - 2, n, "unexpected end of data")
+            return
+        } else {
+            let ch2 = unit16(data, q, le)
+            if ch2 >= 0xDC00 && ch2 <= 0xDFFF {
+                q += 2
+                push(mut d, 0x10000 + ((ch - 0xD800) << 10) + (ch2 - 0xDC00))
+            } else if report(mut d, data, q - 2, q, "illegal UTF-16 surrogate") {
+                return
+            }
+        }
+    }
+}
+
+priv fn unit16(data: [u8], at: u64, le: bool) -> u32 {
+    if le {
+        (data[at + 1].to_u32() << 8) | data[at].to_u32()
+    } else {
+        (data[at].to_u32() << 8) | data[at + 1].to_u32()
+    }
+}
+
+/// CPython's `PyUnicode_DecodeUTF32Stateful`, with `order` as for `utf16`.
+priv fn utf32(data: [u8], mut d: Dec, order: i64) {
+    let n = data.len()
+    let q: u64 = 0
+    let bo = order
+    if bo == 0 && n >= 4 {
+        let bom = unit32(data, 0, true)
+        if bom == 0x0000FEFF {
+            q = 4
+            bo = -1
+        } else if bom == 0xFFFE0000 {
+            q = 4
+            bo = 1
+        }
+    }
+    let le = bo <= 0
+    d.codec = if le { "utf-32-le" } else { "utf-32-be" }
+    while q < n {
+        if n - q < 4 {
+            let _ = report(mut d, data, q, n, "truncated data")
+            return
+        }
+        let ch = unit32(data, q, le)
+        if ch >= 0xD800 && ch <= 0xDFFF {
+            if report(mut d, data, q, q + 4, "code point in surrogate code point range(0xd800, 0xe000)") { return }
+        } else if ch > 0x10FFFF {
+            if report(mut d, data, q, q + 4, "code point not in range(0x110000)") { return }
+        } else {
+            push(mut d, ch)
+        }
+        q += 4
+    }
+}
+
+priv fn unit32(data: [u8], at: u64, le: bool) -> u32 {
+    if le {
+        (data[at + 3].to_u32() << 24) | (data[at + 2].to_u32() << 16) | (data[at + 1].to_u32() << 8) | data[at].to_u32()
+    } else {
+        (data[at].to_u32() << 24) | (data[at + 1].to_u32() << 16) | (data[at + 2].to_u32() << 8) | data[at + 3].to_u32()
+    }
+}
+
+priv fn is_b64(c: u8) -> bool {
+    (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/'
+}
+
+/// CPython's `PyUnicode_DecodeUTF7Stateful` with `final` set. A lone surrogate becomes U+FFFD.
+priv fn utf7(data: [u8], mut d: Dec) {
+    let n = data.len()
+    let s: u64 = 0
+    let in_shift = false
+    let start: u64 = 0
+    let bits: u64 = 0
+    let buf: u64 = 0
+    let surrogate: u32 = 0
+    while s < n {
+        let ch = data[s]
+        if in_shift {
+            if is_b64(ch) {
+                buf = (buf << 6) | b64(ch).to_u64()
+                bits += 6
+                s += 1
+                if bits >= 16 {
+                    let out = (buf >> (bits - 16)).to_u32() & 0xFFFF
+                    bits -= 16
+                    buf &= (1u64 << bits) - 1
+                    if surrogate != 0 {
+                        if out >= 0xDC00 && out <= 0xDFFF {
+                            push(mut d, 0x10000 + ((surrogate - 0xD800) << 10) + (out - 0xDC00))
+                            surrogate = 0
+                            continue
+                        }
+                        push(mut d, surrogate)
+                        surrogate = 0
+                    }
+                    if out >= 0xD800 && out <= 0xDBFF { surrogate = out } else { push(mut d, out) }
+                }
+            } else {
+                in_shift = false
+                if bits >= 6 {
+                    s += 1
+                    if report(mut d, data, start, s, "partial character in shift sequence") { return }
+                    continue
+                }
+                if bits > 0 && buf != 0 {
+                    s += 1
+                    if report(mut d, data, start, s, "non-zero padding bits in shift sequence") { return }
+                    continue
+                }
+                if surrogate != 0 && ch <= 127 && ch != '+' { push(mut d, surrogate) }
+                surrogate = 0
+                if ch == '-' { s += 1 }
+            }
+        } else if ch == '+' {
+            start = s
+            s += 1
+            if s < n && data[s] == '-' {
+                s += 1
+                push(mut d, '+')
+            } else if s < n && !is_b64(data[s]) {
+                s += 1
+                if report(mut d, data, start, s, "ill-formed sequence") { return }
+            } else {
+                in_shift = true
+                surrogate = 0
+                bits = 0
+                buf = 0
+            }
+        } else if ch <= 127 {
+            s += 1
+            push(mut d, ch.to_u32())
+        } else {
+            start = s
+            s += 1
+            if report(mut d, data, start, s, "unexpected special character") { return }
+        }
+    }
+    if in_shift && (surrogate != 0 || bits >= 6 || (bits > 0 && buf != 0)) {
+        let _ = report(mut d, data, start, n, "unterminated shift sequence")
+    }
 }
