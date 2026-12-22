@@ -1,0 +1,128 @@
+namespace markitdown.xlsx
+
+// The Python built-ins that openpyxl applies to text from a workbook.
+
+/// What `int(text)` made of a string.
+@derive(Eq, Show)
+priv enum Whole {
+    Small(i64)
+    /// An integer outside `i64`: its sign and digits, without leading zeros.
+    Big(str)
+}
+
+/// A number cell: written with a point or an exponent, it is a float.
+@derive(Eq, Show)
+priv enum Number {
+    Int(Whole)
+    Float(f64)
+}
+
+/// Python refuses to read longer integers.
+const MAX_INT_DIGITS: u64 = 4_300
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// Python's `int(text)`, or `.None` where it raises `ValueError`. Decimal digits outside ASCII,
+/// which Python also takes, are refused.
+priv fn parse_int(text: str) -> Option<Whole> {
+    let s: view str = markitdown.core.strip(text)
+    let neg = s.starts_with("-")
+    let from: u64 = if neg || s.starts_with("+") { 1 } else { 0 }
+    let digits = plain_digits(s[from..])?
+    if digits.len() > MAX_INT_DIGITS { return .None }
+    let lead: u64 = 0
+    while lead + 1 < digits.len() && digits.byte(lead) == '0' { lead += 1 }
+    let sign = if neg { "-" } else { "" }
+    let number = "$sign${digits[lead..]}"
+    let small: Option<i64> = try std.num.parse_i64(number)
+    if small is .Some(n) { .Some(.Small(n)) } else { .Some(.Big(number)) }
+}
+
+/// The digits of a run such as `1_000`, or `.None` when it is empty or holds anything else.
+priv fn plain_digits(s: str) -> Option<str> {
+    let out = ""
+    let last_digit = false
+    for b in std.bytes.of_str(s) {
+        if is_digit(b) {
+            out.push_byte(b & 127)
+            last_digit = true
+        } else {
+            if b != '_' || !last_digit { return .None }
+            last_digit = false
+        }
+    }
+    if last_digit { .Some(out) } else { .None }
+}
+
+/// The error `int(text)` raises.
+priv fn int_error(text: str) -> markitdown.core.Error {
+    let digits: u64 = 0
+    for b in std.bytes.of_str(text) { if is_digit(b) { digits += 1 } }
+    if digits > MAX_INT_DIGITS {
+        return markitdown.core.failed("ValueError", "Exceeds the limit (4300 digits) for integer string conversion: value has $digits digits; use sys.set_int_max_str_digits() to increase the limit")
+    }
+    markitdown.core.failed("ValueError", "invalid literal for int() with base 10: ${repr(text)}")
+}
+
+/// Python's `float(text)`, or `.None` where it raises `ValueError`.
+priv fn parse_float(text: str) -> Option<f64> {
+    let s: view str = markitdown.core.strip(text)
+    let neg = s.starts_with("-")
+    let body: view str = if neg || s.starts_with("+") { s[1..] } else { s }
+    let lower = std.text.lower(body)
+    let value: f64 = if lower == "inf" || lower == "infinity" {
+        std.f64.INFINITY
+    } else if lower == "nan" {
+        std.f64.NAN
+    } else {
+        let e = lower.find("e") ?? lower.len()
+        let mantissa: view str = lower[..e]
+        let point = mantissa.find(".") ?? mantissa.len()
+        let whole = if point == 0 { "" } else { plain_digits(mantissa[..point])? }
+        let frac = if point + 1 >= mantissa.len() { "" } else { plain_digits(mantissa[point + 1..])? }
+        if whole == "" && frac == "" { return .None }
+        let exponent = if e == lower.len() { "0" } else { parse_exponent(lower[e + 1..])? }
+        std.num.parse_f64("0${whole}.${frac}0e$exponent") ?? 0.0
+    }
+    .Some(if neg { -value } else { value })
+}
+
+/// The exponent, held to a range far outside a float's.
+priv fn parse_exponent(s: str) -> Option<str> {
+    let neg = s.starts_with("-")
+    let from: u64 = if neg || s.starts_with("+") { 1 } else { 0 }
+    let digits = plain_digits(s[from..])?
+    let n = std.num.parse_u64(digits) ?? 99_999
+    if n > 99_999 { n = 99_999 }
+    .Some(if neg { "-$n" } else { "$n" })
+}
+
+/// Python's `repr` of a string, for characters Python would print as they are.
+priv fn repr(s: str) -> str {
+    let quote = if s.contains("'") && !s.contains("\"") { "\"" } else { "'" }
+    let out = quote.clone()
+    for c in s.chars() {
+        match c {
+            0x5C => out.push("\\\\"),
+            0x0A => out.push("\\n"),
+            0x0D => out.push("\\r"),
+            0x09 => out.push("\\t"),
+            _ => {
+                if c == 0x27 && quote == "'" {
+                    out.push("\\'")
+                } else if c < 0x20 || (c >= 0x7F && c < 0xA1) || c == 0xAD {
+                    out.push("\\x${hex_digit(c >> 4)}${hex_digit(c & 15)}")
+                } else {
+                    out.push_scalar(c)
+                }
+            },
+        }
+    }
+    out.push(quote)
+    out
+}
+
+priv fn hex_digit(n: u32) -> str {
+    let i = n.to_u64()
+    "0123456789abcdef"[i..i + 1].clone()
+}

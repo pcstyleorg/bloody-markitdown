@@ -4,7 +4,6 @@ namespace markitdown.docx
 
 const MIME: str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 const UNDERLINE_STYLE_MAP: str = "u => u"
-const STYLE_MAP_PART: str = "mammoth/style-map"
 
 /// Whether DocxConverter should be tried.
 pub fn accepts(data: [u8], info: markitdown.core.StreamInfo) -> bool {
@@ -67,11 +66,8 @@ priv fn style_map(parts: Vec<markitdown.docxread.Part>, opts: markitdown.core.Op
     if opts.style_map is .Some(s) {
         if !s.is_empty() { out.push(s.clone()) }
     }
-    for p in parts {
-        if p.name == STYLE_MAP_PART {
-            let embedded = std.text.from_utf8_slice(p.data) catch { std.Malformed { .. } => fail markitdown.core.failed("UnicodeDecodeError", "'utf-8' codec can't decode the embedded style map") }
-            if !embedded.is_empty() { out.push(embedded) }
-        }
+    if markitdown.docxread.read_embedded_style_map(parts)? is .Some(embedded) {
+        if !embedded.is_empty() { out.push(embedded) }
     }
     out.push(UNDERLINE_STYLE_MAP.clone())
     std.text.join(out, "\n")

@@ -24,7 +24,7 @@ priv fn render_string(
             at -= n * dxscale
             needcharspace = true
         } else if o is .Str(s) {
-            for glyph in font.decode(s) {
+            for glyph in font.decode_up_to(s, room(dev, budget).saturating_add(1)) {
                 if needcharspace { at += charspace }
                 let m = if font.vertical { translate_matrix(matrix, text.x, at) } else { translate_matrix(matrix, at, text.y) }
                 charge(mut dev, mut budget)?
@@ -37,6 +37,12 @@ priv fn render_string(
         }
     }
     if font.vertical { text.y = at } else { text.x = at }
+}
+
+/// How many characters the limits still allow. Decoding stops one after them, so that a huge string
+/// fails before all of it is decoded.
+priv fn room(dev: Device, budget: markitdown.core.Budget) -> u64 {
+    std.num.min<u64>(budget.pdf.max_chars_per_page.saturating_sub(dev.chars), budget.pdf.max_total_chars.saturating_sub(budget.pdf_chars))
 }
 
 /// `_BoundedCharacters.render_char`: pays for a character before it is made.

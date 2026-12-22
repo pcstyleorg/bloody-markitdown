@@ -14,7 +14,7 @@ priv fn py_repr(s: str) -> str {
         let c = d.c
         if c == quote.to_u32() || c == '\\' {
             out.push_byte('\\')
-            out.push_byte(c.to_u8())
+            out.push_str(s[at..at + d.len])
         } else if c == '\n' {
             out.push_str("\\n")
         } else if c == '\r' {

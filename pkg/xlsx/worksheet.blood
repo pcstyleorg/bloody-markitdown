@@ -1,0 +1,355 @@
+namespace markitdown.xlsx
+
+// `openpyxl.worksheet._reader.WorkSheetParser` and `_read_only.ReadOnlyWorksheet`, with the loop
+// pandas runs over their rows.
+
+/// What the rows of a workbook's sheets are read with.
+priv struct Context {
+    schema: Schema
+    strings: Vec<str>
+    styles: DateStyles
+    /// Day zero of the workbook's dates, in days since 1970-01-01.
+    epoch: i64
+}
+
+/// The most cells one sheet may span. pandas would need far more memory than this for as many.
+const MAX_SHEET_CELLS: u64 = 20_000_000
+
+/// Elements of a worksheet that openpyxl reads, `row` apart, each with the class that checks it.
+/// They count wherever they stand, and are emptied once read.
+const PROPERTIES: [(str, str); 19] = [
+    ("sheetProtection", "SheetProtection"),
+    ("extLst", "ExtensionList"),
+    ("conditionalFormatting", "ConditionalFormatting"),
+    ("legacyDrawing", "Related"),
+    ("rowBreaks", "RowBreak"),
+    ("colBreaks", "ColBreak"),
+    ("printOptions", "PrintOptions"),
+    ("pageMargins", "PageMargins"),
+    ("pageSetup", "PrintPageSetup"),
+    ("headerFooter", "HeaderFooter"),
+    ("autoFilter", "AutoFilter"),
+    ("dataValidations", "DataValidationList"),
+    ("sheetPr", "WorksheetProperties"),
+    ("sheetViews", "SheetViewList"),
+    ("sheetFormatPr", "SheetFormatProperties"),
+    ("scenarios", "ScenarioList"),
+    ("tableParts", "TablePartList"),
+    ("hyperlinks", "HyperlinkList"),
+    ("mergeCells", "MergeCells"),
+]
+
+const HANDLED: [str; 22] = [
+    "row", "col", "customSheetViews", "sheetProtection", "extLst", "conditionalFormatting", "legacyDrawing", "rowBreaks",
+    "colBreaks", "printOptions", "pageMargins", "pageSetup", "headerFooter", "autoFilter", "dataValidations", "sheetPr",
+    "sheetViews", "sheetFormatPr", "scenarios", "tableParts", "hyperlinks", "mergeCells",
+]
+
+/// The part of a document being read: the open elements, once one of them is wanted.
+priv struct Recorder {
+    doc: markitdown.xmldom.Doc
+    open: Vec<u64> = []
+    /// Open elements that are not recorded.
+    outside: u64 = 0
+}
+
+priv fn new_recorder() -> Recorder { Recorder { doc: markitdown.xmldom.Doc { nodes: [], root: 0 } } }
+
+/// Adds an event to the recording. Answers the element that just ended, if it was recorded.
+priv fn record(mut r: Recorder, move e: Event, wanted: [str]) -> Option<u64> {
+    match move e {
+        .Open(node) => {
+            if r.open.is_empty() && !(node.uri == "" && names_one_of(wanted, node.local)) {
+                r.outside += 1
+                return .None
+            }
+            let parent: Option<u64> = if r.open.is_empty() { .None } else { .Some(r.open[r.open.len() - 1]) }
+            let id = r.doc.append(parent, move node)
+            r.open.push(id)
+            .None
+        },
+        .Text(text) => {
+            if !r.open.is_empty() { r.doc.append_text(r.open[r.open.len() - 1], text) }
+            .None
+        },
+        .Close => {
+            let id: Option<u64> = try r.open.pop()
+            if id is .None && r.outside > 0 { r.outside -= 1 }
+            id
+        },
+        .End => .None,
+    }
+}
+
+/// `element.clear()`, and once nothing is open, a fresh start.
+priv fn forget(mut r: Recorder, id: u64) {
+    if r.open.is_empty() {
+        r.doc.nodes.clear()
+        return
+    }
+    r.doc.nodes[id].first_child = .None
+    r.doc.nodes[id].last_child = .None
+    r.doc.nodes[id].attrs = []
+}
+
+/// Whether element `id` of a stream is `name` in the main namespace.
+priv fn is_main(d: markitdown.xmldom.Doc, id: u64, name: str) -> bool { d.nodes[id].local == name && d.nodes[id].uri == "" }
+
+/// `ReadOnlyWorksheet._get_size`, whose result pandas throws away. It fails for a sheet whose
+/// `dimension` is not a range, and for XML that is broken before the end of the cells.
+priv fn check_dimension(s: Schema, data: [u8]) fails { markitdown.core.Error } {
+    let wanted = ["dimension", "sheetData"]
+    let stream = new_stream()
+    let r = new_recorder()
+    // The cells are passed over without keeping them.
+    let cells: u64 = 0
+    loop {
+        let e = next_event(mut stream, data, false, wanted)?
+        if e is .End { return }
+        if e is .Open(node) {
+            if cells > 0 || (node.uri == "" && node.local == "sheetData") {
+                cells += 1
+                continue
+            }
+        }
+        if cells > 0 {
+            if e is .Close {
+                cells -= 1
+                if cells == 0 { return }
+            }
+            continue
+        }
+        if record(mut r, move e, wanted) is .Some(id) {
+            if is_main(r.doc, id, "dimension") {
+                let _ = check_element(s, "SheetDimension", r.doc, id, .ElementTree)?
+                let _ = range_boundaries(attribute(r.doc, id, "ref") ?? "")?
+                return
+            }
+            forget(mut r, id)
+        }
+    }
+}
+
+/// An attribute without a namespace.
+priv fn attribute(d: markitdown.xmldom.Doc, id: u64, name: str) -> Option<str> { d.attr_ns(id, "", name) }
+
+/// `read_string_table`.
+priv fn read_strings(s: Schema, data: [u8]) -> Vec<str> fails { markitdown.core.Error } {
+    let out: Vec<str> = []
+    let stream = new_stream()
+    let r = new_recorder()
+    loop {
+        let e = next_event(mut stream, data, !r.open.is_empty(), ["si"])?
+        if e is .End { return out }
+        if record(mut r, move e, ["si"]) is .Some(id) {
+            if is_main(r.doc, id, "si") {
+                out.push(rich_text(s, r.doc, id)?.replace("x005F_", ""))
+                forget(mut r, id)
+            }
+        }
+    }
+}
+
+/// `Text.from_tree(node).content`: the plain text and that of every run. Phonetic runs are left
+/// out.
+priv fn rich_text(s: Schema, d: markitdown.xmldom.Doc, id: u64) -> str fails { markitdown.core.Error } {
+    let _ = check_element(s, "Text", d, id, .ElementTree)?
+    let out = run_text(d, id)
+    for r in d.children_named(id, "", "r") { out.push(run_text(d, r)) }
+    out
+}
+
+/// The text of the last `t` in an element.
+priv fn run_text(d: markitdown.xmldom.Doc, id: u64) -> str {
+    if last_child(d, id, "t") is .Some(t) { node_text(d, t, .ElementTree) ?? "" } else { "" }
+}
+
+/// The rows read so far.
+priv struct Rows {
+    rows: Vec<Vec<markitdown.sheet.Cell>> = []
+    /// Empty rows since the last one with data. They only count when more data follows.
+    blanks: u64 = 0
+    /// The number of the next row, as `_cells_by_row` counts them.
+    next: i64 = 1
+    /// The number of the last `row` element.
+    current: i64 = 0
+    width: u64 = 0
+}
+
+/// The rows pandas gets from a worksheet: `OpenpyxlReader.get_sheet_data`.
+priv fn read_rows(c: Context, data: [u8]) -> Vec<Vec<markitdown.sheet.Cell>> fails { markitdown.core.Error } {
+    let out = Rows {}
+    let stream = new_stream()
+    let r = new_recorder()
+    loop {
+        let e = next_event(mut stream, data, !r.open.is_empty(), HANDLED)?
+        if e is .End { break }
+        if record(mut r, move e, HANDLED) is .Some(id) {
+            if r.doc.nodes[id].uri == "" && names_one_of(HANDLED, r.doc.nodes[id].local) {
+                if r.doc.nodes[id].local == "row" { read_row(c, r.doc, id, mut out)? } else { check_property(c.schema, r.doc, id)? }
+                forget(mut r, id)
+            }
+        }
+    }
+    out.rows
+}
+
+/// The dispatch in `WorkSheetParser.parse` for everything but rows.
+priv fn check_property(s: Schema, d: markitdown.xmldom.Doc, id: u64) fails { markitdown.core.Error } {
+    let tag: view str = d.nodes[id].local
+    if tag == "col" {
+        let .Some(min) = attribute(d, id, "min") else { fail markitdown.core.failed("KeyError", "'min'") }
+        let .Some(n) = parse_int(min) else { fail int_error(min) }
+        if order_of(n) < 1 || order_of(n) > 18_278 { fail value_error("Invalid column index ${whole_text(n)}") }
+        return
+    }
+    for p in PROPERTIES {
+        if p.0 != tag { continue }
+        let _ = check_element(s, p.1, d, id, .ElementTree) catch {
+            e => {
+                // A conditional format that is only of the wrong shape is dropped with a warning.
+                if tag != "conditionalFormatting" || !is_failure(e, "TypeError") { fail e }
+                Val.Nothing
+            },
+        }
+    }
+}
+
+priv fn whole_text(n: Whole) -> str {
+    match n {
+        .Small(x) => "$x",
+        .Big(digits) => digits.clone(),
+    }
+}
+
+/// `parse_row`, then what `_cells_by_row`, `_get_row` and pandas do with the row.
+priv fn read_row(c: Context, d: markitdown.xmldom.Doc, id: u64, mut out: Rows) fails { markitdown.core.Error } {
+    if attribute(d, id, "r") is .Some(r) { out.current = row_number(r)? } else { out.current = out.current.saturating_add(1) }
+    let row: Vec<markitdown.sheet.Cell> = []
+    let column: u64 = 0
+    let columns: Vec<u64> = []
+    let cells: Vec<markitdown.sheet.Cell> = []
+    let at = d.nodes[id].first_child
+    while at is .Some(e) {
+        at = d.nodes[e].next
+        if !(d.nodes[e].kind is .Element) { continue }
+        cells.push(read_cell(c, d, e, mut column)?)
+        columns.push(column)
+    }
+    // Rows that go backwards are dropped.
+    if out.next > out.current { return }
+    // The row is as wide as its last element says; a cell that repeats replaces the earlier one.
+    for i in 0..cells.len() {
+        if columns[i] > column { continue }
+        let place = columns[i] - 1
+        let blank = is_empty_cell(cells[i])
+        if place >= row.len() {
+            if blank { continue }
+            row.reserve(place + 1 - row.len())
+            while row.len() < place { row.push(.Empty) }
+            row.push(cells[i].clone())
+        } else {
+            row[place] = cells[i].clone()
+        }
+    }
+    while row.len() > 0 && is_empty_cell(row[row.len() - 1]) { row.truncate(row.len() - 1) }
+    out.blanks = out.blanks.saturating_add((out.current - out.next).to_u64())
+    out.next = out.current.saturating_add(1)
+    if row.is_empty() {
+        out.blanks = out.blanks.saturating_add(1)
+        return
+    }
+    out.width = std.num.max<u64>(out.width, row.len())
+    let height = out.blanks.saturating_add(out.rows.len() + 1)
+    if height > MAX_SHEET_CELLS / out.width { fail markitdown.core.failed("MemoryError", "a sheet of $height rows and ${out.width} columns") }
+    for _ in 0..out.blanks { out.rows.push([]) }
+    out.blanks = 0
+    out.rows.push(move row)
+}
+
+priv fn is_empty_cell(c: markitdown.sheet.Cell) -> bool {
+    match c {
+        .Empty => true,
+        .Str(text) => text.is_empty(),
+        _ => false,
+    }
+}
+
+/// A row's `r`, which some programs write as `1.0`.
+priv fn row_number(r: str) -> i64 fails { markitdown.core.Error } {
+    if parse_int(r) is .Some(n) { return order_of(n) }
+    let .Some(x) = parse_float(r) else { fail float_error(r) }
+    if !x.is_finite() || x.trunc() != x { fail value_error("$r is not a valid row number") }
+    x.to_i64()
+}
+
+priv fn float_error(text: str) -> markitdown.core.Error { value_error("could not convert string to float: ${repr(text)}") }
+
+/// `parse_cell` and pandas' `_convert_cell`. `column` is the previous cell's column on the way
+/// in, and this one's on the way out.
+priv fn read_cell(c: Context, d: markitdown.xmldom.Doc, id: u64, mut column: u64) -> markitdown.sheet.Cell fails { markitdown.core.Error } {
+    let kind = attribute(d, id, "t") ?? "n"
+    let style = Whole.Small(0)
+    if attribute(d, id, "s") is .Some(s) {
+        if s != "" {
+            let .Some(n) = parse_int(s) else { fail int_error(s) }
+            style = n
+        }
+    }
+    let value: Option<str> = .None
+    if kind != "inlineStr" {
+        if first_main(d, id, "v") is .Some(v) { value = node_text(d, v, .ElementTree) }
+    }
+    let r = attribute(d, id, "r") ?? ""
+    if r == "" { column += 1 } else { column = coordinate_column(r)? }
+    let .Some(v) = value else {
+        if kind != "inlineStr" { return .Empty }
+        let .Some(is) = first_main(d, id, "is") else { return .Empty }
+        return .Str(rich_text(c.schema, d, is)?)
+    }
+    match kind {
+        "n" => number_cell(c, v, style)?,
+        "s" => {
+            let .Some(n) = parse_int(v) else { fail int_error(v) }
+            .Str(c.strings[python_index(n, c.strings.len())?].clone())
+        },
+        "b" => {
+            let .Some(n) = parse_int(v) else { fail int_error(v) }
+            .Bool(n != Whole.Small(0))
+        },
+        "d" => from_iso8601(v)?,
+        "e" => .Error(v),
+        _ => .Str(v),
+    }
+}
+
+/// The first child called `name` in the main namespace.
+priv fn first_main(d: markitdown.xmldom.Doc, id: u64, name: str) -> Option<u64> {
+    let at = d.nodes[id].first_child
+    while at is .Some(c) {
+        if d.nodes[c].kind is .Element && is_main(d, c, name) { return .Some(c) }
+        at = d.nodes[c].next
+    }
+    .None
+}
+
+priv fn number_cell(c: Context, text: str, style: Whole) -> markitdown.sheet.Cell fails { markitdown.core.Error } {
+    let number: Number = if text.contains(".") || text.contains("E") || text.contains("e") {
+        let .Some(x) = parse_float(text) else { fail float_error(text) }
+        .Float(x)
+    } else {
+        let .Some(n) = parse_int(text) else { fail int_error(text) }
+        .Int(n)
+    }
+    if is_date_style(c.styles, style) {
+        return from_excel(number, c.epoch, is_duration_style(c.styles, style)) ?? markitdown.sheet.Cell.Error("#VALUE!")
+    }
+    match number {
+        .Int(.Small(n)) => .Int(n),
+        .Int(.Big(digits)) => .BigInt(digits),
+        .Float(x) => {
+            if x.is_infinite() { fail markitdown.core.failed("OverflowError", "cannot convert float infinity to integer") }
+            .Float(x)
+        },
+    }
+}

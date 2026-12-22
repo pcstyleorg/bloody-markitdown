@@ -1,0 +1,1 @@
+ERROR ValueError: _image_to_html must return a fragment, not a document

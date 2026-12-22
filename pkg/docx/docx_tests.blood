@@ -68,3 +68,31 @@ test "style maps join the caller's, the embedded one and the underline rule" {
     let none: Vec<markitdown.docxread.Part> = []
     assert style_map(none, markitdown.core.Options { style_map: .Some("") })? == "u => u"
 }
+
+priv fn ocr_like(data: [u8], info: markitdown.core.StreamInfo) -> Option<str> {
+    let n = data.len()
+    let mime = info.mimetype ?? "None"
+    let ext = info.extension ?? "None"
+    if n % 3 == 0 { return .None }
+    if n % 3 == 1 { return .Some("<p><em>[Image OCR]<br>$n $mime $ext<br>[End OCR]</em></p>") }
+    .Some("<b>inline $n</b>")
+}
+
+priv fn converted(path: str, keep_data_uris: bool) -> str needs { std.sys.Fs } fails { std.sys.IoError, markitdown.core.Error } {
+    let budget = markitdown.core.Budget.new()
+    let info = markitdown.core.StreamInfo { extension: .Some(".docx") }
+    let c = convert(std.sys.Fs.read(path)?, info, markitdown.core.Options { keep_data_uris }, mut budget)?
+    markitdown.core.normalize_output(c.markdown)
+}
+
+test "whole documents convert as the original converts them" {
+    provide { std.sys.Host } {
+        assert converted("testdata/files/equations.docx", false)? == std.sys.Fs.read_text("testdata/expected/equations.docx.md")?
+        assert converted("testdata/files/equations.docx", true)? == std.sys.Fs.read_text("testdata/expected/equations.docx.keep-data-uris.md")?
+        assert converted("testdata/docx/constructs.docx", false)? == std.sys.Fs.read_text("testdata/docx/constructs.docx.md")?
+        let budget = markitdown.core.Budget.new()
+        let info = markitdown.core.StreamInfo { extension: .Some(".docx") }
+        let c = convert_with_images<markitdown.core.Error>(std.sys.Fs.read("testdata/files/test.docx")?, info, markitdown.core.Options {}, mut budget) { d, i => ocr_like(d, i) }?
+        assert markitdown.core.normalize_output(c.markdown) == std.sys.Fs.read_text("testdata/docx/test.docx.hook.md")?
+    }
+}

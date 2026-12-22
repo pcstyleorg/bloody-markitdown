@@ -35,6 +35,9 @@ pub struct Char {
 pub struct Path {
     pub bbox: Box
     pub pts: Vec<(f64, f64)>
+    /// Under a matrix that turns or skews, about one in 800 differs from Python's in the last bit.
+    /// Python takes `** 2` and `** 0.5` from the C library, whose rounding depends on the processor;
+    /// these are correctly rounded.
     pub linewidth: f64
     pub stroke: bool
     pub fill: bool

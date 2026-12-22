@@ -112,3 +112,33 @@ test "items match pdfminer's" {
         }
     }
 }
+
+/// How many pages of `forms.pdf` run within these limits, how many characters they are charged, and
+/// the limit that stopped the next page.
+priv fn run_limited(data: [u8], page: u64, total: u64) -> (u64, u64, str) fails { markitdown.core.Error } {
+    let doc = markitdown.pdfdoc.open(data)?
+    let pages = doc.pages()?
+    let cache = Cache.new()
+    let budget = markitdown.core.Budget.new()
+    budget.pdf.max_chars_per_page = page
+    budget.pdf.max_total_chars = total
+    for i in 0..pages.len() {
+        let result = try run_page_cached(mut doc, pages[i], i + 1, mut cache, mut budget)
+        if result is .Err(e) {
+            let .Limit(message) = e else { fail e }
+            return (i, budget.pdf_chars, message.clone())
+        }
+    }
+    (pages.len(), budget.pdf_chars, "")
+}
+
+// The answers are those of the original's `_BoundedAggregator`. Most of these characters are in forms.
+test "characters are charged before they are made" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("pkg/pdfinterp/testdata/forms.pdf")?
+        assert run_limited(data, 15, 33)? == (4, 33, "")
+        assert run_limited(data, 14, 100)? == (0, 14, "PDF per-page character limit exceeded")
+        assert run_limited(data, 100, 32)? == (3, 32, "PDF total character limit exceeded")
+        assert run_limited(data, 10, 10)? == (0, 10, "PDF per-page character limit exceeded")
+    }
+}
