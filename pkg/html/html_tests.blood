@@ -123,3 +123,12 @@ test "a byte order mark is dropped" {
     assert parse_bytes(b"\xEF\xBB\xBFa", .Some("utf-8")).get_text(ROOT, "", false) == "a"
     assert parse_bytes(b"\xEF\xBB\xBFa", .None).get_text(ROOT, "", false) == "a"
 }
+
+test "the first charset that reads every byte wins" {
+    let russian: Vec<u8> = b"<meta charset=windows-1251>\xCF\xF0\xE8\xE2\xE5\xF2"
+    assert parse_bytes(russian, .Some("utf-8")).get_text(ROOT, "", false) == "Привет"
+    assert parse_bytes(russian, .Some("latin-1")).get_text(ROOT, "", false) == "Ïðèâåò"
+    assert parse_bytes(b"<meta charset=x-sjis>\x93\xFA\x96\x7B", .Some("utf-8")).get_text(ROOT, "", false) == "日本"
+    assert parse_bytes(b"\xFF\xFEa\x00\xE9\x00", .Some("ascii")).get_text(ROOT, "", false) == "aé"
+    assert parse_bytes(b"\xEF\xBB\xBF\xC3\xA9", .Some("hex")).get_text(ROOT, "", false) == "é"
+}
