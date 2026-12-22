@@ -1,7 +1,7 @@
 namespace markitdown.media
 
 priv fn json_str(text: str) -> str {
-    let v = std.json.Value.parse(text) catch { _ => return "<bad json>" }
+    let v = std.json.Value.parse(text) catch { std.json.Bad { .. } => return "<bad json>" }
     py_str(v)
 }
 

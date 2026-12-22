@@ -64,20 +64,18 @@ priv fn spawn_failed(e: std.sys.IoError, program: str) -> markitdown.core.Error 
 
 /// `pydub.utils.which`: the current directory, then each `PATH` entry.
 priv fn pydub_which(name: str) -> bool needs { std.sys.Env, std.sys.Fs } {
-    let dirs: Vec<str> = ["."]
-    if std.sys.Env.var("PATH") is .Some(path) {
-        for d in path.split(":") { dirs.push(d.clone()) }
-    }
-    for d in dirs {
-        let p = if d == "" { name.clone() } else if d.ends_with("/") { "$d$name" } else { "$d/$name" }
-        if is_executable_file(p) { return true }
+    if is_executable_file("./$name") { return true }
+    let .Some(path) = std.sys.Env.var("PATH") else { return false }
+    for d in path.split(":") {
+        let found = if d == "" { is_executable_file(name) } else if d.ends_with("/") { is_executable_file("$d$name") } else { is_executable_file("$d/$name") }
+        if found { return true }
     }
     false
 }
 
 /// `bytes.decode("utf-8", "ignore")`: invalid bytes are dropped.
 pub fn decode_ignore(b: [u8]) -> str {
-    let out = std.text.Builder.with_capacity(b.len())
+    let out = std.bytes.Bytes.with_capacity(b.len())
     let at: u64 = 0
     while at < b.len() {
         let c = b[at]
@@ -103,13 +101,13 @@ pub fn decode_ignore(b: [u8]) -> str {
             k += 1
         }
         if ok {
-            out.push_utf8(b[at..(at + need + 1)]) catch { _ => {} }
+            out.push_bytes(b[at..(at + need + 1)])
             at += need + 1
         } else {
             at += k
         }
     }
-    out.finish()
+    out.to_str() ?? ""
 }
 
 priv fn truthy_value(v: std.json.Value) -> bool {

@@ -71,8 +71,8 @@ priv fn push_json_str(mut out: str, s: str) {
         else if c == 0x0C { b.push_str("\\f") }
         else {
             b.push_str("\\u00")
-            b.push_byte(digits[(c >> 4).to_u64()])
-            b.push_byte(digits[(c & 15).to_u64()])
+            b.push_byte(digits[(c >> 4).to_u64()] & 127)
+            b.push_byte(digits[(c & 15).to_u64()] & 127)
         }
     }
     b.push_str(s[start..])
@@ -222,7 +222,7 @@ pub fn status_error(status: u16, body: [u8]) -> markitdown.core.Error {
     }
     let msg = "Error code: $status"
     let text = std.text.from_utf8_lossy(body)
-    let doc = std.json.Value.parse(text.trim()) catch { _ => return markitdown.core.failed(kind, msg) }
+    let doc = std.json.Value.parse(text.trim()) catch { std.json.Bad { .. } => return markitdown.core.failed(kind, msg) }
     if doc is .Object { .. } {
         let err: std.json.Value = (doc.get_view("error") ?? doc).to_owned()
         if err is .Object { .. } && err.get_view("message") is .Some(m) && m is .Str { value } && value != "" {
@@ -334,8 +334,8 @@ priv fn decode_utf8(b: [u8]) -> str fails { markitdown.core.Error } {
             let msg = "'utf-8' codec can't decode "
             if len == 1 {
                 let hex = std.text.Builder.new()
-                hex.push_byte(digits[(c >> 4).to_u64()])
-                hex.push_byte(digits[(c & 15).to_u64()])
+                hex.push_byte(digits[(c >> 4).to_u64()] & 127)
+                hex.push_byte(digits[(c & 15).to_u64()] & 127)
                 msg.push("byte 0x${hex.finish()} in position $at")
             } else {
                 msg.push("bytes in position $at-${at + len - 1}")

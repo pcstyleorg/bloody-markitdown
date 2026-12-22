@@ -85,7 +85,7 @@ pub fn dirname(path: str) -> str {
 /// symbolic links: `os.path.exists`, `os.access(X_OK)` and `not os.path.isdir` together. The
 /// access check reads the mode bits rather than asking the kernel about this process.
 pub fn is_executable_file(path: str) -> bool needs { std.sys.Fs } {
-    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { _ => return false }
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return false }
     if st.kind is .Dir { return false }
     st.mode & 0o111 != 0
 }
