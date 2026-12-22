@@ -1,0 +1,48 @@
+namespace markitdown.azure
+
+// The acceptance and routing rules that `tests/test_cu.py`, `test_docintel.py` and
+// `test_docintel_converter.py` assert.
+
+priv fn ext(e: str) -> markitdown.core.StreamInfo { markitdown.core.StreamInfo { extension: .Some(e.clone()) } }
+priv fn mime(m: str) -> markitdown.core.StreamInfo { markitdown.core.StreamInfo { mimetype: .Some(m.clone()) } }
+
+test "Content Understanding accepts the original's extensions and MIME types" {
+    let c = Understanding { endpoint: "https://x" }
+    for e in [".pdf", ".docx", ".pptx", ".xlsx", ".html", ".txt", ".md", ".rtf", ".xml", ".eml", ".msg", ".jpg", ".jpeg", ".jpe", ".png", ".bmp", ".tiff", ".heif", ".heic", ".mp4", ".m4v", ".mov", ".avi", ".mkv", ".webm", ".flv", ".wmv", ".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac", ".wma"] {
+        assert c.accepts([], ext(e))
+    }
+    for e in [".csv", ".json", ".zip", ".epub", ".py", ".rs"] { assert !c.accepts([], ext(e)) }
+    for m in ["application/pdf", "image/jpeg", "video/mp4", "audio/wav", "audio/x-wav", "text/html", "audio/mpeg", "audio/x-m4a", "audio/x-flac", "video/quicktime", "video/webm", "video/x-m4v", "video/x-flv", "video/x-ms-wmv", "audio/aac", "audio/x-ms-wma"] {
+        assert c.accepts([], mime(m))
+    }
+    for m in ["text/csv", "application/json", "application/zip"] { assert !c.accepts([], mime(m)) }
+    let pdf_only = Understanding { endpoint: "https://x", file_types: .Some(["pdf"]) }
+    assert pdf_only.accepts([], ext(".pdf")) && !pdf_only.accepts([], ext(".mp4")) && !pdf_only.accepts([], mime("video/mp4"))
+    assert c.detect(mime("video/x-m4v")) == Option<str>.Some("m4v")
+    assert is_understanding_type("webm") && is_understanding_type("m4v") && !is_understanding_type("csv")
+}
+
+test "Content Understanding sends a content type that agrees with the file type" {
+    assert canonical_mime(.Some("audio/x-m4a")) == "audio/mp4"
+    assert canonical_mime(.None) == "application/octet-stream"
+    assert content_type_for("pdf", .Some("audio/mpeg")) == "application/pdf"
+    assert content_type_for("mp3", .Some("application/pdf")) == "audio/mpeg"
+    assert content_type_for("m4v", .None) == "video/mp4"
+    assert content_type_for("flac", .Some("audio/x-flac")) == "audio/flac"
+    assert content_type_for("heif", .Some("image/heic")) == "image/heic"
+    assert cu_modality("jpeg") == "image" && cu_modality("mov") == "video" && cu_modality("wav") == "audio" && cu_modality("docx") == "document"
+}
+
+test "Document Intelligence accepts its default types and adds queryFields only for OCR types" {
+    let html = DocIntel { endpoint: "https://x", file_types: .Some(["html"]) }
+    assert html.accepts([], ext(".html")) && html.accepts([], mime("text/html")) && html.accepts([], mime("application/xhtml+xml"))
+    let d = DocIntel { endpoint: "https://x" }
+    assert !d.accepts([], ext(".html")) && d.accepts([], ext(".JPG")) && d.accepts([], mime("application/x-pdf"))
+    let pdf = markitdown.core.StreamInfo { extension: .Some(".pdf"), mimetype: .Some("application/pdf") }
+    let docx = markitdown.core.StreamInfo { extension: .Some(".docx") }
+    assert d.analysis_features(pdf).is_empty()
+    let q = DocIntel { endpoint: "https://x", features: ["ocrHighResolution"], query_fields: ["VendorName"] }
+    assert q.analysis_features(pdf) == ["ocrHighResolution", "queryFields"]
+    assert q.analysis_features(docx).is_empty()
+    assert d.api_version == "2024-11-30" && d.model_id == "prebuilt-layout"
+}
