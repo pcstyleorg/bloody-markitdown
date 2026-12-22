@@ -1,0 +1,115 @@
+namespace markitdown.pdfdoc
+
+/// `get_filters`: each filter with its parameters, both resolved. The short keys of inline images
+/// come first, as in pdfminer.
+pub fn Document.stream_filters(mut d: Document, s: Stream) -> Vec<(Obj, Obj)> fails { markitdown.core.Error } {
+    let filters = d.try_resolve(first_of(s.dict, ["F", "Filter"]))?
+    let params = d.try_resolve(first_of(s.dict, ["DP", "DecodeParms", "FDecodeParms"]))?
+    if !is_truthy(filters) { return [] }
+    let names: Vec<Obj> = match move filters {
+        .Array(v) => v,
+        other => [move other],
+    }
+    let resolved: Vec<Obj> = []
+    for f in names { resolved.push(d.try_resolve(f)?) }
+    let has_params = s.dict.has("DP") || s.dict.has("DecodeParms") || s.dict.has("FDecodeParms")
+    let each: Vec<Obj> = []
+    match params {
+        .Array(v) => {
+            for p in v { each.push(d.try_resolve(p)?) }
+        },
+        _ => {
+            // Without any parameters pdfminer uses an empty dictionary.
+            for _ in names { each.push(if has_params { params.clone() } else { .Dict(Dict { entries: [] }) }) }
+        },
+    }
+    let out: Vec<(Obj, Obj)> = []
+    for i in 0..std.num.min<u64>(resolved.len(), each.len()) { out.push((resolved[i].clone(), each[i].clone())) }
+    out
+}
+
+/// `get_any`.
+priv fn first_of(d: Dict, keys: [str]) -> Obj {
+    for k in keys {
+        if d.get_view(k) is .Some(o) { return o.to_owned() }
+    }
+    .Null
+}
+
+/// The stream's bytes after decryption and every filter. Image filters such as `DCTDecode` end
+/// the chain: their data comes back still encoded, as pdfminer leaves it. A filter that would
+/// write more than `MAX_DECODED` bytes is `Error.Limit`.
+pub fn Document.stream_data(mut d: Document, s: Stream) -> Vec<u8> fails { markitdown.core.Error } {
+    let plain: Option<Vec<u8>> = .None
+    if s.encrypted {
+        let .Some(num) = s.num else { fail py_error("AssertionError", "") }
+        if d.security is .Some(sec) { plain = .Some(decrypt(sec, num.to_i64(), s.generation.to_i64(), s.raw, .Some(s.dict))?) }
+    }
+    for f in d.stream_filters(s)? {
+        let out = match plain {
+            .Some(data) => d.apply_filter(f.0, f.1, data)?,
+            .None => d.apply_filter(f.0, f.1, s.raw)?,
+        }
+        if out.is_some() { plain = move out }
+    }
+    match move plain {
+        .Some(data) => data,
+        .None => s.raw.clone(),
+    }
+}
+
+/// One filter and its predictor, or `.None` when both leave the data as it is.
+priv fn Document.apply_filter(mut d: Document, filter: Obj, params: Obj, data: [u8]) -> Option<Vec<u8>> fails { markitdown.core.Error } {
+    let name = if filter is .Name(n) { n.clone() } else { "" }
+    let out: Option<Vec<u8>> = match name {
+        "FlateDecode" | "Fl" => .Some(flate_decode(data)?),
+        "LZWDecode" | "LZW" => .Some(lzw_decode(data)?),
+        "ASCII85Decode" | "A85" => .Some(ascii85_decode(data)?),
+        "ASCIIHexDecode" | "AHx" => .Some(asciihex_decode(data)?),
+        "RunLengthDecode" | "RL" => .Some(runlength_decode(data)?),
+        "CCITTFaxDecode" | "CCF" => .Some(fax_filter(params, data)?),
+        "DCTDecode" | "DCT" | "JBIG2Decode" | "JPXDecode" => .None,
+        "Crypt" => fail py_error("PDFNotImplementedError", "/Crypt filter is unsupported"),
+        _ => fail py_error("PDFNotImplementedError", "Unsupported filter: ${filter.py_repr()}"),
+    }
+    if !is_truthy(params) { return move out }
+    let p: Dict = match params {
+        .Dict(p) => p.clone(),
+        .Stream(s) => s.dict.clone(),
+        .Array(_) => return move out,
+        o => fail py_error("TypeError", "argument of type '${py_type(o)}' is not iterable"),
+    }
+    if !p.has("Predictor") { return move out }
+    let kind = int_of(mut d, p, "Predictor", 0)?
+    if kind == 1 { return move out }
+    if kind != 2 && kind < 10 { fail py_error("PDFNotImplementedError", "Unsupported predictor: $kind") }
+    let colors = int_of(mut d, p, "Colors", 1)?
+    let columns = int_of(mut d, p, "Columns", 1)?
+    let bits = int_of(mut d, p, "BitsPerComponent", 8)?
+    let input: Vec<u8> = match move out {
+        .Some(v) => v,
+        .None => {
+            let v: Vec<u8> = []
+            v.push_bytes(data)
+            v
+        },
+    }
+    .Some(if kind == 2 { tiff_predictor(colors, columns, bits, move input)? } else { png_predictor(colors, columns, bits, input)? })
+}
+
+/// `ccittfaxdecode` with its parameters as they are written: a reference is not followed.
+priv fn fax_filter(params: Obj, data: [u8]) -> Vec<u8> fails { markitdown.core.Error } {
+    let p: Dict = match params {
+        .Dict(p) => p.clone(),
+        .Stream(s) => s.dict.clone(),
+        o => fail py_error("AttributeError", "'${py_type(o)}' object has no attribute 'get'"),
+    }
+    let k = p.get("K")
+    if !(k == Obj.Int(-1) || k == Obj.Real(-1.0)) { fail py_error("PDFValueError", k.py_repr()) }
+    let columns: i64 = match p.get("Columns") {
+        .Int(n) => n,
+        .Bool(b) => if b { 1 } else { 0 },
+        o => fail py_error("TypeError", "can't multiply sequence by non-int of type '${py_type(o)}'"),
+    }
+    ccitt_decode(data, columns, is_truthy(p.get("EncodedByteAlign")), is_truthy(p.get("BlackIs1")))?
+}

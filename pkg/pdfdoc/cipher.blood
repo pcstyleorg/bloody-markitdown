@@ -1,0 +1,139 @@
+namespace markitdown.pdfdoc
+
+/// RC4, which `std.crypto` does not have.
+priv fn rc4(key: [u8], move data: Vec<u8>) -> Vec<u8> fails { markitdown.core.Error } {
+    if key.len() == 0 { fail py_error("ZeroDivisionError", "integer modulo by zero") }
+    let s: [u8; 256] = [0; 256]
+    for i in 0..256 { s[i] = i.to_u8() }
+    let j: u64 = 0
+    for i in 0..256 {
+        j = (j + s[i].to_u64() + key[i % key.len()].to_u64()) & 255
+        let t = s[i]
+        s[i] = s[j]
+        s[j] = t
+    }
+    let i: u64 = 0
+    j = 0
+    for at in 0..data.len() {
+        i = (i + 1) & 255
+        let a = s[i]
+        j = (j + a.to_u64()) & 255
+        let b = s[j]
+        s[i] = b
+        s[j] = a
+        data[at] = data[at] ^ s[(a.to_u64() + b.to_u64()) & 255]
+    }
+    data
+}
+
+/// AES in CBC mode, which `std.crypto` has only inside GCM. The state is four big-endian words.
+priv struct Aes { keys: Vec<u32>, rounds: u64 }
+
+priv fn sub_word(w: u32) -> u32 {
+    (AES_SBOX[(w >> 24).to_u64()].to_u32() << 24) | (AES_SBOX[(w >> 16 & 255).to_u64()].to_u32() << 16)
+        | (AES_SBOX[(w >> 8 & 255).to_u64()].to_u32() << 8) | AES_SBOX[(w & 255).to_u64()].to_u32()
+}
+
+/// The key schedule for encryption.
+priv fn Aes.new(key: [u8]) -> Aes fails { markitdown.core.Error } {
+    let n = key.len()
+    if n != 16 && n != 24 && n != 32 { fail py_error("ValueError", "Invalid key size (${n * 8}) for AES.") }
+    let nk = n / 4
+    let rounds = nk + 6
+    let keys: Vec<u32> = Vec.with_capacity(4 * (rounds + 1))
+    for i in 0..nk { keys.push(std.bytes.load_u32_be(key, i * 4)) }
+    let rc: u32 = 1
+    for i in nk..4 * (rounds + 1) {
+        let w = keys[i - 1]
+        if i % nk == 0 {
+            w = sub_word(w.rotate_left(8)) ^ (rc << 24)
+            rc = (rc << 1) ^ (if rc & 0x80 != 0 { 0x11b } else { 0 })
+        } else if nk > 6 && i % nk == 4 {
+            w = sub_word(w)
+        }
+        keys.push(keys[i - nk] ^ w)
+    }
+    Aes { keys, rounds }
+}
+
+@inline
+priv fn enc_column(a: u32, b: u32, c: u32, d: u32) -> u32 {
+    AES_ENC[(a >> 24).to_u64()] ^ AES_ENC[(b >> 16 & 255).to_u64()].rotate_right(8)
+        ^ AES_ENC[(c >> 8 & 255).to_u64()].rotate_right(16) ^ AES_ENC[(d & 255).to_u64()].rotate_right(24)
+}
+
+@inline
+priv fn dec_column(a: u32, b: u32, c: u32, d: u32) -> u32 {
+    AES_DEC[(a >> 24).to_u64()] ^ AES_DEC[(b >> 16 & 255).to_u64()].rotate_right(8)
+        ^ AES_DEC[(c >> 8 & 255).to_u64()].rotate_right(16) ^ AES_DEC[(d & 255).to_u64()].rotate_right(24)
+}
+
+@inline
+priv fn last_column(a: u32, b: u32, c: u32, d: u32, box: [u8; 256]) -> u32 {
+    (box[(a >> 24).to_u64()].to_u32() << 24) | (box[(b >> 16 & 255).to_u64()].to_u32() << 16)
+        | (box[(c >> 8 & 255).to_u64()].to_u32() << 8) | box[(d & 255).to_u64()].to_u32()
+}
+
+priv fn load_block(d: [u8], at: u64) -> [u32; 4] {
+    [std.bytes.load_u32_be(d, at), std.bytes.load_u32_be(d, at + 4), std.bytes.load_u32_be(d, at + 8), std.bytes.load_u32_be(d, at + 12)]
+}
+
+/// `data` encrypted; its length is a multiple of 16 and `iv` has 16 bytes.
+priv fn aes_cbc_encrypt(key: [u8], iv: [u8], data: [u8]) -> Vec<u8> fails { markitdown.core.Error } {
+    let k = Aes.new(key)?
+    let out: Vec<u8> = Vec.with_capacity(data.len())
+    let prev = load_block(iv, 0)
+    for n in 0..data.len() / 16 {
+        let s = load_block(data, n * 16)
+        for i in 0..4 { s[i] = s[i] ^ prev[i] ^ k.keys[i] }
+        for r in 1..k.rounds {
+            let t = s
+            for i in 0..4 { s[i] = enc_column(t[i], t[(i + 1) & 3], t[(i + 2) & 3], t[(i + 3) & 3]) ^ k.keys[4 * r + i] }
+        }
+        let t = s
+        for i in 0..4 { s[i] = last_column(t[i], t[(i + 1) & 3], t[(i + 2) & 3], t[(i + 3) & 3], AES_SBOX) ^ k.keys[4 * k.rounds + i] }
+        for w in s { out.push_u32_be(w) }
+        prev = s
+    }
+    out
+}
+
+/// `Cipher(AES(key), CBC(iv)).decryptor().update(data)`: a last block that is not whole is left out.
+priv fn aes_cbc_decrypt(key: [u8], iv: [u8], data: [u8]) -> Vec<u8> fails { markitdown.core.Error } {
+    let k = Aes.new(key)?
+    if iv.len() != 16 { fail py_error("ValueError", "Invalid IV size (${iv.len()}) for CBC.") }
+    // The equivalent inverse cipher needs InvMixColumns of the inner round keys.
+    for i in 4..4 * k.rounds {
+        let w = sub_word(k.keys[i])
+        k.keys[i] = dec_column(w, w, w, w)
+    }
+    let out: Vec<u8> = Vec.with_capacity(data.len())
+    let prev = load_block(iv, 0)
+    for n in 0..data.len() / 16 {
+        let block = load_block(data, n * 16)
+        let s = block
+        for i in 0..4 { s[i] = s[i] ^ k.keys[4 * k.rounds + i] }
+        for back in 1..k.rounds {
+            let r = k.rounds - back
+            let t = s
+            for i in 0..4 { s[i] = dec_column(t[i], t[(i + 3) & 3], t[(i + 2) & 3], t[(i + 1) & 3]) ^ k.keys[4 * r + i] }
+        }
+        for i in 0..4 { out.push_u32_be(last_column(s[i], s[(i + 3) & 3], s[(i + 2) & 3], s[(i + 1) & 3], AES_INV_SBOX) ^ k.keys[i] ^ prev[i]) }
+        prev = block
+    }
+    out
+}
+
+/// `unpad_aes`.
+priv fn unpad_aes(mut data: Vec<u8>) {
+    let n = data.len()
+    if n == 0 { return }
+    let pad = data[n - 1].to_u64()
+    if pad > 16 || pad > n { return }
+    // For a last byte of 0 `padded[-0:]` is all of the data and `padded[:-0]` is empty.
+    let keep = if pad == 0 { 0 } else { n - pad }
+    for i in keep..n {
+        if data[i].to_u64() != pad { return }
+    }
+    data.truncate(keep)
+}
