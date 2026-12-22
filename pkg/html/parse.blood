@@ -70,8 +70,8 @@ priv fn join_words(s: str) -> str {
     out
 }
 
-/// Python's `source[from:to].lower()`, except that a capital sigma always becomes `σ`, never the
-/// final `ς`.
+/// Python's `source[from:to].lower()`, with two differences: a capital sigma always becomes `σ`,
+/// never the final `ς`, and capitals that Unicode added after 15.0 are lowered too.
 priv fn py_lower(source: str, from: u64, to: u64) -> str {
     let s = ""
     s.push(source[from..to])
