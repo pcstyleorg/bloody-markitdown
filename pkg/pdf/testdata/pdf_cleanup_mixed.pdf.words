@@ -1,0 +1,522 @@
+P 4083200000000000
+W 40680570a3d70a3d 40765d65a9a80497 4067ad1eb851eb84 ZAVA AUTO REPAIR
+W 406a3dc28f5c28f6 40753da9fbe76c8b 406ac33333333334 Certified Collision Repair
+W 4065ad70a3d70a3d 40778738c5436b8f 406ce47ae147ae14 123 Main Street, Redmond, WA 98052
+W 406ad3851eb851ec 4074f5869835158b 406f06b851eb851c Phone: (425) 000-0000
+W 406678f5c28f5c29 4077218fc504816f 4071691eb851eb86 Preliminary Estimate (ID: EST-1008)
+W 405e10a3d70a3d71 406aa410b630a916 40726c51eb851eb8 Customer Information
+W 4075e3ae147ae148 407b15c193b3a68c 40726c51eb851eb8 Vehicle Information
+W 40534bc6a7ef9db2 4060d238da3c2119 40734ee147ae147b Insured name
+W 4063be147ae147ae 4069e1450efdc9c4 40734ee147ae147b Gabriel Diaz
+W 40736bae147ae148 407498a0e410b631 40734ee147ae147b Year
+W 40772c0000000000 407875727136a401 40734ee147ae147b 2022
+W 40534bc6a7ef9db2 405af785729b280f 4074240000000000 Claim #
+W 4063be147ae147ae 4067de76c8b43958 4074240000000000 SF-1008
+W 40736bae147ae148 4074e46e19b90eaa 4074240000000000 Make
+W 40772c0000000000 407855ee631f8a09 4074240000000000 Jeep
+W 40534bc6a7ef9db2 405b5320d9945b6c 4074f91eb851eb85 Policy #
+W 4063be147ae147ae 406b0869835158b8 4074f91eb851eb85 POL-2022-555
+W 40736bae147ae148 40751ce0c9d9d345 4074f91eb851eb85 Model
+W 40772c0000000000 407b556a6a01259a 4074f91eb851eb85 Grand Cherokee
+W 40534bc6a7ef9db2 4059f6c3760bf5d7 4075ce3d70a3d70a Phone
+W 4063be147ae147ae 406b99e30014f8b5 4075ce3d70a3d70a (425) 111-1111
+W 40736bae147ae148 4074a103d9a95422 4075ce3d70a3d70a Trim
+W 40772c0000000000 407913df3b645a1c 4075ce3d70a3d70a Limited
+W 40534bc6a7ef9db2 40590b4b72c5197a 4076a35c28f5c28f Email
+W 4063be147ae147ae 406efa58f7121ab5 4076a35c28f5c28f gabriel@contoso.com
+W 40736bae147ae148 40746004ea4a8c16 4076a35c28f5c28f VIN
+W 40772c0000000000 407cba7d566cf41f 4076a35c28f5c28f 1C4RJFBG2NC123456
+W 40736bae147ae148 4074cea843808851 4077787ae147ae14 Color
+W 40772c0000000000 4078bb01b866e43a 4077787ae147ae14 White
+W 40736bae147ae148 40761abb98c7e282 40784d999999999a Odometer
+W 40772c0000000000 40789d54c985f070 40784d999999999a 9,800
+W 40534bc6a7ef9db2 40614b2e9ccb7d41 4079f828f5c28f5c Repair Order #
+W 4063be147ae147ae 406ace59f2ba9d1f 4079f828f5c28f5c RO-20221108
+W 40736bae147ae148 4075f42fd75e2047 4079f828f5c28f5c Estimator
+W 40772c0000000000 407a03db4cc25072 4079f828f5c28f5c Ellis Turner
+W 406e59eb851eb852 407330a2db61bb06 407b9ca3d70a3d71 Estimate Totals
+W 40702e3d70a3d70a 4071ba57fb69984a 407c7f3333333333 Hours
+W 40736bae147ae148 40749dca18bd6628 407c7f3333333333 Rate
+W 40772c0000000000 40784feab367a0fa 407c7f3333333333 Cost
+W 40534bc6a7ef9db2 4058a602c9081c2e 407d5451eb851eb8 Parts
+W 40772c0000000000 40789d54c985f070 407d5451eb851eb8 2,100
+W 40534bc6a7ef9db2 405f13b645a1cac1 407e2970a3d70a3d Body Labor
+W 40702e3d70a3d70a 407080024b33daf9 407e2970a3d70a3d 2
+W 40736bae147ae148 407462915379fa99 407e2970a3d70a3d 150
+W 40772c0000000000 407822e33eff1951 407e2970a3d70a3d 300
+W 40534bc6a7ef9db2 405f31633482be8b 407efe8f5c28f5c3 Paint Labor
+W 40702e3d70a3d70a 4070fb10cb295e9e 407efe8f5c28f5c3 1.5
+W 40736bae147ae148 407462915379fa99 407efe8f5c28f5c3 150
+W 40772c0000000000 407822e33eff1951 407efe8f5c28f5c3 225
+W 40534bc6a7ef9db2 4062ddbca9691a76 407fd3ae147ae148 Mechanical Labor
+W 40702e3d70a3d70a 40705f97785729b2 407fd3ae147ae148 -
+W 40736bae147ae148 40739d081c2e33f0 407fd3ae147ae148 -
+W 40772c0000000000 40775d5a07b352a8 407fd3ae147ae148 -
+W 40534bc6a7ef9db2 405c102602c9081c 4080546666666666 Supplies
+W 4063be147ae147ae 406b1fa2f05a708f 4080bef5c28f5c29 Paint Supplies
+W 40772c0000000000 4077d0540cc78ea0 4080bef5c28f5c29 60
+W 4063be147ae147ae 406b10cc78e9f6a9 408129851eb851ec Body Supplies
+W 40772c0000000000 4077d0540cc78ea0 408129851eb851ec 30
+W 40534bc6a7ef9db2 40611c169c23b795 408194147ae147ae Other Charges
+W 40772c0000000000 4077d0540cc78ea0 408194147ae147ae 15
+W 40534bc6a7ef9db2 405c22363b256ffc 4081fee147ae147b Subtotal
+W 40772c0000000000 40789d54c985f070 4081fee147ae147b 2,730
+W 40534bc6a7ef9db2 405cd77d955714ba 40826970a3d70a3e Sales Tax
+W 40736bae147ae148 40755121ff2e48e9 40826970a3d70a3e 10.20%
+W 40772c0000000000 4078ef6c3760bf5e 40826970a3d70a3e 278.46
+W 40534bc6a7ef9db2 40613df505d0fa59 4082d40000000000 GRAND TOTAL
+W 40772c0000000000 40789f1af3a14ced 4082d40000000000 5,738
+W 40534bc6a7ef9db2 40586f2cf95d4e8f 4083a91eb851eb85 Note
+W 4063be147ae147ae 4070750fa58f7122 4083a91eb851eb85 Minor rear bumper repair
+W 40533c6a7ef9db23 407d5c1672324c8d 40847c8f5c28f5c2 This is a preliminary estimate for the visible damage of the vehicle. Additional damage / repairs / parts may be found 
+W 40533c6a7ef9db23 407be54d4024b341 4084d3eb851eb852 after the vehicle has been disassembled and damaged parts have been removed. Suspension damages may be 
+W 40533c6a7ef9db23 407c9142c3c9eed2 40852b47ae147ae1 present, but can not be determined until an alignment on the vehicle has been done. Parts Prices may vary due to 
+W 40533c6a7ef9db23 407d0b6848beb5b7 4085829ba5e353f8 models and vehicle maker price updates. Please be advised if vehicle owner elects to have vehicle sent to service for 
+W 40533c6a7ef9db23 407cdd2bfdb4cc29 4085d9f7ced91687 any mechanical concerns, ALL service departments charge a vehicle diagnostic charge. If the mechanical concern is 
+W 40533c6a7ef9db23 4076ff60e94ee396 40863153f7ced917 deemed not related to an insurance claim, vehicle owner will be reponsible for charges.
+T ZAVA AUTO REPAIR\nCertified Collision Repair\n123 Main Street, Redmond, WA 98052\nPhone: (425) 000-0000\nPreliminary Estimate (ID: EST-1008)\nCustomer Information Vehicle Information\nInsured name Gabriel Diaz Year 2022\nClaim # SF-1008 Make Jeep\nPolicy # POL-2022-555 Model Grand Cherokee\nPhone (425) 111-1111 Trim Limited\nEmail gabriel@contoso.com VIN 1C4RJFBG2NC123456\nColor White\nOdometer 9,800\nRepair Order # RO-20221108 Estimator Ellis Turner\nEstimate Totals\nHours Rate Cost\nParts 2,100\nBody Labor 2 150 300\nPaint Labor 1.5 150 225\nMechanical Labor - - -\nSupplies\nPaint Supplies 60\nBody Supplies 30\nOther Charges 15\nSubtotal 2,730\nSales Tax 10.20% 278.46\nGRAND TOTAL 5,738\nNote Minor rear bumper repair\nThis is a preliminary estimate for the visible damage of the vehicle. Additional damage / repairs / parts may be found\nafter the vehicle has been disassembled and damaged parts have been removed. Suspension damages may be\npresent, but can not be determined until an alignment on the vehicle has been done. Parts Prices may vary due to\nmodels and vehicle maker price updates. Please be advised if vehicle owner elects to have vehicle sent to service for\nany mechanical concerns, ALL service departments charge a vehicle diagnostic charge. If the mechanical concern is\ndeemed not related to an insurance claim, vehicle owner will be reponsible for charges.
+P 4083200000000000
+W 405b000000000000 405c7e90ff972474 4052206975e55f68 1
+W 405f7bb2fec56d5d 4067da099681b725 4052206975e55f68 Introduction
+W 405b000000000000 407f8000654add74 4058599c941fdd10 Largelanguagemodels(LLMs)arebecomingacrucialbuildingblockindevelopingpowerfulagents
+W 405b000000000000 407f800ddff24378 405b4be5a1afe888 thatutilizeLLMsforreasoning,toolusage,andadaptingtonewobservations(Yaoetal.,2022;Xi
+W 405b000000000000 405ccc5a10ed8e0e 405e0612b005eca0 et
+W 405da0acbc8c0ce9 406055ea35febf8e 405e0612b005eca0 al.,
+W 4060c0138bcdfefc 4063964f5ee2e466 405e0612b005eca0 2023;
+W 40640078b4b223d4 4066e044f05f790d 405e0612b005eca0 Wang
+W 40674a6e462eb87a 4068309b4ea57f81 405e0612b005eca0 et
+W 40689ac4a474bef0 406a20587c2d7809 405e0612b005eca0 al.,
+W 406a8a81d1fcb778 406e11ad3415b144 405e0612b005eca0 2023b)
+W 406e7bd689e4f0b2 406f738c521dda08 405e0612b005eca0 in
+W 406fddb5a7ed1976 40714ea774eebf67 405e0612b005eca0 many
+W 407183bc1fd65f1e 40741a0c6b129d93 405e0612b005eca0 real-world
+W 40744f2115fa3d4b 4075b5c8684e9df6 405e0612b005eca0 tasks.
+W 40760ee369fcf3df 40778e16fbfab7c5 405e0612b005eca0 Given
+W 4077c32ba6e2577c 407885f592beb408 405e0612b005eca0 the
+W 4078bb0a3da653bf 407b50b74eb64679 405e0612b005eca0 expanding
+W 407b85cbf99de630 407cc4999821ca54 405e0612b005eca0 tasks
+W 407cf9ae43096a0b 407de8c879ec5526 405e0612b005eca0 that
+W 407e1ddd24d3f4dd 407f800ddff2437b 405e0612b005eca0 could
+W 405b000000000000 407f800ddff2437a 4060601fdf2df85c benefitfromLLMsandthegrowingtaskcomplexity,anintuitiveapproachtoscaleupthepowerof
+W 405b000000000000 4060ae8acc0bdcad 4061bd3e977fe3e0 agents
+W 4061139a5078be58 4061e83e992d6310 4061bd3e977fe3e0 is
+W 40624d9fbab06a96 406345a71fff79c9 4061bd3e977fe3e0 to
+W 4063aab6a46c5b73 406553ad98bf7f07 4061bd3e977fe3e0 use
+W 4065b90eba42868e 4069dff288b3984a 4061bd3e977fe3e0 multiple
+W 406a45020d2079f4 406d738cd92c56a2 4061bd3e977fe3e0 agents
+W 406dd8edfaaf5e29 406fb72268753462 4061bd3e977fe3e0 that
+W 40700e18f6710b06 4072a18abbe5f4bf 4061bd3e977fe3e0 cooperate.
+W 4072f350a096e3de 4074321e3f1ac805 4061bd3e977fe3e0 Prior
+W 407464a6015138da 4075aa9fee4770da 4061bd3e977fe3e0 work
+W 4075dd27b07de1b0 4077f95df7977bb4 4061bd3e977fe3e0 suggests
+W 40782c0e8858ff77 40791b28bf3bea92 4061bd3e977fe3e0 that
+W 40794db081725b67 407b612268aae442 4061bd3e977fe3e0 multiple
+W 407b93d2f96c6805 407d2b185f72565a 4061bd3e977fe3e0 agents
+W 407d5da021a8c72f 407e3adffbb36a20 4061bd3e977fe3e0 can
+W 407e6d908c74ede3 407f800ddff24378 4061bd3e977fe3e0 help
+W 405b000000000000 407f800ddff24379 40631a551eaae5ec encouragedivergentthinking(Liangetal.,2023),improvefactualityandreasoning(Duetal.,2023),
+W 405b000000000000 4070d0ba13c254a5 4064776ba5d5e7f8 andprovidevalidation(Wuetal.,2023).
+W 407101d293151b1b 407f800ddff2437c 4064776ba5d5e7f8 Inlightoftheintuitionandearlyevidenceofpromise,itis
+W 405b000000000000 407f80047a4da3fa 4065b8742d63e654 intriguingtoaskthefollowingquestion:howcanwefacilitatethedevelopmentofLLMapplications
+W 405b000000000002 407f4c16dad82848 40673198b42bec10 thatcouldspanabroadspectrumofdomainsandcomplexitiesbasedonthemulti-agentapproach?
+W 405b000000000002 405edf7a5b0ff111 40693e033325c734 Our
+W 405fa47f928756a3 40633659abd86080 40693e033325c734 insight
+W 4063988aaa7ded6d 40646d2ef3329225 40693e033325c734 is
+W 4064cfb18eee44ee 4065c7b8f43d5420 40693e033325c734 to
+W 40662a3b8ff906e8 4067d332844c2a7c 40693e033325c734 use
+W 40683578d4fdf3b8 406ded18f52eeba7 406921f53388c384 multi-agent
+W 406e4f9b90ea9e70 4072954f45176146 406921f53388c384 conversations
+W 4072c672b020c49c 4073427662c84c34 40693e033325c734 to
+W 407373b7b0a62599 407554276a0704d7 40693e033325c734 achieve
+W 4075853fe959cb4e 407605ba333764f2 40693e033325c734 it.
+W 407653324f3d54f6 4077c6ebca1dc5e4 40693e033325c734 There
+W 4077f82d17fb9f49 4078bace354ce8e8 40693e033325c734 are
+W 4078ec0f832ac24c 40795f26076625cf 40693e033325c734 at
+W 4079903e86b8ec46 407ab46d68837719 40693e033325c734 least
+W 407ae5aeb661507e 407c2453865a21b6 40693e033325c734 three
+W 407c5594d437fb1b 407e3377a4e7ab78 40693e033325c734 reasons
+W 407e64b8f2c584dc 407f7ffaa623eb9b 40693e033325c734 con-
+W 405b000000000002 40612ae01bc98a23 406a9b19ba50c940 firming
+W 406194b7d482a3b5 4062c1fcb344658c 406a9b19ba50c940 its
+W 40632b82cee75942 4066d5bfb08497ab 406a9b19ba50c940 general
+W 40673f97693db13d 406c3acde34d41d5 406a9b19ba50c940 feasibility
+W 406ca4a59c065b66 406e70ffacf3e974 406a9b19ba50c940 and
+W 406eda85c896dd29 4070ea3b2aae2975 406a9b19ba50c940 utility
+W 40711f27070ab63e 4072bf599b7cc8aa 406a9b19ba50c940 thanks
+W 4072f44577d95574 407370492a80dd0c 406a9b19ba50c940 to
+W 4073a50c385256e7 40752a77417ffd13 406a9b19ba50c940 recent
+W 40755f631ddc89dc 4077a39be751b354 406a9b19ba50c940 advances
+W 4077d887c3ae401c 4078548b7655c7b5 406a9b19ba50c940 in
+W 4078897752b2547e 407a4448a3ddc03b 406a9b19ba50c940 LLMs:
+W 407a8fae42d3ba28 407bdbdfa6f9d46d 406a9b19ba50c940 First,
+W 407c13fba633dbd0 407e0c7d339ce57e 406a9b19ba50c940 because
+W 407e41690ff97246 407f800ddff2437d 406a9b19ba50c940 chat-
+W 405b000000000002 407f800ddff24380 406bf83872a2b4c4 optimizedLLMs(e.g.,GPT-4)showtheabilitytoincorporatefeedback,LLMagentscancooperate
+W 405b000000000002 407f800136cc44eb 406d3940fa30b320 throughconversationswitheachotherorhuman(s),e.g.,adialogwhereagentsprovideandseekrea-
+W 405b000000000003 406121f2ed5d660e 406eb26580f8b8dc soning,
+W 4061832f14c08166 40681676fd8d5efa 406eb26580f8b8dc observations,
+W 406877b324f07a53 406d115bda86c9b6 406eb26580f8b8dc critiques,
+W 406d729801e9e50f 40726fcf0266e290 406eb26580f8b8dc andvalidation.
+W 4072b6439e8591a7 4074b36491afc04f 406eb26580f8b8dc Second,
+W 4074e402a5614dfb 407f800ddff2437b 406eb26580f8b8dc becauseasingleLLMcanexhibitabroad
+W 405b000000000003 4060440fd9267765 407007be0411dd74 range
+W 4060abac464487f1 4061b53c6b55b972 407007be0411dd74 of
+W 40621c873b5da422 4067c8ad4471491a 407007be0411dd74 capabilities
+W 40683049b18f59a6 406d9557e45803d1 407007be0411dd74 (especially
+W 406dfcf45176145c 407057bdb56d34b8 407007be0411dd74 when
+W 40708b8bebfc3cff 4073354ea57f80ec 407007be0411dd74 configured
+W 407368f40d837644 4074845e8f6ceff0 407007be0411dd74 with
+W 4074b82cc5fbf836 40757af6b1d854c3 407007be0411dd74 the
+W 4075aec4e8675d09 407769449c7ca2ec 407007be0411dd74 correct
+W 40779d12d30bab32 40796995b2844c2c 407007be0411dd74 prompt
+W 40799d3b1a884184 407a836822ff088a 407007be0411dd74 and
+W 407ab736598e10d0 407d082fae7924af 407007be0411dd74 inference
+W 407d3bfde5082cf5 407f800ddff2437c 407007be0411dd74 settings),
+W 405b000000000003 407f800ddff2437b 4070b64947a75e7a conversationsbetweendifferentlyconfiguredagentscanhelpcombinethesebroadLLMcapabilities
+W 405b000000000003 40711d1489fac028 407164d48b3cdf80 inamodularandcomplementarymanner.
+W 40714e55d7d8998c 407f800ddff24379 407164d48b3cdf80 Third,LLMshavedemonstratedabilitytosolvecomplex
+W 405b000000000003 405ffb367a0f909a 4072135fced26087 tasks
+W 406068162fed2d97 40631a9d495182ab 4072135fced26087 when
+W 406385183c36e7f5 40650aac13efa10f 4072135fced26087 the
+W 4065752706d50658 4067f2c243dccea5 4072135fced26087 tasks
+W 40685d3d36c233ee 4069e27f7164c72c 4072135fced26087 are
+W 406a4cfa644a2c76 406dbf1b46ad637f 4072135fced26087 broken
+W 406e29963992c8c8 40700ca9b38d60a8 4072135fced26087 into
+W 407041e72d00134d 4072201b9ac5e986 4072135fced26087 simpler
+W 4072555914389c2b 407499690f22b2b6 4072135fced26087 subtasks.
+W 4074f2fe7c724169 4077e3b03db56d37 4072135fced26087 Multi-agent
+W 407818edb7281fdc 407b7cb5fca6af2b 4072135fced26087 conversations
+W 407bb1f3761961d0 407c8f33502404c1 4072135fced26087 can
+W 407cc470c996b766 407e647a8f7db6e3 4072135fced26087 enable
+W 407e99b808f06988 407f800ddff2437b 4072135fced26087 this
+W 405b000000000003 40634fdac2c43551 4072c1eb1267e18d partitioning
+W 4063bf6f870bf85e 40658bc997f9866b 4072c1eb1267e18d and
+W 4065fb0cbf2b239c 406b5ba45abdbbbb 4072c1eb1267e18d integration
+W 406bcb391f057ec8 406cc34084548dfa 4072c1eb1267e18d in
+W 406d3283ab862b2b 406e5f76ed31c725 4072c1eb1267e18d an
+W 406ecf0bb1798a32 407174977a3a58c3 4072c1eb1267e18d intuitive
+W 4071ac61dc5e3a4a 4073a982cf8868f2 4072c1eb1267e18d manner.
+W 40740a6d59d55e6e 40753c519e58453d 4072c1eb1267e18d How
+W 4075741c007c26c4 4076515bda86c9b5 4072c1eb1267e18d can
+W 407689263caaab3c 40774302fa1ae3b4 4072c1eb1267e18d we
+W 40777aa48db3b24d 40799028f1fc3142 4072c1eb1267e18d leverage
+W 4079c7f3542012c9 407a8abd3ffc6f55 4072c1eb1267e18d the
+W 407ac25ed3953ded 407c3a3d48959b0a 4072c1eb1267e18d above
+W 407c7207aab97c91 407e621675579af1 4072c1eb1267e18d insights
+W 407e99e0d77b7c78 407f800ddff2437e 4072c1eb1267e18d and
+W 405b000000000003 407f800ddff24378 4073707655fd6293 supportdifferentapplicationswiththecommonrequirementofcoordinatingmultipleagents,poten-
+W 405b000000000003 40600f7599e01078 40741f019992e399 tially
+W 4060752858793ddb 4063f8d1fa9e9731 40741f019992e399 backed
+W 40645ed6564dea70 40659da3f4d1ce96 40741f019992e399 by
+W 40660356b36afbf9 4069700c2755af61 40741f019992e399 LLMs,
+W 4069db7bf17d8640 406e0afb51449635 40741f019992e399 humans,
+W 406e76197e564736 406f7fa9a36778b8 40741f019992e399 or
+W 406fe5adff16cbf6 407128e03e2e38f9 40741f019992e399 tools
+W 40715bb99d7acfab 4073dfddeec8a019 40741f019992e399 exhibiting
+W 407412b74e1536cb 4076338cfaeff5c9 40741f019992e399 different
+W 4076668f28c79f69 407921daa20d05a3 40741f019992e399 capacities?
+W 4079746c8f75536a 407a44ebde0a0bf3 40741f019992e399 We
+W 407a77c53d56a2a5 407bf46be6a337a8 40741f019992e399 desire
+W 407c274545efce5a 407c6e0b7f24a34e 40741f019992e399 a
+W 407ca10dacfc4cee 407f800ddff2437d 40741f019992e399 multi-agent
+W 405b000000000003 407f800ddff2437c 4074cd8cdd28649f conversationframeworkwithgenericabstractionandeffectiveimplementationthathastheflexibil-
+W 405b000000000003 4070dd51d0ad2c20 40757c1820bde5a5 itytosatisfydifferentapplicationneeds.
+W 40711e09613d31bc 407f800ddff2437a 40757c1820bde5a5 Achievingthisrequiresaddressingtwocriticalquestions:
+W 405b000000000003 407560a99235214e 40762aa77ce6db68 (1)Howcanwedesignindividualagentsthatarecapable,
+W 407590cd3a45762f 4077cbc7383855b5 40762aa77ce6db68 reusable,
+W 4077fc13aed3bd85 407b6d16eb697007 40762aa77ce6db68 customizable,
+W 407b9d636204d7d7 407f800ddff2437f 40762aa77ce6db68 andeffectivein
+W 405b000000000003 40633e0065ebed25 4076d932c07c5c6e multi-agent
+W 4063b116ea2750a8 406ad0f66e1b6690 4076d932c07c5c6e collaboration?
+W 406b9e9736e8ca5c 406d1250b1c93b4b 4076d932c07c5c6e (2)
+W 406d856736049ece 406fe92fbf0a6c6f 4076d932c07c5c6e How
+W 40702e4bf02dfae7 40710b8bca389dd8 4076d932c07c5c6e can
+W 407145170c564f9a 4071fef3c9c68812 4076d932c07c5c6e we
+W 407238a7da6f4cc2 40742af1f0a8742b 4076d932c07c5c6e develop
+W 4074647d32c625ed 4074ab436bfafae1 4076d932c07c5c6e a
+W 4074e4f77ca3bf91 4078e1ef1a345eb0 4076d932c07c5c6e straightforward,
+W 40791ff0f388227c 407adac244b38e39 4076d932c07c5c6e unified
+W 407b1476555c52e9 407d40747c3e3f01 4076d932c07c5c6e interface
+W 407d79ffbe5bf0c3 407e6919f53edbde 4076d932c07c5c6e that
+W 407ea2ce05e7a08e 407f800ddff2437f 4076d932c07c5c6e can
+W 405b000000000003 40646aa20a816344 407787be0411dd74 accommodate
+W 4064e55f48d0536b 406572ebbb39fd53 407787be0411dd74 a
+W 4065ed575c72c79f 406859183ca247c0 407787be0411dd74 wide
+W 4068d3d57af137e8 406b97e55417af4c 407787be0411dd74 range
+W 406c1250f5507998 406d1be11a61ab18 407787be0411dd74 of
+W 406d969e58b09b40 40702492b90a782a 407787be0411dd74 agent
+W 407061c889a6dd51 4073878ef5d1a8d7 407787be0411dd74 conversation
+W 4073c4ed94f920eb 4076045e2a22127d 407787be0411dd74 patterns?
+W 4076762e3a04de8f 4076faf64c8d774f 407787be0411dd74 In
+W 4077382c1d29dc76 407958875e6362a9 407787be0411dd74 practice,
+W 40799b516c035e5c 407c9db4bb93bf64 407787be0411dd74 applications
+W 407cdaea8c30248a 407d5fb29eb8bd4a 407787be0411dd74 of
+W 407d9d113de0355e 407f800ddff2437c 407787be0411dd74 varying
+W 405b000000000003 4063d89f00e1a751 4078364947a75e7a complexities
+W 40643e002264aed8 406662fac95f5a05 4078364947a75e7a may
+W 4066c8ad87f88768 406922940b4fbf5d 4078364947a75e7a need
+W 406987f52cd2c6e4 406d32d5489c5107 4078364947a75e7a distinct
+W 406d98366a1f588e 406f766ad7e52ec7 4078364947a75e7a sets
+W 406fdc1d967e5c2a 407072d6ddc7c6d6 4078364947a75e7a of
+W 4070a5876e894a99 40723cccd48f38f0 4078364947a75e7a agents
+W 40726f7d6550bcb4 40738ae7e73a365f 4078364947a75e7a with
+W 4073bdc14686cd11 4075a4ba142db472 4078364947a75e7a specific
+W 4075d76aa4ef3835 4078d5575d498734 4078364947a75e7a capabilities,
+W 40790ae673d25fb5 4079f1137c4926bb 4078364947a75e7a and
+W 407a23c40d0aaa7e 407b364160880014 4078364947a75e7a may
+W 407b68f1f14983d7 407d2c5ed3caedce 4078364947a75e7a require
+W 407d5f3833178480 407f800ddff2437d 4078364947a75e7a different
+W 405b000000000003 407f800ddff2437b 4078e4d48b3cdf80 conversationpatterns,suchassingle-ormulti-turndialogs,differenthumaninvolvementmodes,and
+W 405b000000000003 4061e933706fd4a5 4079935fced26086 staticvs.
+W 406273e15d1229d0 406db5dc7b2b198d 4079935fced26086 dynamicconversation.
+W 406e408a67cd6eb6 4071b17badc0980e 4079935fced26086 Moreover,
+W 4071e19f55d0ecef 407f800ddff2437d 4079935fced26086 developersmayprefertheflexibilitytoprogramagent
+W 405b000000000003 40634f8925ae0f74 407a41eb1267e18c interactions
+W 4063b25d5e7fe819 4064aa64c3cef74b 407a41eb1267e18c in
+W 40650ce75f8aaa14 4068823864cb5bb5 407a41eb1267e18c natural
+W 4068e50c9d9d345b 406d63edc7ef177e 407a41eb1267e18c language
+W 406dc6c200c0f024 406ed05225d221a4 407a41eb1267e18c or
+W 406f33265ea3fa4a 4070ee6024ce15a5 407a41eb1267e18c code.
+W 40713c52ac753e73 4072fdad11e6b253 407a41eb1267e18c Failing
+W 40732eee5fc48bb8 4073aaf2126c1351 407a41eb1267e18c to
+W 4073dc5c2ed4ffa4 40768ee3483954b8 407a41eb1267e18c adequately
+W 4076c04d64a2410c 40789e5903dd0455 407a41eb1267e18c address
+W 4078cfc32045f0a8 407a17551eaae5f4 407a41eb1267e18c these
+W 407a48966c88bf59 407b361891fced27 407a41eb1267e18c two
+W 407b6782ae65d97a 407dc1baced33748 407a41eb1267e18c questions
+W 407df324eb3c239b 407f800ddff2437b 407a41eb1267e18c would
+W 405b000000000003 407574e80933856c 407af07655fd6292 limittheframework’sscopeofapplicabilityandgenerality.
+W 405b000000000003 40608b27af717235 407bf6afae0dc4e0 While
+W 4060fe3e33acd5b8 40637b87d39e7828 407bf6afae0dc4e0 there
+W 4063eeeff4f00187 4064c3943da4a63f 407bf6afae0dc4e0 is
+W 406536aac1e009c2 406dff813a27433f 407bf6afae0dc4e0 contemporaneous
+W 406e7297be62a6c2 40720cfac99509ea 407bf6afae0dc4e0 exploration
+W 407246860bb2bbac 4072cb4e1e3b546c 407bf6afae0dc4e0 of
+W 407305022ee4191c 4075e40261da0fae 407bf6afae0dc4e0 multi-agent
+W 40761d8da3f7c170 40794a288ce703b1 407bdf36a1b26ccb approaches,3
+W 40799028f5c28f5e 407a4a05b332c7d5 407bf6afae0dc4e0 we
+W 407a8390f5507997 407c4feb063e07a4 407bf6afae0dc4e0 present
+W 407c898d4fdf3b66 407efb31c432ca5a 407bed4814006800 AutoGen,
+W 407f39339d868e26 407f7ff9d6bb631a 407bf6afae0dc4e0 a
+W 405b000000000008 407f21b03e567ce3 407ca53af1a345e6 generalizedmulti-agentconversationframework(Figure1),basedonthefollowingnewconcepts.
+W 405b9f6c8b439589 405cde3a29c779af 407d94d072a96ac3 1
+W 405e1cfdf3b645aa 4071923c85213c95 407d89565b8c17cc Customizableandconversableagents.
+W 4071c2e978d4fdf6 407f80108caa9dd3 407d8b68d89c0de3 AutoGenusesagenericdesignofagentsthatcanlever-
+W 405e1cfdf3b645ac 4060c8feadf068b9 407e435bb63eebc9 age
+W 40613bc39515a660 4064a879090059c7 407e435bb63eebc9 LLMs,
+W 4065242b1e91bb84 406887f364104ad7 407e435bb63eebc9 human
+W 4068fab84b35887e 406c55e4ff5e1997 407e435bb63eebc9 inputs,
+W 406cd19714ef7b54 406f8d5cf9d61a59 407e435bb63eebc9 tools,
+W 4070045eb928ab1d 40708926cbb143dd 407e435bb63eebc9 or
+W 4070c2893f43e2b1 4071094f7878b7a5 407e435bb63eebc9 a
+W 407142b1ec0b5678 40745fb3f85510d7 407e435bb63eebc9 combination
+W 4074993f3a72c299 40751e074cfb5b59 407e435bb63eebc9 of
+W 40755769c08dfa2d 4076be1112e25ad8 407e435bb63eebc9 them.
+W 407724156e91ae17 40781bf40555aa5b 407e435bb63eebc9 The
+W 4078555678e8492f 4079b787340697cd 407e435bb63eebc9 result
+W 4079f0e9a79936a1 407a5b3bcbf388fc 407e435bb63eebc9 is
+W 407a949e3f8627d0 407b83b8766912eb 407e435bb63eebc9 that
+W 407bbd43b886c4ad 407e696a8c30248c 407e435bb63eebc9 developers
+W 407ea2ccffc2c360 407f800cd9cd6651 407e435bb63eebc9 can
+W 405e1cfdf3b645ac 4061f6438cb22a8f 407ef1e6f9d46ccf easily
+W 4062653516cda1e4 4064318f27bb2ff2 407ef1e6f9d46ccf and
+W 4064a0d24eeccd22 40685d3b2a787993 407ef1e6f9d46ccf quickly
+W 4068cc2cb493f0e8 406bc5286a16f516 407ef1e6f9d46ccf create
+W 406c3419f4326c6a 406f62a4c03e4919 407ef1e6f9d46ccf agents
+W 406fd1964a59c06d 40710435a71659e2 407ef1e6f9d46ccf with
+W 40713bd73aaf287b 40735cace789e779 407ef1e6f9d46ccf different
+W 40739425ac97a324 4074ca061caf6334 407ef1e6f9d46ccf roles
+W 4075017ee1bd1edf 4076449a48ec0221 407ef1e6f9d46ccf (e.g.,
+W 4076800f398e970c 407817549f948562 407ef1e6f9d46ccf agents
+W 40784ecd64a2410c 4078cad11749c8a4 407ef1e6f9d46ccf to
+W 40790249dc57844e 407a49dbdabc799a 407ef1e6f9d46ccf write
+W 407a817d6e554833 407bd64a63d160b2 407ef1e6f9d46ccf code,
+W 407c119685e8e2af 407df39e50b87f3a 407ef1e6f9d46ccf execute
+W 407e2b3fe4514dd3 407f800cd9cd6652 407ef1e6f9d46ccf code,
+W 405e1cfdf3b645ac 407348e8dc2cbc25 407fa0723d69edd5 wireinhumanfeedback,validateoutputs,etc.)
+W 4073861eacc9214a 407f800cd9cd664b 407fa0723d69edd5 byselectingandconfiguringasubsetofbuilt-in
+W 405e1cfdf3b645ac 40650a586a8fc0d8 4080277ec07fb76e capabilities.
+W 40658193e8eb108a 407f800cd9cd6652 4080277ec07fb76e Theagent’sbackendcanalsobereadilyextendedtoallowmorecustombehaviors.
+W 405e1cfdf3b645ac 4060572e9e0d9ca6 40807ec4624a77f0 To
+W 4060ba02d6df754b 40636959cd664fc6 40807ec4624a77f0 make
+W 4063cc2e0638286b 40665b5203021305 40807ec4624a77f0 these
+W 4066be263bd3ebaa 4069ecb107dfc858 40807ec4624a77f0 agents
+W 406a4fd6ddc7c6da 406e2fa2d5edddc6 40807ec4624a77f0 suitable
+W 406e92770ebfb66b 4070031844d013ad 40807ec4624a77f0 for
+W 4070348261390000 40731382942ef691 40807ec4624a77f0 multi-agent
+W 407344ecb097e2e4 4076928cd0932af0 40807ec4624a77f0 conversation,
+W 4076c65b07223336 40782202adfa79b3 40807ec4624a77f0 every
+W 4078536cca636606 4079acb05715908f 40807ec4624a77f0 agent
+W 4079de1a737e7ce2 407a486c97d8cf3d 40807ec4624a77f0 is
+W 407a79d6b441bb90 407bd31a40f3e61a 40807ec4624a77f0 made
+W 407c049ba5e353fa 407efeddcfbeef97 408077c0e2633704 conversable
+W 407f304dd2f1a9fe 407f80013a92a307 40807ec4624a77f0 –
+W 405e1cfdf3b645ac 4073e02e85b9e8c9 4080d60a04153874 theycanreceive,react,andrespondtomessages.
+W 40742372fefb1d46 407f800cd9cd664e 4080d60a04153874 Whenconfiguredproperly,anagentcanhold
+W 405e1cfdf3b645ac 40633562c84c3492 40812d4fa5dff8f6 multiple
+W 40639ac3e9cf3c18 4066185f26d70463 40812d4fa5dff8f6 turns
+W 40667dc0485a0bea 406787506d6b3d6b 40812d4fa5dff8f6 of
+W 4067ec5ff1d81f16 406eb3f07cd53dbb 40812d4fa5dff8f6 conversations
+W 406f19519e584542 4070a81351159c4d 40812d4fa5dff8f6 with
+W 4070dac3e1d72010 40722255e03c155e 40812d4fa5dff8f6 other
+W 4072550670fd9922 4073ec4bd7038778 40812d4fa5dff8f6 agents
+W 40741efc67c50b3c 4077a650986917f7 40812d4fa5dff8f6 autonomously
+W 4077d901292a9bba 40785dc93bb3347a 40812d4fa5dff8f6 or
+W 40789050fde9a54f 407a160da42d7154 40812d4fa5dff8f6 solicit
+W 407a48be34eef517 407bfaa257ae3cbf 40812d4fa5dff8f6 human
+W 407c2d52e86fc082 407db30f8eb38c87 40812d4fa5dff8f6 inputs
+W 407de5c01f75104a 407e58d6a3b073cd 40812d4fa5dff8f6 at
+W 407e8b873471f790 407f800cd9cd664c 40812d4fa5dff8f6 cer-
+W 405e1cfdf3b645ac 4074a019ebcef099 4081849753f473d8 tainrounds,enablinghumanagencyandautomation.
+W 4074d066626a5868 407f800cd9cd6650 4081849753f473d8 Theconversableagentdesignleveragesthe
+W 405e1cfdf3b645ac 407f800cd9cd6651 4081dbdcf5bf345b strongcapabilityofthemostadvancedLLMsintakingfeedbackandmakingprogressviachat
+W 405e1cfdf3b645ac 4078fdd345217243 408233229789f4de andalsoallowscombiningcapabilitiesofLLMsinamodularfashion.
+W 40792f3d618a5e96 407c66b55c025f57 408233229789f4de (Section2.1)
+W 405b9f6c8b43958b 405cde3a29c779b1 40829488fdf05b44 2
+W 405e1cfdf3b645ac 406e20a6fedcea57 40828ecbf261b1c9 Conversationprogramming.
+W 406e9589374bc6ad 407f7fec47f2071d 40828fd530e9acd4 AfundamentalinsightofAutoGenistosimplifyandunifycom-
+W 405e1cfdf3b645ac 407751d4fc7be707 4082ebce9fbb1bc7 plexLLMapplicationworkflowsasmulti-agentconversations.
+W 4077993e6fdd07b2 407f7fed765ad032 4082e71ad2b46d57 SoAutoGenadoptsaprogram-
+W 405e1cfdf3b645a8 40619df493bb334b 408343144185dc4a ming
+W 40620c9480c084c3 4066c0b324851a8a 408343144185dc4a paradigm
+W 40672f0174744626 406b66cac87b2e79 408343144185dc4a centered
+W 406bd56ab5807ff2 406f4abbbac13193 408343144185dc4a around
+W 406fb95ba7c6830c 4071241703bd23e6 408343144185dc4a these
+W 40715b66fa3fcca2 40740abdf0c6a71d 408343144185dc4a inter-agent
+W 4074420de7494fda 4077cdafe0985bb1 408343144185dc4a conversations.
+W 40782d53f68cb9bc 4078fdd345217245 408343144185dc4a We
+W 407934fa6d190813 407a61c4e0399120 408343144185dc4a refer
+W 407a9914d6bc39dc 407b15188963c174 408343144185dc4a to
+W 407b4c3fb15b5742 407c3295885d3135 408343144185dc4a this
+W 407c69e57edfd9f1 407ec3f4d0c224d3 408343144185dc4a paradigm
+W 407efb44c744cd8f 407f800cd9cd664f 408343144185dc4a as
+W 405e1cfdf3b645a8 407f7ffe9714841e 4083935663695be1 conversationprogramming,whichstreamlinesthedevelopmentofintricateapplicationsviatwo
+W 405e1cfdf3b645a9 4062ffd3b1c35c0f 4083f19f851b5d50 primary
+W 40636e2201b287ab 4066445dd4c76d15 4083f19f851b5d50 steps:
+W 4066e4b97b4bd0bd 40685872f62c41ac 4083f19f851b5d50 (1)
+W 4068c6c1461b6d48 406cdbcab7b436d9 4083f19f851b5d50 defining
+W 406d4a6aa4b98852 406dd7f71723323a 4083f19f851b5d50 a
+W 406e464567125dd6 406fa8762230ac77 4083f19f851b5d50 set
+W 40700b62390fec09 4070902a4b9884ca 4083f19f851b5d50 of
+W 4070c77a421b2d86 4073b80334d34668 4083f19f851b5d50 conversable
+W 4073ef2a5ccadc36 4075866fc2d0ca8c 4083f19f851b5d50 agents
+W 4075bd96eac8605b 4076d9016cb1da06 4083f19f851b5d50 with
+W 40771051633482c3 4078f72162505735 4083f19f851b5d50 specific
+W 40792e7158d2fff1 407c04845d5cd26a 4083f19f851b5d50 capabilities
+W 407c3bab85546838 407d21d88dcb2f3e 4083f19f851b5d50 and
+W 407d58ffb5c2c50c 407e8ee025da851b 4083f19f851b5d50 roles
+W 407ec6301c5d2dd7 407f800cd9cd664e 4083f19f851b5d50 (as
+W 405e1cfdf3b645a9 4063d4265d61daea 408448e526e61dd3 described
+W 406445a4d02e8120 4067f82ba60b97e7 408448e526e61dd3 above);
+W 40687a8f9e6e14b4 4069ee49194e85a4 408448e526e61dd3 (2)
+W 406a5fc78c1b2bda 407093ac0b8c253f 408448e526e61dd3 programming
+W 4070cc6b44f2785b 40718f3530ced4e8 408448e526e61dd3 the
+W 4071c7f46a352803 407471b723b86bf0 408448e526e61dd3 interaction
+W 4074aa765d1ebf0b 4076d505411d00c6 408448e526e61dd3 behavior
+W 40770dc47a8353e1 407920e4c4a5b6e1 408448e526e61dd3 between
+W 407959a3fe0c09fc 407af0e96411f851 408448e526e61dd3 agents
+W 407b29a89d784b6c 407bec728954a7f8 408448e526e61dd3 via
+W 407c2531c2bafb13 407f800cd9cd664d 408448e526e61dd3 conversation-
+W 405e1cfdf3b645a9 406271f5a2438c4b 4084a02ac8b0de56 centric
+W 4062e2872b020c4d 40691c8b4395810a 4084992748c99d6a computation
+W 40698d1eb851eb88 406b5978c93f7996 4084a02ac8b0de56 and
+W 406bca0c49ba5e38 406fa467a0f9096e 4084992748c99d6a control.
+W 407034df3ac34a6e 40716ae879661d6c 4084a02ac8b0de56 Both
+W 4071a32d472b37be 4072e1fae5af1be3 4084a02ac8b0de56 steps
+W 40731a6881ff4922 4073f77f8d7ed925 4084a02ac8b0de56 can
+W 40742fed29cf0664 4074c666caa4d462 4084a02ac8b0de56 be
+W 4074feab9869eeb3 40772eceb96bc6fa 4084a02ac8b0de56 achieved
+W 407767138730e14c 407829dd730d3dd8 4084a02ac8b0de56 via
+W 4078622240d2582a 4078a8e87a072d1e 4084a02ac8b0de56 a
+W 4078e12d47cc476e 407a6fae4df1249d 4084a02ac8b0de56 fusion
+W 407aa7f31bb63eef 407b2cbb2e3ed7af 4084a02ac8b0de56 of
+W 407b64fffc03f200 407d1fa87ea44ad1 4084a02ac8b0de56 natural
+W 407d57ed4c696522 407e3e1a54e02c29 4084a02ac8b0de56 and
+W 407e765f22a5467a 407f7fef47b677fb 4084a02ac8b0de56 pro-
+W 405e1cfdf3b645a8 407f800cd9cd664d 4084f7706a7b9eda gramminglanguagestobuildapplicationswithawiderangeofconversationpatternsandagent
+W 405e1cfdf3b645a8 40642f53dc2026ea 40854eb60c465f5d behaviors.
+W 4064afced916872e 407f800d0389217f 40854a023f3fb0ed AutoGenprovidesready-to-useimplementationsandalsoallowseasyextensionand
+W 405e1cfdf3b645a8 406e8895091120bf 4085a5fdba5ada3e experimentationforbothsteps.
+W 406eeb6941e2f964 4072ad2c9b697d75 4085a5fdba5ada3e (Section2.2)
+W 405e29cac083126f 4072df62e5a865e7 40863f25148c7eff 3WerefertoAppendixAforadetaileddiscussion.
+W 4072f824dd2f1aa0 407347d844d013a9 408735cc9371616c 2
+T 1 Introduction\nLargelanguagemodels(LLMs)arebecomingacrucialbuildingblockindevelopingpowerfulagents\nthatutilizeLLMsforreasoning,toolusage,andadaptingtonewobservations(Yaoetal.,2022;Xi\net al., 2023; Wang et al., 2023b) in many real-world tasks. Given the expanding tasks that could\nbenefitfromLLMsandthegrowingtaskcomplexity,anintuitiveapproachtoscaleupthepowerof\nagents is to use multiple agents that cooperate. Prior work suggests that multiple agents can help\nencouragedivergentthinking(Liangetal.,2023),improvefactualityandreasoning(Duetal.,2023),\nandprovidevalidation(Wuetal.,2023). Inlightoftheintuitionandearlyevidenceofpromise,itis\nintriguingtoaskthefollowingquestion:howcanwefacilitatethedevelopmentofLLMapplications\nthatcouldspanabroadspectrumofdomainsandcomplexitiesbasedonthemulti-agentapproach?\nOur insight is to use multi-agent conversations to achieve it. There are at least three reasons con-\nfirming its general feasibility and utility thanks to recent advances in LLMs: First, because chat-\noptimizedLLMs(e.g.,GPT-4)showtheabilitytoincorporatefeedback,LLMagentscancooperate\nthroughconversationswitheachotherorhuman(s),e.g.,adialogwhereagentsprovideandseekrea-\nsoning, observations, critiques, andvalidation. Second, becauseasingleLLMcanexhibitabroad\nrange of capabilities (especially when configured with the correct prompt and inference settings),\nconversationsbetweendifferentlyconfiguredagentscanhelpcombinethesebroadLLMcapabilities\ninamodularandcomplementarymanner. Third,LLMshavedemonstratedabilitytosolvecomplex\ntasks when the tasks are broken into simpler subtasks. Multi-agent conversations can enable this\npartitioning and integration in an intuitive manner. How can we leverage the above insights and\nsupportdifferentapplicationswiththecommonrequirementofcoordinatingmultipleagents,poten-\ntially backed by LLMs, humans, or tools exhibiting different capacities? We desire a multi-agent\nconversationframeworkwithgenericabstractionandeffectiveimplementationthathastheflexibil-\nitytosatisfydifferentapplicationneeds. Achievingthisrequiresaddressingtwocriticalquestions:\n(1)Howcanwedesignindividualagentsthatarecapable, reusable, customizable, andeffectivein\nmulti-agent collaboration? (2) How can we develop a straightforward, unified interface that can\naccommodate a wide range of agent conversation patterns? In practice, applications of varying\ncomplexities may need distinct sets of agents with specific capabilities, and may require different\nconversationpatterns,suchassingle-ormulti-turndialogs,differenthumaninvolvementmodes,and\nstaticvs. dynamicconversation. Moreover, developersmayprefertheflexibilitytoprogramagent\ninteractions in natural language or code. Failing to adequately address these two questions would\nlimittheframework’sscopeofapplicabilityandgenerality.\nWhile there is contemporaneous exploration of multi-agent approaches,3 we present AutoGen, a\ngeneralizedmulti-agentconversationframework(Figure1),basedonthefollowingnewconcepts.\n1 Customizableandconversableagents. AutoGenusesagenericdesignofagentsthatcanlever-\nage LLMs, human inputs, tools, or a combination of them. The result is that developers can\neasily and quickly create agents with different roles (e.g., agents to write code, execute code,\nwireinhumanfeedback,validateoutputs,etc.) byselectingandconfiguringasubsetofbuilt-in\ncapabilities. Theagent’sbackendcanalsobereadilyextendedtoallowmorecustombehaviors.\nTo make these agents suitable for multi-agent conversation, every agent is made conversable –\ntheycanreceive,react,andrespondtomessages. Whenconfiguredproperly,anagentcanhold\nmultiple turns of conversations with other agents autonomously or solicit human inputs at cer-\ntainrounds,enablinghumanagencyandautomation. Theconversableagentdesignleveragesthe\nstrongcapabilityofthemostadvancedLLMsintakingfeedbackandmakingprogressviachat\nandalsoallowscombiningcapabilitiesofLLMsinamodularfashion. (Section2.1)\n2 Conversationprogramming. AfundamentalinsightofAutoGenistosimplifyandunifycom-\nplexLLMapplicationworkflowsasmulti-agentconversations. SoAutoGenadoptsaprogram-\nming paradigm centered around these inter-agent conversations. We refer to this paradigm as\nconversationprogramming,whichstreamlinesthedevelopmentofintricateapplicationsviatwo\nprimary steps: (1) defining a set of conversable agents with specific capabilities and roles (as\ndescribed above); (2) programming the interaction behavior between agents via conversation-\ncentric computation and control. Both steps can be achieved via a fusion of natural and pro-\ngramminglanguagestobuildapplicationswithawiderangeofconversationpatternsandagent\nbehaviors. AutoGenprovidesready-to-useimplementationsandalsoallowseasyextensionand\nexperimentationforbothsteps. (Section2.2)\n3WerefertoAppendixAforadetaileddiscussion.\n2
+P 4083200000000000
+W 40680570a3d70a3d 40765d65a9a80497 4067ad1eb851eb84 ZAVA AUTO REPAIR
+W 406a3dc28f5c28f6 40753da9fbe76c8b 406ac33333333334 Certified Collision Repair
+W 4065ad70a3d70a3d 40778738c5436b8f 406ce47ae147ae14 123 Main Street, Redmond, WA 98052
+W 406ad3851eb851ec 4074f5869835158b 406f06b851eb851c Phone: (425) 000-0000
+W 406678f5c28f5c29 4077218fc504816f 4071691eb851eb86 Preliminary Estimate (ID: EST-1008)
+W 405e10a3d70a3d71 406aa410b630a916 40726c51eb851eb8 Customer Information
+W 4075e3ae147ae148 407b15c193b3a68c 40726c51eb851eb8 Vehicle Information
+W 40534bc6a7ef9db2 4060d238da3c2119 40734ee147ae147b Insured name
+W 4063be147ae147ae 4069e1450efdc9c4 40734ee147ae147b Gabriel Diaz
+W 40736bae147ae148 407498a0e410b631 40734ee147ae147b Year
+W 40772c0000000000 407875727136a401 40734ee147ae147b 2022
+W 40534bc6a7ef9db2 405af785729b280f 4074240000000000 Claim #
+W 4063be147ae147ae 4067de76c8b43958 4074240000000000 SF-1008
+W 40736bae147ae148 4074e46e19b90eaa 4074240000000000 Make
+W 40772c0000000000 407855ee631f8a09 4074240000000000 Jeep
+W 40534bc6a7ef9db2 405b5320d9945b6c 4074f91eb851eb85 Policy #
+W 4063be147ae147ae 406b0869835158b8 4074f91eb851eb85 POL-2022-555
+W 40736bae147ae148 40751ce0c9d9d345 4074f91eb851eb85 Model
+W 40772c0000000000 407b556a6a01259a 4074f91eb851eb85 Grand Cherokee
+W 40534bc6a7ef9db2 4059f6c3760bf5d7 4075ce3d70a3d70a Phone
+W 4063be147ae147ae 406b99e30014f8b5 4075ce3d70a3d70a (425) 111-1111
+W 40736bae147ae148 4074a103d9a95422 4075ce3d70a3d70a Trim
+W 40772c0000000000 407913df3b645a1c 4075ce3d70a3d70a Limited
+W 40534bc6a7ef9db2 40590b4b72c5197a 4076a35c28f5c28f Email
+W 4063be147ae147ae 406efa58f7121ab5 4076a35c28f5c28f gabriel@contoso.com
+W 40736bae147ae148 40746004ea4a8c16 4076a35c28f5c28f VIN
+W 40772c0000000000 407cba7d566cf41f 4076a35c28f5c28f 1C4RJFBG2NC123456
+W 40736bae147ae148 4074cea843808851 4077787ae147ae14 Color
+W 40772c0000000000 4078bb01b866e43a 4077787ae147ae14 White
+W 40736bae147ae148 40761abb98c7e282 40784d999999999a Odometer
+W 40772c0000000000 40789d54c985f070 40784d999999999a 9,800
+W 40534bc6a7ef9db2 40614b2e9ccb7d41 4079f828f5c28f5c Repair Order #
+W 4063be147ae147ae 406ace59f2ba9d1f 4079f828f5c28f5c RO-20221108
+W 40736bae147ae148 4075f42fd75e2047 4079f828f5c28f5c Estimator
+W 40772c0000000000 407a03db4cc25072 4079f828f5c28f5c Ellis Turner
+W 406e59eb851eb852 407330a2db61bb06 407b9ca3d70a3d71 Estimate Totals
+W 40702e3d70a3d70a 4071ba57fb69984a 407c7f3333333333 Hours
+W 40736bae147ae148 40749dca18bd6628 407c7f3333333333 Rate
+W 40772c0000000000 40784feab367a0fa 407c7f3333333333 Cost
+W 40534bc6a7ef9db2 4058a602c9081c2e 407d5451eb851eb8 Parts
+W 40772c0000000000 40789d54c985f070 407d5451eb851eb8 2,100
+W 40534bc6a7ef9db2 405f13b645a1cac1 407e2970a3d70a3d Body Labor
+W 40702e3d70a3d70a 407080024b33daf9 407e2970a3d70a3d 2
+W 40736bae147ae148 407462915379fa99 407e2970a3d70a3d 150
+W 40772c0000000000 407822e33eff1951 407e2970a3d70a3d 300
+W 40534bc6a7ef9db2 405f31633482be8b 407efe8f5c28f5c3 Paint Labor
+W 40702e3d70a3d70a 4070fb10cb295e9e 407efe8f5c28f5c3 1.5
+W 40736bae147ae148 407462915379fa99 407efe8f5c28f5c3 150
+W 40772c0000000000 407822e33eff1951 407efe8f5c28f5c3 225
+W 40534bc6a7ef9db2 4062ddbca9691a76 407fd3ae147ae148 Mechanical Labor
+W 40702e3d70a3d70a 40705f97785729b2 407fd3ae147ae148 -
+W 40736bae147ae148 40739d081c2e33f0 407fd3ae147ae148 -
+W 40772c0000000000 40775d5a07b352a8 407fd3ae147ae148 -
+W 40534bc6a7ef9db2 405c102602c9081c 4080546666666666 Supplies
+W 4063be147ae147ae 406b1fa2f05a708f 4080bef5c28f5c29 Paint Supplies
+W 40772c0000000000 4077d0540cc78ea0 4080bef5c28f5c29 60
+W 4063be147ae147ae 406b10cc78e9f6a9 408129851eb851ec Body Supplies
+W 40772c0000000000 4077d0540cc78ea0 408129851eb851ec 30
+W 40534bc6a7ef9db2 40611c169c23b795 408194147ae147ae Other Charges
+W 40772c0000000000 4077d0540cc78ea0 408194147ae147ae 15
+W 40534bc6a7ef9db2 405c22363b256ffc 4081fee147ae147b Subtotal
+W 40772c0000000000 40789d54c985f070 4081fee147ae147b 2,730
+W 40534bc6a7ef9db2 405cd77d955714ba 40826970a3d70a3e Sales Tax
+W 40736bae147ae148 40755121ff2e48e9 40826970a3d70a3e 10.20%
+W 40772c0000000000 4078ef6c3760bf5e 40826970a3d70a3e 278.46
+W 40534bc6a7ef9db2 40613df505d0fa59 4082d40000000000 GRAND TOTAL
+W 40772c0000000000 40789f1af3a14ced 4082d40000000000 5,738
+W 40534bc6a7ef9db2 40586f2cf95d4e8f 4083a91eb851eb85 Note
+W 4063be147ae147ae 4070750fa58f7122 4083a91eb851eb85 Minor rear bumper repair
+W 40533c6a7ef9db23 407d5c1672324c8d 40847c8f5c28f5c2 This is a preliminary estimate for the visible damage of the vehicle. Additional damage / repairs / parts may be found 
+W 40533c6a7ef9db23 407be54d4024b341 4084d3eb851eb852 after the vehicle has been disassembled and damaged parts have been removed. Suspension damages may be 
+W 40533c6a7ef9db23 407c9142c3c9eed2 40852b47ae147ae1 present, but can not be determined until an alignment on the vehicle has been done. Parts Prices may vary due to 
+W 40533c6a7ef9db23 407d0b6848beb5b7 4085829ba5e353f8 models and vehicle maker price updates. Please be advised if vehicle owner elects to have vehicle sent to service for 
+W 40533c6a7ef9db23 407cdd2bfdb4cc29 4085d9f7ced91687 any mechanical concerns, ALL service departments charge a vehicle diagnostic charge. If the mechanical concern is 
+W 40533c6a7ef9db23 4076ff60e94ee396 40863153f7ced917 deemed not related to an insurance claim, vehicle owner will be reponsible for charges.
+T ZAVA AUTO REPAIR\nCertified Collision Repair\n123 Main Street, Redmond, WA 98052\nPhone: (425) 000-0000\nPreliminary Estimate (ID: EST-1008)\nCustomer Information Vehicle Information\nInsured name Gabriel Diaz Year 2022\nClaim # SF-1008 Make Jeep\nPolicy # POL-2022-555 Model Grand Cherokee\nPhone (425) 111-1111 Trim Limited\nEmail gabriel@contoso.com VIN 1C4RJFBG2NC123456\nColor White\nOdometer 9,800\nRepair Order # RO-20221108 Estimator Ellis Turner\nEstimate Totals\nHours Rate Cost\nParts 2,100\nBody Labor 2 150 300\nPaint Labor 1.5 150 225\nMechanical Labor - - -\nSupplies\nPaint Supplies 60\nBody Supplies 30\nOther Charges 15\nSubtotal 2,730\nSales Tax 10.20% 278.46\nGRAND TOTAL 5,738\nNote Minor rear bumper repair\nThis is a preliminary estimate for the visible damage of the vehicle. Additional damage / repairs / parts may be found\nafter the vehicle has been disassembled and damaged parts have been removed. Suspension damages may be\npresent, but can not be determined until an alignment on the vehicle has been done. Parts Prices may vary due to\nmodels and vehicle maker price updates. Please be advised if vehicle owner elects to have vehicle sent to service for\nany mechanical concerns, ALL service departments charge a vehicle diagnostic charge. If the mechanical concern is\ndeemed not related to an insurance claim, vehicle owner will be reponsible for charges.
+M ZAVA AUTO REPAIR\nCertified Collision Repair\n123 Main Street, Redmond, WA 98052\nPhone: (425) 000-0000\n\nPreliminary Estimate (ID: EST-1008)\n\nCustomer Information\n\nVehicle Information\n\nInsured name\nClaim #\nPolicy #\nPhone\nEmail\n\nGabriel Diaz\nSF-1008\nPOL-2022-555\n(425) 111-1111\ngabriel@contoso.com\n\nYear\nMake\nModel\nTrim\nVIN\nColor\nOdometer\n\n2022\nJeep\nGrand Cherokee\nLimited\n1C4RJFBG2NC123456\nWhite\n9,800\n\nRepair Order #\n\nRO-20221108\n\nEstimator\n\nEllis Turner\n\nParts\nBody Labor\nPaint Labor\nMechanical Labor\nSupplies\n\nOther Charges\nSubtotal\nSales Tax\nGRAND TOTAL\n\nPaint Supplies\nBody Supplies\n\nEstimate Totals\nHours\n\nRate\n\n2\n1.5\n-\n\n150\n150\n-\n\n10.20%\n\nCost\n2,100\n300\n225\n-\n\n60\n30\n15\n2,730\n278.46\n5,738\n\nNote\n\nMinor rear bumper repair\n\nThis is a preliminary estimate for the visible damage of the vehicle. Additional damage / repairs / parts may be found \nafter the vehicle has been disassembled and damaged parts have been removed. Suspension damages may be \npresent, but can not be determined until an alignment on the vehicle has been done. Parts Prices may vary due to \nmodels and vehicle maker price updates. Please be advised if vehicle owner elects to have vehicle sent to service for \nany mechanical concerns, ALL service departments charge a vehicle diagnostic charge. If the mechanical concern is \ndeemed not related to an insurance claim, vehicle owner will be reponsible for charges.\n\n1\n\nIntroduction\n\nLarge language models (LLMs) are becoming a crucial building block in developing powerful agents\nthat utilize LLMs for reasoning, tool usage, and adapting to new observations (Yao et al., 2022; Xi\net al., 2023; Wang et al., 2023b) in many real-world tasks. Given the expanding tasks that could\nbenefit from LLMs and the growing task complexity, an intuitive approach to scale up the power of\nagents is to use multiple agents that cooperate. Prior work suggests that multiple agents can help\nencourage divergent thinking (Liang et al., 2023), improve factuality and reasoning (Du et al., 2023),\nand provide validation (Wu et al., 2023). In light of the intuition and early evidence of promise, it is\nintriguing to ask the following question: how can we facilitate the development of LLM applications\nthat could span a broad spectrum of domains and complexities based on the multi-agent approach?\n\nOur insight is to use multi-agent conversations to achieve it. There are at least three reasons con-\nfirming its general feasibility and utility thanks to recent advances in LLMs: First, because chat-\noptimized LLMs (e.g., GPT-4) show the ability to incorporate feedback, LLM agents can cooperate\nthrough conversations with each other or human(s), e.g., a dialog where agents provide and seek rea-\nsoning, observations, critiques, and validation. Second, because a single LLM can exhibit a broad\nrange of capabilities (especially when configured with the correct prompt and inference settings),\nconversations between differently configured agents can help combine these broad LLM capabilities\nin a modular and complementary manner. Third, LLMs have demonstrated ability to solve complex\ntasks when the tasks are broken into simpler subtasks. Multi-agent conversations can enable this\npartitioning and integration in an intuitive manner. How can we leverage the above insights and\nsupport different applications with the common requirement of coordinating multiple agents, poten-\ntially backed by LLMs, humans, or tools exhibiting different capacities? We desire a multi-agent\nconversation framework with generic abstraction and effective implementation that has the flexibil-\nity to satisfy different application needs. Achieving this requires addressing two critical questions:\n(1) How can we design individual agents that are capable, reusable, customizable, and effective in\nmulti-agent collaboration? (2) How can we develop a straightforward, unified interface that can\naccommodate a wide range of agent conversation patterns? In practice, applications of varying\ncomplexities may need distinct sets of agents with specific capabilities, and may require different\nconversation patterns, such as single- or multi-turn dialogs, different human involvement modes, and\nstatic vs. dynamic conversation. Moreover, developers may prefer the flexibility to program agent\ninteractions in natural language or code. Failing to adequately address these two questions would\nlimit the framework’s scope of applicability and generality.\nWhile there is contemporaneous exploration of multi-agent approaches,3 we present AutoGen, a\ngeneralized multi-agent conversation framework (Figure 1), based on the following new concepts.\n1 Customizable and conversable agents. AutoGen uses a generic design of agents that can lever-\nage LLMs, human inputs, tools, or a combination of them. The result is that developers can\neasily and quickly create agents with different roles (e.g., agents to write code, execute code,\nwire in human feedback, validate outputs, etc.) by selecting and configuring a subset of built-in\ncapabilities. The agent’s backend can also be readily extended to allow more custom behaviors.\nTo make these agents suitable for multi-agent conversation, every agent is made conversable –\nthey can receive, react, and respond to messages. When configured properly, an agent can hold\nmultiple turns of conversations with other agents autonomously or solicit human inputs at cer-\ntain rounds, enabling human agency and automation. The conversable agent design leverages the\nstrong capability of the most advanced LLMs in taking feedback and making progress via chat\nand also allows combining capabilities of LLMs in a modular fashion. (Section 2.1)\n\n2 Conversation programming. A fundamental insight of AutoGen is to simplify and unify com-\nplex LLM application workflows as multi-agent conversations. So AutoGen adopts a program-\nming paradigm centered around these inter-agent conversations. We refer to this paradigm as\nconversation programming, which streamlines the development of intricate applications via two\nprimary steps: (1) defining a set of conversable agents with specific capabilities and roles (as\ndescribed above); (2) programming the interaction behavior between agents via conversation-\ncentric computation and control. Both steps can be achieved via a fusion of natural and pro-\ngramming languages to build applications with a wide range of conversation patterns and agent\nbehaviors. AutoGen provides ready-to-use implementations and also allows easy extension and\nexperimentation for both steps. (Section 2.2)\n\n3We refer to Appendix A for a detailed discussion.\n\n2\n\nZAVA AUTO REPAIR\nCertified Collision Repair\n123 Main Street, Redmond, WA 98052\nPhone: (425) 000-0000\n\nPreliminary Estimate (ID: EST-1008)\n\nCustomer Information\n\nVehicle Information\n\nInsured name\nClaim #\nPolicy #\nPhone\nEmail\n\nGabriel Diaz\nSF-1008\nPOL-2022-555\n(425) 111-1111\ngabriel@contoso.com\n\nYear\nMake\nModel\nTrim\nVIN\nColor\nOdometer\n\n2022\nJeep\nGrand Cherokee\nLimited\n1C4RJFBG2NC123456\nWhite\n9,800\n\nRepair Order #\n\nRO-20221108\n\nEstimator\n\nEllis Turner\n\nParts\nBody Labor\nPaint Labor\nMechanical Labor\nSupplies\n\nOther Charges\nSubtotal\nSales Tax\nGRAND TOTAL\n\nPaint Supplies\nBody Supplies\n\nEstimate Totals\nHours\n\nRate\n\n2\n1.5\n-\n\n150\n150\n-\n\n10.20%\n\nCost\n2,100\n300\n225\n-\n\n60\n30\n15\n2,730\n278.46\n5,738\n\nNote\n\nMinor rear bumper repair\n\nThis is a preliminary estimate for the visible damage of the vehicle. Additional damage / repairs / parts may be found \nafter the vehicle has been disassembled and damaged parts have been removed. Suspension damages may be \npresent, but can not be determined until an alignment on the vehicle has been done. Parts Prices may vary due to \nmodels and vehicle maker price updates. Please be advised if vehicle owner elects to have vehicle sent to service for \nany mechanical concerns, ALL service departments charge a vehicle diagnostic charge. If the mechanical concern is \ndeemed not related to an insurance claim, vehicle owner will be reponsible for charges.\n\n
+O ZAVA AUTO REPAIR\nCertified Collision Repair\n123 Main Street, Redmond, WA 98052\nPhone: (425) 000-0000\nPreliminary Estimate (ID: EST-1008)\n| Customer Information |                     |     | Vehicle Information |                   |\n| -------------------- | ------------------- | --- | ------------------- | ----------------- |\n| Insured name         | Gabriel Diaz        |     | Year                | 2022              |\n| Claim #              | SF-1008             |     | Make                | Jeep              |\n| Policy #             | POL-2022-555        |     | Model               | Grand Cherokee    |\n| Phone                | (425) 111-1111      |     | Trim                | Limited           |\n| Email                | gabriel@contoso.com |     | VIN                 | 1C4RJFBG2NC123456 |\n|                      |                     |     | Color               | White             |\n|                      |                     |     | Odometer            | 9,800             |\n| Repair Order #       | RO-20221108         |     | Estimator           | Ellis Turner      |\nEstimate Totals\n|                  |     | Hours | Rate | Cost  |\n| ---------------- | --- | ----- | ---- | ----- |\n| Parts            |     |       |      | 2,100 |\n| Body Labor       |     | 2     | 150  | 300   |\n| Paint Labor      |     | 1.5   | 150  | 225   |\n| Mechanical Labor |     | -     | -    | -     |\nSupplies\n|               | Paint Supplies           |     |        | 60     |\n| ------------- | ------------------------ | --- | ------ | ------ |\n|               | Body Supplies            |     |        | 30     |\n| Other Charges |                          |     |        | 15     |\n| Subtotal      |                          |     |        | 2,730  |\n| Sales Tax     |                          |     | 10.20% | 278.46 |\n| GRAND TOTAL   |                          |     |        | 5,738  |\n| Note          | Minor rear bumper repair |     |        |        |\nThis is a preliminary estimate for the visible damage of the vehicle. Additional damage / repairs / parts may be found \nafter the vehicle has been disassembled and damaged parts have been removed. Suspension damages may be \npresent, but can not be determined until an alignment on the vehicle has been done. Parts Prices may vary due to \nmodels and vehicle maker price updates. Please be advised if vehicle owner elects to have vehicle sent to service for \nany mechanical concerns, ALL service departments charge a vehicle diagnostic charge. If the mechanical concern is \ndeemed not related to an insurance claim, vehicle owner will be reponsible for charges.\n\n1 Introduction\nLargelanguagemodels(LLMs)arebecomingacrucialbuildingblockindevelopingpowerfulagents\nthatutilizeLLMsforreasoning,toolusage,andadaptingtonewobservations(Yaoetal.,2022;Xi\net al., 2023; Wang et al., 2023b) in many real-world tasks. Given the expanding tasks that could\nbenefitfromLLMsandthegrowingtaskcomplexity,anintuitiveapproachtoscaleupthepowerof\nagents is to use multiple agents that cooperate. Prior work suggests that multiple agents can help\nencouragedivergentthinking(Liangetal.,2023),improvefactualityandreasoning(Duetal.,2023),\nandprovidevalidation(Wuetal.,2023). Inlightoftheintuitionandearlyevidenceofpromise,itis\nintriguingtoaskthefollowingquestion:howcanwefacilitatethedevelopmentofLLMapplications\nthatcouldspanabroadspectrumofdomainsandcomplexitiesbasedonthemulti-agentapproach?\nOur insight is to use multi-agent conversations to achieve it. There are at least three reasons con-\nfirming its general feasibility and utility thanks to recent advances in LLMs: First, because chat-\noptimizedLLMs(e.g.,GPT-4)showtheabilitytoincorporatefeedback,LLMagentscancooperate\nthroughconversationswitheachotherorhuman(s),e.g.,adialogwhereagentsprovideandseekrea-\nsoning, observations, critiques, andvalidation. Second, becauseasingleLLMcanexhibitabroad\nrange of capabilities (especially when configured with the correct prompt and inference settings),\nconversationsbetweendifferentlyconfiguredagentscanhelpcombinethesebroadLLMcapabilities\ninamodularandcomplementarymanner. Third,LLMshavedemonstratedabilitytosolvecomplex\ntasks when the tasks are broken into simpler subtasks. Multi-agent conversations can enable this\npartitioning and integration in an intuitive manner. How can we leverage the above insights and\nsupportdifferentapplicationswiththecommonrequirementofcoordinatingmultipleagents,poten-\ntially backed by LLMs, humans, or tools exhibiting different capacities? We desire a multi-agent\nconversationframeworkwithgenericabstractionandeffectiveimplementationthathastheflexibil-\nitytosatisfydifferentapplicationneeds. Achievingthisrequiresaddressingtwocriticalquestions:\n(1)Howcanwedesignindividualagentsthatarecapable, reusable, customizable, andeffectivein\nmulti-agent collaboration? (2) How can we develop a straightforward, unified interface that can\naccommodate a wide range of agent conversation patterns? In practice, applications of varying\ncomplexities may need distinct sets of agents with specific capabilities, and may require different\nconversationpatterns,suchassingle-ormulti-turndialogs,differenthumaninvolvementmodes,and\nstaticvs. dynamicconversation. Moreover, developersmayprefertheflexibilitytoprogramagent\ninteractions in natural language or code. Failing to adequately address these two questions would\nlimittheframework’sscopeofapplicabilityandgenerality.\nWhile there is contemporaneous exploration of multi-agent approaches,3 we present AutoGen, a\ngeneralizedmulti-agentconversationframework(Figure1),basedonthefollowingnewconcepts.\n1 Customizableandconversableagents. AutoGenusesagenericdesignofagentsthatcanlever-\nage LLMs, human inputs, tools, or a combination of them. The result is that developers can\neasily and quickly create agents with different roles (e.g., agents to write code, execute code,\nwireinhumanfeedback,validateoutputs,etc.) byselectingandconfiguringasubsetofbuilt-in\ncapabilities. Theagent’sbackendcanalsobereadilyextendedtoallowmorecustombehaviors.\nTo make these agents suitable for multi-agent conversation, every agent is made conversable –\ntheycanreceive,react,andrespondtomessages. Whenconfiguredproperly,anagentcanhold\nmultiple turns of conversations with other agents autonomously or solicit human inputs at cer-\ntainrounds,enablinghumanagencyandautomation. Theconversableagentdesignleveragesthe\nstrongcapabilityofthemostadvancedLLMsintakingfeedbackandmakingprogressviachat\nandalsoallowscombiningcapabilitiesofLLMsinamodularfashion. (Section2.1)\n2 Conversationprogramming. AfundamentalinsightofAutoGenistosimplifyandunifycom-\nplexLLMapplicationworkflowsasmulti-agentconversations. SoAutoGenadoptsaprogram-\nming paradigm centered around these inter-agent conversations. We refer to this paradigm as\nconversationprogramming,whichstreamlinesthedevelopmentofintricateapplicationsviatwo\nprimary steps: (1) defining a set of conversable agents with specific capabilities and roles (as\ndescribed above); (2) programming the interaction behavior between agents via conversation-\ncentric computation and control. Both steps can be achieved via a fusion of natural and pro-\ngramminglanguagestobuildapplicationswithawiderangeofconversationpatternsandagent\nbehaviors. AutoGenprovidesready-to-useimplementationsandalsoallowseasyextensionand\nexperimentationforbothsteps. (Section2.2)\n3WerefertoAppendixAforadetaileddiscussion.\n2\n\nZAVA AUTO REPAIR\nCertified Collision Repair\n123 Main Street, Redmond, WA 98052\nPhone: (425) 000-0000\nPreliminary Estimate (ID: EST-1008)\n| Customer Information |                     |     | Vehicle Information |                   |\n| -------------------- | ------------------- | --- | ------------------- | ----------------- |\n| Insured name         | Gabriel Diaz        |     | Year                | 2022              |\n| Claim #              | SF-1008             |     | Make                | Jeep              |\n| Policy #             | POL-2022-555        |     | Model               | Grand Cherokee    |\n| Phone                | (425) 111-1111      |     | Trim                | Limited           |\n| Email                | gabriel@contoso.com |     | VIN                 | 1C4RJFBG2NC123456 |\n|                      |                     |     | Color               | White             |\n|                      |                     |     | Odometer            | 9,800             |\n| Repair Order #       | RO-20221108         |     | Estimator           | Ellis Turner      |\nEstimate Totals\n|                  |     | Hours | Rate | Cost  |\n| ---------------- | --- | ----- | ---- | ----- |\n| Parts            |     |       |      | 2,100 |\n| Body Labor       |     | 2     | 150  | 300   |\n| Paint Labor      |     | 1.5   | 150  | 225   |\n| Mechanical Labor |     | -     | -    | -     |\nSupplies\n|               | Paint Supplies           |     |        | 60     |\n| ------------- | ------------------------ | --- | ------ | ------ |\n|               | Body Supplies            |     |        | 30     |\n| Other Charges |                          |     |        | 15     |\n| Subtotal      |                          |     |        | 2,730  |\n| Sales Tax     |                          |     | 10.20% | 278.46 |\n| GRAND TOTAL   |                          |     |        | 5,738  |\n| Note          | Minor rear bumper repair |     |        |        |\nThis is a preliminary estimate for the visible damage of the vehicle. Additional damage / repairs / parts may be found \nafter the vehicle has been disassembled and damaged parts have been removed. Suspension damages may be \npresent, but can not be determined until an alignment on the vehicle has been done. Parts Prices may vary due to \nmodels and vehicle maker price updates. Please be advised if vehicle owner elects to have vehicle sent to service for \nany mechanical concerns, ALL service departments charge a vehicle diagnostic charge. If the mechanical concern is \ndeemed not related to an insurance claim, vehicle owner will be reponsible for charges.

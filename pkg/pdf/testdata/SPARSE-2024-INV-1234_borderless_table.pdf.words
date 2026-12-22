@@ -1,0 +1,115 @@
+P 4083200000000000
+W 4053800000000000 407a70624dd2f1a9 4046dced916872b0 INVENTORY RECONCILIATION REPORT
+W 4053800000000000 406e1a3d70a3d70b 40571e147ae147b0 Report ID: SPARSE-2024-INV-1234
+W 4053800000000000 406e733333333334 405a1e147ae147b0 Warehouse: Distribution Center East
+W 4053800000000000 4067fd70a3d70a3e 405d1e147ae147b0 Report Date: 2024-11-15
+W 4053800000000000 406a5a3d70a3d70a 40600f0a3d70a3d8 Prepared By: Sarah Martinez
+W 4054666666666666 406336e978d4fdf5 4064a8dd2f1a9fc0 Product Code
+W 4065000000000000 406abac8b4395810 4064a8dd2f1a9fc0 Location
+W 406e000000000000 40720e7ef9db22d1 4064a8dd2f1a9fc0 Expected
+W 4073800000000000 407599db22d0e560 4064a8dd2f1a9fc0 Actual
+W 4078000000000000 407addbe76c8b439 4064a8dd2f1a9fc0 Variance
+W 407c800000000000 407e99db22d0e560 4064a8dd2f1a9fc0 Status
+W 4054666666666666 405feeb851eb851f 4067e23d70a3d70c SKU-8847
+W 4065000000000000 4067a3d70a3d70a4 4067e23d70a3d70c A-12
+W 406e000000000000 40700ae147ae147b 4067e23d70a3d70c 450
+W 4065000000000000 4067a3d70a3d70a4 406ae23d70a3d70c B-07
+W 4073800000000000 40748ae147ae147b 406ae23d70a3d70c 289
+W 4078000000000000 4078e73333333333 406ae23d70a3d70c -23
+W 4054666666666666 405feeb851eb851f 406de23d70a3d70c SKU-9201
+W 406e000000000000 40700ae147ae147b 406de23d70a3d70c 780
+W 4073800000000000 40748ae147ae147b 406de23d70a3d70c 778
+W 407c800000000000 407d673333333333 406de23d70a3d70c OK
+W 4065000000000000 4067b570a3d70a3e 4070711eb851eb86 C-15
+W 4078000000000000 40790f5c28f5c28f 4070711eb851eb86 +15
+W 4054666666666666 405feeb851eb851f 4071f11eb851eb85 SKU-4563
+W 4065000000000000 4067b570a3d70a3e 4071f11eb851eb85 D-22
+W 4073800000000000 40748ae147ae147b 4071f11eb851eb85 156
+W 407c800000000000 407f58f5c28f5c29 4071f11eb851eb85 CRITICAL
+W 406e000000000000 40700ae147ae147b 4073711eb851eb85 180
+W 4078000000000000 4078e73333333333 4073711eb851eb85 -24
+W 4054666666666666 405feeb851eb851f 4074f11eb851eb85 SKU-7728
+W 4065000000000000 4067a3d70a3d70a4 4074f11eb851eb85 A-08
+W 406e000000000000 40700ae147ae147b 4074f11eb851eb85 920
+W 4073800000000000 40748ae147ae147b 4076711eb851eb85 935
+W 4078000000000000 40790f5c28f5c28f 4076711eb851eb85 +15
+W 407c800000000000 407d673333333333 4076711eb851eb85 OK
+W 4053800000000000 4064ddc28f5c28f7 4078eab851eb851f Variance Analysis:
+W 4053800000000000 4065c47ae147ae15 40820228f5c28f5c Summary Statistics:
+W 4053800000000000 406afb3333333334 40826228f5c28f5c Total Variance Cost: $4,287.50
+W 4053800000000000 40625ccccccccccd 4082c228f5c28f5c Critical Items: 1
+W 4053800000000000 40676f5c28f5c290 40832228f5c28f5c Overall Accuracy: 97.2%
+W 4053800000000000 406c16b851eb851f 4084688f5c28f5c2 Detailed Analysis by Category:
+W 4053800000000000 4080120000000000 40853bc28f5c28f6 The inventory reconciliation reveals several key findings. The primary variance driver is SKU-4563,
+W 4053800000000000 407f72e147ae147b 40859bc28f5c28f6 which shows a -24 unit discrepancy requiring immediate investigation. Location B-07 handling of
+W 4053800000000000 407f9f0a3d70a3d7 4085fbc28f5c28f6 SKU-8847 also demonstrates significant variance. Cross-location verification protocols should be
+T INVENTORY RECONCILIATION REPORT\nReport ID: SPARSE-2024-INV-1234\nWarehouse: Distribution Center East\nReport Date: 2024-11-15\nPrepared By: Sarah Martinez\nProduct Code Location Expected Actual Variance Status\nSKU-8847 A-12 450\nB-07 289 -23\nSKU-9201 780 778 OK\nC-15 +15\nSKU-4563 D-22 156 CRITICAL\n180 -24\nSKU-7728 A-08 920\n935 +15 OK\nVariance Analysis:\nSummary Statistics:\nTotal Variance Cost: $4,287.50\nCritical Items: 1\nOverall Accuracy: 97.2%\nDetailed Analysis by Category:\nThe inventory reconciliation reveals several key findings. The primary variance driver is SKU-4563,\nwhich shows a -24 unit discrepancy requiring immediate investigation. Location B-07 handling of\nSKU-8847 also demonstrates significant variance. Cross-location verification protocols should be
+P 4083200000000000
+W 4053800000000000 407ed2e147ae1475 404608f5c28f5c30 reviewed to prevent future discrepancies. The overall accuracy rate of 97.2% meets our target
+W 4053800000000000 407d9b851eb851ec 404c08f5c28f5c30 threshold, but critical items require expedited resolution to maintain operational efficiency.
+W 4053800000000000 406a6bd70a3d70a5 40566ae147ae1480 Extended Inventory Review:
+W 4058666666666666 4064651eb851eb85 405c37ae147ae148 Product Code
+W 406619999999999a 406b847ae147ae15 405c37ae147ae148 Category
+W 406f199999999999 407253d70a3d70a3 405c37ae147ae148 Unit Cost
+W 407399999999999a 4076ef3333333334 405c37ae147ae148 Total Value
+W 407819999999999a 407b27d70a3d70a4 405c37ae147ae148 Last Audit
+W 407c266666666666 407de2e147ae147b 405c37ae147ae148 Notes
+W 4058666666666666 406163be76c8b439 406095374bc6a7f0 SKU-8847
+W 406619999999999a 406b99eb851eb852 406095374bc6a7f0 Electronics
+W 406f199999999999 40714526e978d4fe 406095374bc6a7f0 $45.00
+W 407399999999999a 40766a2d0e560419 406095374bc6a7f0 $13,005.00
+W 407819999999999a 407afa04189374bd 406095374bc6a7f0 2024-10-15
+W 4058666666666666 406163be76c8b439 406315374bc6a7f0 SKU-9201
+W 406619999999999a 406af9cac083126f 406315374bc6a7f0 Hardware
+W 406f199999999999 40714526e978d4fe 406315374bc6a7f0 $32.50
+W 407399999999999a 40766a2d0e560419 406315374bc6a7f0 $25,285.00
+W 407819999999999a 407afa04189374bd 406315374bc6a7f0 2024-10-22
+W 407c266666666666 407e0e8f5c28f5c3 406315374bc6a7f0 Verified
+W 4058666666666666 406163be76c8b439 406595374bc6a7f0 SKU-4563
+W 406619999999999a 406a8a0c49ba5e35 406595374bc6a7f0 Software
+W 406f199999999999 407195374bc6a7f0 406595374bc6a7f0 $120.00
+W 407399999999999a 40766a2d0e560419 406595374bc6a7f0 $18,720.00
+W 407c266666666666 407dde51eb851eb8 406595374bc6a7f0 Critical
+W 4058666666666666 406163be76c8b439 406815374bc6a7f0 SKU-7728
+W 406619999999999a 406c29eb851eb852 406815374bc6a7f0 Accessories
+W 406f199999999999 40714526e978d4fe 406815374bc6a7f0 $15.75
+W 407399999999999a 40766a2d0e560419 406815374bc6a7f0 $14,726.25
+W 407819999999999a 407afa04189374bd 406815374bc6a7f0 2024-11-01
+W 4058666666666666 406163be76c8b439 406a95374bc6a7f0 SKU-3345
+W 406619999999999a 406b99eb851eb852 406a95374bc6a7f0 Electronics
+W 406f199999999999 40714526e978d4fe 406a95374bc6a7f0 $67.00
+W 407399999999999a 40766a2d0e560419 406a95374bc6a7f0 $22,445.00
+W 407819999999999a 407afa04189374bd 406a95374bc6a7f0 2024-10-18
+W 4058666666666666 406163be76c8b439 406d15374bc6a7f0 SKU-5512
+W 406619999999999a 406af9cac083126f 406d15374bc6a7f0 Hardware
+W 406f199999999999 40714526e978d4fe 406d15374bc6a7f0 $89.00
+W 407399999999999a 40766a2d0e560419 406d15374bc6a7f0 $31,150.00
+W 407c266666666666 407e36bc6a7ef9db 406d15374bc6a7f0 Pending
+W 4058666666666666 406163be76c8b439 406f95374bc6a7f0 SKU-6678
+W 406619999999999a 406a8a0c49ba5e35 406f95374bc6a7f0 Software
+W 406f199999999999 407195374bc6a7f0 406f95374bc6a7f0 $200.00
+W 407399999999999a 40766a2d0e560419 406f95374bc6a7f0 $42,000.00
+W 407819999999999a 407afa04189374bd 406f95374bc6a7f0 2024-10-25
+W 407c266666666666 407ee6b439581062 406f95374bc6a7f0 High Value
+W 4058666666666666 406163be76c8b439 40710a9ba5e353f8 SKU-7789
+W 406619999999999a 406c29eb851eb852 40710a9ba5e353f8 Accessories
+W 406f199999999999 4070f516872b020c 40710a9ba5e353f8 $8.50
+W 407399999999999a 40761a1cac083128 40710a9ba5e353f8 $5,950.00
+W 407819999999999a 407afa04189374bd 40710a9ba5e353f8 2024-11-05
+W 4058666666666666 406163be76c8b439 40724a9ba5e353f8 SKU-2234
+W 406619999999999a 406b99eb851eb852 40724a9ba5e353f8 Electronics
+W 406f199999999999 407195374bc6a7f0 40724a9ba5e353f8 $125.00
+W 407399999999999a 40766a2d0e560419 40724a9ba5e353f8 $35,000.00
+W 4058666666666666 406163be76c8b439 40738a9ba5e353f8 SKU-1123
+W 406619999999999a 406af9cac083126f 40738a9ba5e353f8 Hardware
+W 406f199999999999 40714526e978d4fe 40738a9ba5e353f8 $55.00
+W 407399999999999a 40766a2d0e560419 40738a9ba5e353f8 $27,500.00
+W 407819999999999a 407afa04189374bd 40738a9ba5e353f8 2024-10-30
+W 407c266666666666 407e0e8f5c28f5c3 40738a9ba5e353f8 Verified
+W 4053800000000000 40655947ae147ae2 4075e7851eb851eb Recommendations:
+W 4053800000000000 40806f999999999a 4076a7851eb851eb 1. Immediate review of SKU-4563 handling procedures. 2. Implement additional verification for critical
+W 4053800000000000 407ba0a3d70a3d72 407767851eb851eb items. 3. Schedule follow-up audit for high-value products (SKU-6678, SKU-2234).
+W 4053800000000000 405f2ae147ae147b 4079811eb851eb85 Approval:
+T reviewed to prevent future discrepancies. The overall accuracy rate of 97.2% meets our target\nthreshold, but critical items require expedited resolution to maintain operational efficiency.\nExtended Inventory Review:\nProduct Code Category Unit Cost Total Value Last Audit Notes\nSKU-8847 Electronics $45.00 $13,005.00 2024-10-15\nSKU-9201 Hardware $32.50 $25,285.00 2024-10-22 Verified\nSKU-4563 Software $120.00 $18,720.00 Critical\nSKU-7728 Accessories $15.75 $14,726.25 2024-11-01\nSKU-3345 Electronics $67.00 $22,445.00 2024-10-18\nSKU-5512 Hardware $89.00 $31,150.00 Pending\nSKU-6678 Software $200.00 $42,000.00 2024-10-25 High Value\nSKU-7789 Accessories $8.50 $5,950.00 2024-11-05\nSKU-2234 Electronics $125.00 $35,000.00\nSKU-1123 Hardware $55.00 $27,500.00 2024-10-30 Verified\nRecommendations:\n1. Immediate review of SKU-4563 handling procedures. 2. Implement additional verification for critical\nitems. 3. Schedule follow-up audit for high-value products (SKU-6678, SKU-2234).\nApproval:
+M INVENTORY RECONCILIATION REPORT\n\nReport ID: SPARSE-2024-INV-1234\nWarehouse: Distribution Center East\nReport Date: 2024-11-15\nPrepared By: Sarah Martinez\n\nProduct Code\n\nLocation\n\nExpected\n\nActual\n\nVariance\n\nStatus\n\n450\n\n780\n\n180\n\n920\n\nSKU-8847\n\nSKU-9201\n\nSKU-4563\n\nA-12\n\nB-07\n\nC-15\n\nD-22\n\nSKU-7728\n\nA-08\n\nVariance Analysis:\n\n289\n\n778\n\n156\n\n-23\n\n+15\n\n-24\n\nOK\n\nCRITICAL\n\n935\n\n+15\n\nOK\n\nSummary Statistics:\nTotal Variance Cost: $4,287.50\nCritical Items: 1\nOverall Accuracy: 97.2%\n\nDetailed Analysis by Category:\n\nThe inventory reconciliation reveals several key findings. The primary variance driver is SKU-4563,\nwhich shows a -24 unit discrepancy requiring immediate investigation. Location B-07 handling of\nSKU-8847 also demonstrates significant variance. Cross-location verification protocols should be\n\nreviewed to prevent future discrepancies. The overall accuracy rate of 97.2% meets our target\nthreshold, but critical items require expedited resolution to maintain operational efficiency.\n\nExtended Inventory Review:\n\nProduct Code Category\n\nUnit Cost\n\nTotal Value\n\nLast Audit\n\nNotes\n\nSKU-8847\n\nElectronics\n\n$45.00\n\n$13,005.00\n\n2024-10-15\n\nSKU-9201\n\nHardware\n\n$32.50\n\n$25,285.00\n\n2024-10-22\n\nVerified\n\nSKU-4563\n\nSoftware\n\n$120.00\n\n$18,720.00\n\nCritical\n\nSKU-7728\n\nAccessories\n\n$15.75\n\n$14,726.25\n\n2024-11-01\n\nSKU-3345\n\nElectronics\n\n$67.00\n\n$22,445.00\n\n2024-10-18\n\nSKU-5512\n\nHardware\n\n$89.00\n\n$31,150.00\n\nPending\n\nSKU-6678\n\nSoftware\n\n$200.00\n\n$42,000.00\n\n2024-10-25\n\nHigh Value\n\nSKU-7789\n\nAccessories\n\n$8.50\n\n$5,950.00\n\n2024-11-05\n\nSKU-2234\n\nElectronics\n\n$125.00\n\n$35,000.00\n\nSKU-1123\n\nHardware\n\n$55.00\n\n$27,500.00\n\n2024-10-30\n\nVerified\n\nRecommendations:\n1. Immediate review of SKU-4563 handling procedures. 2. Implement additional verification for critical\nitems. 3. Schedule follow-up audit for high-value products (SKU-6678, SKU-2234).\n\nApproval:\n\n
+O INVENTORY RECONCILIATION REPORT\nReport ID: SPARSE-2024-INV-1234\nWarehouse: Distribution Center East\nReport Date: 2024-11-15\nPrepared By: Sarah Martinez\n| Product Code | Location | Expected | Actual | Variance | Status   |\n| ------------ | -------- | -------- | ------ | -------- | -------- |\n| SKU-8847     | A-12     | 450      |        |          |          |\n|              | B-07     |          | 289    | -23      |          |\n| SKU-9201     |          | 780      | 778    |          | OK       |\n|              | C-15     |          |        | +15      |          |\n| SKU-4563     | D-22     |          | 156    |          | CRITICAL |\n|              |          | 180      |        | -24      |          |\n| SKU-7728     | A-08     | 920      |        |          |          |\n|              |          |          | 935    | +15      | OK       |\nVariance Analysis:\nSummary Statistics:\nTotal Variance Cost: $4,287.50\nCritical Items: 1\nOverall Accuracy: 97.2%\nDetailed Analysis by Category:\nThe inventory reconciliation reveals several key findings. The primary variance driver is SKU-4563,\nwhich shows a -24 unit discrepancy requiring immediate investigation. Location B-07 handling of\nSKU-8847 also demonstrates significant variance. Cross-location verification protocols should be\n\nreviewed to prevent future discrepancies. The overall accuracy rate of 97.2% meets our target\nthreshold, but critical items require expedited resolution to maintain operational efficiency.\nExtended Inventory Review:\n| Product Code | Category    | Unit Cost | Total Value | Last Audit | Notes      |\n| ------------ | ----------- | --------- | ----------- | ---------- | ---------- |\n| SKU-8847     | Electronics | $45.00    | $13,005.00  | 2024-10-15 |            |\n| SKU-9201     | Hardware    | $32.50    | $25,285.00  | 2024-10-22 | Verified   |\n| SKU-4563     | Software    | $120.00   | $18,720.00  |            | Critical   |\n| SKU-7728     | Accessories | $15.75    | $14,726.25  | 2024-11-01 |            |\n| SKU-3345     | Electronics | $67.00    | $22,445.00  | 2024-10-18 |            |\n| SKU-5512     | Hardware    | $89.00    | $31,150.00  |            | Pending    |\n| SKU-6678     | Software    | $200.00   | $42,000.00  | 2024-10-25 | High Value |\n| SKU-7789     | Accessories | $8.50     | $5,950.00   | 2024-11-05 |            |\n| SKU-2234     | Electronics | $125.00   | $35,000.00  |            |            |\n| SKU-1123     | Hardware    | $55.00    | $27,500.00  | 2024-10-30 | Verified   |\nRecommendations:\n1. Immediate review of SKU-4563 handling procedures. 2. Implement additional verification for critical\nitems. 3. Schedule follow-up audit for high-value products (SKU-6678, SKU-2234).\nApproval:

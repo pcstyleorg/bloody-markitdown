@@ -25,6 +25,9 @@ pub struct Char {
     pub ncs: Option<str> = .None
     pub stroking_color: Vec<f64> = []
     pub non_stroking_color: Vec<f64> = []
+    /// The pattern's name when the color is a pattern, which has no components.
+    pub stroking_pattern: Option<str> = .None
+    pub non_stroking_pattern: Option<str> = .None
 }
 
 /// pdfminer's `LTCurve`, `LTLine` and `LTRect`.
@@ -38,6 +41,10 @@ pub struct Path {
     pub evenodd: bool
     pub stroking_color: Vec<f64> = []
     pub non_stroking_color: Vec<f64> = []
+    pub stroking_pattern: Option<str> = .None
+    pub non_stroking_pattern: Option<str> = .None
+    pub mcid: Option<i64> = .None
+    pub tag: Option<str> = .None
 }
 
 /// pdfminer's `LTImage`.
@@ -45,9 +52,12 @@ pub struct Path {
 pub struct Image {
     pub bbox: Box
     pub name: str
+    /// `raw` is empty when images drawn earlier on the page already hold `MAX_IMAGE_COPIES` bytes.
     pub stream: markitdown.pdfdoc.Stream
     /// The resolved `Width` and `Height`.
     pub srcsize: (Option<f64>, Option<f64>)
+    pub mcid: Option<i64> = .None
+    pub tag: Option<str> = .None
 }
 
 /// One laid-out object, in drawing order.
@@ -76,6 +86,8 @@ pub struct Page {
     /// From 1.
     pub number: u64
     pub bbox: Box
+    /// The page's own rotation; `bbox` and every item are already rotated. (`LTPage.rotate` is
+    /// always 0.)
     pub rotate: i64
     pub mediabox: Box
     pub cropbox: Box
