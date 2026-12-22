@@ -75,17 +75,17 @@ priv fn process_tag(dom: markitdown.html.Dom, id: u64, mut run: Run, parents: Pa
         trailing = if end > lead { text.len() - end } else { 0 }
     }
 
-    if frame + frames_below(dom, id, name, parents, parents.pre || run.below_pre, !out.is_empty()) > RECURSION_LIMIT { fail recursion_error() }
+    if frame + frames_below(dom, id, name, parents, run.below_pre) > RECURSION_LIMIT { fail recursion_error() }
     convert_tag(dom, id, name, out.finish(), mut run, parents)?
 }
 
 /// How many more stack frames the original opens to finish a tag after its children. Nearly all of
-/// it is spent in BeautifulSoup's `find_*` methods, which go deeper when a candidate matches.
-priv fn frames_below(dom: markitdown.html.Dom, id: u64, name: str, parents: Parents, in_pre: bool, has_text: bool) -> u64 {
-    let find_parent: u64 = if in_pre { 9 } else if dom.nodes[id].parent is .None { 6 } else { 7 }
+/// it is spent in BeautifulSoup's `find_*` methods, which go deeper when a candidate matches. A link
+/// needs one more than this says, which makes no difference because `frame` is always even.
+priv fn frames_below(dom: markitdown.html.Dom, id: u64, name: str, parents: Parents, below_pre: bool) -> u64 {
+    let find_parent: u64 = if parents.pre || below_pre { 9 } else { 7 }
     match name {
         "pre" => 3,
-        "a" if has_text => find_parent + 1,
         "tr" => if prev_element(dom, id) is .Some(_) { 11 } else { 9 },
         "video" => if !parents.inline && (dom.attr(id, "src") ?? "").is_empty() && dom.find(id, "source") is .Some(_) { 11 } else { find_parent },
         _ => find_parent,
