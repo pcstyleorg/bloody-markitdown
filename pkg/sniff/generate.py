@@ -5,6 +5,17 @@
 - `weights_*.blood`: the weights of `standard_v3_3`, as little-endian f32 in base64 strings.
 - `kinds.blood`: the model's labels with their thresholds, and magika's content type table.
 - `mime_tables.blood`: the tables built into Python's `mimetypes`.
+
+Why base64: Blood 0.0.19 cannot embed a file, and these are the ways to spell the 3.1 MB of
+weights that were measured (cold `blood check`, its peak memory, size added to a program):
+
+    base64 strings, 8 files      0.3 s   0.2 GB   4.2 MB   decoded in each call
+    f32 array literals, 32 files 0.6 s   0.5 GB   3.1 MB
+    u32 array literals, 4 files  1.4 s   1.0 GB   3.1 MB
+    b"\\x.." literals, 16 files  2.5 s   3.2 GB   3.1 MB   (4 files: the compiler fails)
+
+Why f32: on 8000 inputs, half precision changed 3 output labels and moved scores by up to 0.006;
+8-bit integers changed 49 and moved them by up to 0.04.
 """
 
 import base64
