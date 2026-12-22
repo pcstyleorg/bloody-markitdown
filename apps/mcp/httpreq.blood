@@ -196,7 +196,8 @@ priv fn parse_request(data: [u8]) -> Parsed {
                 let b = h.value.byte(i)
                 if b < '0' || b > '9' { return Parsed.Bad }
             }
-            let n = std.num.parse_u64(h.value) catch { _ => std.u64.MAX }
+            // Digits past `u64` are a body too large to read.
+            let n = std.num.parse_u64(h.value) catch { std.Malformed { .. } => return Parsed.Bad, std.Overflow { .. } => std.u64.MAX }
             if length is .Some(m) && m != n { return Parsed.Bad }
             length = .Some(n)
         }
@@ -216,6 +217,7 @@ priv fn parse_request(data: [u8]) -> Parsed {
 }
 
 /// One chunk-size line.
+@derive(Copy)
 priv enum ChunkHead {
     Partial
     Bad
@@ -261,7 +263,7 @@ priv fn read_chunked(move r: Request, data: [u8], at: u64) -> Parsed {
         let (size, start) = match chunk_head(data, pos) {
             .Partial => return Parsed.Partial,
             .Bad => return Parsed.Bad,
-            .Size { size, data } => (size, data),
+            .Size { size, data: at_data } => (size, at_data),
         }
         if size == 0 {
             let .Some(end) = trailers_end(data, start) else { return Parsed.Partial }

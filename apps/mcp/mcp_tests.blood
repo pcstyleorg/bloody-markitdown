@@ -1,0 +1,117 @@
+namespace markitdown.mcp
+
+// Expected values are what the original server answered, recorded from it.
+
+priv fn request_of(raw: str) -> Request {
+    match parse_request(std.bytes.of_str(raw).view_of()) {
+        .Ready { request, .. } => request,
+        _ => Request { method: "", path: "", query: "", headers: [], body: std.bytes.Bytes.new() },
+    }
+}
+
+priv fn reply_of(step: Step) -> Response {
+    match step {
+        .Reply(r) => Response { status: r.status, headers: r.headers.clone(), body: r.body.clone() },
+        _ => Response { status: 0, headers: [], body: "" },
+    }
+}
+
+priv fn local_hub() -> Hub {
+    Hub { protect: true, authority: "127.0.0.1:3901" }
+}
+
+priv fn post(path: str, headers: str, body: str) -> str {
+    "POST $path HTTP/1.1\r\n${headers}Content-Length: ${body.len()}\r\n\r\n$body"
+}
+
+priv const JSON_HEADERS: str = "Host: 127.0.0.1:3901\r\nAccept: application/json\r\nContent-Type: application/json\r\n"
+
+test "argparse words a bad port as the original does" {
+    let bad = try parse_args(["--port", "x"])
+    assert bad.err() == .Some(Exit.Usage("${USAGE}markitdown-mcp: error: argument --port: invalid int value: 'x'\n"))
+    let short = try parse_args(["--ht", "--port=5"])
+    assert short.ok() == .Some(Args { http: true, port: .Some(5) })
+}
+
+test "requests are framed as h11 frames them" {
+    let two = "${post("/mcp", "Host: a\r\n", "{}")}GET /x HTTP/1.1\r\nHost: a\r\n\r\n"
+    match parse_request(std.bytes.of_str(two).view_of()) {
+        .Ready { request, used } => {
+            assert request.body.view_of() == std.bytes.of_str("{}").view_of()
+            assert used == two.len() - "GET /x HTTP/1.1\r\nHost: a\r\n\r\n".len()
+        },
+        _ => assert false,
+    }
+    let chunked = "POST /mcp HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n"
+    assert request_of(chunked).body.view_of() == std.bytes.of_str("{}").view_of()
+    assert parse_request(std.bytes.of_str("GET /mcp HTTP/1.1\r\n\r\n").view_of()) is .Bad
+    assert parse_request(std.bytes.of_str("GET /mcp HTTP/1.1\r\nHost: a\r\nHost: a\r\n\r\n").view_of()) is .Bad
+    let big = request_of("POST /mcp HTTP/1.1\r\nHost: a\r\nContent-Length: 5242880\r\n\r\n")
+    assert big.too_large && big.skip == 5242880
+}
+
+test "the SDK's host, origin and content-type checks" {
+    let hub = local_hub()
+    let bad_host = reply_of(route(mut hub, request_of(post("/mcp", "Host: evil.com\r\nAccept: application/json\r\nContent-Type: application/json\r\n", "{}"))))
+    assert bad_host.status == 421 && bad_host.body == "Invalid Host header"
+    let bad_ct_first = reply_of(route(mut hub, request_of(post("/mcp", "Host: evil.com\r\nContent-Type: text/plain\r\n", "{}"))))
+    assert bad_ct_first.status == 400 && bad_ct_first.body == "Invalid Content-Type header"
+    let origin = reply_of(route(mut hub, request_of(post("/mcp", "${JSON_HEADERS}Origin: https://localhost:3901\r\n", "{}"))))
+    assert origin.status == 403
+    let open = Hub { protect: false, authority: "0.0.0.0:3001" }
+    let anywhere = reply_of(route(mut open, request_of(post("/mcp", "Host: evil.com\r\nAccept: */*\r\nContent-Type: application/json\r\n", "{\"jsonrpc\":\"2.0\",\"id\":\"p\",\"method\":\"ping\"}"))))
+    assert anywhere.status == 200 && anywhere.body == "{\"jsonrpc\":\"2.0\",\"id\":\"p\",\"result\":{}}"
+    let moved = reply_of(route(mut hub, request_of(post("/messages?session_id=1", JSON_HEADERS, "{}"))))
+    assert moved.status == 307 && moved.headers[1] == h("location", "http://127.0.0.1:3901/messages/?session_id=1")
+}
+
+test "the handshake-era endpoint" {
+    let hub = local_hub()
+    let parse = reply_of(route(mut hub, request_of(post("/mcp", JSON_HEADERS, "not json"))))
+    assert parse.status == 400 && parse.body == "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"Parse error\"}}"
+    let invalid = reply_of(route(mut hub, request_of(post("/mcp", JSON_HEADERS, "{\"jsonrpc\":\"1.0\",\"id\":5,\"method\":\"ping\"}"))))
+    assert invalid.body == "{\"jsonrpc\":\"2.0\",\"id\":5,\"error\":{\"code\":-32600,\"message\":\"Body must be a single JSON-RPC message\"}}"
+    let wrong_ct = reply_of(route(mut hub, request_of(post("/mcp", "Host: 127.0.0.1:1\r\nAccept: application/json\r\nContent-Type: Application/JSON; charset=utf-8\r\n", "{}"))))
+    assert wrong_ct.status == 415
+    let get = reply_of(route(mut hub, request_of("GET /mcp HTTP/1.1\r\nHost: 127.0.0.1:1\r\n\r\n")))
+    assert get.status == 405 && get.headers[2] == h("allow", "POST")
+    let call = route(mut hub, request_of(post("/mcp", JSON_HEADERS, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"convert_to_markdown\",\"arguments\":{\"uri\":\"data:,a\"}}}")))
+    assert call is .Convert { .. }
+}
+
+test "the 2026-07-28 endpoint checks its routing headers" {
+    let hub = local_hub()
+    let env = "\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{},\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"}"
+    let pv = "${JSON_HEADERS}mcp-protocol-version: 2026-07-28\r\n"
+    let no_method = reply_of(route(mut hub, request_of(post("/mcp", pv, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{$env}}"))))
+    assert no_method.status == 400 && no_method.body == "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32020,\"message\":\"mcp-method header does not match the request body's method\"}}"
+    let ping = reply_of(route(mut hub, request_of(post("/mcp", "${pv}mcp-method: ping\r\n", "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\",\"params\":{$env}}"))))
+    assert ping.status == 404 && ping.body == "{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{\"code\":-32601,\"message\":\"Method not found\",\"data\":\"ping\"}}"
+    let parse = reply_of(route(mut hub, request_of(post("/mcp", pv, "{bad"))))
+    assert parse.body == "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32700,\"message\":\"Parse error\"},\"id\":null}"
+    let named = route(mut hub, request_of(post("/mcp", "${pv}mcp-method: tools/call\r\nmcp-name: =?base64?Y29udmVydF90b19tYXJrZG93bg==?=\r\n", "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"convert_to_markdown\",\"arguments\":{\"uri\":\"data:,a\"},$env}}")))
+    assert named is .Convert { .. }
+    assert decode_header_value("=?base64?YQ?=") == .None
+    let late = reply_of(route(mut hub, request_of(post("/mcp", "${JSON_HEADERS}mcp-protocol-version: 1999-01-01\r\n", "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/x\"}"))))
+    assert late.body == "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32022,\"message\":\"Unsupported protocol version\",\"data\":{\"supported\":[\"2026-07-28\"],\"requested\":\"1999-01-01\"}},\"id\":null}"
+}
+
+test "an SSE session answers on its stream" {
+    let hub = local_hub()
+    hub.streams.insert("0123456789abcdef0123456789abcdef", Stream { session: Session {}, fd: 9, gen: 1 })
+    let path = "/messages/?session_id=01234567-89AB-CDEF-0123-456789ABCDEF"
+    let headers = "Host: 127.0.0.1:3901\r\nContent-Type: application/json\r\n"
+    let ok = reply_of(route(mut hub, request_of(post(path, headers, "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}"))))
+    assert ok.status == 202 && ok.body == "Accepted"
+    assert hub.events.len() == 1 && hub.events[0].json == "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{}}"
+    let bad = reply_of(route(mut hub, request_of(post(path, headers, "not json"))))
+    assert bad.status == 400 && bad.body == "Could not parse message"
+    let gone = reply_of(route(mut hub, request_of(post("/messages/?session_id=00000000000000000000000000000000", headers, "{}"))))
+    assert gone.status == 404 && gone.body == "Could not find session"
+}
+
+test "tool results carry the original's fields" {
+    assert tool_result(ToolOutcome.Converted("hi"), false, false) == "{\"content\":[{\"text\":\"hi\",\"type\":\"text\"}],\"isError\":false,\"structuredContent\":{\"result\":\"hi\"}}"
+    assert tool_result(ToolOutcome.Failed("Unknown tool: nope"), true, true) == "{\"content\":[{\"text\":\"Unknown tool: nope\",\"type\":\"text\"}],\"isError\":true,\"resultType\":\"complete\",$META_STAMP}"
+    assert jstr("ż😀", true) == "\"\\u017c\\ud83d\\ude00\""
+}
