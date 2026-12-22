@@ -44,7 +44,7 @@ priv fn plain_digits(s: str) -> Option<str> {
     let last_digit = false
     for b in std.bytes.of_str(s) {
         if is_digit(b) {
-            out.push_byte(b)
+            out.push_byte(b & 127)
             last_digit = true
         } else {
             if b != '_' || !last_digit { return .None }

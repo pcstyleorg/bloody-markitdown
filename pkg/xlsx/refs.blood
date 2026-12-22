@@ -35,6 +35,7 @@ priv fn coordinate_column(r: str) -> u64 fails { markitdown.core.Error } {
 }
 
 /// The corners of a range; a part that is not written is `.None`.
+@derive(Copy)
 priv struct Corners {
     min_col: Option<u64>
     min_row: Option<u64>

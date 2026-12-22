@@ -12,9 +12,12 @@ const MAC_EPOCH: i64 = -24_107
 const FIRST_DAY: i64 = -719_162
 const LAST_DAY: i64 = 2_932_896
 
+/// The most days whose microseconds fit an `i64`, some 292,000 years.
+const MAX_DURATION_DAYS: i64 = 106_751_990
+
 /// `from_excel`: what a number in a date cell means, or `.None` where the original finds it
-/// outside the limits for dates. Durations beyond 292,000 years count as outside too, though
-/// Python can hold ten times that.
+/// outside the limits for dates. Durations beyond `MAX_DURATION_DAYS` count as outside too, though
+/// Python can hold ten times as much.
 priv fn from_excel(value: Number, epoch: i64, duration: bool) -> Option<markitdown.sheet.Cell> {
     if duration { return .Some(.Delta(to_milliseconds(days_to_micros(value)?))) }
     let day: i64 = 0
@@ -62,10 +65,10 @@ priv fn round_half_even(x: f64) -> i64 {
 /// `timedelta(days=value)` in microseconds.
 priv fn days_to_micros(value: Number) -> Option<i64> {
     match value {
-        .Int(.Small(n)) => if n.abs() > 106_000_000 { .None } else { .Some(n * DAY_MICROS) },
+        .Int(.Small(n)) => if n > MAX_DURATION_DAYS || n < -MAX_DURATION_DAYS { .None } else { .Some(n * DAY_MICROS) },
         .Int(.Big(_)) => .None,
         .Float(x) => {
-            if !x.is_finite() || x.abs() > 106_000_000.0 { return .None }
+            if !x.is_finite() || x.abs() > MAX_DURATION_DAYS.to_f64() { return .None }
             let left: f64 = 0.0
             let sum = accumulate(x, 86_400_000_000.0, mut left)
             .Some(settle(sum, left))
@@ -195,7 +198,7 @@ priv fn iso_fraction(b: [u8], i: u64) -> i64 {
     let text = "0."
     let k = i + 1
     while k <= i + 3 && is_digit(byte_at(b, k)) {
-        text.push_byte(b[k])
+        text.push_byte(b[k] & 127)
         k += 1
     }
     ((std.num.parse_f64(text) ?? 0.0) * 1_000_000.0).to_i64()
@@ -212,7 +215,7 @@ priv fn iso_duration(b: [u8]) -> Option<i64> {
         let k = i
         let text = "0"
         while is_digit(byte_at(b, k)) {
-            text.push_byte(b[k])
+            text.push_byte(b[k] & 127)
             k += 1
         }
         if k == i { continue }
@@ -221,7 +224,7 @@ priv fn iso_duration(b: [u8]) -> Option<i64> {
             let last = k + 3
             k += 1
             while k <= last && is_digit(byte_at(b, k)) {
-                text.push_byte(b[k])
+                text.push_byte(b[k] & 127)
                 k += 1
             }
         }

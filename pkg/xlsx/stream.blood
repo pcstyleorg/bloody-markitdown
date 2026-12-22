@@ -163,13 +163,7 @@ priv fn attribute_spaces(raw: [u8]) -> str fails { markitdown.core.Error } {
 
 /// Character data with its references replaced and its line ends as `\n`.
 priv fn decode_text(raw: [u8]) -> str fails { markitdown.core.Error } {
-    let plain = true
-    for b in raw {
-        if b == '&' || b == '\r' {
-            plain = false
-            break
-        }
-    }
+    let plain = for b in raw { if b == '&' || b == '\r' { break false } } else { true }
     if plain { return std.text.from_utf8_lossy(raw) }
     check_references(raw)?
     let text = unix_lines(std.text.from_utf8_lossy(raw))

@@ -82,6 +82,7 @@ priv fn read_excel(data: [u8], filename: str, mut budget: markitdown.core.Budget
         let sheet = markitdown.sheet.Sheet { name: name.clone(), rows }
         out.push(Table { name: name.clone(), html: sheet.try_to_html()? })
     }
+    if out.is_empty() { fail value_error("Sheet name is an empty list") }
     out
 }
 
