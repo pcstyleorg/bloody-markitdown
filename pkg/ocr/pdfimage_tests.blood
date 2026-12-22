@@ -15,7 +15,7 @@ priv fn first_picture(mut doc: markitdown.pdfdoc.Document) -> Option<markitdown.
 priv fn picture_digest(data: [u8]) -> str fails { markitdown.core.Error, image.Error } {
     let mut_doc = markitdown.pdfdoc.open(data)?
     let .Some(s) = first_picture(mut mut_doc)? else { return "none" }
-    let (bytes, mime) = picture_bytes(mut mut_doc, s, Limits {})?
+    let (bytes, mime) = picture_bytes(mut mut_doc, s, Limits {}, true)?
     if mime == "image/jpeg" { return "$mime\t${crc_hex(bytes)}" }
     let img = image.decode(bytes, image.Caps.default())?
     let rgb: Vec<u8> = Vec.with_capacity(img.pixels.len() / 4 * 3)

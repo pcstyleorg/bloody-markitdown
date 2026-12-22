@@ -79,6 +79,7 @@ priv fn mismatches(mut stubbed: u64) -> Vec<str> needs { std.sys.Fs } fails { st
     for name in names {
         let data = std.sys.Fs.read("$dir/$name")?
         if base_stubbed(name, data) {
+            dbg("left out, its base converter is a stub: $name")
             stubbed += 1
             continue
         }

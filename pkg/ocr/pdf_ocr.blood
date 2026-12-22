@@ -215,7 +215,7 @@ priv fn page_picture(
     let crop = markitdown.pdfplumb.BBox { x0, top: y0, x1, bottom: y1 }
     plumb.check_crop(crop)?
     check_render(plumb, crop, 150.0, limits)?
-    let (bytes, mimetype) = picture_bytes(mut doc, stream, limits)?
+    let (bytes, mimetype) = picture_bytes(mut doc, stream, limits, false)?
     .Some(Picture { data: bytes, mimetype, y_pos: y0 })
 }
 
@@ -363,7 +363,7 @@ priv fn full_page(mut pages: markitdown.pdf.Pages, i: u64, encrypted: bool, prom
     let .Some(.Image(m)) = markitdown.pdfplumb.image_item(page, plumb.images[0]) else {
         fail markitdown.core.failed("NotImplementedError", "page ${i + 1} is not one scanned picture, and Blood cannot render PDF pages")
     }
-    let (bytes, mimetype) = picture_bytes(mut pages.doc, m.stream, limits)?
+    let (bytes, mimetype) = picture_bytes(mut pages.doc, m.stream, limits, true)?
     extract_text(bytes, .Some(mimetype), prompt, limits)?
 }
 
