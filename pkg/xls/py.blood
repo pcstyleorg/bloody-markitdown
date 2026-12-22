@@ -50,6 +50,25 @@ priv fn need_exact(d: [u8], size: u64) fails { markitdown.core.Error } {
     if d.len() != size { fail markitdown.core.failed("error", "unpack requires a buffer of $size bytes") }
 }
 
+/// `struct.unpack("<H", d[at:at+2])[0]`.
+priv fn unpack_u16(d: [u8], at: i64) -> u16 fails { markitdown.core.Error } {
+    need(d, at, 2)?
+    u16_at(d, span(d.len(), at, at + 2).lo)
+}
+
+/// `struct.unpack("<i", d[at:at+4])[0]`.
+priv fn unpack_i32(d: [u8], at: i64) -> i32 fails { markitdown.core.Error } {
+    need(d, at, 4)?
+    i32_at(d, span(d.len(), at, at + 4).lo)
+}
+
+/// The length prefix `unpack("<B")` or `unpack("<H")` reads at `at`.
+priv fn unpack_len(d: [u8], at: i64, lenlen: u64) -> i64 fails { markitdown.core.Error } {
+    need(d, at, lenlen)?
+    let lo = span(d.len(), at, at + lenlen.to_i64()).lo
+    if lenlen == 1 { d[lo].to_i64() } else { u16_at(d, lo).to_i64() }
+}
+
 // Little-endian reads; the caller has checked the bounds with `need`.
 priv fn u8_at(d: [u8], at: u64) -> u8 { d[at] }
 priv fn u16_at(d: [u8], at: u64) -> u16 { d[at].to_u16() | (d[at + 1].to_u16() << 8) }

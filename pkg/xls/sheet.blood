@@ -157,8 +157,7 @@ priv fn string_record_contents(mut b: Book, first: Vec<u8>) -> str fails { marki
 
 /// `unpack_cell_range_address_list_update_pos` with 8-byte addresses: the position after it.
 priv fn skip_cell_ranges(data: [u8], pos: i64) -> i64 fails { markitdown.core.Error } {
-    need(data, pos, 2)?
-    let n = u16_at(data, pos.to_u64()).to_i64()
+    let n = unpack_u16(data, pos)?.to_i64()
     let at = pos + 2
     for _ in 0..n.to_u64() {
         need(data, at, 8)?
@@ -211,8 +210,7 @@ priv fn read_sheet(mut b: Book, mut sh: XSheet) fails { markitdown.core.Error } 
                 }
             } else {
                 strg = unpack_unicode_pos(data, 6, 2, 0, mut pos)?
-                need(data, pos, 2)?
-                let nrt = u16_at(data, pos.to_u64()).to_u64()
+                let nrt = unpack_u16(data, pos)?.to_u64()
                 pos += 2
                 for _ in 0..nrt {
                     need(data, pos, 4)?
@@ -235,8 +233,7 @@ priv fn read_sheet(mut b: Book, mut sh: XSheet) fails { markitdown.core.Error } 
             let pos: i64 = 4
             let colx = first
             while colx <= last {
-                need(data, pos, 2)?
-                let xf_index = u16_at(data, pos.to_u64()).to_u64()
+                let xf_index = unpack_u16(data, pos)?.to_u64()
                 let d = unpack_rk(pyslice(data, pos + 2, pos + 6))?
                 pos += 6
                 put_cell(mut b, mut sh, row, colx, 255, .Num(d), xf_index)?

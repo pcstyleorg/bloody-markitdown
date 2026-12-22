@@ -10,8 +10,9 @@ const MSATSID: i64 = -4
 const EVILSID: i64 = -5
 
 /// Python's default recursion limit, less the frames already on the stack when xlrd builds its
-/// directory tree. Deeper trees fail with `RecursionError` there.
-const MAX_TREE_DEPTH: u64 = 960
+/// directory tree under `MarkItDown.convert_stream`: a chain of 985 directory entries fails with
+/// `RecursionError` there. Another entry point into the original moves the limit by a few frames.
+const MAX_TREE_DEPTH: u64 = 985
 
 priv struct DirNode {
     name: str
@@ -201,8 +202,8 @@ priv fn dir_node(dent: [u8]) -> DirNode fails { markitdown.core.Error } {
 
 /// `_build_family_tree`.
 priv fn build_family_tree(mut dirlist: Vec<DirNode>, parent: u64, child: i64, depth: u64) fails { markitdown.core.Error } {
-    if child < 0 { return }
     if depth >= MAX_TREE_DEPTH { fail markitdown.core.failed("RecursionError", "maximum recursion depth exceeded") }
+    if child < 0 { return }
     if child.to_u64() >= dirlist.len() { fail list_index() }
     let c = child.to_u64()
     let left = dirlist[c].left
