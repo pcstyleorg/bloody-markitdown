@@ -12,6 +12,18 @@ priv struct Decoded {
     bad_at: Option<u64>
     /// The UTF-16 form found from the first bytes, `""` for a one-byte encoding.
     utf16: str
+    /// An encoding failure pyexpat raises once the XML declaration naming it is read.
+    pending: Option<Error> = .None
+    /// The bytes that stop decoding are a UTF-8 character cut off by the end of the input.
+    partial: bool = false
+    /// Decoded with a one-byte codec rather than UTF-8, which changes how expat classes
+    /// characters above ASCII in a few places.
+    single: bool = false
+    /// Decoded as expat's own ISO-8859-1, by the name the declaration gives.
+    latin1: bool = false
+    /// Where the XML declaration holds a byte that is not UTF-8: expat reads the declaration
+    /// before it switches to the encoding it names, so that is an invalid token.
+    decl_bad: Option<u64> = .None
 }
 
 @derive(Copy, Eq)
@@ -87,8 +99,9 @@ priv fn codec_map(name: str) -> Vec<i64> fails { Error } {
     map
 }
 
-/// Decodes the whole input, failing only for an encoding pyexpat cannot use at all.
-priv fn decode_input(data: [u8]) -> Decoded fails { Error } {
+/// Decodes the whole input. An encoding pyexpat cannot use becomes `pending`, raised once the
+/// XML declaration naming it has been read.
+priv fn decode_input(data: [u8]) -> Decoded {
     let n = data.len()
     if n >= 2 && ((data[0] == 0xFE && data[1] == 0xFF) || (data[0] == 0xFF && data[1] == 0xFE)) {
         let le = data[0] == 0xFF
@@ -101,6 +114,7 @@ priv fn decode_input(data: [u8]) -> Decoded fails { Error } {
     let declared = declared_encoding(data, from)
     let kind: Single = .Utf8
     let map: Vec<i64> = []
+    let pending: Option<Error> = .None
     if declared is .Some((name, at)) {
         let l = lower_ascii(name)
         if l == "utf-8" {
@@ -110,7 +124,7 @@ priv fn decode_input(data: [u8]) -> Decoded fails { Error } {
         } else if l == "us-ascii" {
             kind = .Ascii
         } else if l == "utf-16" || l == "utf-16le" || l == "utf-16be" {
-            fail incorrect_encoding(data, at)
+            pending = .Some(incorrect_encoding(data, at))
         } else if python_single(name) is .Some(k) {
             kind = k
         } else if l == "windows-1252" || l == "cp1252" || l == "1252" {
@@ -120,21 +134,32 @@ priv fn decode_input(data: [u8]) -> Decoded fails { Error } {
                 map.push(if c is .Some(v) { v.to_i64() } else { -1 })
             }
         } else if multibyte_codec(name) {
-            fail Error { message: "multi-byte encodings are not supported", kind: "ValueError" }
+            pending = .Some(Error { message: "multi-byte encodings are not supported", kind: "ValueError" })
         } else {
-            kind = .Table
-            map = codec_map(name)?
+            let r1 = try codec_map(name)
+            match move r1 {
+                .Ok(m) => {
+                    kind = .Table
+                    map = m
+                },
+                .Err(e) => pending = .Some(e),
+            }
         }
     }
     if kind is .Utf8 {
-        if data.is_valid_utf8() { return Decoded { text: std.text.from_utf8_slice(data) ?? "", start: from, bad_at: .None, utf16: "" } }
+        if data.is_valid_utf8() { return Decoded { text: std.text.from_utf8_slice(data) ?? "", start: from, bad_at: .None, utf16: "", pending } }
         let good = valid_prefix(data)
-        return Decoded { text: std.text.from_utf8_slice(data[..good]) ?? "", start: from, bad_at: .Some(good), utf16: "" }
+        return Decoded { text: std.text.from_utf8_slice(data[..good]) ?? "", start: from, bad_at: .Some(good), utf16: "", pending, partial: cut_off(data, good) }
     }
+    let latin1 = false
+    if declared is .Some((name, _)) { latin1 = lower_ascii(name) == "iso-8859-1" }
+    let decl_raw = decl_not_utf8(data, from)
+    let decl_bad: Option<u64> = .None
     let text = ""
     let bad: Option<u64> = .None
     if bom { text.push_scalar(0xFEFF) }
     for i in from..n {
+        if decl_raw == .Some(i) { decl_bad = .Some(text.len()) }
         let b = data[i]
         let c: i64 = if b < 0x80 { b.to_i64() } else if kind is .Latin1 { b.to_i64() } else if kind is .Ascii { -1 } else { map[b.to_u64()] }
         if c < 0 {
@@ -143,7 +168,26 @@ priv fn decode_input(data: [u8]) -> Decoded fails { Error } {
         }
         text.push_scalar(c.to_u32())
     }
-    Decoded { text, start: if bom { 3 } else { 0 }, bad_at: bad, utf16: "" }
+    Decoded { text, start: if bom { 3 } else { 0 }, bad_at: bad, utf16: "", single: true, latin1, decl_bad }
+}
+
+/// The first byte of the XML declaration at `from` that UTF-8 does not allow, if any.
+priv fn decl_not_utf8(data: [u8], from: u64) -> Option<u64> {
+    let n = data.len()
+    if n - from < 5 || data[from] != '<' || data[from + 1] != '?' || data[from + 2] != 'x' || data[from + 3] != 'm' || data[from + 4] != 'l' { return .None }
+    let i = from + 5
+    while i + 1 < n {
+        let b = data[i]
+        if b == '?' && data[i + 1] == '>' { return .None }
+        if b < 0x80 {
+            i += 1
+            continue
+        }
+        let need: u64 = if b >= 0xC0 && b <= 0xDF { 2 } else if b >= 0xE0 && b <= 0xEF { 3 } else if b >= 0xF0 && b <= 0xF4 { 4 } else { return .Some(i) }
+        if n - i < need || valid_prefix(data[i..i + need]) != need { return .Some(i) }
+        i += need
+    }
+    .None
 }
 
 /// "encoding specified in XML declaration is incorrect", at the name, for input read as UTF-8.
@@ -174,6 +218,14 @@ priv fn valid_prefix(data: [u8]) -> u64 {
         i += need + 1
     }
     n
+}
+
+/// Whether the bytes from `at` start a character the input ends inside, by expat's UTF-8 table,
+/// which counts on the lead byte alone.
+priv fn cut_off(data: [u8], at: u64) -> bool {
+    let b = data[at]
+    let need: u64 = if b >= 0xC0 && b <= 0xDF { 2 } else if b >= 0xE0 && b <= 0xEF { 3 } else if b >= 0xF0 && b <= 0xF4 { 4 } else { return false }
+    data.len() - at < need
 }
 
 priv fn decode_utf16(data: [u8], le: bool, bom: bool) -> Decoded {

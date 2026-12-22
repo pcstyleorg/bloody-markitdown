@@ -27,12 +27,26 @@ priv struct RawAttr {
 priv struct Lim {
     limit: u64
     bad: bool
+    /// Reading a DTD default value, which ends at `limit`, its closing quote: expat reads it
+    /// apart, so a reference cut off by the quote is an invalid token at its `&`.
+    dtd: bool = false
+    /// Names follow expat's ISO-8859-1 table (`Parser.latin1`).
+    latin1: bool = false
+    /// The bytes that do not decode are a character cut off by the end of the input.
+    partial: bool = false
 }
 
 priv struct Parser {
     pos: u64
     limit: u64
     bad: bool
+    partial: bool
+    /// The input was decoded with a one-byte codec (`Decoded.single`), or from UTF-16.
+    single: bool
+    utf16: bool
+    /// expat reads the input as its own ISO-8859-1 or UTF-16, whose table makes U+00AA, U+00B5
+    /// and U+00BA name characters too.
+    latin1: bool
     options: Options
     doc: Doc
     open: Vec<u64>
@@ -89,28 +103,16 @@ priv fn sub(s: str, from: u64, to: u64) -> str {
     v.to_owned()
 }
 
-/// Fails at `at`, or with an invalid token where the input stopped decoding.
+/// Fails at `at`, the start of the token the input ended in, or as expat does where the input
+/// stopped decoding: a partial character at `at`, else an invalid token there.
 priv fn fail_eof(lim: Lim, s: str, at: u64, message: str) -> Error {
+    if lim.partial { return error_at(s, at, "partial character") }
     if lim.bad { error_at(s, lim.limit, invalid()) } else { error_at(s, at, message) }
 }
 
-priv fn Parser.lim(p: Parser) -> Lim { Lim { limit: p.limit, bad: p.bad } }
+priv fn Parser.lim(p: Parser) -> Lim { Lim { limit: p.limit, bad: p.bad, partial: p.partial, latin1: p.latin1 } }
 
 priv fn Parser.fail_eof(p: Parser, s: str, at: u64, message: str) -> Error { fail_eof(p.lim(), s, at, message) }
-
-priv fn is_name_start_ascii(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' }
-
-priv fn is_name_ascii(b: u8) -> bool { is_name_start_ascii(b) || (b >= '0' && b <= '9') || b == '-' || b == '.' }
-
-priv fn name_start_char(c: u32) -> bool {
-    if c < 0x80 { return is_name_start_ascii(c.to_u8()) }
-    (c >= 0xC0 && c <= 0xD6) || (c >= 0xD8 && c <= 0xF6) || (c >= 0xF8 && c <= 0x2FF) || (c >= 0x370 && c <= 0x37D) || (c >= 0x37F && c <= 0x1FFF) || (c >= 0x200C && c <= 0x200D) || (c >= 0x2070 && c <= 0x218F) || (c >= 0x2C00 && c <= 0x2FEF) || (c >= 0x3001 && c <= 0xD7FF) || (c >= 0xF900 && c <= 0xFDCF) || (c >= 0xFDF0 && c <= 0xFFFD) || (c >= 0x10000 && c <= 0xEFFFF)
-}
-
-priv fn name_char(c: u32) -> bool {
-    if c < 0x80 { return is_name_ascii(c.to_u8()) }
-    name_start_char(c) || c == 0xB7 || (c >= 0x300 && c <= 0x36F) || (c >= 0x203F && c <= 0x2040)
-}
 
 /// The character at `i`, and its length in bytes.
 priv fn char_at(s: str, i: u64) -> (u32, u64) {
@@ -136,7 +138,7 @@ priv fn scan_qname(lim: Lim, s: str, at: u64, tok: u64) -> u64 fails { Error } {
     let i = at
     if i >= lim.limit { fail fail_eof(lim, s, tok, "unclosed token") }
     let (c0, l0) = char_at(s, i)
-    if !name_start_char(c0) { fail error_at(s, i, invalid()) }
+    if !name_start(lim.latin1, c0) { fail error_at(s, i, invalid()) }
     i += l0
     let colon = false
     while i < lim.limit {
@@ -152,23 +154,24 @@ priv fn scan_qname(lim: Lim, s: str, at: u64, tok: u64) -> u64 fails { Error } {
                 i += 1
                 if i >= lim.limit { fail fail_eof(lim, s, tok, "unclosed token") }
                 let (c, _) = char_at(s, i)
-                if !name_start_char(c) { fail error_at(s, i, invalid()) }
+                if !name_start(lim.latin1, c) { fail error_at(s, i, invalid()) }
                 continue
             }
             return i
         }
         let (c, l) = char_at(s, i)
-        if !name_char(c) { return i }
+        if !name_part(lim.latin1, c) { return i }
         i += l
     }
     i
 }
 
-/// Reads one reference at `at` (the `&`), appending its text to `out`. Answers the position
+/// Reads one reference at `at` (the `&`), appending its text to `out`; input that ends inside it
+/// is an unclosed token at `tok`. Answers the position
 /// after it. An undefined entity is returned for the caller to judge.
-priv fn reference(lim: Lim, s: str, at: u64, mut out: str, mut undefined: str) -> u64 fails { Error } {
+priv fn reference(lim: Lim, s: str, at: u64, tok: u64, mut out: str, mut undefined: str) -> u64 fails { Error } {
     let i = at + 1
-    if i >= lim.limit { fail fail_eof(lim, s, at, "unclosed token") }
+    if i >= lim.limit { fail ref_eof(lim, s, at, tok) }
     if s.byte(i) == '#' {
         i += 1
         let hex = i < lim.limit && s.byte(i) == 'x'
@@ -176,7 +179,7 @@ priv fn reference(lim: Lim, s: str, at: u64, mut out: str, mut undefined: str) -
         let v: u64 = 0
         let digits: u64 = 0
         loop {
-            if i >= lim.limit { fail fail_eof(lim, s, at, "unclosed token") }
+            if i >= lim.limit { fail ref_eof(lim, s, at, tok) }
             let b = s.byte(i)
             let d: u64 = if b >= '0' && b <= '9' { (b - '0').to_u64() } else if hex && b >= 'a' && b <= 'f' { (b - 'a').to_u64() + 10 } else if hex && b >= 'A' && b <= 'F' { (b - 'A').to_u64() + 10 } else { 99 }
             if d == 99 {
@@ -191,8 +194,9 @@ priv fn reference(lim: Lim, s: str, at: u64, mut out: str, mut undefined: str) -
         out.push_scalar(v.to_u32())
         return i + 1
     }
-    let end = scan_entity_name(lim, s, i, at)?
-    if end >= lim.limit { fail fail_eof(lim, s, at, "unclosed token") }
+    if i >= lim.limit { fail ref_eof(lim, s, at, tok) }
+    let end = scan_entity_name(lim, s, i, tok)?
+    if end >= lim.limit { fail ref_eof(lim, s, at, tok) }
     if s.byte(end) != ';' { fail error_at(s, end, invalid()) }
     let name: view str = s[i..end]
     if name == "amp" {
@@ -211,15 +215,20 @@ priv fn reference(lim: Lim, s: str, at: u64, mut out: str, mut undefined: str) -
     end + 1
 }
 
-/// An entity name may hold several colons; expat's namespace check does not apply to it.
+/// A reference cut off by the end of the input, or of a DTD default value.
+priv fn ref_eof(lim: Lim, s: str, at: u64, tok: u64) -> Error {
+    if lim.dtd { error_at(s, at, invalid()) } else { fail_eof(lim, s, tok, "unclosed token") }
+}
+
+/// An entity name, where expat's scanRef allows no colon at all.
 priv fn scan_entity_name(lim: Lim, s: str, at: u64, tok: u64) -> u64 fails { Error } {
     if at >= lim.limit { fail fail_eof(lim, s, tok, "unclosed token") }
     let (c0, l0) = char_at(s, at)
-    if !name_start_char(c0) && c0 != ':' { fail error_at(s, at, invalid()) }
+    if !name_start(lim.latin1, c0) { fail error_at(s, at, invalid()) }
     let i = at + l0
     while i < lim.limit {
         let (c, l) = char_at(s, i)
-        if !name_char(c) && c != ':' { return i }
+        if !name_part(lim.latin1, c) { return i }
         i += l
     }
     i
@@ -235,6 +244,10 @@ priv fn parse_document(d: Decoded, options: Options) -> Doc fails { Error } {
         pos: d.start
         limit: s.len()
         bad: d.bad_at is .Some(_)
+        partial: d.partial
+        single: d.single
+        utf16: d.utf16 != ""
+        latin1: d.latin1 || d.utf16 != ""
         options
         doc: Doc { nodes: [], root: 0 }
         open: []
@@ -249,7 +262,7 @@ priv fn parse_document(d: Decoded, options: Options) -> Doc fails { Error } {
         text: ""
     }
     if has_at(s, p.pos, p.limit, "<?xml") && (p.pos + 5 == p.limit || is_ws(s.byte(p.pos + 5)) || s.byte(p.pos + 5) == '?') {
-        p.xml_decl(s, d.utf16)?
+        p.xml_decl(s, d.utf16, d.pending, d.decl_bad)?
     }
     p.prolog(s)?
     p.content(s)?
@@ -257,105 +270,126 @@ priv fn parse_document(d: Decoded, options: Options) -> Doc fails { Error } {
     p.doc
 }
 
-/// Reads `<?xml ... ?>` at the start.
-priv fn Parser.xml_decl(mut p: Parser, s: str, utf16: str) fails { Error } {
-    let start = p.pos
-    let i = start + 5
-    let end = i
-    while end + 1 < p.limit && !(s.byte(end) == '?' && s.byte(end + 1) == '>') { end += 1 }
-    if end + 1 >= p.limit { fail p.fail_eof(s, start, "unclosed token") }
-    let names: Vec<str> = []
-    loop {
-        let had_space = i < end && is_ws(s.byte(i))
-        while i < end && is_ws(s.byte(i)) { i += 1 }
-        if i >= end { break }
-        if !had_space { fail error_at(s, i, "XML declaration not well-formed") }
-        let name_at = i
-        while i < end && is_name_ascii(s.byte(i)) { i += 1 }
-        let name: view str = s[name_at..i]
-        let expected = if names.is_empty() { "version" } else { "" }
-        let known = name == "version" || name == "encoding" || name == "standalone"
-        if !known || (expected == "version" && name != "version") || (name == "version" && !names.is_empty()) || names.contains(name.to_owned()) {
-            fail error_at(s, name_at, "XML declaration not well-formed")
-        }
-        while i < end && is_ws(s.byte(i)) { i += 1 }
-        if i >= end || s.byte(i) != '=' { fail error_at(s, i, "XML declaration not well-formed") }
-        i += 1
-        while i < end && is_ws(s.byte(i)) { i += 1 }
-        if i >= end || (s.byte(i) != '"' && s.byte(i) != '\'') { fail error_at(s, i, "XML declaration not well-formed") }
-        let q = s.byte(i)
-        let v_at = i + 1
-        let j = v_at
-        while j < end && s.byte(j) != q { j += 1 }
-        if j >= end { fail error_at(s, v_at, "XML declaration not well-formed") }
-        let value = sub(s, v_at, j)
-        if name == "version" {
-            let ok = !value.is_empty()
-            for k in 0..value.len() {
-                let b = value.byte(k)
-                if !is_name_ascii(b) && b != ':' { ok = false }
-            }
-            if !ok { fail error_at(s, v_at, "XML declaration not well-formed") }
-        } else if name == "encoding" {
-            let ok = !value.is_empty() && ((value.byte(0) >= 'a' && value.byte(0) <= 'z') || (value.byte(0) >= 'A' && value.byte(0) <= 'Z'))
-            if !ok { fail error_at(s, v_at, "XML declaration not well-formed") }
-            if utf16 != "" {
-                let l = std.text.ascii_lower_str(value)
-                if l != "utf-16" && l != utf16 {
-                    if l == "utf-8" || l == "iso-8859-1" || l == "us-ascii" || l == "utf-16le" || l == "utf-16be" { fail error_at(s, v_at, "encoding specified in XML declaration is incorrect") }
-                    if markitdown.charset.lookup(value) is .None { fail Error { message: "unknown encoding: $value", kind: "LookupError" } }
-                    fail error_at(s, v_at, "encoding specified in XML declaration is incorrect")
-                }
-            }
-        } else {
-            if value != "yes" && value != "no" { fail error_at(s, v_at, "XML declaration not well-formed") }
-            p.standalone = value == "yes"
-        }
-        names.push(name.to_owned())
-        i = j + 1
-    }
-    if names.is_empty() { fail error_at(s, end, "XML declaration not well-formed") }
-    p.pos = end + 2
+/// One character of an XML declaration as expat's `toAscii` sees it: `-1` past the end or for a
+/// non-ASCII character.
+priv fn decl_ascii(s: str, i: u64, end: u64) -> i64 {
+    if i >= end { return -1 }
+    let b = s.byte(i)
+    if b >= 0x80 { -1 } else { b.to_i64() }
 }
 
-/// Reads comments, processing instructions, whitespace and the DOCTYPE up to the root element.
-priv fn Parser.prolog(mut p: Parser, s: str) fails { Error } {
+priv fn decl_space(c: i64) -> bool { c == ' ' || c == '\r' || c == '\n' || c == '\t' }
+
+/// A pseudo-attribute expat's `parsePseudoAttribute` read: `name_at == name_end` when only white
+/// space was left.
+@derive(Copy)
+priv struct Pseudo {
+    name_at: u64
+    name_end: u64
+    val_at: u64
+    next: u64
+    /// Where expat gave up, when it did.
+    bad: Option<u64> = .None
+}
+
+/// expat's `parsePseudoAttribute`; `bad` holds the position it gives up at.
+priv fn pseudo_attribute(s: str, at: u64, end: u64) -> Pseudo {
+    let ptr = at
+    if ptr == end { return Pseudo { name_at: ptr, name_end: ptr, val_at: ptr, next: ptr } }
+    if !decl_space(decl_ascii(s, ptr, end)) { return Pseudo { name_at: ptr, name_end: ptr, val_at: ptr, next: ptr, bad: .Some(ptr) } }
+    ptr += 1
+    while decl_space(decl_ascii(s, ptr, end)) { ptr += 1 }
+    if ptr == end { return Pseudo { name_at: ptr, name_end: ptr, val_at: ptr, next: ptr } }
+    let name_at = ptr
+    let name_end = ptr
     loop {
-        while p.pos < p.limit && is_ws(s.byte(p.pos)) { p.pos += 1 }
-        if p.pos >= p.limit { fail p.fail_eof(s, p.limit, "no element found") }
-        let b = s.byte(p.pos)
-        if b != '<' {
-            if b == '&' || b == ']' { fail error_at(s, p.pos, invalid()) }
-            let (c, l) = char_at(s, p.pos)
-            if name_start_char(c) {
-                let e = p.pos + l
-                while e < p.limit {
-                    let (c2, l2) = char_at(s, e)
-                    if !name_char(c2) && c2 != ':' { break }
-                    e += l2
-                }
-                if e >= p.limit || is_ws(s.byte(e)) { fail error_at(s, p.pos, "syntax error") }
-                fail error_at(s, e, invalid())
-            }
-            fail error_at(s, p.pos, invalid())
+        let c = decl_ascii(s, ptr, end)
+        if c == -1 { return Pseudo { name_at: ptr, name_end: ptr, val_at: ptr, next: ptr, bad: .Some(ptr) } }
+        if c == '=' {
+            name_end = ptr
+            break
         }
-        if p.pos + 1 >= p.limit { fail p.fail_eof(s, p.pos, "unclosed token") }
-        let n = s.byte(p.pos + 1)
-        if n == '?' {
-            p.pi(s, false)?
-        } else if n == '!' {
-            if p.starts(s, p.pos, "<!--") {
-                p.comment(s, false)?
-            } else if p.starts(s, p.pos, "<!DOCTYPE") {
-                if p.doctype_seen { fail error_at(s, p.pos, "syntax error") }
-                p.doctype(s)?
-            } else {
-                fail p.bang_error(s)
+        if decl_space(c) {
+            name_end = ptr
+            ptr += 1
+            while decl_space(decl_ascii(s, ptr, end)) { ptr += 1 }
+            if decl_ascii(s, ptr, end) != '=' { return Pseudo { name_at: ptr, name_end: ptr, val_at: ptr, next: ptr, bad: .Some(ptr) } }
+            break
+        }
+        ptr += 1
+    }
+    if ptr == name_at { return Pseudo { name_at: ptr, name_end: ptr, val_at: ptr, next: ptr, bad: .Some(ptr) } }
+    ptr += 1
+    while decl_space(decl_ascii(s, ptr, end)) { ptr += 1 }
+    let open = decl_ascii(s, ptr, end)
+    if open != '"' && open != '\'' { return Pseudo { name_at: ptr, name_end: ptr, val_at: ptr, next: ptr, bad: .Some(ptr) } }
+    ptr += 1
+    let val_at = ptr
+    loop {
+        // expat reads the value without checking the end: the `?>` stops it.
+        let c = decl_ascii(s, ptr, s.len())
+        if c == open { break }
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_'
+        if !ok { return Pseudo { name_at: ptr, name_end: ptr, val_at: ptr, next: ptr, bad: .Some(ptr) } }
+        ptr += 1
+    }
+    Pseudo { name_at, name_end, val_at, next: ptr + 1 }
+}
+
+/// Reads `<?xml ... ?>` at the start as expat's `doParseXmlDecl` and `processXmlDecl` do.
+/// `pending` is the encoding failure found while decoding, raised only for a well-formed
+/// declaration that names an encoding.
+priv fn Parser.xml_decl(mut p: Parser, s: str, utf16: str, pending: Option<Error>, decl_bad: Option<u64>) fails { Error } {
+    let start = p.pos
+    // expat reads the declaration as a processing instruction first.
+    let end = start + 5
+    loop {
+        if end + 1 >= p.limit { fail p.fail_eof(s, start, "unclosed token") }
+        let b = s.byte(end)
+        if b == '?' && s.byte(end + 1) == '>' { break }
+        let (c, l) = char_at(s, end)
+        if !xml_char(c) || decl_bad == .Some(end) { fail error_at(s, end, invalid()) }
+        end += l
+    }
+    let bad = "XML declaration not well-formed"
+    let a = pseudo_attribute(s, start + 5, end)
+    if a.bad is .Some(at) { fail error_at(s, at, bad) }
+    if a.name_at == a.name_end { fail error_at(s, a.next, bad) }
+    if sub(s, a.name_at, a.name_end) != "version" { fail error_at(s, a.name_at, bad) }
+    if a.val_at == a.next - 1 { fail error_at(s, a.val_at, bad) }
+    let a = pseudo_attribute(s, a.next, end)
+    if a.bad is .Some(at) { fail error_at(s, at, bad) }
+    let encoding_at: Option<u64> = .None
+    let encoding = ""
+    if a.name_at != a.name_end && sub(s, a.name_at, a.name_end) == "encoding" {
+        let c = decl_ascii(s, a.val_at, end)
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) { fail error_at(s, a.val_at, bad) }
+        encoding_at = .Some(a.val_at)
+        encoding = sub(s, a.val_at, a.next - 1)
+        a = pseudo_attribute(s, a.next, end)
+        if a.bad is .Some(at) { fail error_at(s, at, bad) }
+    }
+    if a.name_at != a.name_end {
+        if sub(s, a.name_at, a.name_end) != "standalone" { fail error_at(s, a.name_at, bad) }
+        let value = sub(s, a.val_at, a.next - 1)
+        if value != "yes" && value != "no" { fail error_at(s, a.val_at, bad) }
+        p.standalone = value == "yes"
+        let i = a.next
+        while decl_space(decl_ascii(s, i, end)) { i += 1 }
+        if i != end { fail error_at(s, i, bad) }
+    }
+    if encoding_at is .Some(v_at) {
+        if pending is .Some(e) { fail e.clone() }
+        if utf16 != "" {
+            let l = std.text.ascii_lower_str(encoding)
+            if l != "utf-16" && l != utf16 {
+                if l == "utf-8" || l == "iso-8859-1" || l == "us-ascii" || l == "utf-16le" || l == "utf-16be" { fail error_at(s, v_at, "encoding specified in XML declaration is incorrect") }
+                if markitdown.charset.lookup(encoding) is .None { fail Error { message: "unknown encoding: $encoding", kind: "LookupError" } }
+                fail error_at(s, v_at, "encoding specified in XML declaration is incorrect")
             }
-        } else {
-            return
         }
     }
+    p.pos = end + 2
 }
 
 priv fn Parser.starts(p: Parser, s: str, at: u64, lit: str) -> bool {
@@ -369,6 +403,14 @@ priv fn Parser.bang_error(p: Parser, s: str) -> Error {
     if s.byte(i) == '-' {
         if i + 1 >= p.limit { return p.fail_eof(s, p.pos, "unclosed token") }
         return error_at(s, i + 1, invalid())
+    }
+    if s.byte(i) == '[' {
+        // expat's scanCdataSection wants all six bytes of `CDATA[` before it compares them.
+        if i + 7 > p.limit { return p.fail_eof(s, p.pos, "unclosed token") }
+        let want = "CDATA["
+        for k in 0..6 {
+            if s.byte(i + 1 + k) != want.byte(k) { return error_at(s, i + 1 + k, invalid()) }
+        }
     }
     error_at(s, i, invalid())
 }
@@ -420,25 +462,25 @@ priv fn normalize_newlines(raw: view str) -> str {
     out
 }
 
-/// Reads `<?target data?>`.
-priv fn Parser.pi(mut p: Parser, s: str, keep: bool) fails { Error } {
+/// Reads `<?target data?>`, answering whether it was an XML declaration, which the caller
+/// refuses as expat does where it stands.
+priv fn Parser.pi(mut p: Parser, s: str, keep: bool) -> bool fails { Error } {
     let start = p.pos
     let t = start + 2
     if t >= p.limit { fail p.fail_eof(s, start, "unclosed token") }
     let (c0, l0) = char_at(s, t)
-    if !name_start_char(c0) { fail error_at(s, t, invalid()) }
+    if !name_start(p.latin1, c0) { fail error_at(s, t, invalid()) }
     let i = t + l0
     while i < p.limit {
         let (c, l) = char_at(s, i)
         if c == ':' { fail error_at(s, i, invalid()) }
-        if !name_char(c) { break }
+        if !name_part(p.latin1, c) { break }
         i += l
     }
     if i >= p.limit { fail p.fail_eof(s, start, "unclosed token") }
     let target = sub(s, t, i)
     let lower = std.text.ascii_lower_str(target)
-    if target == "xml" { fail error_at(s, start, "XML or text declaration not at start of entity") }
-    if lower == "xml" { fail error_at(s, i, invalid()) }
+    if lower == "xml" && target != "xml" { fail error_at(s, i, invalid()) }
     let data_at = i
     if s.byte(i) == '?' {
         if i + 1 >= p.limit { fail p.fail_eof(s, start, "unclosed token") }
@@ -460,12 +502,15 @@ priv fn Parser.pi(mut p: Parser, s: str, keep: bool) fails { Error } {
             }
         }
     }
+    p.pos = i + 2
+    // expat reads the whole token before judging an XML declaration out of place.
+    if target == "xml" { return true }
     if keep && p.options.pis && !p.open.is_empty() {
         let parent = p.open[p.open.len() - 1]
         let node = Node { kind: .Pi, qname: target.clone(), local: target.clone(), text: normalize_newlines(s[data_at..i]) }
         let _ = p.doc.append(.Some(parent), move node)
     }
-    p.pos = i + 2
+    false
 }
 
 /// Python's `repr()` of a `str`, or `None`.
@@ -502,243 +547,17 @@ priv fn Parser.skip_ws(mut p: Parser, s: str) -> bool {
     p.pos > start
 }
 
-/// EOF inside the DOCTYPE: expat reports a missing element at the end.
-priv fn Parser.dtd_eof(p: Parser, s: str) -> Error { p.fail_eof(s, p.limit, "no element found") }
-
-/// A quoted literal in the DTD, answering its content.
-priv fn Parser.literal(mut p: Parser, s: str) -> str fails { Error } {
-    if p.pos >= p.limit { fail p.dtd_eof(s) }
-    let q = s.byte(p.pos)
-    if q != '"' && q != '\'' { fail error_at(s, p.pos, "syntax error") }
-    let from = p.pos + 1
-    let i = from
-    while i < p.limit && s.byte(i) != q { i += 1 }
-    if i >= p.limit { fail p.dtd_eof(s) }
-    p.pos = i + 1
-    sub(s, from, i)
-}
-
-/// A name in the DTD, where expat allows any number of colons.
-priv fn Parser.dtd_name(mut p: Parser, s: str) -> str fails { Error } {
-    if p.pos >= p.limit { fail p.dtd_eof(s) }
-    let (c, _) = char_at(s, p.pos)
-    if !name_start_char(c) && c != ':' { fail error_at(s, p.pos, "syntax error") }
-    let from = p.pos
-    p.pos = scan_entity_name(p.lim(), s, p.pos, p.pos) catch { _ => fail p.dtd_eof(s) }
-    sub(s, from, p.pos)
-}
-
-priv fn Parser.keyword(p: Parser, s: str, word: str) -> bool {
-    if !p.starts(s, p.pos, word) { return false }
-    let after = p.pos + word.len()
-    after >= p.limit || !is_name_ascii(s.byte(after))
-}
-
-/// Reads `<!DOCTYPE name ExternalID? [subset]? >`.
-priv fn Parser.doctype(mut p: Parser, s: str) fails { Error } {
-    p.doctype_seen = true
-    p.pos += 9
-    if p.pos >= p.limit { fail p.dtd_eof(s) }
-    if !is_ws(s.byte(p.pos)) { fail error_at(s, p.pos, invalid()) }
-    let _ = p.skip_ws(s)
-    let _ = p.dtd_name(s)?
-    let _ = p.skip_ws(s)
-    if p.pos >= p.limit { fail p.dtd_eof(s) }
-    if p.keyword(s, "SYSTEM") {
-        p.pos += 6
-        let _ = p.skip_ws(s)
-        let _ = p.literal(s)?
-        p.external = true
-    } else if p.keyword(s, "PUBLIC") {
-        p.pos += 6
-        let _ = p.skip_ws(s)
-        let _ = p.literal(s)?
-        let _ = p.skip_ws(s)
-        let _ = p.literal(s)?
-        p.external = true
-    }
-    let _ = p.skip_ws(s)
-    if p.pos >= p.limit { fail p.dtd_eof(s) }
-    if s.byte(p.pos) == '[' {
-        p.pos += 1
-        p.subset(s)?
-        p.pos += 1
-        let _ = p.skip_ws(s)
-    }
-    if p.pos >= p.limit { fail p.dtd_eof(s) }
-    if s.byte(p.pos) != '>' { fail error_at(s, p.pos, "syntax error") }
-    p.pos += 1
-}
-
 /// Whether declarations still count: expat stops after a parameter entity reference it cannot
 /// read, unless the document is standalone.
 priv fn Parser.declaring(p: Parser) -> bool { !p.pe_seen || p.standalone }
 
-/// Reads the internal subset up to its `]`.
-priv fn Parser.subset(mut p: Parser, s: str) fails { Error } {
-    loop {
-        let _ = p.skip_ws(s)
-        if p.pos >= p.limit { fail p.dtd_eof(s) }
-        let b = s.byte(p.pos)
-        if b == ']' { return }
-        if b == '%' {
-            let end = scan_entity_name(p.lim(), s, p.pos + 1, p.pos) catch { _ => fail p.dtd_eof(s) }
-            if end >= p.limit { fail p.dtd_eof(s) }
-            if s.byte(end) != ';' { fail error_at(s, end, invalid()) }
-            p.pos = end + 1
-            p.pe_seen = true
-            p.external = true
-            continue
-        }
-        if b != '<' { fail error_at(s, p.pos, "syntax error") }
-        if p.starts(s, p.pos, "<!--") {
-            p.comment(s, false)?
-        } else if p.starts(s, p.pos, "<?") {
-            p.pi(s, false)?
-        } else if p.starts(s, p.pos, "<!ENTITY") && p.pos + 8 < p.limit && is_ws(s.byte(p.pos + 8)) {
-            p.pos += 8
-            p.entity_decl(s)?
-        } else if p.starts(s, p.pos, "<!ATTLIST") && p.pos + 9 < p.limit && is_ws(s.byte(p.pos + 9)) {
-            p.pos += 9
-            p.attlist(s)?
-        } else if (p.starts(s, p.pos, "<!ELEMENT") && p.pos + 9 < p.limit && is_ws(s.byte(p.pos + 9))) || (p.starts(s, p.pos, "<!NOTATION") && p.pos + 10 < p.limit && is_ws(s.byte(p.pos + 10))) {
-            let element = s.byte(p.pos + 2) == 'E'
-            p.pos += if element { 9 } else { 10 }
-            loop {
-                if p.pos >= p.limit { fail p.dtd_eof(s) }
-                let c = s.byte(p.pos)
-                if c == '>' { break }
-                if c == '"' || c == '\'' {
-                    if element { fail error_at(s, p.pos, "syntax error") }
-                    let _ = p.literal(s)?
-                    continue
-                }
-                p.pos += 1
-            }
-            p.pos += 1
-        } else {
-            let i = p.pos + 2
-            while i < p.limit && is_name_ascii(s.byte(i)) { i += 1 }
-            if i >= p.limit { fail p.dtd_eof(s) }
-            fail error_at(s, i, invalid())
-        }
-    }
-}
-
-/// Reads an entity declaration and refuses it, as defusedxml does.
-priv fn Parser.entity_decl(mut p: Parser, s: str) fails { Error } {
-    let _ = p.skip_ws(s)
-    if p.pos < p.limit && s.byte(p.pos) == '%' {
-        p.pos += 1
-        if !p.skip_ws(s) { fail error_at(s, p.pos, "syntax error") }
-    }
-    let name = p.dtd_name(s)?
-    if !p.skip_ws(s) {
-        if p.pos >= p.limit { fail p.dtd_eof(s) }
-        fail error_at(s, p.pos, "syntax error")
-    }
-    if p.pos >= p.limit { fail p.dtd_eof(s) }
-    let system: Option<str> = .None
-    let public: Option<str> = .None
-    let b = s.byte(p.pos)
-    if b == '"' || b == '\'' {
-        let _ = p.literal(s)?
-    } else if p.keyword(s, "SYSTEM") {
-        p.pos += 6
-        let _ = p.skip_ws(s)
-        system = .Some(p.literal(s)?)
-    } else if p.keyword(s, "PUBLIC") {
-        p.pos += 6
-        let _ = p.skip_ws(s)
-        public = .Some(p.literal(s)?)
-        let _ = p.skip_ws(s)
-        system = .Some(p.literal(s)?)
-    } else {
-        fail error_at(s, p.pos, "syntax error")
-    }
-    let _ = p.skip_ws(s)
-    if p.keyword(s, "NDATA") {
-        p.pos += 5
-        let _ = p.skip_ws(s)
-        let _ = p.dtd_name(s)?
-        let _ = p.skip_ws(s)
-    }
-    if p.pos >= p.limit { fail p.dtd_eof(s) }
-    if s.byte(p.pos) != '>' { fail error_at(s, p.pos, "syntax error") }
-    p.pos += 1
-    if p.declaring() {
-        fail Error { message: "EntitiesForbidden(name=${repr_or_none(.Some(name))}, system_id=${repr_or_none(system)}, public_id=${repr_or_none(public)})", kind: "EntitiesForbidden" }
-    }
-}
-
-/// Reads an attribute-list declaration, keeping each attribute's type and default.
-priv fn Parser.attlist(mut p: Parser, s: str) fails { Error } {
-    let _ = p.skip_ws(s)
-    let elem = p.dtd_name(s)?
-    loop {
-        let had = p.skip_ws(s)
-        if p.pos >= p.limit { fail p.dtd_eof(s) }
-        if s.byte(p.pos) == '>' {
-            p.pos += 1
-            return
-        }
-        if !had { fail error_at(s, p.pos, "syntax error") }
-        let name = p.dtd_name(s)?
-        if !p.skip_ws(s) { fail error_at(s, p.pos, "syntax error") }
-        if p.pos >= p.limit { fail p.dtd_eof(s) }
-        let cdata = false
-        if s.byte(p.pos) == '(' || p.keyword(s, "NOTATION") {
-            if s.byte(p.pos) != '(' {
-                p.pos += 8
-                let _ = p.skip_ws(s)
-                if p.pos >= p.limit { fail p.dtd_eof(s) }
-                if s.byte(p.pos) != '(' { fail error_at(s, p.pos, "syntax error") }
-            }
-            while p.pos < p.limit && s.byte(p.pos) != ')' { p.pos += 1 }
-            if p.pos >= p.limit { fail p.dtd_eof(s) }
-            p.pos += 1
-        } else {
-            let at = p.pos
-            let kind = p.dtd_name(s)?
-            cdata = kind == "CDATA"
-            let known = cdata || kind == "ID" || kind == "IDREF" || kind == "IDREFS" || kind == "ENTITY" || kind == "ENTITIES" || kind == "NMTOKEN" || kind == "NMTOKENS"
-            if !known { fail error_at(s, at, "syntax error") }
-        }
-        if !p.skip_ws(s) { fail error_at(s, p.pos, "syntax error") }
-        if p.pos >= p.limit { fail p.dtd_eof(s) }
-        let value: Option<str> = .None
-        if s.byte(p.pos) == '#' {
-            let at = p.pos
-            p.pos += 1
-            let word = p.dtd_name(s) catch { _ => fail error_at(s, at, "syntax error") }
-            if word == "FIXED" {
-                if !p.skip_ws(s) { fail error_at(s, p.pos, "syntax error") }
-                value = .Some(p.default_value(s, cdata)?)
-            } else if word != "REQUIRED" && word != "IMPLIED" {
-                fail error_at(s, at, "syntax error")
-            }
-        } else {
-            value = .Some(p.default_value(s, cdata)?)
-        }
-        if p.declaring() {
-            let known = false
-            for d in p.decls {
-                if d.elem == elem && d.name == name { known = true }
-            }
-            if !known { p.decls.push(AttDecl { elem: elem.clone(), name, cdata, value }) }
-        }
-    }
-}
-
-/// An attribute default, normalized as an attribute value is.
-priv fn Parser.default_value(mut p: Parser, s: str, cdata: bool) -> str fails { Error } {
-    if p.pos >= p.limit { fail p.dtd_eof(s) }
-    let q = s.byte(p.pos)
-    if q != '"' && q != '\'' { fail error_at(s, p.pos, "syntax error") }
+/// An attribute default at `p.pos`, normalized as an attribute value is; `close` is its closing
+/// quote.
+priv fn Parser.default_value(mut p: Parser, s: str, cdata: bool, close: u64) -> str fails { Error } {
     let start = p.pos
     let out = ""
     let undefined = ""
-    let end = attr_value(p.lim(), s, p.pos, start, mut out, mut undefined)?
+    let end = attr_value(Lim { limit: close, bad: false, dtd: true, latin1: p.latin1 }, s, p.pos, start, mut out, mut undefined)?
     if !undefined.is_empty() && !p.skips_entities() { fail error_at(s, start, "undefined entity") }
     p.pos = end
     if cdata { out } else { collapse_spaces(out) }
@@ -751,13 +570,16 @@ priv fn attr_value(lim: Lim, s: str, at: u64, tok: u64, mut out: str, mut undefi
     let i = at + 1
     let from = i
     loop {
-        if i >= lim.limit { fail fail_eof(lim, s, tok, "unclosed token") }
+        if i >= lim.limit {
+            if lim.dtd { break }
+            fail fail_eof(lim, s, tok, "unclosed token")
+        }
         let b = s.byte(i)
         if b == q { break }
         if b == '<' { fail error_at(s, i, invalid()) }
         if b == '&' {
             out.push(s[from..i])
-            i = reference(lim, s, i, mut out, mut undefined)?
+            i = reference(lim, s, i, tok, mut out, mut undefined)?
             from = i
             continue
         }
@@ -830,7 +652,8 @@ priv fn Parser.content(mut p: Parser, s: str) fails { Error } {
                 }
             } else if n == '?' {
                 if p.options.pis { p.flush_text() }
-                p.pi(s, true)?
+                let start = p.pos
+                if p.pi(s, true)? { fail error_at(s, start, "XML or text declaration not at start of entity") }
             } else {
                 let empty = p.start_tag(s)?
                 if empty && p.open.is_empty() { return }
@@ -838,7 +661,7 @@ priv fn Parser.content(mut p: Parser, s: str) fails { Error } {
         } else if b == '&' {
             let undefined = ""
             let at = p.pos
-            p.pos = reference(p.lim(), s, p.pos, mut p.text, mut undefined)?
+            p.pos = reference(p.lim(), s, p.pos, p.pos, mut p.text, mut undefined)?
             if !undefined.is_empty() {
                 if !p.skips_entities() { fail error_at(s, at, "undefined entity") }
                 if p.options.skipped_entity_error { fail error_at(s, at, "undefined entity &$undefined;") }
@@ -886,8 +709,15 @@ priv fn Parser.char_data(mut p: Parser, s: str) fails { Error } {
 priv fn Parser.cdata(mut p: Parser, s: str) fails { Error } {
     let i = p.pos + 9
     let from = i
+    let body = i
     loop {
-        if i >= p.limit { fail p.fail_eof(s, p.limit, "unclosed CDATA section") }
+        if i >= p.limit {
+            // expat's last token is the `]`, `]]` or CR the input ends in, else empty.
+            let at = p.limit
+            if at > body && (s.byte(at - 1) == ']' || s.byte(at - 1) == '\r') { at -= 1 }
+            if at > body && at + 1 == p.limit && s.byte(at) == ']' && s.byte(at - 1) == ']' { at -= 1 }
+            fail p.fail_eof(s, at, "unclosed CDATA section")
+        }
         let b = s.byte(i)
         if b == ']' && i + 2 < p.limit && s.byte(i + 1) == ']' && s.byte(i + 2) == '>' { break }
         if b == '\r' {
@@ -914,7 +744,17 @@ priv fn Parser.cdata(mut p: Parser, s: str) fails { Error } {
 priv fn Parser.end_tag(mut p: Parser, s: str) fails { Error } {
     let start = p.pos
     let name_at = start + 2
-    let end = scan_qname(p.lim(), s, name_at, start)?
+    // expat's scanEndTag does not check the name's colons: the tag only has to match.
+    let lim = p.lim()
+    if name_at >= lim.limit { fail fail_eof(lim, s, start, "unclosed token") }
+    let (c0, l0) = char_at(s, name_at)
+    if !name_start(p.latin1, c0) { fail error_at(s, name_at, invalid()) }
+    let end = name_at + l0
+    while end < lim.limit {
+        let (c, l) = char_at(s, end)
+        if !name_part(p.latin1, c) && c != ':' { break }
+        end += l
+    }
     p.pos = end
     let _ = p.skip_ws(s)
     if p.pos >= p.limit { fail p.fail_eof(s, start, "unclosed token") }
@@ -941,13 +781,19 @@ priv fn lookup_scope(scopes: Vec<Binding>, prefix: view str) -> Option<str> {
 
 /// Checks one namespace declaration as expat's `addBinding` does and binds it.
 priv fn Parser.bind(mut p: Parser, s: str, start: u64, prefix: str, uri: str) fails { Error } {
-    let is_xml = prefix == "xml"
+    if uri.is_empty() && !prefix.is_empty() { fail error_at(s, start, "must not undeclare prefix") }
     if prefix == "xmlns" { fail error_at(s, start, "reserved prefix (xmlns) must not be declared or undeclared") }
+    // expat refuses a URI holding the namespace separator, which is ' ' for minidom and '}' for
+    // ElementTree; neither can appear in an RFC 3986 URI.
+    let sep = p.options.namespace_separator
+    for k in 0..uri.len() {
+        if uri.byte(k).to_u32() == sep { fail error_at(s, start, "syntax error") }
+    }
+    let is_xml = prefix == "xml"
     let xml_uri = uri == XML_URI
     if is_xml && !xml_uri { fail error_at(s, start, "reserved prefix (xml) must not be undeclared or bound to another namespace name") }
     if !is_xml && xml_uri { fail error_at(s, start, "prefix must not be bound to one of the reserved namespace names") }
-    if uri == XMLNS_URI { fail error_at(s, start, "prefix must not be bound to one of the reserved namespace names") }
-    if uri.is_empty() && !prefix.is_empty() { fail error_at(s, start, "must not undeclare prefix") }
+    if !is_xml && uri == XMLNS_URI { fail error_at(s, start, "prefix must not be bound to one of the reserved namespace names") }
     p.scopes.push(Binding { prefix: prefix.clone(), uri: uri.clone() })
 }
 
@@ -1085,22 +931,584 @@ priv fn Parser.apply_decls(mut p: Parser, s: str, start: u64, qname: view str, m
 /// Reads what follows the root element: white space, comments and processing instructions.
 priv fn Parser.epilog(mut p: Parser, s: str) fails { Error } {
     loop {
-        let _ = p.skip_ws(s)
-        if p.pos >= p.limit {
-            if p.bad { fail error_at(s, p.limit, invalid()) }
-            return
-        }
-        let b = s.byte(p.pos)
-        if b == '<' && p.starts(s, p.pos, "<!--") {
+        let start = p.pos
+        let t = p.prolog_tok(s, start)
+        let kind = t.kind
+        if kind == .Eof { return }
+        if kind == .Invalid { fail error_at(s, t.next, invalid()) }
+        if kind == .Partial { fail error_at(s, start, "unclosed token") }
+        if kind == .PartialChar { fail error_at(s, start, "partial character") }
+        if kind == .Comment {
             p.comment(s, false)?
-        } else if b == '<' && p.starts(s, p.pos, "<?") {
-            p.pi(s, false)?
-        } else if b == '&' {
-            fail error_at(s, p.pos, invalid())
+        } else if kind == .Pi {
+            if p.pi(s, false)? { fail error_at(s, start, "junk after document element") }
+        } else if kind == .PrologS {
+            p.pos = t.next
         } else {
-            let (c, _) = char_at(s, p.pos)
-            if !xml_char(c) { fail error_at(s, p.pos, invalid()) }
-            fail error_at(s, p.pos, "junk after document element")
+            fail error_at(s, start, "junk after document element")
+        }
+    }
+}
+
+// The prolog and internal DTD subset, as expat reads them: its prologTok tokenizer
+// (xmltok_impl.c), its xmlrole.c state machine, and the parts of doProlog (xmlparse.c) that
+// matter to pyexpat with defusedxml's entity handlers.
+
+@derive(Copy, Eq)
+priv enum Tok {
+    Invalid, Partial, PartialChar, Eof, PrologS, Pi, Comment, DeclOpen, InstanceStart, Literal, Percent, ParamEntityRef, Comma, OpenBracket, CloseBracket, CondSectOpen, CondSectClose, OpenParen, CloseParen, CloseParenAst, CloseParenQuest, CloseParenPlus, Or, DeclClose, PoundName, Name, Nmtoken, PrefixedName, NamePlus, NameAst, NameQuest
+}
+
+/// A token and where the next one starts; for `Invalid`, where expat reports it.
+@derive(Copy)
+priv struct Token {
+    kind: Tok
+    next: u64
+}
+
+/// The xmlrole.c handler the next token goes to.
+@derive(Copy, Eq)
+priv enum Role {
+    Prolog1, Prolog2, Doctype0, Doctype1, Doctype2, Doctype3, Doctype4, Doctype5, Subset, Entity0, Entity1, Entity2, Entity3, Entity4, Entity5, Entity6, Entity7, Entity8, Entity9, Entity10, Notation0, Notation1, Notation2, Notation3, Notation4, Attlist0, Attlist1, Attlist2, Attlist3, Attlist4, Attlist5, Attlist6, Attlist7, Attlist8, Attlist9, Element0, Element1, Element2, Element3, Element4, Element5, Element6, Element7, DeclClose
+}
+
+priv fn tok(kind: Tok, next: u64) -> Token { Token { kind, next } }
+
+/// What a token that runs into the end gives: an invalid token where decoding stopped, else
+/// `kind` ending there.
+priv fn Parser.at_end(p: Parser, kind: Tok) -> Token {
+    let k: Tok = kind
+    if p.partial { k = .PartialChar } else if p.bad { k = .Invalid }
+    Token { kind: k, next: p.limit }
+}
+
+priv fn is_decl_letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' }
+
+/// Whether expat's byte type for `c` is BT_NMSTRT or BT_HEX, as `scanDecl` asks: UTF-8 gives
+/// every character above ASCII a lead-byte type, while one-byte codecs and UTF-16 below U+0100
+/// class it by the name tables.
+priv fn Parser.nmstrt_type(p: Parser, c: u32) -> bool {
+    if c < 0x80 { return is_decl_letter(c.to_u8()) }
+    if p.single || (p.utf16 && c < 0x100) { return name_start(p.latin1, c) }
+    false
+}
+
+/// Whether `<` followed by `c` starts the root element in the prolog, as `prologTok` decides.
+priv fn Parser.starts_instance(p: Parser, c: u32) -> bool {
+    if c < 0x80 || p.single || (p.utf16 && c < 0x100) { return p.nmstrt_type(c) }
+    true
+}
+
+/// The next prolog token at `at`, as expat's `prologTok`. Comments and processing instructions
+/// come back as `Comment` and `Pi` at `at`, for the caller to scan.
+priv fn Parser.prolog_tok(p: Parser, s: str, at: u64) -> Token {
+    let lim = p.limit
+    if at >= lim { return p.at_end(.Eof) }
+    let b = s.byte(at)
+    if b == '"' || b == '\'' { return p.scan_lit(s, at + 1, b) }
+    if b == '<' {
+        let i = at + 1
+        if i >= lim { return p.at_end(.Partial) }
+        let c = s.byte(i)
+        if c == '!' { return p.scan_decl(s, at, i + 1) }
+        if c == '?' { return tok(.Pi, at) }
+        let (ch, _) = char_at(s, i)
+        if p.starts_instance(ch) { return tok(.InstanceStart, at) }
+        return tok(.Invalid, i)
+    }
+    if is_ws(b) {
+        let i = at + 1
+        while i < lim && is_ws(s.byte(i)) { i += 1 }
+        return tok(.PrologS, i)
+    }
+    if b == '%' { return p.scan_percent(s, at + 1) }
+    if b == ',' { return tok(.Comma, at + 1) }
+    if b == '[' { return tok(.OpenBracket, at + 1) }
+    if b == ']' {
+        let i = at + 1
+        if i >= lim { return p.at_end(.CloseBracket) }
+        if s.byte(i) == ']' {
+            if i + 1 >= lim { return p.at_end(.Partial) }
+            if s.byte(i + 1) == '>' { return tok(.CondSectClose, i + 2) }
+        }
+        return tok(.CloseBracket, i)
+    }
+    if b == '(' { return tok(.OpenParen, at + 1) }
+    if b == ')' {
+        let i = at + 1
+        if i >= lim { return p.at_end(.CloseParen) }
+        let c = s.byte(i)
+        if c == '*' { return tok(.CloseParenAst, i + 1) }
+        if c == '?' { return tok(.CloseParenQuest, i + 1) }
+        if c == '+' { return tok(.CloseParenPlus, i + 1) }
+        if is_ws(c) || c == '>' || c == ',' || c == '|' || c == ')' { return tok(.CloseParen, i) }
+        return tok(.Invalid, i)
+    }
+    if b == '|' { return tok(.Or, at + 1) }
+    if b == '>' { return tok(.DeclClose, at + 1) }
+    if b == '#' { return p.scan_pound_name(s, at + 1) }
+    // A name or name token.
+    let (c, l) = char_at(s, at)
+    let kind: Tok = .Name
+    if c < 0x80 {
+        if is_decl_letter(b) {
+            kind = .Name
+        } else if (b >= '0' && b <= '9') || b == '.' || b == '-' || b == ':' {
+            kind = .Nmtoken
+        } else {
+            return tok(.Invalid, at)
+        }
+    } else if !xml_char(c) {
+        return tok(.Invalid, at)
+    } else if name_start(p.latin1, c) {
+        kind = .Name
+    } else if name_part(p.latin1, c) {
+        kind = .Nmtoken
+    } else {
+        return tok(.Invalid, at)
+    }
+    let i = at + l
+    while i < lim {
+        let (d, dl) = char_at(s, i)
+        if name_part(p.latin1, d) {
+            i += dl
+            continue
+        }
+        if d >= 0x80 { return tok(.Invalid, i) }
+        if d == '>' || d == ')' || d == ',' || d == '|' || d == '[' || d == '%' || is_ws(d.to_u8()) { return tok(kind, i) }
+        if d == ':' {
+            i += 1
+            if kind == .Name {
+                if i >= lim { return p.at_end(.Partial) }
+                kind = .PrefixedName
+                let (e, el) = char_at(s, i)
+                if name_part(p.latin1, e) {
+                    i += el
+                } else if e >= 0x80 {
+                    return tok(.Invalid, i)
+                } else {
+                    kind = .Nmtoken
+                }
+            } else if kind == .PrefixedName {
+                kind = .Nmtoken
+            }
+            continue
+        }
+        if d == '+' || d == '*' || d == '?' {
+            if kind == .Nmtoken { return tok(.Invalid, i) }
+            return tok(if d == '+' { .NamePlus } else if d == '*' { .NameAst } else { .NameQuest }, i + 1)
+        }
+        return tok(.Invalid, i)
+    }
+    p.at_end(kind)
+}
+
+/// expat's `scanLit`, from just after the opening quote.
+priv fn Parser.scan_lit(p: Parser, s: str, at: u64, open: u8) -> Token {
+    let i = at
+    while i < p.limit {
+        let b = s.byte(i)
+        if b < 0x20 || b >= 0x80 {
+            let (c, l) = char_at(s, i)
+            if !xml_char(c) { return tok(.Invalid, i) }
+            i += l
+            continue
+        }
+        i += 1
+        if b != open { continue }
+        if i >= p.limit { return p.at_end(.Literal) }
+        let c = s.byte(i)
+        if is_ws(c) || c == '>' || c == '%' || c == '[' { return tok(.Literal, i) }
+        return tok(.Invalid, i)
+    }
+    p.at_end(.Partial)
+}
+
+/// expat's `scanDecl`, from just after `<!`.
+priv fn Parser.scan_decl(p: Parser, s: str, start: u64, at: u64) -> Token {
+    let lim = p.limit
+    if at >= lim { return p.at_end(.Partial) }
+    let b = s.byte(at)
+    if b == '-' {
+        if at + 1 >= lim { return p.at_end(.Partial) }
+        if s.byte(at + 1) != '-' { return tok(.Invalid, at + 1) }
+        return tok(.Comment, start)
+    }
+    if b == '[' { return tok(.CondSectOpen, at + 1) }
+    let (c0, l0) = char_at(s, at)
+    if !p.nmstrt_type(c0) { return tok(.Invalid, at) }
+    let i = at + l0
+    while i < lim {
+        let c = s.byte(i)
+        if c == '%' {
+            if i + 1 >= lim { return p.at_end(.Partial) }
+            let d = s.byte(i + 1)
+            if is_ws(d) || d == '%' { return tok(.Invalid, i) }
+            return tok(.DeclOpen, i)
+        }
+        if is_ws(c) { return tok(.DeclOpen, i) }
+        let (d, dl) = char_at(s, i)
+        if !p.nmstrt_type(d) { return tok(.Invalid, i) }
+        i += dl
+    }
+    p.at_end(.Partial)
+}
+
+/// expat's `scanPercent`, from just after `%`.
+priv fn Parser.scan_percent(p: Parser, s: str, at: u64) -> Token {
+    if at >= p.limit { return p.at_end(.Partial) }
+    let b = s.byte(at)
+    if is_ws(b) || b == '%' { return tok(.Percent, at) }
+    let (c, l) = char_at(s, at)
+    if !name_start(p.latin1, c) { return tok(.Invalid, at) }
+    let i = at + l
+    while i < p.limit {
+        let (d, dl) = char_at(s, i)
+        if d == ';' { return tok(.ParamEntityRef, i + 1) }
+        if !name_part(p.latin1, d) { return tok(.Invalid, i) }
+        i += dl
+    }
+    p.at_end(.Partial)
+}
+
+/// expat's `scanPoundName`, from just after `#`.
+priv fn Parser.scan_pound_name(p: Parser, s: str, at: u64) -> Token {
+    if at >= p.limit { return p.at_end(.Partial) }
+    let (c, l) = char_at(s, at)
+    if !name_start(p.latin1, c) { return tok(.Invalid, at) }
+    let i = at + l
+    while i < p.limit {
+        let (d, dl) = char_at(s, i)
+        if name_part(p.latin1, d) {
+            i += dl
+            continue
+        }
+        if d < 0x80 && (is_ws(d.to_u8()) || d == ')' || d == '>' || d == '%' || d == '|') { return tok(.PoundName, i) }
+        return tok(.Invalid, i)
+    }
+    p.at_end(.PoundName)
+}
+
+/// expat's `XmlIsPublicId` over a literal token: the first character it refuses.
+priv fn public_id_bad(s: str, from: u64, to: u64) -> Option<u64> {
+    for i in from + 1..to - 1 {
+        let b = s.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == ' ' || b == '\r' || b == '\n'
+        let punct = b == '-' || b == '\'' || b == '(' || b == ')' || b == '+' || b == ',' || b == '/' || b == '=' || b == '?' || b == ';' || b == '!' || b == '*' || b == '%' || b == '#' || b == ':' || b == '.' || b == '_' || b == '$' || b == '@'
+        if !ok && !punct { return .Some(i) }
+    }
+    .None
+}
+
+priv fn is_predefined(name: view str) -> bool { name == "lt" || name == "gt" || name == "amp" || name == "quot" || name == "apos" }
+
+/// The entity declaration being read: its name while expat would report it, with its ids.
+priv struct EntityDecl {
+    name: Option<str> = .None
+    system: Option<str> = .None
+    public: Option<str> = .None
+}
+
+priv fn forbidden(e: EntityDecl) -> Error {
+    let name = e.name ?? ""
+    Error { message: "EntitiesForbidden(name='$name', system_id=${repr_or_none(e.system)}, public_id=${repr_or_none(e.public)})", kind: "EntitiesForbidden" }
+}
+
+/// Reads comments, processing instructions, white space and the DOCTYPE up to the root
+/// element, leaving `p.pos` at its `<`.
+priv fn Parser.prolog(mut p: Parser, s: str) fails { Error } {
+    let role: Role = .Prolog1
+    let level: u64 = 0
+    // The connector each open content-model group uses so far, `,` or `|`: expat refuses a mix.
+    let connectors: Vec<u8> = [0]
+    let entity = EntityDecl {}
+    let elem = ""
+    let att = ""
+    let cdata = false
+    loop {
+        let start = p.pos
+        let t = p.prolog_tok(s, start)
+        let kind = t.kind
+        let next = t.next
+        if kind == .Invalid { fail error_at(s, next, invalid()) }
+        if kind == .Partial { fail error_at(s, start, "unclosed token") }
+        if kind == .PartialChar { fail error_at(s, start, "partial character") }
+        if kind == .Eof { fail error_at(s, start, "no element found") }
+        if kind == .Comment {
+            p.comment(s, false)?
+            next = p.pos
+        } else if kind == .Pi {
+            if p.pi(s, false)? { fail error_at(s, start, "XML or text declaration not at start of entity") }
+            next = p.pos
+        }
+        p.pos = next
+        if kind == .PrologS { continue }
+        let text: view str = s[start..next]
+        let ok = true
+        if role == .Prolog1 || role == .Prolog2 {
+            if kind == .InstanceStart {
+                p.pos = start
+                return
+            }
+            if role == .Prolog1 && kind == .DeclOpen && text == "<!DOCTYPE" {
+                role = .Doctype0
+            } else {
+                ok = kind == .Pi || kind == .Comment
+            }
+        } else if role == .Doctype0 {
+            ok = kind == .Name || kind == .PrefixedName
+            p.doctype_seen = true
+            role = .Doctype1
+        } else if role == .Doctype1 || role == .Doctype4 {
+            if kind == .OpenBracket {
+                role = .Subset
+            } else if kind == .DeclClose {
+                role = .Prolog2
+            } else if role == .Doctype1 && kind == .Name && text == "SYSTEM" {
+                role = .Doctype3
+            } else if role == .Doctype1 && kind == .Name && text == "PUBLIC" {
+                role = .Doctype2
+            } else {
+                ok = false
+            }
+        } else if role == .Doctype2 {
+            ok = kind == .Literal
+            if ok {
+                if public_id_bad(s, start, next) is .Some(at) { fail error_at(s, at, "illegal character(s) in public id") }
+                p.external = true
+                role = .Doctype3
+            }
+        } else if role == .Doctype3 {
+            ok = kind == .Literal
+            p.external = true
+            role = .Doctype4
+        } else if role == .Doctype5 {
+            ok = kind == .DeclClose
+            role = .Prolog2
+        } else if role == .Subset || role == .DeclClose {
+            if role == .DeclClose {
+                ok = kind == .DeclClose
+                role = .Subset
+            } else if kind == .DeclOpen && text == "<!ENTITY" {
+                entity = EntityDecl {}
+                role = .Entity0
+            } else if kind == .DeclOpen && text == "<!ATTLIST" {
+                role = .Attlist0
+            } else if kind == .DeclOpen && text == "<!ELEMENT" {
+                role = .Element0
+            } else if kind == .DeclOpen && text == "<!NOTATION" {
+                role = .Notation0
+            } else if kind == .ParamEntityRef {
+                // pyexpat reads no parameter entities: expat skips the reference and, unless
+                // the document is standalone, every declaration after it.
+                p.pe_seen = true
+                p.external = true
+            } else if kind == .CloseBracket {
+                role = .Doctype5
+            } else {
+                ok = kind == .Pi || kind == .Comment
+            }
+        } else if role == .Entity0 || role == .Entity1 {
+            if role == .Entity0 && kind == .Percent {
+                role = .Entity1
+            } else {
+                ok = kind == .Name
+                if ok {
+                    let keep = p.declaring() && (role == .Entity1 || !is_predefined(text))
+                    entity.name = if keep { .Some(text.to_owned()) } else { .None }
+                }
+                role = if role == .Entity0 { .Entity2 } else { .Entity7 }
+            }
+        } else if role == .Entity2 || role == .Entity7 {
+            if kind == .Name && text == "SYSTEM" {
+                role = if role == .Entity2 { .Entity4 } else { .Entity9 }
+            } else if kind == .Name && text == "PUBLIC" {
+                role = if role == .Entity2 { .Entity3 } else { .Entity8 }
+            } else if kind == .Literal {
+                // defusedxml's handler refuses the entity as soon as expat reports its value.
+                if entity.name is .Some(_) { fail forbidden(entity) }
+                role = .DeclClose
+            } else {
+                ok = false
+            }
+        } else if role == .Entity3 || role == .Entity8 {
+            ok = kind == .Literal
+            if ok {
+                if public_id_bad(s, start, next) is .Some(at) { fail error_at(s, at, "illegal character(s) in public id") }
+                entity.public = .Some(sub(s, start + 1, next - 1))
+            }
+            role = if role == .Entity3 { .Entity4 } else { .Entity9 }
+        } else if role == .Entity4 || role == .Entity9 {
+            ok = kind == .Literal
+            if ok { entity.system = .Some(sub(s, start + 1, next - 1)) }
+            role = if role == .Entity4 { .Entity5 } else { .Entity10 }
+        } else if role == .Entity5 || role == .Entity10 {
+            if kind == .DeclClose {
+                if entity.name is .Some(_) { fail forbidden(entity) }
+                role = .Subset
+            } else if role == .Entity5 && kind == .Name && text == "NDATA" {
+                role = .Entity6
+            } else {
+                ok = false
+            }
+        } else if role == .Entity6 {
+            ok = kind == .Name
+            if ok && entity.name is .Some(_) { fail forbidden(entity) }
+            role = .DeclClose
+        } else if role == .Notation0 {
+            ok = kind == .Name
+            role = .Notation1
+        } else if role == .Notation1 {
+            if kind == .Name && text == "SYSTEM" {
+                role = .Notation3
+            } else if kind == .Name && text == "PUBLIC" {
+                role = .Notation2
+            } else {
+                ok = false
+            }
+        } else if role == .Notation2 {
+            ok = kind == .Literal
+            if ok && public_id_bad(s, start, next) is .Some(at) { fail error_at(s, at, "illegal character(s) in public id") }
+            role = .Notation4
+        } else if role == .Notation3 {
+            ok = kind == .Literal
+            role = .DeclClose
+        } else if role == .Notation4 {
+            if kind == .Literal {
+                role = .DeclClose
+            } else if kind == .DeclClose {
+                role = .Subset
+            } else {
+                ok = false
+            }
+        } else if role == .Attlist0 {
+            ok = kind == .Name || kind == .PrefixedName
+            elem = text.to_owned()
+            role = .Attlist1
+        } else if role == .Attlist1 {
+            if kind == .DeclClose {
+                role = .Subset
+            } else {
+                ok = kind == .Name || kind == .PrefixedName
+                att = text.to_owned()
+                cdata = false
+                role = .Attlist2
+            }
+        } else if role == .Attlist2 {
+            if kind == .Name && (text == "CDATA" || text == "ID" || text == "IDREF" || text == "IDREFS" || text == "ENTITY" || text == "ENTITIES" || text == "NMTOKEN" || text == "NMTOKENS") {
+                cdata = text == "CDATA"
+                role = .Attlist8
+            } else if kind == .Name && text == "NOTATION" {
+                role = .Attlist5
+            } else if kind == .OpenParen {
+                role = .Attlist3
+            } else {
+                ok = false
+            }
+        } else if role == .Attlist3 {
+            ok = kind == .Nmtoken || kind == .Name || kind == .PrefixedName
+            role = .Attlist4
+        } else if role == .Attlist4 || role == .Attlist7 {
+            if kind == .CloseParen {
+                role = .Attlist8
+            } else if kind == .Or {
+                role = if role == .Attlist4 { .Attlist3 } else { .Attlist6 }
+            } else {
+                ok = false
+            }
+        } else if role == .Attlist5 {
+            ok = kind == .OpenParen
+            role = .Attlist6
+        } else if role == .Attlist6 {
+            ok = kind == .Name
+            role = .Attlist7
+        } else if role == .Attlist8 || role == .Attlist9 {
+            let value: Option<str> = .None
+            if role == .Attlist8 && kind == .PoundName && (text == "#IMPLIED" || text == "#REQUIRED") {
+                role = .Attlist1
+            } else if role == .Attlist8 && kind == .PoundName && text == "#FIXED" {
+                role = .Attlist9
+                continue
+            } else if kind == .Literal {
+                if p.declaring() {
+                    p.pos = start
+                    value = .Some(p.default_value(s, cdata, next - 1)?)
+                    p.pos = next
+                }
+                role = .Attlist1
+            } else {
+                ok = false
+            }
+            if ok && p.declaring() {
+                let known = false
+                for d in p.decls {
+                    if d.elem == elem && d.name == att { known = true }
+                }
+                if !known { p.decls.push(AttDecl { elem: elem.clone(), name: att.clone(), cdata, value }) }
+            }
+        } else if role == .Element0 {
+            ok = kind == .Name || kind == .PrefixedName
+            role = .Element1
+        } else if role == .Element1 {
+            if kind == .Name && (text == "EMPTY" || text == "ANY") {
+                role = .DeclClose
+            } else if kind == .OpenParen {
+                level = 1
+                if connectors.len() <= level { connectors.push(0) }
+                connectors[level] = 0
+                role = .Element2
+            } else {
+                ok = false
+            }
+        } else if role == .Element2 && kind == .PoundName && text == "#PCDATA" {
+            role = .Element3
+        } else if role == .Element2 || role == .Element6 {
+            if kind == .OpenParen {
+                level = if role == .Element2 { 2 } else { level + 1 }
+                if connectors.len() <= level { connectors.push(0) }
+                connectors[level] = 0
+                role = .Element6
+            } else if kind == .Name || kind == .PrefixedName || kind == .NameQuest || kind == .NameAst || kind == .NamePlus {
+                role = .Element7
+            } else {
+                ok = false
+            }
+        } else if role == .Element3 {
+            if kind == .CloseParen || kind == .CloseParenAst {
+                role = .DeclClose
+            } else if kind == .Or {
+                role = .Element4
+            } else {
+                ok = false
+            }
+        } else if role == .Element4 {
+            ok = kind == .Name || kind == .PrefixedName
+            role = .Element5
+        } else if role == .Element5 {
+            if kind == .CloseParenAst {
+                role = .DeclClose
+            } else if kind == .Or {
+                role = .Element4
+            } else {
+                ok = false
+            }
+        } else if role == .Element7 {
+            if kind == .CloseParen || kind == .CloseParenAst || kind == .CloseParenQuest || kind == .CloseParenPlus {
+                level -= 1
+                if level == 0 { role = .DeclClose }
+            } else if kind == .Comma || kind == .Or {
+                let c: u8 = if kind == .Comma { ',' } else { '|' }
+                let was = connectors[level]
+                if was != 0 && was != c { fail error_at(s, start, "syntax error") }
+                connectors[level] = c
+                role = .Element6
+            } else {
+                ok = false
+            }
+        }
+        if !ok {
+            if kind == .ParamEntityRef { fail error_at(s, start, "illegal parameter entity reference") }
+            fail error_at(s, start, "syntax error")
         }
     }
 }

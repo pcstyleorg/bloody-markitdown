@@ -25,12 +25,15 @@ pub struct Options {
     /// parameter entity reference, as ElementTree does with `undefined entity &name;`. minidom
     /// drops it.
     pub skipped_entity_error: bool = false
+    /// The separator expat splits expanded names with: `' '` for minidom, `'}'` for ElementTree.
+    /// A namespace URI holding it is a syntax error.
+    pub namespace_separator: u32 = ' '
 }
 
 /// ElementTree's choices: no comments or processing instructions, DTD defaults added, and
 /// skipped entities refused.
 pub fn Options.element_tree() -> Options {
-    Options { comments: false, pis: false, attribute_defaults: true, skipped_entity_error: true }
+    Options { comments: false, pis: false, attribute_defaults: true, skipped_entity_error: true, namespace_separator: '}' }
 }
 
 @derive(Copy, Eq, Show)
@@ -81,10 +84,10 @@ pub fn parse(data: [u8]) -> Doc fails { Error } { parse_with(data, Options {})? 
 
 /// Parses a whole document. The encoding comes from a byte order mark, a UTF-16 `<`, or the XML
 /// declaration; expat's UTF-8, UTF-16, ISO-8859-1 and US-ASCII are known, and other names go
-/// to Python's single-byte codecs through `markitdown.charset`. Names use XML 1.0 fifth edition
-/// characters, which are wider than expat's tables outside ASCII.
+/// to Python's single-byte codecs through `markitdown.charset`. Names use expat's character
+/// tables.
 pub fn parse_with(data: [u8], options: Options) -> Doc fails { Error } {
-    let decoded = decode_input(data)?
+    let decoded = decode_input(data)
     parse_document(decoded, options)?
 }
 

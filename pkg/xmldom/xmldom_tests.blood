@@ -27,3 +27,50 @@ test "documents that are not well-formed are refused" {
     assert (try parse(b"<p:a/>")) is .Err(_)
     assert (try parse(b"<!DOCTYPE a [<!ENTITY x \"y\">]><a>&x;</a>")) is .Err(_)
 }
+
+test "entity declarations are refused as defusedxml does, a DOCTYPE is not" {
+    let r = try parse(b"<!DOCTYPE a [<!ENTITY e SYSTEM \"x\">]><a/>")
+    let .Err(e) = r else {
+        assert false
+        return
+    }
+    assert e.kind == "EntitiesForbidden"
+    assert e.message == "EntitiesForbidden(name='e', system_id='x', public_id=None)"
+    // expat never reports a redeclared predefined entity, so the handler never refuses it.
+    assert (try parse(b"<!DOCTYPE a [<!ENTITY amp \"&#38;#38;\">]><a>&amp;</a>")) is .Ok(_)
+    assert (try parse(b"<!DOCTYPE a PUBLIC \"-//x//EN\" \"a.dtd\"><a/>")) is .Ok(_)
+}
+
+test "errors carry expat's messages and positions" {
+    let cases: [([u8], str); 6] = [
+        (b"<a x=\"1\" x=\"2\"/>", "duplicate attribute: line 1, column 9"),
+        (b"<p:a/>", "unbound prefix: line 1, column 0"),
+        (b"<!DOCTYPE a [<!ELEMENT a (b,c|d)>]><a/>", "syntax error: line 1, column 29"),
+        (b"<a/>*", "not well-formed (invalid token): line 1, column 4"),
+        (b"<a/><?xml version=\"1.0\"?>", "junk after document element: line 1, column 4"),
+        (b"<a>\xc3", "partial character: line 1, column 3"),
+    ]
+    for (data, want) in cases {
+        let r = try parse(data)
+        let .Err(e) = r else { assert false; continue }
+        assert e.message == want
+    }
+}
+
+test "minidom refuses a namespace holding its separator, ElementTree does not" {
+    let data = b"<a xmlns:p=\"u v\"><p:b/></a>"
+    assert (try parse(data)) is .Err(_)
+    let doc = parse_with(data, Options.element_tree())?
+    assert doc.nodes[doc.nodes[doc.root].first_child ?? 0].uri == "u v"
+}
+
+test "UTF-16 with a byte order mark, and attribute values normalized" {
+    let data: Vec<u8> = [0xFF, 0xFE]
+    let text = "<a b=\" x\ty\r\nz \"/>"
+    for i in 0..text.len() {
+        data.push(text.byte(i))
+        data.push(0)
+    }
+    let doc = parse(data)?
+    assert doc.attr(doc.root, "b") == Option.Some(" x y z ")
+}
