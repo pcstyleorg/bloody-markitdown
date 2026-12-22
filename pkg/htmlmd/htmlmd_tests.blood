@@ -6,10 +6,10 @@ priv fn page(html: str) -> markitdown.core.Converted fails { markitdown.core.Err
 
 priv fn md(html: str) -> str fails { markitdown.core.Error } { page(html)?.markdown }
 
-priv fn failure(html: str) -> str {
+priv fn failure(html: str) -> str fails { markitdown.core.Error } {
     let _ = page(html) catch {
         markitdown.core.Error.Failed { kind, message } => return "$kind: $message",
-        _ => return "",
+        _ => ?,
     }
     ""
 }
@@ -163,6 +163,8 @@ test "tag names reach the methods the original looks up by name" {
     assert md("<fn-cache>a</fn-cache>")? == "a"
     assert md("<x-y>a</x-y>")? == "a"
     assert md("<h2x>a</h2x>")? == "## a"
+    assert failure("<hn>a</hn>")? == "TypeError: _CustomMarkdownify.convert_hn() missing 1 required positional argument: 'text'"
+    assert failure("<b>a</b><fn-cache>b</fn-cache>")? == "TypeError: 'dict' object is not callable"
 }
 
 test "href values are parsed and written back" {
@@ -197,6 +199,6 @@ test "numbers in attributes are read as Python reads them" {
     assert md("<td colspan=\"٢\">a</td>")? == "a | |"
     assert md("<td colspan=\"0\">a</td>")? == "a |"
     assert md("<td colspan=\"+2\">a</td>")? == "a |"
-    assert failure("<ol start=\"½\"><li>a</li></ol>") == "ValueError: invalid literal for int() with base 10: '½'"
-    assert failure("<td colspan=\"1²\">a</td>") == "ValueError: invalid literal for int() with base 10: '1²'"
+    assert failure("<ol start=\"½\"><li>a</li></ol>")? == "ValueError: invalid literal for int() with base 10: '½'"
+    assert failure("<td colspan=\"1²\">a</td>")? == "ValueError: invalid literal for int() with base 10: '1²'"
 }
