@@ -1,0 +1,240 @@
+namespace markitdown.media
+
+/// Python's `str(v)` for a value `json.loads` returned: text as it is, `True`, `None`, an `int`
+/// in canonical digits, a `float` by `repr`, and containers by `repr` of their items.
+pub fn py_str(v: std.json.Value) -> str {
+    match v {
+        .Str { value } => value.clone(),
+        _ => py_repr(v),
+    }
+}
+
+/// Python's `repr(v)` for a value `json.loads` returned. An object with a repeated key keeps the
+/// first key's place and the last key's value, as a `dict` does.
+pub fn py_repr(v: std.json.Value) -> str {
+    let out = ""
+    push_repr(mut out, v)
+    out
+}
+
+priv fn push_repr(mut out: str, v: std.json.Value) {
+    match v {
+        .Null => out.push("None"),
+        .Bool { value } => out.push(if value { "True" } else { "False" }),
+        .Number { value } => out.push(py_number(value.text)),
+        .Str { value } => out.push(py_repr_str(value)),
+        .List { items } => {
+            out.push("[")
+            for i in 0..items.len() {
+                if i > 0 { out.push(", ") }
+                push_repr(mut out, items.get(i))
+            }
+            out.push("]")
+        },
+        .Object { keys, values } => {
+            out.push("{")
+            let first = true
+            for i in 0..keys.len() {
+                let k = keys.get(i)
+                let seen = false
+                for j in 0..i {
+                    if keys.get(j) == k { seen = true }
+                }
+                if seen { continue }
+                let last = i
+                for j in (i + 1)..keys.len() {
+                    if keys.get(j) == k { last = j }
+                }
+                if !first { out.push(", ") }
+                first = false
+                out.push(py_repr_str(k))
+                out.push(": ")
+                push_repr(mut out, values.get(last))
+            }
+            out.push("}")
+        },
+    }
+}
+
+/// The JSON number `text` as Python prints what `json.loads` made of it: an `int` when it has
+/// no fraction or exponent, else a `float`.
+pub fn py_number(text: str) -> str {
+    if text.contains(".") || text.contains("e") || text.contains("E") {
+        let x = std.num.parse_f64(text) catch { _ => return if text.starts_with("-") { "-inf" } else { "inf" } }
+        return py_float_repr(x)
+    }
+    if text == "-0" { return "0" }
+    text.clone()
+}
+
+/// Python's `repr(x)` for a float: the shortest round-trip digits, plain while the exponent is
+/// in `-4..16`, else `d.ddde+XX` with a sign and at least two exponent digits.
+pub fn py_float_repr(x: f64) -> str {
+    if x.is_nan() { return "nan" }
+    let s = ""
+    s.push_f64_shortest(x)
+    if s == "inf" || s == "-inf" { return s }
+    let at = s.find("e") catch { NotFound { .. } => return s }
+    let mant: str = s[..at].clone()
+    let exp: str = s[(at + 1)..].clone()
+    if mant.ends_with(".0") { mant = mant[..(mant.len() - 2)].clone() }
+    let neg = exp.starts_with("-")
+    let digits: str = if neg || exp.starts_with("+") { exp[1..].clone() } else { exp }
+    let out = mant
+    out.push("e")
+    out.push(if neg { "-" } else { "+" })
+    if digits.len() < 2 { out.push("0") }
+    out.push(digits)
+    out
+}
+
+/// Python's `repr(s)`: single quotes unless the text holds a single quote and no double quote,
+/// with backslash escapes for the quote, `\\`, `\t`, `\n`, `\r` and characters that are not
+/// printable. Printability follows `str.isprintable` for ASCII, Latin-1, and the separators,
+/// format and private-use characters; other unassigned code points print as they are.
+pub fn py_repr_str(s: str) -> str {
+    let quote: u32 = if s.contains("'") && !s.contains("\"") { '"' } else { '\'' }
+    let out = ""
+    out.push(if quote == '"' { "\"" } else { "'" })
+    for c in s.chars() {
+        if c == quote || c == '\\' {
+            out.push("\\")
+            push_char(mut out, c)
+        } else if c == '\t' {
+            out.push("\\t")
+        } else if c == '\n' {
+            out.push("\\n")
+        } else if c == '\r' {
+            out.push("\\r")
+        } else if is_printable(c) {
+            push_char(mut out, c)
+        } else if c < 0x100 {
+            out.push("\\x")
+            push_hex(mut out, c.to_u64(), 2)
+        } else if c < 0x10000 {
+            out.push("\\u")
+            push_hex(mut out, c.to_u64(), 4)
+        } else {
+            out.push("\\U")
+            push_hex(mut out, c.to_u64(), 8)
+        }
+    }
+    out.push(if quote == '"' { "\"" } else { "'" })
+    out
+}
+
+priv fn push_char(mut out: str, c: u32) {
+    let b = std.text.Builder.new()
+    let _ = b.push_scalar(c)
+    out.push(b.finish())
+}
+
+priv fn push_hex(mut out: str, v: u64, width: u64) {
+    let digits: [u8; 16] = b"0123456789abcdef"
+    for i in 0..width {
+        let shift = (width - 1 - i) * 4
+        let d = (v >> shift) & 15
+        let one = std.text.Builder.new()
+        one.push_byte(digits[d])
+        out.push(one.finish())
+    }
+}
+
+priv fn is_printable(c: u32) -> bool {
+    if c < 0x20 || c == 0x7F { return false }
+    if c < 0x7F { return true }
+    if c < 0xA1 || c == 0xAD { return false }
+    if c >= 0x2000 && c <= 0x200F { return false }
+    if c >= 0x2028 && c <= 0x202F { return false }
+    if c >= 0x205F && c <= 0x206F { return false }
+    if c >= 0xD800 && c <= 0xF8FF { return false }
+    if c >= 0xFFF0 && c <= 0xFFFB { return false }
+    if c >= 0xF0000 { return false }
+    match c {
+        0x34F | 0x61C | 0x1680 | 0x180E | 0x3000 | 0xFEFF | 0xFFFE | 0xFFFF => false,
+        _ => true,
+    }
+}
+
+/// Python's `int(text)` for a base-10 string: surrounding whitespace, one sign, and single
+/// underscores between digits. `.None` where `int` raises `ValueError`. Values past `10^18`
+/// saturate there, which keeps every comparison with a small number right. Python also takes
+/// non-ASCII decimal digits; this does not.
+pub fn py_int(text: str) -> Option<i64> {
+    let t = markitdown.core.strip(text)
+    let at: u64 = 0
+    let neg = false
+    if t.len() > 0 && (t.byte(0) == '-' || t.byte(0) == '+') {
+        neg = t.byte(0) == '-'
+        at = 1
+    }
+    if at >= t.len() { return .None }
+    let value: i64 = 0
+    let prev_digit = false
+    while at < t.len() {
+        let c = t.byte(at)
+        if c == '_' {
+            if !prev_digit { return .None }
+            prev_digit = false
+        } else if c >= '0' && c <= '9' {
+            if value < 1_000_000_000_000_000_000 {
+                value = value * 10 + (c - '0').to_i64()
+            }
+            prev_digit = true
+        } else {
+            return .None
+        }
+        at += 1
+    }
+    if !prev_digit { return .None }
+    .Some(if neg { 0 - value } else { value })
+}
+
+/// The type name Python reports for a value `json.loads` made, as in `'int' object ...`.
+pub fn py_type_name(v: std.json.Value) -> str {
+    match v {
+        .Null => "NoneType",
+        .Bool { .. } => "bool",
+        .Number { value } => if value.text.contains(".") || value.text.contains("e") || value.text.contains("E") { "float" } else { "int" },
+        .Str { .. } => "str",
+        .List { .. } => "list",
+        .Object { .. } => "dict",
+    }
+}
+
+/// Python's text for the `OSError` a failed call raised on `path`, as in
+/// `[Errno 2] No such file or directory: '/x'`.
+pub fn py_oserror_text(e: std.sys.IoError, path: str) -> str {
+    "[Errno ${errno_of(e.kind)}] ${e.kind.message()}: ${py_repr_str(path)}"
+}
+
+/// The `OSError` subclass Python raises for `kind`.
+pub fn py_oserror_name(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "FileNotFoundError",
+        .Denied => "PermissionError",
+        .IsDir => "IsADirectoryError",
+        .NotDir => "NotADirectoryError",
+        .Exists => "FileExistsError",
+        .TimedOut => "TimeoutError",
+        .BrokenPipe => "BrokenPipeError",
+        _ => "OSError",
+    }
+}
+
+priv fn errno_of(kind: std.sys.IoKind) -> i64 {
+    match kind {
+        .NotFound => 2,
+        .Denied => 13,
+        .Exists => 17,
+        .NotDir => 20,
+        .IsDir => 21,
+        .Invalid => 22,
+        .NotEmpty => 39,
+        .TimedOut => 110,
+        .BrokenPipe => 32,
+        .UnexpectedEof => 5,
+        .WouldBlock => 11,
+        .Other { code } => code.to_i64(),
+    }
+}

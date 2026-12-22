@@ -1,0 +1,8 @@
+namespace markitdown.media
+
+test "a minimal mono WAV reads back" {
+    let d: Vec<u8> = b"RIFF\x28\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x40\x1f\x00\x00\x80\x3e\x00\x00\x02\x00\x10\x00data\x04\x00\x00\x00\x01\x00\xff\xff"
+    let w = read_wav(d)?
+    assert w.channels == 1 && w.sample_width == 2 && w.sample_rate == 8000 && w.frames == 2
+    assert w.data == b"\x01\x00\xff\xff"
+}
