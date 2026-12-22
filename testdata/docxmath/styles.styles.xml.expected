@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<word:styles xmlns:word="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">
+  <word:style word:type="paragraph" word:styleId="Normal"><word:name word:val="Normal"/></word:style>
+  <word:style word:styleId="NoType" word:type="paragraph"><word:name word:val="No &amp; type"/><word:rPr><word:strike/></word:rPr></word:style>
+  <!-- comment -->
+  <x:dstrike xmlns:x="urn:other"/>
+</word:styles>

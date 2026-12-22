@@ -1,0 +1,75 @@
+namespace markitdown.docxmath
+
+// Expected values come from the original: `_pre_process_strike`, `_pre_process_math` and
+// `_pre_process_styles` run on the same input.
+
+priv fn check_fixture(name: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError, markitdown.core.Error } {
+    let input = std.sys.Fs.read("testdata/docxmath/$name")?
+    let want = std.sys.Fs.read("testdata/docxmath/$name.expected")?
+    let got = if name.ends_with(".styles.xml") {
+        pre_process_styles(input)?
+    } else {
+        pre_process(pre_process_strike(input)?)?
+    }
+    got == want
+}
+
+test "every construct, whitespace and namespace rule matches the original byte for byte" {
+    provide { std.sys.Host } {
+        assert check_fixture("constructs.document.xml")?
+        assert check_fixture("equations.document.xml")?
+        assert check_fixture("styles.styles.xml")?
+    }
+}
+
+priv fn math_doc(body: str) -> Vec<u8> {
+    std.bytes.of_str("<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\"><w:p>$body</w:p></w:document>")
+}
+
+priv fn soup_doc(body: str) -> str {
+    "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<w:document xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\" xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:p>$body</w:p></w:document>"
+}
+
+priv fn math_of(body: str) -> str fails { markitdown.core.Error, std.Malformed } {
+    std.text.from_utf8(pre_process(math_doc(body))?)?
+}
+
+test "accents, functions split over runs and missing operands" {
+    assert math_of("<m:oMath><m:acc><m:accPr><m:chr m:val=\"̌\"/></m:accPr><m:e><m:r><m:t>x</m:t></m:r></m:e></m:acc></m:oMath>")? == soup_doc("<w:r><w:t>$$\\check{x}$$</w:t></w:r>")
+    assert math_of("<m:oMath><m:func><m:fName><m:r><m:t>si</m:t></m:r><m:r><m:t>n</m:t></m:r></m:fName><m:e><m:r><m:t>x</m:t></m:r></m:e></m:func></m:oMath>")? == soup_doc("<w:r><w:t>$$\\sin(x)$$</w:t></w:r>")
+    assert math_of("<m:oMath><m:f><m:fPr/><m:den><m:r><m:t>2</m:t></m:r></m:den></m:f></m:oMath>")? == soup_doc("<w:r><w:t>$$\\frac{None}{2}$$</w:t></w:r>")
+}
+
+test "a malformed equation fails the whole part, as the original raises" {
+    // `m:nary` without `m:chr` adds `None` to a string; `m:d` without `m:dPr` is a KeyError.
+    assert (try pre_process(math_doc("<m:oMath><m:nary><m:naryPr/><m:e><m:r><m:t>i</m:t></m:r></m:e></m:nary></m:oMath>"))) is .Err(_)
+    assert (try pre_process(math_doc("<m:oMath><m:d><m:e><m:r><m:t>c</m:t></m:r></m:e></m:d></m:oMath>"))) is .Err(_)
+    assert (try pre_process(math_doc("<m:oMath><m:limLow><m:e><m:r><m:t>foo</m:t></m:r></m:e></m:limLow></m:oMath>"))) is .Err(_)
+    // A prefix the template does not bind cannot be parsed there.
+    assert (try pre_process(std.bytes.of_str("<w:document xmlns:w=\"u\" xmlns:mm=\"http://schemas.openxmlformats.org/officeDocument/2006/math\"><mm:oMath/></w:document>"))) is .Err(_)
+    assert (try pre_process(b"<w:document xmlns:w=\"u\"><w:t>\xff</w:t></w:document>")) is .Err(_)
+}
+
+test "equations nested past the original's stack limit fail" {
+    let open = ""
+    let close = ""
+    for _ in 0..244 {
+        open.push("<m:e>")
+        close.push("</m:e>")
+    }
+    assert (try pre_process(math_doc("<m:oMath>$open<m:r><m:t>x</m:t></m:r>$close</m:oMath>"))) is .Ok(_)
+    assert (try pre_process(math_doc("<m:oMath>$open<m:e><m:r><m:t>x</m:t></m:r></m:e>$close</m:oMath>"))) is .Err(_)
+}
+
+test "strike leaves parts without dstrike alone and renames by local name" {
+    let plain = b"<w:document xmlns:w=\"u\"><w:t>  a  </w:t></w:document>"
+    assert pre_process_strike(plain)? == plain.to_vec()
+    let got = pre_process_strike(b"<w:document xmlns:w=\"u\" xmlns:x=\"u\"><w:dstrike/><w:t>  </w:t></w:document>")?
+    assert std.text.from_utf8(got)? == "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<x:document xmlns:w=\"u\" xmlns:x=\"u\"><x:strike/><x:t> </x:t></x:document>"
+}
+
+test "styles that need no repair come back as they were" {
+    let ok = b"<w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:style w:type=\"paragraph\" w:styleId=\"A\"/></w:styles>"
+    assert pre_process_styles(ok)? == ok.to_vec()
+    assert (try pre_process_styles(b"<w:styles>")) is .Err(_)
+}
