@@ -1,5 +1,16 @@
 namespace markitdown.charset
 
+// charset_normalizer's `api.py`: tries every codec and ranks the ones whose text looks right.
+
+/// Data of this size and up is not compared text by text, and its matches rank by mess alone.
+priv const LARGE_DATA: u64 = 10_000_000
+
+/// A codec is out once this many chunks are a mess.
+priv const MESSY_CHUNKS: u64 = 2
+
+/// How many more single-byte codecs of the same alphabet to try after a definitive match.
+priv const MATCHES_AFTER_DEFINITIVE: u64 = 7
+
 /// What `charset_normalizer.from_bytes(data).best()` answers.
 @derive(Eq, Show)
 pub struct Detected {
@@ -9,8 +20,250 @@ pub struct Detected {
     pub text: str
 }
 
+/// `CharsetMatch`.
+priv struct Match {
+    /// Index into `CANDIDATES`.
+    candidate: u64
+    chaos: f64
+    coherence: f64
+    decoded: Decoded
+    /// How many characters the text has.
+    chars: u64
+}
+
+/// The byte order mark or signature the data starts with.
+@derive(Copy)
+priv struct Signature { candidate: u64, length: u64 }
+
 /// Guesses the charset of `data`, or `.None` when nothing fits.
 pub fn detect(data: [u8]) -> Option<Detected> {
-    let text = std.text.from_utf8_slice(data) catch { _ => return .None }
-    .Some(Detected { charset: "utf-8", text })
+    if data.is_empty() { return .Some(Detected { charset: "utf-8", text: "" }) }
+    let .Some(best) = best_match(data) else { return .None }
+    let name = CANDIDATES[best.candidate].name
+    let text = if best.candidate == TRY_ASCII { std.text.from_utf8_lossy(data) } else { decoded_text(best.decoded, data) }
+    .Some(Detected { charset: lookup(name) ?? name.clone(), text })
+}
+
+priv fn best_match(data: [u8]) -> Option<Match> {
+    let size = data.len()
+    let large = size >= LARGE_DATA
+    let signature = find_signature(data) ?? Signature { candidate: CANDIDATES.len(), length: 0 }
+    let declared = declared_candidate(data) ?? CANDIDATES.len()
+    let order: Vec<u64> = [signature.candidate, declared, TRY_ASCII, TRY_UTF_8]
+    for i in 0..CANDIDATES.len() { order.push(i) }
+
+    let tested: Vec<bool> = Vec.filled(CANDIDATES.len() + 1, false)
+    // Stands for no signature or no declaration.
+    tested[CANDIDATES.len()] = true
+    let too_similar: Vec<bool> = Vec.filled(CANDIDATES.len(), false)
+    let seen = byte_set(data)
+    let probes: Vec<Probe> = []
+    let matches: Vec<Match> = []
+    // The matches among the declared codec, ASCII and UTF-8 that are good enough to stop at.
+    let early: Vec<Match> = []
+    let fallback_declared: Option<Match> = .None
+    let fallback_unicode: Option<Match> = .None
+    let fallback_ascii: Option<Match> = .None
+    // The languages of the first match that surely is in one of them, or 0.
+    let definitive: u64 = 0
+    let after_definitive: u64 = 0
+    let cjk_found = false
+
+    for candidate in order {
+        if tested[candidate] { continue }
+        tested[candidate] = true
+        let single = CANDIDATES[candidate].single
+        let languages = CANDIDATES[candidate].languages
+        let signed = candidate == signature.candidate
+        let skip = if signed { signature.length } else { 0 }
+        let any_unicode = candidate == TRY_UTF_16 || candidate == TRY_UTF_32
+        if (any_unicode || candidate == TRY_UTF_7) && !signed { continue }
+        if too_similar[candidate] { continue }
+        if definitive != 0 && definitive & languages == 0 { continue }
+        if single && (cjk_found || after_definitive >= MATCHES_AFTER_DEFINITIVE) { continue }
+
+        let decoded: Decoded = .Text("")
+        let chars = size
+        if single {
+            decoded = .Table(codec_table(candidate))
+            if large && !knows_bytes(decoded, byte_set(data[..500_000])) { continue }
+        } else {
+            let .Some(text) = decode_payload(data, candidate, skip) else { continue }
+            chars = markitdown.core.char_len(text)
+            decoded = .Text(text)
+        }
+        let chunks = sample(data, candidate, skip, decoded, chars, mut probes)
+        // A byte without a character ends the attempt; in large data it counts as a mess.
+        let undecodable = chunks.is_none()
+        if undecodable && !large { continue }
+        let sampled = chunks ?? []
+        let messy: u64 = 0
+        for i in sampled {
+            if probes[i].mess >= MESS_LIMIT { messy += 1 }
+        }
+        let mess = python_mean([probes[i].mess for i in sampled])
+        let rejected = undecodable || mess >= MESS_LIMIT || messy >= MESSY_CHUNKS
+        if !rejected && large && single && !knows_bytes(decoded, byte_set(data[50_000..])) { continue }
+        if rejected {
+            for other in 0..CANDIDATES.len() {
+                if CANDIDATES[candidate].similar[other >> 6] >> (other & 63) & 1 == 1 { too_similar[other] = true }
+            }
+            let falls_back = candidate == declared || candidate == TRY_ASCII || candidate == TRY_UTF_8 || any_unicode
+            if !falls_back || undecodable || !knows_bytes(decoded, seen) { continue }
+            let fallback: Option<Match> = .Some(Match { candidate, chaos: MESS_LIMIT, coherence: 0.0, decoded, chars })
+            if candidate == declared {
+                fallback_declared = fallback
+            } else if candidate == TRY_ASCII {
+                fallback_ascii = fallback
+            } else {
+                fallback_unicode = fallback
+            }
+            continue
+        }
+        if !knows_bytes(decoded, seen) { continue }
+
+        let coherence = if candidate == TRY_ASCII { 0.0 } else { best_coherence(mut probes, sampled, languages) }
+        let found = Match { candidate, chaos: mess, coherence, decoded, chars }
+        if signed { return .Some(found) }
+        if candidate == declared || candidate == TRY_ASCII || candidate == TRY_UTF_8 {
+            if mess == 0.0 { return .Some(found) }
+            if mess < 0.1 { add_match(mut early, found.clone(), data, seen) }
+        }
+        add_match(mut matches, move found, data, seen)
+        if definitive != 0 && single && mess < 0.02 { after_definitive += 1 }
+        let settled = tested[declared] && tested[TRY_ASCII] && tested[TRY_UTF_8]
+        if !settled { continue }
+        if !early.is_empty() { return best_of(move early, size) }
+        if definitive == 0 && single && coherence >= 0.5 { definitive = languages }
+        // A few valid pairs of bytes occur by chance, so a noisy text needs a language too.
+        if CANDIDATES[candidate].cjk && chars.to_f64() < size.to_f64() * 0.98 && (mess == 0.0 || coherence > 0.0) {
+            cjk_found = true
+        }
+    }
+    if !matches.is_empty() { return best_of(move matches, size) }
+    if fallback_declared.is_some() { return fallback_declared }
+    if fallback_unicode.is_some() { fallback_unicode } else { fallback_ascii }
+}
+
+/// `identify_sig_or_bom`.
+priv fn find_signature(data: [u8]) -> Option<Signature> {
+    let utf_7 = data.starts_with(b"+/v8") || data.starts_with(b"+/v9") || data.starts_with(b"+/v+") || data.starts_with(b"+/v/")
+    let utf_32 = data.starts_with(b"\x00\x00\xfe\xff") || data.starts_with(b"\xff\xfe\x00\x00")
+    let utf_16 = data.starts_with(b"\xfe\xff") || data.starts_with(b"\xff\xfe")
+    if data.starts_with(b"\xef\xbb\xbf") {
+        .Some(Signature { candidate: TRY_UTF_8, length: 3 })
+    } else if utf_7 {
+        .Some(Signature { candidate: TRY_UTF_7, length: 4 })
+    } else if data.starts_with(b"\x84\x31\x95\x33") {
+        .Some(Signature { candidate: TRY_GB18030, length: 4 })
+    } else if utf_32 {
+        .Some(Signature { candidate: TRY_UTF_32, length: 4 })
+    } else if utf_16 {
+        .Some(Signature { candidate: TRY_UTF_16, length: 2 })
+    } else {
+        .None
+    }
+}
+
+/// `any_specified_encoding`: the codec that something like `charset="..."` names in the first
+/// 8192 bytes. `.None` also stands for a name that is not a text encoding, which the original
+/// tries and drops.
+priv fn declared_candidate(data: [u8]) -> Option<u64> {
+    let zone = std.bytes.Bytes.new()
+    for b in data[..std.num.min(data.len(), 8192)] { zone.push_byte(std.text.ascii_lower(b)) }
+    if !contains(zone, b"coding") && !contains(zone, b"charset") { return .None }
+    let text: Vec<u8> = []
+    for b in zone.view_of() {
+        if b < 128 { text.push(b) }
+    }
+    let at: u64 = 0
+    while at < text.len() {
+        let rest: [u8] = text.view_of()[at..]
+        let end: u64 = if rest.starts_with(b"encoding") {
+            8
+        } else if rest.starts_with(b"charset") {
+            7
+        } else if rest.starts_with(b"coding") {
+            6
+        } else {
+            0
+        }
+        at += 1
+        if end == 0 { continue }
+        let name_start = end
+        while name_start < rest.len() && (rest[name_start] == ':' || rest[name_start] == '=' || rest[name_start] == ' ') {
+            name_start += 1
+        }
+        if name_start == end || name_start > end + 10 { continue }
+        if name_start < rest.len() && is_quote(rest[name_start]) { name_start += 1 }
+        let name: Vec<u8> = []
+        while name_start + name.len() < rest.len() && is_name_byte(rest[name_start + name.len()]) {
+            let b = rest[name_start + name.len()]
+            name.push(if b == '-' { '_' } else { b })
+        }
+        if name.is_empty() { continue }
+        let name_end = name_start + name.len()
+        at += name_end - 1
+        if name_end < rest.len() && is_quote(rest[name_end]) { at += 1 }
+        let i = DECLARED_NAMES.partition_point { known => std.bytes.cmp(known, name) is .Less }
+        if i < DECLARED_NAMES.len() && std.slice.eq(std.bytes.of_str(DECLARED_NAMES[i]), name) {
+            let candidate = DECLARED_CODECS[i].to_u64()
+            return if candidate < CANDIDATES.len() { .Some(candidate) } else { .None }
+        }
+    }
+    .None
+}
+
+priv fn contains(data: [u8], part: [u8]) -> bool { std.bytes.find(data, 0, data.len(), part) < data.len() }
+
+priv fn is_quote(b: u8) -> bool { b == '"' || b == '\'' }
+
+priv fn is_name_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
+}
+
+/// `CharsetMatches.append`: a text another match has already, with the same mess, is dropped.
+priv fn add_match(mut matches: Vec<Match>, move found: Match, data: [u8], seen: ByteSet) {
+    if data.len() < LARGE_DATA {
+        for m in matches {
+            if m.chaos == found.chaos && m.chars == found.chars && same_text(m.decoded, found.decoded, data, seen) { return }
+        }
+    }
+    matches.push(found)
+}
+
+/// `CharsetMatch.__lt__`: whether `a` ranks before `b`.
+priv fn ranks_before(a: Match, b: Match, size: u64) -> bool {
+    let chaos_gap = (a.chaos - b.chaos).abs()
+    let coherence_gap = (a.coherence - b.coherence).abs()
+    if chaos_gap >= 0.005 || (size >= LARGE_DATA && coherence_gap <= 0.02) { return a.chaos < b.chaos }
+    if coherence_gap > 0.02 { return a.coherence > b.coherence }
+    // The share of bytes that are not characters of their own.
+    1.0 - per(a.chars, size) > 1.0 - per(b.chars, size)
+}
+
+/// `CharsetMatches.best`. `ranks_before` is not a consistent order, so what comes out first
+/// depends on the comparisons made: these are the ones of Python's `list.sort`.
+priv fn best_of(move matches: Vec<Match>, size: u64) -> Option<Match> {
+    let run: u64 = 1
+    if matches.len() > 1 {
+        let descending = ranks_before(matches[1], matches[0], size)
+        run = 2
+        while run < matches.len() && ranks_before(matches[run], matches[run - 1], size) == descending { run += 1 }
+        if descending {
+            for i in 0..run / 2 { matches.swap(i, run - 1 - i) }
+        }
+    }
+    let order: Vec<u64> = [i for i in 0..matches.len()]
+    for next in run..matches.len() {
+        let low: u64 = 0
+        let high = next
+        while low < high {
+            let mid = low + (high - low) / 2
+            if ranks_before(matches[next], matches[order[mid]], size) { high = mid } else { low = mid + 1 }
+        }
+        let _ = try order.insert(low, next)
+    }
+    matches.truncate(order[0] + 1)
+    matches.try_pop()
 }

@@ -1,0 +1,201 @@
+namespace markitdown.docxread
+
+/// Python's `repr(s)` for a `str`.
+priv fn py_repr(s: str) -> str {
+    let quote: u32 = if s.contains("'") && !s.contains("\"") { '"' } else { '\'' }
+    let out = if quote == '"' { "\"" } else { "'" }
+    for c: u32 in s.chars() {
+        if c == quote || c == '\\' {
+            out.push("\\")
+            out.push(char_str(c))
+        } else if c == '\n' {
+            out.push("\\n")
+        } else if c == '\r' {
+            out.push("\\r")
+        } else if c == '\t' {
+            out.push("\\t")
+        } else if c < 0x20 || c == 0x7F {
+            out.push("\\x${hex(c.to_u64(), 2)}")
+        } else if c >= 0x80 && !py_printable(c) {
+            if c < 0x100 {
+                out.push("\\x${hex(c.to_u64(), 2)}")
+            } else if c < 0x10000 {
+                out.push("\\u${hex(c.to_u64(), 4)}")
+            } else {
+                out.push("\\U${hex(c.to_u64(), 8)}")
+            }
+        } else {
+            out.push(char_str(c))
+        }
+    }
+    out.push(if quote == '"' { "\"" } else { "'" })
+    out
+}
+
+/// Whether Python's `str.isprintable` holds for a non-ASCII character. This covers the
+/// separators, controls and format characters that Office text holds; rarer unassigned code
+/// points print as themselves here.
+priv fn py_printable(c: u32) -> bool {
+    if c < 0xA0 { return false }
+    if c == 0xA0 || c == 0xAD { return false }
+    if c == 0x1680 || (c >= 0x2000 && c <= 0x200F) || (c >= 0x2028 && c <= 0x202F) { return false }
+    if (c >= 0x205F && c <= 0x2064) || (c >= 0x2066 && c <= 0x206F) || c == 0x3000 { return false }
+    if (c >= 0xD800 && c <= 0xF8FF) || c == 0xFEFF || (c >= 0xFFF9 && c <= 0xFFFB) { return false }
+    if c >= 0xF0000 || c == 0xFFFE || c == 0xFFFF { return false }
+    true
+}
+
+priv fn char_str(c: u32) -> str {
+    let b = std.bytes.Bytes.new()
+    push_char(mut b, c)
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+/// Appends the UTF-8 encoding of a code point.
+priv fn push_char(mut b: std.bytes.Bytes, c: u32) {
+    if c < 0x80 {
+        b.push_byte(c.to_u8())
+    } else if c < 0x800 {
+        b.push_byte((0xC0 | (c >> 6)).to_u8())
+        b.push_byte((0x80 | (c & 0x3F)).to_u8())
+    } else if c < 0x10000 {
+        b.push_byte((0xE0 | (c >> 12)).to_u8())
+        b.push_byte((0x80 | ((c >> 6) & 0x3F)).to_u8())
+        b.push_byte((0x80 | (c & 0x3F)).to_u8())
+    } else {
+        b.push_byte((0xF0 | (c >> 18)).to_u8())
+        b.push_byte((0x80 | ((c >> 12) & 0x3F)).to_u8())
+        b.push_byte((0x80 | ((c >> 6) & 0x3F)).to_u8())
+        b.push_byte((0x80 | (c & 0x3F)).to_u8())
+    }
+}
+
+priv fn hex(v: u64, width: u64) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    let n = v
+    let k: u64 = 0
+    let rev: Vec<u8> = []
+    while n > 0 || k < width {
+        rev.push(digits.byte(n % 16))
+        n /= 16
+        k += 1
+    }
+    let i = rev.len()
+    let b = std.bytes.Bytes.new()
+    while i > 0 {
+        i -= 1
+        b.push_byte(rev[i])
+    }
+    out.push(std.text.from_utf8_lossy(b.view_of()))
+    out
+}
+
+/// What Python's `int(s, base)` gives for base 10 or 16: `.None` where it raises `ValueError`.
+/// Values beyond `i64` saturate. Unicode digits other than ASCII are refused here; Python takes
+/// them.
+priv fn py_int(s: str, base: u64) -> Option<i64> {
+    let t = markitdown.core.strip(s)
+    let at: u64 = 0
+    let negative = false
+    if at < t.len() && (t.byte(at) == '+' || t.byte(at) == '-') {
+        negative = t.byte(at) == '-'
+        at += 1
+    }
+    let after_prefix = false
+    if base == 16 && at + 1 < t.len() && t.byte(at) == '0' && (t.byte(at + 1) == 'x' || t.byte(at + 1) == 'X') {
+        at += 2
+        after_prefix = true
+    }
+    let value: i64 = 0
+    let digits: u64 = 0
+    let prev_underscore = false
+    let saturated = false
+    while at < t.len() {
+        let c = t.byte(at)
+        if c == '_' {
+            if prev_underscore || (digits == 0 && !after_prefix) { return .None }
+            prev_underscore = true
+            at += 1
+            continue
+        }
+        let d: u64 = if c >= '0' && c <= '9' {
+            (c - '0').to_u64()
+        } else if base == 16 && c >= 'a' && c <= 'f' {
+            (c - 'a').to_u64() + 10
+        } else if base == 16 && c >= 'A' && c <= 'F' {
+            (c - 'A').to_u64() + 10
+        } else {
+            return .None
+        }
+        if d >= base { return .None }
+        prev_underscore = false
+        digits += 1
+        if !saturated {
+            let next = value.checked_mul(base.to_i64()) ?? std.i64.MAX
+            let next2 = next.checked_add(d.to_i64()) ?? std.i64.MAX
+            if next2 == std.i64.MAX { saturated = true }
+            value = next2
+        }
+        at += 1
+    }
+    if digits == 0 || prev_underscore { return .None }
+    .Some(if negative { 0 - value } else { value })
+}
+
+/// The `ValueError` Python's `int(s, base)` raises.
+priv fn int_error(s: str, base: u64) -> markitdown.core.Error {
+    let r = py_repr(s)
+    let shown = ""
+    let n: u64 = 0
+    for c: u32 in r.chars() {
+        if n == 200 { break }
+        shown.push(char_str(c))
+        n += 1
+    }
+    markitdown.core.failed("ValueError", "invalid literal for int() with base $base: $shown")
+}
+
+/// `bytes.decode("utf8")`, failing with Python's `UnicodeDecodeError`.
+priv fn decode_utf8(data: [u8]) -> str fails { markitdown.core.Error } {
+    let i: u64 = 0
+    let n = data.len()
+    while i < n {
+        let c = data[i]
+        if c < 0x80 {
+            i += 1
+            continue
+        }
+        let need: u64 = 0
+        let lo: u8 = 0x80
+        let hi: u8 = 0xBF
+        if c >= 0xC2 && c <= 0xDF {
+            need = 1
+        } else if c >= 0xE0 && c <= 0xEF {
+            need = 2
+            if c == 0xE0 { lo = 0xA0 }
+            if c == 0xED { hi = 0x9F }
+        } else if c >= 0xF0 && c <= 0xF4 {
+            need = 3
+            if c == 0xF0 { lo = 0x90 }
+            if c == 0xF4 { hi = 0x8F }
+        } else {
+            fail decode_error(data, i, 1, "invalid start byte")
+        }
+        let k: u64 = 1
+        while k <= need {
+            if i + k >= n { fail decode_error(data, i, k, "unexpected end of data") }
+            let d = data[i + k]
+            let (a, b) = if k == 1 { (lo, hi) } else { (0x80u8, 0xBFu8) }
+            if d < a || d > b { fail decode_error(data, i, k, "invalid continuation byte") }
+            k += 1
+        }
+        i += need + 1
+    }
+    std.text.from_utf8_lossy(data)
+}
+
+priv fn decode_error(data: [u8], at: u64, len: u64, reason: str) -> markitdown.core.Error {
+    let what = if len == 1 { "byte 0x${hex(data[at].to_u64(), 2)} in position $at" } else { "bytes in position $at-${at + len - 1}" }
+    markitdown.core.failed("UnicodeDecodeError", "'utf-8' codec can't decode $what: $reason")
+}

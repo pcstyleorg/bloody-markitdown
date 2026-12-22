@@ -1,0 +1,109 @@
+/// Python 3.12's `mimetypes`, with the tables built into the module only. The original also reads
+/// `/etc/mime.types` and similar files where they exist, so there it can know more types, and
+/// for some of the built-in ones a different answer.
+namespace markitdown.sniff
+
+/// `mimetypes.guess_type("placeholder" + extension, strict=False)[0]`, from the built-in tables only.
+pub fn guess_type(extension: str) -> Option<str> { guess_url_type("placeholder$extension", false) }
+
+/// `mimetypes.guess_type(url, strict)[0]` for a path or URL, from the built-in tables only.
+/// Python raises `ValueError` for a malformed host such as `x-a://[/b.png`; this ignores the host.
+pub fn guess_url_type(url: str, strict: bool) -> Option<str> {
+    let .Some(parts) = split_scheme(url) else { return guess_path_type(url, strict) }
+    let path = url_path(parts.0, parts.1).clone()
+    if parts.0 == "data" { data_url_type(path) } else { guess_path_type(path, strict) }
+}
+
+priv fn guess_path_type(path: str, strict: bool) -> Option<str> {
+    let ext = markitdown.core.splitext(path)
+    let base = path[..path.len() - ext.len()].clone()
+    while find_row(SUFFIXES, lower(ext)) is .Some(longer) {
+        let whole = "$base$longer"
+        ext = markitdown.core.splitext(whole)
+        base = whole[..whole.len() - ext.len()].clone()
+    }
+    // Unlike the other tables, this one is case sensitive.
+    if find_row(ENCODINGS, ext) is .Some(_) { ext = markitdown.core.splitext(base) }
+    let key = lower(ext)
+    if find_row(TYPES, key) is .Some(mime) { return .Some(mime) }
+    if strict { .None } else { find_row(COMMON_TYPES, key) }
+}
+
+/// The first of `mimetypes.guess_all_extensions(mime, strict=False)`, with its dot, from the
+/// built-in tables only.
+pub fn guess_extension(mime: str) -> Option<str> { guess_all_extensions(mime, false).get_cloned(0) }
+
+/// `mimetypes.guess_all_extensions(mime, strict)`, from the built-in tables only.
+pub fn guess_all_extensions(mime: str, strict: bool) -> Vec<str> {
+    let wanted = lower(mime)
+    let out: Vec<str> = []
+    for row in TYPES {
+        if row.1 == wanted { out.push(row.0.clone()) }
+    }
+    if strict { return out }
+    for row in COMMON_TYPES {
+        if row.1 == wanted && !out.contains(row.0) { out.push(row.0.clone()) }
+    }
+    out
+}
+
+priv fn find_row(table: [(str, str)], key: str) -> Option<str> {
+    for row in table {
+        if row.0 == key { return .Some(row.1.clone()) }
+    }
+    .None
+}
+
+/// Python's `str.lower`, as far as a comparison with ASCII text can tell: `İ` becomes two
+/// characters there, not `i`.
+priv fn lower(s: str) -> str { std.text.lower(s.replace("İ", "i\u{307}")) }
+
+/// The scheme in lower case and what follows it, as `urllib.parse.urlsplit` finds them. `.None`
+/// also for a scheme of one letter, which `guess_type` takes for a drive.
+priv fn split_scheme(url: str) -> Option<(str, str)> {
+    let from: u64 = 0
+    while from < url.len() && url.byte(from) <= ' ' { from += 1 }
+    let clean = url[from..].clone().replace("\t", "").replace("\r", "").replace("\n", "")
+    let colon = clean.find(":") catch { NotFound { .. } => return .None }
+    if colon < 2 || !std.text.is_ascii_alpha(clean.byte(0)) { return .None }
+    for i in 0..colon {
+        let c = clean.byte(i)
+        if !(std.text.is_ascii_alnum(c) || c == '+' || c == '-' || c == '.') { return .None }
+    }
+    .Some((lower(clean[..colon]), clean[colon + 1..].clone()))
+}
+
+/// `urllib.parse.urlparse(..).path`, given what follows the scheme.
+priv fn url_path(scheme: str, rest: str) -> str {
+    let from: u64 = 0
+    if rest.starts_with("//") {
+        from = 2
+        while from < rest.len() && !is_host_end(rest.byte(from)) { from += 1 }
+    }
+    let path = before(before(rest[from..], "#"), "?")
+    if !takes_params(scheme) { return path }
+    let slash = std.text.rfind(path, "/") ?? 0
+    let end = path.find_from(";", slash) ?? path.len()
+    path[..end].clone()
+}
+
+/// `urllib.parse.uses_params`: the schemes whose path ends at a `;`.
+priv fn takes_params(scheme: str) -> bool {
+    match scheme {
+        "ftp" | "hdl" | "prospero" | "http" | "imap" | "https" | "shttp" | "rtsp" | "rtsps" | "rtspu"
+            | "sip" | "sips" | "mms" | "sftp" | "tel" => true,
+        _ => false,
+    }
+}
+
+priv fn is_host_end(c: u8) -> bool { c == '/' || c == '?' || c == '#' }
+
+/// `s` up to the first `mark`, or all of it.
+priv fn before(s: str, mark: str) -> str { s[..s.find(mark) ?? s.len()] }
+
+/// The type that a `data:` URL declares.
+priv fn data_url_type(path: str) -> Option<str> {
+    let comma = path.find(",") catch { NotFound { .. } => return .None }
+    let mime = before(path[..comma], ";")
+    if mime.contains("=") || !mime.contains("/") { .Some("text/plain") } else { .Some(mime.clone()) }
+}

@@ -1,51 +1,90 @@
 namespace markitdown.archive
 
-/// One central directory entry, in archive order.
+// A port of MarkItDown's `_archive.py` over a port of the parts of Python's `zipfile` it
+// reaches: `ZipFile(stream)` reading the central directory, `ZipFile.open`, and
+// `ZipExtFile.read1`. A damaged or unusual member fails alone, as it does there.
+
+/// One central directory entry, in archive order. The fields after `compressed_size` are
+/// `zipfile.ZipInfo`'s, which `Reader.read_member` needs to open the member.
 @derive(Eq, Show)
 pub struct Member {
+    /// `ZipInfo.filename`: the stored name, cut at its first NUL, or the Unicode path extra field.
     pub name: str
     /// The raw ZIP method number: 0 is stored, 8 is deflated.
     pub method: u16
     pub size: u64
     pub compressed_size: u64
+    /// `ZipInfo.orig_filename`, the name as the directory spells it. `""` means `name`.
+    pub orig_name: str = ""
+    pub flags: u16 = 0
+    pub crc: u32 = 0
+    pub external_attr: u32 = 0
+    /// Where the local header starts in the archive, after any prepended data is allowed for.
+    /// Negative when a damaged directory points before the start.
+    pub header_offset: i64 = 0
+    /// Where the next local header or the central directory starts.
+    pub end_offset: Option<i64> = .None
+}
+
+/// How `open_with` treats members.
+@derive(Copy, Eq, Show)
+pub struct Options {
+    /// Fail a member with an unsupported compression method as `Error.Unsupported`, which the
+    /// caller may skip, instead of as a terminal limit. The generic ZIP converter sets it.
+    pub skip_unsupported_compression: bool = false
 }
 
 /// An open archive. Only stored and deflated members can be read.
 pub struct Reader {
     pub members: Vec<Member>
-    priv zip: zip.Archive
+    /// The archive comment.
+    pub comment: Vec<u8> = []
+    pub skip_unsupported_compression: bool = false
+    priv data: Vec<u8>
 }
+
+priv const CHUNK_SIZE: u64 = 65_536
+priv const MIN_READ_SIZE: u64 = 4_096
+priv const MAX_EXTRACT_VERSION: u16 = 63
 
 /// Reads the directory, and charges its entries and one level of nesting to `budget`. Call
 /// `close` when done with the archive, so that its siblings do not count as nested in it.
 pub fn open(data: [u8], mut budget: markitdown.core.Budget) -> Reader fails { markitdown.core.Error } {
+    open_with(data, mut budget, Options {})?
+}
+
+/// `open`, with `open_archive`'s keyword options.
+pub fn open_with(data: [u8], mut budget: markitdown.core.Budget, options: Options) -> Reader fails { markitdown.core.Error } {
     budget.check()?
     if budget.archive_depth >= budget.archive.max_depth { fail budget.exceeded("Archive nesting depth limit exceeded") }
-    let opts = options(budget)
-    let parsed = zip.Archive.from_bytes_with(data, opts) catch { e => fail bad_zip("$e") }
-    let members: Vec<Member> = []
-    for e in parsed.entries() {
-        let method: u16 = if e.method is .Stored { 0 } else { 8 }
-        members.push(Member { name: e.path.clone(), method, size: e.uncompressed_size, compressed_size: e.raw_compressed.len() })
-    }
-    budget.archive_entries += members.len()
+    let comment: Vec<u8> = []
+    let members = read_directory(data, mut comment)?
+    budget.archive_entries = budget.archive_entries.saturating_add(members.len())
     if budget.archive_entries > budget.archive.max_entries { fail budget.exceeded("Archive entry count limit exceeded") }
     budget.archive_depth += 1
-    Reader { members, zip: parsed }
+    let copy: Vec<u8> = Vec.with_capacity(data.len())
+    push_slice(mut copy, data)
+    Reader { members, comment, skip_unsupported_compression: options.skip_unsupported_compression, data: copy }
 }
 
 /// Leaves the nesting level `open` entered.
-pub fn close(mut budget: markitdown.core.Budget) { budget.archive_depth -= 1 }
-
-priv fn options(budget: markitdown.core.Budget) -> zip.Options {
-    zip.Options { max_entries: 1_000_000, max_entry_bytes: std.u64.MAX, max_inflated_bytes: std.u64.MAX, max_inflate_bytes: budget.archive.max_member_bytes }
+pub fn close(mut budget: markitdown.core.Budget) {
+    if budget.archive_depth > 0 { budget.archive_depth -= 1 }
 }
 
-priv fn bad_zip(message: str) -> markitdown.core.Error { markitdown.core.failed("BadZipFile", message) }
+/// `ZipFile.namelist()`: every name in archive order, duplicates included.
+pub fn Reader.names(r: Reader) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in r.members { out.push(m.name.clone()) }
+    out
+}
 
-/// The index of the member called `name`.
+/// The index of the member called `name`. When names repeat, the last one wins, as in
+/// `ZipFile.getinfo`.
 pub fn Reader.find(r: Reader, name: str) -> Option<u64> {
-    for i in 0..r.members.len() {
+    let i = r.members.len()
+    while i > 0 {
+        i -= 1
         if r.members[i].name == name { return .Some(i) }
     }
     .None
@@ -53,19 +92,511 @@ pub fn Reader.find(r: Reader, name: str) -> Option<u64> {
 
 /// Reads one member by name. A missing name fails as Python's `KeyError`.
 pub fn Reader.read(r: Reader, name: str, mut budget: markitdown.core.Budget) -> Vec<u8> fails { markitdown.core.Error } {
-    let .Some(i) = r.find(name) else { fail markitdown.core.failed("KeyError", "\"There is no item named '$name' in the archive\"") }
-    r.read_at(i, mut budget)?
+    budget.check()?
+    let .Some(i) = r.find(name) else {
+        let message = "There is no item named "
+        message.push(py_repr(name))
+        message.push(" in the archive")
+        fail markitdown.core.failed("KeyError", py_repr(message))
+    }
+    r.read_member(r.members[i], mut budget)?
 }
 
 /// Reads one member by its index in `members`.
 pub fn Reader.read_at(r: Reader, i: u64, mut budget: markitdown.core.Budget) -> Vec<u8> fails { markitdown.core.Error } {
     budget.check()?
-    let m = r.members.get_view(i)
-    if m is .Some(x) {
-        if x.size > budget.archive.max_member_bytes { fail budget.exceeded("Archive member size limit exceeded: '${x.name}'") }
-        if budget.archive_bytes + x.size > budget.archive.max_total_bytes { fail budget.exceeded("Archive total expansion limit exceeded") }
+    let .Some(m) = r.members.get_view(i) else { fail markitdown.core.failed("IndexError", "list index out of range") }
+    r.read_member(m, mut budget)?
+}
+
+/// `ArchiveReader.read_bytes(info)`: reads the member that `info` describes, which may be an
+/// edited copy of an entry in `members`.
+///
+/// Output is produced in `read1` steps of at most 64 KiB, each reserving its size plus
+/// `MIN_READ_SIZE - 1` against the total until it succeeds, as the original does. Deflated
+/// data is inflated once, bounded by the declared size plus one chunk; the steps then take
+/// from it as zlib would, assuming the compressed bytes read so far always suffice for a step.
+/// For data that barely compresses, Python can return shorter steps, so the reservation kept
+/// after a failed CRC can differ by up to one chunk.
+pub fn Reader.read_member(r: Reader, info: Member, mut budget: markitdown.core.Budget) -> Vec<u8> fails { markitdown.core.Error } {
+    budget.check()?
+    if info.method != 0 && info.method != 8 {
+        let message = "Unsupported ZIP compression method ${info.method}: ${py_repr(info.name)}; only stored and deflated members are supported"
+        if r.skip_unsupported_compression { fail markitdown.core.Error.Unsupported(message) }
+        fail budget.exceeded(message)
     }
-    let out = r.zip.bytes_at(i, options(budget)) catch { e => fail bad_zip("$e") }
-    budget.archive_bytes += out.len()
+    if info.compressed_size == 0 && info.size != 0 { fail budget.exceeded("Invalid ZIP member with zero compressed size: ${py_repr(info.name)}") }
+    let limits = budget.archive.clone()
+    let ratio_limit = std.num.max<u64>(limits.ratio_grace_bytes, ratio_bytes(info.compressed_size, limits.max_compression_ratio))
+    let member_limit = std.num.min<u64>(limits.max_member_bytes, ratio_limit)
+    let limit_name = if ratio_limit < limits.max_member_bytes { "compression ratio" } else { "member size" }
+    if info.size > member_limit { fail budget.exceeded("Archive $limit_name limit exceeded: ${py_repr(info.name)}") }
+    if budget.archive_bytes > limits.max_total_bytes || info.size > limits.max_total_bytes - budget.archive_bytes { fail budget.exceeded("Archive total expansion limit exceeded") }
+
+    let x = open_member(r.data, info)?
+    let out: Vec<u8> = []
+    let member_bytes: u64 = 0
+    loop {
+        budget.check()?
+        if budget.archive_bytes > limits.max_total_bytes { fail budget.exceeded("Archive total expansion limit exceeded") }
+        let remaining = limits.max_total_bytes - budget.archive_bytes
+        let allowance = std.num.min<u64>(member_limit - member_bytes, remaining)
+        let read_size = std.num.min<u64>(CHUNK_SIZE, allowance.saturating_add(1))
+        let reservation = read_size + MIN_READ_SIZE - 1
+        budget.archive_bytes = budget.archive_bytes.saturating_add(reservation)
+        let step = try read1(mut x, read_size, r.data)
+        let chunk = match move step {
+            .Ok(c) => c,
+            .Err(e) => {
+                if budget.archive_bytes > limits.max_total_bytes { fail budget.exceeded("Archive total expansion limit exceeded") }
+                fail e
+            },
+        }
+        member_bytes = member_bytes.saturating_add(chunk.len())
+        if member_bytes > member_limit { fail budget.exceeded("Archive $limit_name limit exceeded: ${py_repr(info.name)}") }
+        if chunk.len() > remaining { fail budget.exceeded("Archive total expansion limit exceeded") }
+        if member_bytes > info.size || (chunk.is_empty() && member_bytes != info.size) {
+            fail budget.exceeded("ZIP member expanded size does not match metadata: ${py_repr(info.name)}")
+        }
+        budget.archive_bytes -= reservation - chunk.len()
+        if chunk.is_empty() { return out }
+        push_slice(mut out, chunk)
+    }
+}
+
+/// `max(0, compressed * numerator // denominator)` for the ratio's exact `as_integer_ratio()`,
+/// saturating at `u64` max.
+priv fn ratio_bytes(compressed: u64, ratio: f64) -> u64 {
+    if compressed == 0 || !(ratio > 0.0) { return 0 }
+    let bits = ratio.to_bits()
+    let biased = ((bits >> 52) & 0x7FF).to_i64()
+    if biased == 0x7FF { return std.u64.MAX }
+    let mantissa = if biased == 0 { bits & 0xF_FFFF_FFFF_FFFF } else { (bits & 0xF_FFFF_FFFF_FFFF) | 0x10_0000_0000_0000 }
+    let e = if biased == 0 { -1074 } else { biased - 1075 }
+    let hi = std.u64.mul_hi(compressed, mantissa)
+    let lo = compressed.wrapping_mul(mantissa)
+    if e >= 0 {
+        if hi != 0 || e >= 64 { return std.u64.MAX }
+        let s = e.to_u64()
+        if s > 0 && (lo >> (64 - s)) != 0 { return std.u64.MAX }
+        return lo << s
+    }
+    let s = (0 - e).to_u64()
+    if s >= 128 { return 0 }
+    if s >= 64 { return hi >> (s - 64) }
+    if (hi >> s) != 0 { return std.u64.MAX }
+    (lo >> s) | (hi << (64 - s))
+}
+
+// Little-endian fields. Callers check the bounds.
+priv fn le16(d: [u8], at: u64) -> u16 { d[at].to_u16() | (d[at + 1].to_u16() << 8) }
+priv fn le32(d: [u8], at: u64) -> u32 { le16(d, at).to_u32() | (le16(d, at + 2).to_u32() << 16) }
+priv fn le64(d: [u8], at: u64) -> u64 { le32(d, at).to_u64() | (le32(d, at + 4).to_u64() << 32) }
+
+priv fn has_sig(d: [u8], at: u64, b2: u8, b3: u8) -> bool {
+    at <= d.len() && d.len() - at >= 4 && d[at] == 'P' && d[at + 1] == 'K' && d[at + 2] == b2 && d[at + 3] == b3
+}
+
+priv fn bad_zip(message: str) -> markitdown.core.Error { markitdown.core.failed("BadZipFile", message) }
+
+/// The end of central directory record, as `_EndRecData` answers it.
+@derive(Copy)
+priv struct EndRec {
+    size_cd: u64
+    offset_cd: u64
+    location: u64
+}
+
+/// `_EndRecData`: the end record, or `.None` when there is none.
+priv fn end_record(data: [u8], mut comment: Vec<u8>) -> Option<EndRec> fails { markitdown.core.Error } {
+    let n = data.len()
+    if n >= 22 {
+        let at = n - 22
+        if has_sig(data, at, 5, 6) && data[n - 2] == 0 && data[n - 1] == 0 {
+            let rec = EndRec { size_cd: le32(data, at + 12).to_u64(), offset_cd: le32(data, at + 16).to_u64(), location: at }
+            return .Some(end_record64(data, at, move rec)?)
+        }
+    }
+    let base = if n > 65_557 { n - 65_557 } else { 0 }
+    let start = n
+    let found = false
+    while start > base && !found {
+        start -= 1
+        if has_sig(data, start, 5, 6) { found = true }
+    }
+    if !found { return .None }
+    if n - start < 22 { return .None }
+    let clen = le16(data, start + 20).to_u64()
+    let cend = std.num.min<u64>(start + 22 + clen, n)
+    comment.clear()
+    push_slice(mut comment, data[start + 22..cend])
+    let rec = EndRec { size_cd: le32(data, start + 12).to_u64(), offset_cd: le32(data, start + 16).to_u64(), location: start }
+    .Some(end_record64(data, start, move rec)?)
+}
+
+/// `_EndRecData64`: updates the record from a ZIP64 end record, if one precedes it.
+priv fn end_record64(data: [u8], offset: u64, move rec: EndRec) -> EndRec fails { markitdown.core.Error } {
+    if offset < 20 { return rec }
+    let loc = offset - 20
+    if !has_sig(data, loc, 6, 7) { return rec }
+    let diskno = le32(data, loc + 4)
+    let reloff = le64(data, loc + 8)
+    let disks = le32(data, loc + 16)
+    if diskno != 0 || disks > 1 { fail bad_zip("zipfiles that span multiple disks are not supported") }
+    if loc < 56 || reloff > loc - 56 { fail bad_zip("Corrupt zip64 end of central directory locator") }
+    let top = loc - 56
+    let at = reloff
+    let extrasz = top - reloff
+    if !has_sig(data, at, 6, 6) && reloff != top {
+        at = top
+        extrasz = 0
+    }
+    if !has_sig(data, at, 6, 6) { fail bad_zip("Zip64 end of central directory record not found") }
+    let sz = le64(data, at + 4)
+    let dirsize = le64(data, at + 40)
+    let diroffset = le64(data, at + 48)
+    let sum_ok = diroffset <= std.u64.MAX - dirsize && diroffset + dirsize == reloff
+    if !sum_ok || sz != 44 + extrasz { fail bad_zip("Corrupt zip64 end of central directory record") }
+    EndRec { size_cd: dirsize, offset_cd: diroffset, location: top - extrasz }
+}
+
+/// Python's `name[:name.find("\0")]`.
+priv fn sanitize(name: str) -> str {
+    let i = name.find("\u{0}") ?? name.len()
+    let cut: view str = name[..i]
+    cut.to_owned()
+}
+
+/// `ZipFile._RealGetContents`: every directory entry, with its offsets corrected for data
+/// prepended to the archive.
+priv fn read_directory(data: [u8], mut comment: Vec<u8>) -> Vec<Member> fails { markitdown.core.Error } {
+    let .Some(rec) = end_record(data, mut comment)? else { fail bad_zip("File is not a zip file") }
+    if rec.size_cd > rec.location { fail bad_zip("Bad offset for central directory") }
+    let start_dir = rec.location - rec.size_cd
+    // `concat` in the original: how far every recorded offset is off. It may be negative.
+    let concat: i64 = start_dir.to_i64() - std.num.min<u64>(rec.offset_cd, 0x4000_0000_0000_0000).to_i64()
+    let cd_end = if rec.size_cd > data.len() - start_dir { data.len() } else { start_dir + rec.size_cd }
+    let cd = data[start_dir..cd_end]
+    let members: Vec<Member> = []
+    let pos: u64 = 0
+    let total: u64 = 0
+    while total < rec.size_cd {
+        if cd.len() - pos < 46 { fail bad_zip("Truncated central directory") }
+        if !has_sig(cd, pos, 1, 2) { fail bad_zip("Bad magic number for central directory") }
+        let h = pos
+        let extract_version = cd[h + 6].to_u16()
+        let flags = le16(cd, h + 8)
+        let method = le16(cd, h + 10)
+        let crc = le32(cd, h + 16)
+        let csize = le32(cd, h + 20).to_u64()
+        let usize = le32(cd, h + 24).to_u64()
+        let name_len = le16(cd, h + 28).to_u64()
+        let extra_len = le16(cd, h + 30).to_u64()
+        let comment_len = le16(cd, h + 32).to_u64()
+        let external = le32(cd, h + 38)
+        let offset = le32(cd, h + 42).to_u64()
+        pos += 46
+        let name_end = std.num.min<u64>(pos + name_len, cd.len())
+        let raw_name = cd[pos..name_end]
+        pos = name_end
+        let name_crc = std.hash.crc32(raw_name)
+        let orig = if (flags & 0x800) != 0 { decode_utf8(raw_name)? } else { decode_cp437(raw_name) }
+        let extra_end = std.num.min<u64>(pos + extra_len, cd.len())
+        let extra = cd[pos..extra_end]
+        pos = extra_end
+        pos = std.num.min<u64>(pos + comment_len, cd.len())
+        if extract_version > MAX_EXTRACT_VERSION {
+            let v = extract_version.to_u64()
+            fail markitdown.core.failed("NotImplementedError", "zip file version ${v / 10}.${v % 10}")
+        }
+        let m = Member { name: sanitize(orig), method, size: usize, compressed_size: csize, orig_name: orig, flags, crc, external_attr: external }
+        let raw_offset = decode_extra(extra, name_crc, mut m, offset)?
+        m.header_offset = std.num.min<u64>(raw_offset, 0x4000_0000_0000_0000).to_i64() + concat
+        members.push(move m)
+        total = total.saturating_add(46 + name_len + extra_len + comment_len)
+    }
+    set_end_offsets(mut members, start_dir.to_i64())
+    members
+}
+
+/// `ZipInfo._decodeExtra`: ZIP64 sizes and offset, and the Unicode path. Answers the header
+/// offset.
+priv fn decode_extra(extra: [u8], name_crc: u32, mut m: Member, offset: u64) -> u64 fails { markitdown.core.Error } {
+    let header_offset = offset
+    let at: u64 = 0
+    while extra.len() - at >= 4 {
+        let tp = le16(extra, at)
+        let ln = le16(extra, at + 2).to_u64()
+        if ln + 4 > extra.len() - at {
+            let t = hex(tp.to_u64())
+            while t.len() < 4 { t = "0$t" }
+            fail bad_zip("Corrupt extra field $t (size=$ln)")
+        }
+        let body = extra[at + 4..at + 4 + ln]
+        if tp == 1 {
+            let p: u64 = 0
+            if m.size == 0xFFFF_FFFF {
+                if body.len() - p < 8 { fail bad_zip("Corrupt zip64 extra field. File size not found.") }
+                m.size = le64(body, p)
+                p += 8
+            }
+            if m.compressed_size == 0xFFFF_FFFF {
+                if body.len() - p < 8 { fail bad_zip("Corrupt zip64 extra field. Compress size not found.") }
+                m.compressed_size = le64(body, p)
+                p += 8
+            }
+            if header_offset == 0xFFFF_FFFF {
+                if body.len() - p < 8 { fail bad_zip("Corrupt zip64 extra field. Header offset not found.") }
+                header_offset = le64(body, p)
+            }
+        } else if tp == 0x7075 {
+            if body.len() < 5 { fail bad_zip("Corrupt unicode path extra field (0x7075)") }
+            if body[0] == 1 && le32(body, 1) == name_crc {
+                let unicode = decode_utf8(body[5..]) catch { _ => fail bad_zip("Corrupt unicode path extra field (0x7075): invalid utf-8 bytes") }
+                if !unicode.is_empty() { m.name = sanitize(unicode) }
+            }
+        }
+        at += 4 + ln
+    }
+    header_offset
+}
+
+/// The `_end_offset` loop of `_RealGetContents`: each entry ends where the next by offset
+/// begins, the last at the directory. Equal offsets keep archive order, as a stable sort does.
+priv fn set_end_offsets(mut members: Vec<Member>, start_dir: i64) {
+    let order: Vec<u64> = []
+    for i in 0..members.len() { order.push(i) }
+    order.sort_by { a, b =>
+        let c = members[a].header_offset.cmp(members[b].header_offset)
+        if c is .Equal { a.cmp(b) } else { c }
+    }
+    let end = start_dir
+    let k = order.len()
+    while k > 0 {
+        k -= 1
+        let i = order[k]
+        members[i].end_offset = .Some(end)
+        end = members[i].header_offset
+    }
+}
+
+/// `repr(ZipInfo)`.
+priv fn info_repr(m: Member) -> str {
+    let out = "<ZipInfo filename="
+    out.push(py_repr(m.name))
+    if m.method != 0 {
+        out.push(" compress_type=")
+        out.push(method_name(m.method))
+    }
+    let hi = m.external_attr >> 16
+    let lo = m.external_attr & 0xFFFF
+    if hi != 0 {
+        out.push(" filemode=")
+        out.push(py_repr(filemode(hi)))
+    }
+    if lo != 0 {
+        out.push(" external_attr=0x")
+        out.push(hex(lo.to_u64()))
+    }
+    let is_dir = m.name.ends_with("/")
+    if !is_dir || m.size != 0 { out.push(" file_size=${m.size}") }
+    if (!is_dir || m.compressed_size != 0) && (m.method != 0 || m.size != m.compressed_size) { out.push(" compress_size=${m.compressed_size}") }
+    out.push(">")
     out
+}
+
+/// `zipfile.compressor_names.get(method, method)`.
+priv fn method_name(method: u16) -> str {
+    match method {
+        0 => "store",
+        1 => "shrink",
+        2 | 3 | 4 | 5 => "reduce",
+        6 | 10 => "implode",
+        7 => "tokenize",
+        8 => "deflate",
+        9 => "deflate64",
+        12 => "bzip2",
+        14 => "lzma",
+        18 => "terse",
+        19 => "lz77",
+        97 => "wavpack",
+        98 => "ppmd",
+        _ => "$method",
+    }
+}
+
+/// The state of one `ZipExtFile`. A deflated member's decompressor writes into `window`.
+priv struct Ext {
+    method: u16
+    name: str
+    start: u64
+    pos: u64
+    compress_left: u64
+    left: u64
+    eof: bool
+    readbuf: Vec<u8>
+    offset: u64
+    crc: u32
+    expected: u32
+    z: Inflater
+    window: Vec<u8>
+    /// Compressed bytes read so far, and how many of them zlib has not taken.
+    fed: u64
+    tail: u64
+    ended: bool
+}
+
+/// `ZipFile.open(read_info)` with `read_info.file_size` one more than `info.size`, as
+/// `_chunks` opens it.
+priv fn open_member(data: [u8], info: Member) -> Ext fails { markitdown.core.Error } {
+    if info.header_offset < 0 { fail markitdown.core.failed("ValueError", "negative seek value ${info.header_offset}") }
+    let h = info.header_offset.to_u64()
+    let n = data.len()
+    if h > n || n - h < 30 { fail bad_zip("Truncated file header") }
+    if !has_sig(data, h, 3, 4) { fail bad_zip("Bad magic number for file header") }
+    let local_flags = le16(data, h + 6)
+    let name_len = le16(data, h + 26).to_u64()
+    let extra_len = le16(data, h + 28).to_u64()
+    let name_end = std.num.min<u64>(h + 30 + name_len, n)
+    let raw_name = data[h + 30..name_end]
+    let pos = name_end + extra_len
+    if (info.flags & 0x20) != 0 { fail markitdown.core.failed("NotImplementedError", "compressed patched data (flag bit 5)") }
+    if (info.flags & 0x40) != 0 { fail markitdown.core.failed("NotImplementedError", "strong encryption (flag bit 6)") }
+    let local_name = if (local_flags & 0x800) != 0 { decode_utf8(raw_name)? } else { decode_cp437(raw_name) }
+    let orig = if info.orig_name.is_empty() { info.name.clone() } else { info.orig_name.clone() }
+    if local_name != orig { fail bad_zip("File name in directory ${py_repr(orig)} and header ${py_bytes_repr(raw_name)} differ.") }
+    if info.end_offset is .Some(end) {
+        let reach_past = end < 0 || info.compressed_size > 0x4000_0000_0000_0000 || pos.to_i64() + info.compressed_size.to_i64() > end
+        if reach_past && end != info.header_offset { fail bad_zip("Overlapped entries: ${py_repr(orig)} (possible zip bomb)") }
+    }
+    if (info.flags & 1) != 0 {
+        let shown = Member { size: info.size.saturating_add(1), ..info.clone() }
+        fail markitdown.core.failed("RuntimeError", "File ${info_repr(shown)} is encrypted, password required for extraction")
+    }
+    Ext {
+        method: info.method
+        name: info.name.clone()
+        start: pos
+        pos
+        compress_left: info.compressed_size
+        left: info.size.saturating_add(1)
+        eof: false
+        readbuf: []
+        offset: 0
+        crc: 0
+        expected: info.crc
+        z: inflater_new()
+        window: []
+        fed: 0
+        tail: 0
+        ended: false
+    }
+}
+
+/// Where the window is trimmed, keeping the 32 KiB that matches can reach.
+priv const WINDOW_TRIM: u64 = 4_194_304
+
+/// `decompressor.decompress(data, max_out)` over the compressed bytes read so far, or its
+/// `flush()`, which takes no output bound and drops a data error.
+priv fn inflate_step(mut x: Ext, data: [u8], max_out: u64, flush: bool) -> Vec<u8> fails { markitdown.core.Error } {
+    let before = x.window.len()
+    let inp = data[x.start..x.start + x.fed]
+    let ran = try z_run(mut x.z, inp, x.fed, max_out, mut x.window)
+    match ran {
+        .Ok(stop) => {
+            if stop is .End { x.ended = true }
+        },
+        .Err(e) => {
+            if !flush { fail markitdown.core.failed("error", "Error -3 while decompressing data: ${e.message}") }
+        },
+    }
+    x.tail = z_tail(x.z, x.fed)
+    let piece: Vec<u8> = []
+    push_slice(mut piece, x.window.view_of()[before..])
+    if x.window.len() > WINDOW_TRIM {
+        let keep: Vec<u8> = []
+        push_slice(mut keep, x.window.view_of()[x.window.len() - 32_768..])
+        x.z.base += x.window.len() - 32_768
+        x.window = keep
+    }
+    piece
+}
+
+/// `ZipExtFile._read2`: the next compressed bytes, as a range of `data`.
+priv fn read2(mut x: Ext, n: u64, data: [u8]) -> (u64, u64) fails { markitdown.core.Error } {
+    if x.compress_left == 0 { return (x.pos, 0) }
+    let want = std.num.min<u64>(std.num.max<u64>(n, MIN_READ_SIZE), x.compress_left)
+    let avail = if x.pos < data.len() { data.len() - x.pos } else { 0 }
+    let got = std.num.min<u64>(want, avail)
+    let start = x.pos
+    x.compress_left -= got
+    x.pos += got
+    if got == 0 { fail markitdown.core.failed("EOFError", "") }
+    (start, got)
+}
+
+/// `ZipExtFile._read1`.
+priv fn read_step(mut x: Ext, n: u64, data: [u8]) -> Vec<u8> fails { markitdown.core.Error } {
+    if x.eof || n == 0 { return [] }
+    let piece: Vec<u8> = []
+    if x.method == 8 {
+        if n > x.tail {
+            let (_, got) = read2(mut x, n - x.tail, data)?
+            x.fed += got
+        }
+        piece = inflate_step(mut x, data, std.num.max<u64>(n, MIN_READ_SIZE), false)?
+        x.eof = x.ended || (x.compress_left == 0 && x.tail == 0)
+        if x.eof && !x.ended {
+            let more = inflate_step(mut x, data, x.left.saturating_sub(piece.len()), true)?
+            push_slice(mut piece, more)
+        }
+    } else {
+        let (start, got) = read2(mut x, n, data)?
+        push_slice(mut piece, data[start..start + got])
+        x.eof = x.compress_left == 0
+    }
+    if piece.len() > x.left { piece.truncate(x.left) }
+    x.left -= piece.len()
+    if x.left == 0 { x.eof = true }
+    x.crc = std.hash.crc32_from(x.crc, piece)
+    if x.eof && x.crc != x.expected { fail bad_zip("Bad CRC-32 for file ${py_repr(x.name)}") }
+    piece
+}
+
+/// `ZipExtFile.read1(n)`.
+priv fn read1(mut x: Ext, n: u64, data: [u8]) -> Vec<u8> fails { markitdown.core.Error } {
+    let end = n + x.offset
+    if end < x.readbuf.len() {
+        let part: Vec<u8> = []
+        push_slice(mut part, x.readbuf.view_of()[x.offset..end])
+        x.offset = end
+        return part
+    }
+    let want = end - x.readbuf.len()
+    let buf: Vec<u8> = []
+    push_slice(mut buf, x.readbuf.view_of()[x.offset..])
+    x.readbuf.clear()
+    x.offset = 0
+    if want > 0 {
+        while !x.eof {
+            let got = read_step(mut x, want, data)?
+            if want < got.len() {
+                push_slice(mut buf, got.view_of()[..want])
+                x.readbuf = got
+                x.offset = want
+                break
+            }
+            if !got.is_empty() {
+                push_slice(mut buf, got)
+                break
+            }
+        }
+    }
+    buf
+}
+
+priv fn push_slice(mut v: Vec<u8>, xs: [u8]) {
+    let at = v.len()
+    v.resize_u8(at + xs.len(), 0)
+    v.copy_from_slice(at, xs, 0, xs.len())
 }

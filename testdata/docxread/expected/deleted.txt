@@ -1,0 +1,22 @@
+Document
+  Paragraph style_id="Heading1" style_name="heading 1" numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Text "deleted paragraph "
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Text "joined"
+  Table style_id=None style_name=None
+    Row header=0
+      Cell colspan=1 rowspan=1
+        Paragraph style_id=None style_name=None numbering=None alignment=None
+          Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+            Text "del a"
+          Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+            Text "del b"
+          Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+            Text "cell"
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Text "after table"
+Notes
+Comments
+StyleMap None

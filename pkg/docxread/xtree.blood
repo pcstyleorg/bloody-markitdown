@@ -1,0 +1,226 @@
+namespace markitdown.docxread
+
+/// One node of mammoth's own XML tree (`mammoth/docx/xmlparser.py`): an element named with
+/// mammoth's prefixes (`w:p`, or `{uri}local` for a namespace it does not know), or a text node.
+priv struct XNode {
+    name: str = ""
+    is_text: bool = false
+    text: str = ""
+    attrs: Vec<XAttr> = []
+    children: Vec<u64> = []
+}
+
+priv struct XAttr { name: str, value: str }
+
+/// A parsed part. `nodes[root]` is the document element.
+priv struct XTree { nodes: Vec<XNode>, root: u64 }
+
+/// Deeper XML than this fails the way Python's recursion limit makes mammoth fail when
+/// markitdown calls it: minidom's tree converts with two frames a level.
+priv const MAX_XML_DEPTH: u64 = 488
+
+/// The prefix mammoth gives each namespace (`office_xml._namespaces`).
+priv fn ns_prefix(uri: str) -> Option<str> {
+    match uri {
+        "http://schemas.openxmlformats.org/wordprocessingml/2006/main" => .Some("w"),
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships" => .Some("r"),
+        "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" => .Some("wp"),
+        "http://schemas.openxmlformats.org/drawingml/2006/main" => .Some("a"),
+        "http://schemas.openxmlformats.org/drawingml/2006/picture" => .Some("pic"),
+        "http://purl.oclc.org/ooxml/wordprocessingml/main" => .Some("w"),
+        "http://purl.oclc.org/ooxml/officeDocument/relationships" => .Some("r"),
+        "http://purl.oclc.org/ooxml/drawingml/wordprocessingDrawing" => .Some("wp"),
+        "http://purl.oclc.org/ooxml/drawingml/main" => .Some("a"),
+        "http://purl.oclc.org/ooxml/drawingml/picture" => .Some("pic"),
+        "http://schemas.openxmlformats.org/package/2006/content-types" => .Some("content-types"),
+        "http://schemas.openxmlformats.org/package/2006/relationships" => .Some("relationships"),
+        "http://schemas.openxmlformats.org/markup-compatibility/2006" => .Some("mc"),
+        "urn:schemas-microsoft-com:vml" => .Some("v"),
+        "urn:schemas-microsoft-com:office:word" => .Some("office-word"),
+        "http://schemas.microsoft.com/office/word/2010/wordml" => .Some("wordml"),
+        _ => .None,
+    }
+}
+
+priv fn convert_name(uri: str, local: str) -> str {
+    if uri == "" { return local.clone() }
+    if ns_prefix(uri) is .Some(p) { "$p:$local" } else { "{$uri}$local" }
+}
+
+/// `office_xml.read`: parses a part and collapses `mc:AlternateContent` to its `mc:Fallback`.
+/// Only UTF-8 input is read; expat also takes the encodings an XML declaration names.
+priv fn parse_xml(data: [u8]) -> XTree fails { markitdown.core.Error } {
+    let normalized = normalize_xml(data)
+    let src = markitdown.xmldom.parse(normalized.view_of()) catch { e => fail markitdown.core.failed("ExpatError", e.message) }
+    let t = XTree { nodes: [], root: 0 }
+    let top = convert(src, src.root, true, mut t, 0)?
+    let .Some(root) = top.get_cloned(0) else { fail markitdown.core.failed("IndexError", "list index out of range") }
+    if t.nodes[root].is_text { fail markitdown.core.failed("AttributeError", "'XmlText' object has no attribute 'find_children'") }
+    t.root = root
+    t
+}
+
+/// Converts node `id` of `src` and answers the nodes that take its place: none for a comment,
+/// the children of `mc:Fallback` for collapsed alternate content, else one node.
+priv fn convert(src: markitdown.xmldom.Doc, id: u64, collapse: bool, mut t: XTree, depth: u64) -> Vec<u64> fails { markitdown.core.Error } {
+    if depth > MAX_XML_DEPTH { fail recursion_error() }
+    let n = src.nodes[id]
+    match n.kind {
+        .Text => {
+            let at = t.nodes.len()
+            t.nodes.push(XNode { is_text: true, text: n.text.clone() })
+            return [at]
+        },
+        .Element => {},
+        _ => return [],
+    }
+    let name = convert_name(n.uri, n.local)
+    let inner = collapse && name != "mc:AlternateContent"
+    let children: Vec<u64> = []
+    for c in src.children(id) {
+        let got = convert(src, c, inner, mut t, depth + 1)?
+        for g in got { children.push(g) }
+    }
+    if collapse && name == "mc:AlternateContent" {
+        for c in children {
+            if t.nodes[c].name == "mc:Fallback" { return t.nodes[c].children.clone() }
+        }
+        return []
+    }
+    let attrs: Vec<XAttr> = []
+    for a in n.attrs {
+        if a.qname == "xmlns" || a.qname.starts_with("xmlns:") { continue }
+        attrs.push(XAttr { name: convert_name(a.uri, a.local), value: a.value.clone() })
+    }
+    let at = t.nodes.len()
+    t.nodes.push(XNode { name, attrs, children })
+    [at]
+}
+
+/// The XML line-end and attribute-value normalization expat does and `xmldom` does not: `\r\n`
+/// and `\r` become `\n` everywhere, and a literal tab or line end inside an attribute value
+/// becomes a space. Character references such as `&#10;` are left alone, so they still decode to
+/// the character. CDATA sections are dropped, as minidom's tree has them as nodes mammoth skips.
+priv fn normalize_xml(data: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(data.len())
+    let n = data.len()
+    let i: u64 = 0
+    // 0: text, 1: tag, 2: comment, 3: CDATA, 4: other markup (`<?`, `<!`).
+    let state: u8 = 0
+    let quote: u8 = 0
+    while i < n {
+        let c = data[i]
+        if c == '\r' {
+            if i + 1 < n && data[i + 1] == '\n' { i += 1 }
+            if state != 3 { out.push_byte(if state == 1 && quote != 0 { ' ' } else { '\n' }) }
+            i += 1
+            continue
+        }
+        if state == 0 {
+            if c == '<' {
+                if has_at(data, i, "<!--") {
+                    state = 2
+                } else if has_at(data, i, "<![CDATA[") {
+                    state = 3
+                    i += 9
+                    continue
+                } else if has_at(data, i, "<!") || has_at(data, i, "<?") {
+                    state = 4
+                } else {
+                    state = 1
+                }
+            }
+            out.push_byte(c)
+        } else if state == 1 {
+            if quote != 0 {
+                if c == quote {
+                    quote = 0
+                    out.push_byte(c)
+                } else if c == '\n' || c == '\t' {
+                    out.push_byte(' ')
+                } else {
+                    out.push_byte(c)
+                }
+            } else {
+                if c == '"' || c == '\'' { quote = c }
+                if c == '>' { state = 0 }
+                out.push_byte(c)
+            }
+        } else if state == 2 {
+            if c == '>' && i >= 2 && data[i - 1] == '-' && data[i - 2] == '-' { state = 0 }
+            out.push_byte(c)
+        } else if state == 3 {
+            if has_at(data, i, "]]>") {
+                state = 0
+                i += 3
+                continue
+            }
+        } else {
+            if c == '>' { state = 0 }
+            out.push_byte(c)
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn has_at(data: [u8], at: u64, word: str) -> bool {
+    let w = std.bytes.of_str(word)
+    if at + w.len() > data.len() { return false }
+    for k in 0..w.len() {
+        if data[at + k] != w[k] { return false }
+    }
+    true
+}
+
+priv fn recursion_error() -> markitdown.core.Error {
+    markitdown.core.failed("RecursionError", "maximum recursion depth exceeded")
+}
+
+/// The attribute `name` of an element, or of the null element when `id` is `.None`. A repeated
+/// name answers its last value, as minidom's attribute dict does.
+priv fn x_attr(t: XTree, id: Option<u64>, name: str) -> Option<str> {
+    let .Some(i) = id else { return .None }
+    let found: Option<str> = .None
+    for a in t.nodes[i].attrs {
+        if a.name == name { found = .Some(a.value.clone()) }
+    }
+    found
+}
+
+/// `find_child`: the first child element called `name`.
+priv fn x_child(t: XTree, id: Option<u64>, name: str) -> Option<u64> {
+    let .Some(i) = id else { return .None }
+    for c in t.nodes[i].children {
+        if !t.nodes[c].is_text && t.nodes[c].name == name { return .Some(c) }
+    }
+    .None
+}
+
+/// `find_children`: every child element called `name`.
+priv fn x_children(t: XTree, id: Option<u64>, name: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let .Some(i) = id else { return out }
+    for c in t.nodes[i].children {
+        if !t.nodes[c].is_text && t.nodes[c].name == name { out.push(c) }
+    }
+    out
+}
+
+/// `_inner_text`: all text below a node.
+priv fn x_text(t: XTree, id: u64) -> str {
+    let out = ""
+    let stack: Vec<u64> = [id]
+    while (try stack.pop()).ok() is .Some(n) {
+        if t.nodes[n].is_text {
+            out.push(t.nodes[n].text)
+        } else {
+            let k = t.nodes[n].children.len()
+            while k > 0 {
+                k -= 1
+                stack.push(t.nodes[n].children[k])
+            }
+        }
+    }
+    out
+}

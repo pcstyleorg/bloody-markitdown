@@ -1,0 +1,52 @@
+Document
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Text "text"
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      NoteReference footnote "1"
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      NoteReference endnote "1"
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      NoteReference footnote "7"
+  Paragraph style_id=None style_name=None numbering=None alignment=None
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Text "commented"
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      CommentReference "0"
+Notes
+  Note footnote "1"
+    Paragraph style_id=None style_name=None numbering=None alignment=None
+      Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+        Text "duplicate footnote one"
+  Note footnote "2"
+    Paragraph style_id=None style_name=None numbering=None alignment=None
+      Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+        Text "footnote two with image "
+      Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+        Image alt="fn image" content_type="image/png" len=70 fnv=cfe0340b
+  Note footnote "3"
+    Paragraph style_id=None style_name=None numbering=None alignment=None
+      Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+        Text "third"
+  Note endnote "1"
+    Paragraph style_id=None style_name=None numbering=None alignment=None
+      Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+        Text "endnote one"
+Comments
+  Comment "0" author="Jane" initials="JD"
+    Paragraph style_id=None style_name=None numbering=None alignment=None
+      Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+        Text "comment zero"
+  Comment "1" author=None initials=None
+    Paragraph style_id=None style_name=None numbering=None alignment=None
+      Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+        Text "comment one"
+  Comment "2" author=None initials=None
+  Comment "3" author=None initials=None
+    Paragraph style_id=None style_name=None numbering=None alignment=None
+      Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+        Text "deleted in comment"
+      Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+        Text "joined in next comment"
+StyleMap None

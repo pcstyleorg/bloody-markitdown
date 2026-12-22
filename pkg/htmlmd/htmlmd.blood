@@ -29,7 +29,7 @@ pub fn convert_string(source: str, opts: markitdown.core.Options) -> markitdown.
 }
 
 priv fn convert_page(data: [u8], charset: Option<str>, opts: markitdown.core.Options, frames: u64) -> markitdown.core.Converted fails { markitdown.core.Error } {
-    let dom = markitdown.html.parse_bytes(data, .Some(charset.clone() ?? "utf-8"))
+    let dom = markitdown.html.try_parse_bytes(data, .Some(charset.clone() ?? "utf-8"))?
     for id in dom.find_all(markitdown.html.ROOT, ["script", "style"]) { dom.extract(id) }
     let target = dom.find(markitdown.html.ROOT, "body") ?? markitdown.html.ROOT
     let text = render(dom, target, opts, frames) catch {
