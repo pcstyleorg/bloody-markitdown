@@ -382,18 +382,14 @@ priv fn encoding(mut b: Book) -> str fails { markitdown.core.Error } {
 
 /// `unpack_string(data, pos, encoding, lenlen)`.
 priv fn unpack_string(data: [u8], pos: i64, encoding: str, lenlen: u64) -> str fails { markitdown.core.Error } {
-    need(data, pos, lenlen)?
-    let p = pos.to_u64()
-    let nchars = if lenlen == 1 { data[p].to_i64() } else { u16_at(data, p).to_i64() }
+    let nchars = unpack_len(data, pos, lenlen)?
     let at = pos + lenlen.to_i64()
     decode(pyslice(data, at, at + nchars), encoding)?
 }
 
 /// `unpack_string_update_pos(data, pos, encoding, lenlen)`.
 priv fn unpack_string_pos(data: [u8], pos: i64, encoding: str, lenlen: u64, mut newpos: i64) -> str fails { markitdown.core.Error } {
-    need(data, pos, lenlen)?
-    let p = pos.to_u64()
-    let nchars = if lenlen == 1 { data[p].to_i64() } else { u16_at(data, p).to_i64() }
+    let nchars = unpack_len(data, pos, lenlen)?
     let at = pos + lenlen.to_i64()
     newpos = at + nchars
     decode(pyslice(data, at, at + nchars), encoding)?
@@ -401,9 +397,7 @@ priv fn unpack_string_pos(data: [u8], pos: i64, encoding: str, lenlen: u64, mut 
 
 /// `unpack_unicode(data, pos, lenlen)`.
 priv fn unpack_unicode(data: [u8], pos: i64, lenlen: u64) -> str fails { markitdown.core.Error } {
-    need(data, pos, lenlen)?
-    let p = pos.to_u64()
-    let nchars = if lenlen == 1 { data[p].to_i64() } else { u16_at(data, p).to_i64() }
+    let nchars = unpack_len(data, pos, lenlen)?
     if nchars == 0 { return "" }
     let at = pos + lenlen.to_i64()
     let options = pyindex(data, at)?
@@ -423,9 +417,7 @@ priv fn unpack_unicode_pos(data: [u8], pos: i64, lenlen: u64, known_len: i64, mu
     let nchars = known_len
     let at = pos
     if lenlen > 0 {
-        need(data, pos, lenlen)?
-        let p = pos.to_u64()
-        nchars = if lenlen == 1 { data[p].to_i64() } else { u16_at(data, p).to_i64() }
+        nchars = unpack_len(data, pos, lenlen)?
         at += lenlen.to_i64()
     }
     if nchars == 0 && pyslice(data, at, data.len().to_i64()).is_empty() {
@@ -439,13 +431,11 @@ priv fn unpack_unicode_pos(data: [u8], pos: i64, lenlen: u64, known_len: i64, mu
     let rt: i64 = 0
     let sz: i64 = 0
     if richtext {
-        need(data, at, 2)?
-        rt = u16_at(data, at.to_u64()).to_i64()
+        rt = unpack_u16(data, at)?.to_i64()
         at += 2
     }
     if phonetic {
-        need(data, at, 4)?
-        sz = i32_at(data, at.to_u64()).to_i64()
+        sz = unpack_i32(data, at)?.to_i64()
         at += 4
     }
     let strg = if options & 0x01 != 0 {
@@ -526,21 +516,18 @@ priv fn handle_sst(mut b: Book, first: Vec<u8>) fails { markitdown.core.Error } 
     let pos: i64 = 8
     let i: i64 = 0
     while i < nstrings {
-        need(datatab[datainx], pos, 2)?
-        let nchars = u16_at(datatab[datainx], pos.to_u64()).to_i64()
+        let nchars = unpack_u16(datatab[datainx], pos)?.to_i64()
         pos += 2
         let options = pyindex(datatab[datainx], pos)?
         pos += 1
         let rtcount: i64 = 0
         let phosz: i64 = 0
         if options & 0x08 != 0 {
-            need(datatab[datainx], pos, 2)?
-            rtcount = u16_at(datatab[datainx], pos.to_u64()).to_i64()
+            rtcount = unpack_u16(datatab[datainx], pos)?.to_i64()
             pos += 2
         }
         if options & 0x04 != 0 {
-            need(datatab[datainx], pos, 4)?
-            phosz = i32_at(datatab[datainx], pos.to_u64()).to_i64()
+            phosz = unpack_i32(datatab[datainx], pos)?.to_i64()
             pos += 4
         }
         let acc = std.bytes.Bytes.new()

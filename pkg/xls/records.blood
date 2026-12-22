@@ -10,7 +10,7 @@ priv fn pack_range(frowx: u16, lrowx: u16, fcolx: u16, lcolx: u16) -> u64 {
 /// `get_nul_terminated_unicode` inside `Sheet.handle_hlink`: the offset after the string.
 priv fn skip_nul_terminated_unicode(data: [u8], ofs: i64) -> i64 fails { markitdown.core.Error } {
     need(data, ofs, 4)?
-    let nb = u32_at(data, ofs.to_u64()).to_i64() * 2
+    let nb = u32_at(data, span(data.len(), ofs, ofs + 4).lo).to_i64() * 2
     let at = ofs + 4
     let _ = utf16le(pyslice(data, at, at + nb))?
     at + nb
