@@ -51,28 +51,66 @@ priv fn knows_bytes(decoded: Decoded, bytes: ByteSet) -> bool {
     true
 }
 
-/// Whether two codecs give the data the same text. `seen` are the bytes of the data.
-priv fn same_text(a: Decoded, b: Decoded, data: [u8], seen: ByteSet) -> bool {
-    match (a, b) {
-        (.Text(x), .Text(y)) => x == y,
-        (.Text(text), .Table(table)) => is_table_text(table, text, data),
-        (.Table(table), .Text(text)) => is_table_text(table, text, data),
-        (.Table(x), .Table(y)) => {
+/// How many bytes Python stores each character of the text in: 1 up to U+00FF, 2 up to U+FFFF,
+/// or 4. `seen` are the bytes of the data.
+priv fn stored_width(decoded: Decoded, seen: ByteSet) -> u64 {
+    let highest: u32 = 0
+    match decoded {
+        .Table(table) => {
+            for b in 0..256 {
+                if seen.has(b) { highest = std.num.max(highest, table[b]) }
+            }
+        }
+        .Text(text) => {
+            let bytes: [u8] = text
+            let lead: u8 = 0
+            for b in bytes { lead = std.num.max(lead, b) }
+            // The first bytes of U+0100 and U+10000 in UTF-8.
+            highest = if lead >= 0xF0 { 0x10000 } else if lead >= 0xC4 { 0x100 } else { 0 }
+        }
+    }
+    if highest >= 0x10000 { 4 } else if highest >= 0x100 { 2 } else { 1 }
+}
+
+/// Whether two texts have the same `fingerprint`, which is Python's `hash(str)`. That hashes the
+/// bytes a string is stored in, so besides equal texts it takes the UTF-16 reading of some data
+/// for the same as its Latin-1 reading: both store the data itself.
+priv fn same_fingerprint(a: Match, b: Match, data: [u8], seen: ByteSet) -> bool {
+    if a.chars * a.width != b.chars * b.width { return false }
+    if a.width > b.width { return same_fingerprint(b, a, data, seen) }
+    if a.width == b.width {
+        if a.decoded is .Text(x) && b.decoded is .Text(y) { return x == y }
+        if a.decoded is .Table(x) && b.decoded is .Table(y) {
             for i in 0..256 {
                 if x[i] != y[i] && seen.has(i) { return false }
             }
-            true
+            return true
         }
     }
+    let at_a: u64 = 0
+    let at_b: u64 = 0
+    for _ in 0..b.chars {
+        let joined: u32 = 0
+        for i in 0..b.width / a.width { joined |= next_char(a.decoded, data, mut at_a) << (8 * a.width * i).to_u32() }
+        if joined != next_char(b.decoded, data, mut at_b) { return false }
+    }
+    true
 }
 
-priv fn is_table_text(table: Vec<u32>, text: str, data: [u8]) -> bool {
-    let at: u64 = 0
-    for c in text.chars() {
-        if at == data.len() || table[data[at].to_u64()] != c { return false }
-        at += 1
+/// The character at `at`, which moves past it.
+priv fn next_char(decoded: Decoded, data: [u8], mut at: u64) -> u32 {
+    match decoded {
+        .Table(table) => {
+            at += 1
+            table[data[at - 1].to_u64()]
+        }
+        .Text(text) => {
+            let d = std.text.decode_char(text, at)
+            at += d.len
+            let c: u32 = d.c
+            c
+        }
     }
-    at == data.len()
 }
 
 /// The whole text.

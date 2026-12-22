@@ -27,8 +27,9 @@ priv struct Match {
     chaos: f64
     coherence: f64
     decoded: Decoded
-    /// How many characters the text has.
+    /// How many characters the text has, and how many bytes Python stores each in.
     chars: u64
+    width: u64
 }
 
 /// The byte order mark or signature the data starts with.
@@ -111,7 +112,7 @@ priv fn best_match(data: [u8]) -> Option<Match> {
             }
             let falls_back = candidate == declared || candidate == TRY_ASCII || candidate == TRY_UTF_8 || any_unicode
             if !falls_back || undecodable || !knows_bytes(decoded, seen) { continue }
-            let fallback: Option<Match> = .Some(Match { candidate, chaos: MESS_LIMIT, coherence: 0.0, decoded, chars })
+            let fallback: Option<Match> = .Some(Match { candidate, chaos: MESS_LIMIT, coherence: 0.0, decoded, chars, width: 1 })
             if candidate == declared {
                 fallback_declared = fallback
             } else if candidate == TRY_ASCII {
@@ -124,7 +125,8 @@ priv fn best_match(data: [u8]) -> Option<Match> {
         if !knows_bytes(decoded, seen) { continue }
 
         let coherence = if candidate == TRY_ASCII { 0.0 } else { best_coherence(mut probes, sampled, languages) }
-        let found = Match { candidate, chaos: mess, coherence, decoded, chars }
+        let width = stored_width(decoded, seen)
+        let found = Match { candidate, chaos: mess, coherence, decoded, chars, width }
         if signed { return .Some(found) }
         if candidate == declared || candidate == TRY_ASCII || candidate == TRY_UTF_8 {
             if mess == 0.0 { return .Some(found) }
@@ -227,7 +229,7 @@ priv fn is_name_byte(b: u8) -> bool {
 priv fn add_match(mut matches: Vec<Match>, move found: Match, data: [u8], seen: ByteSet) {
     if data.len() < LARGE_DATA {
         for m in matches {
-            if m.chaos == found.chaos && m.chars == found.chars && same_text(m.decoded, found.decoded, data, seen) { return }
+            if m.chaos == found.chaos && same_fingerprint(m, found, data, seen) { return }
         }
     }
     matches.push(found)
