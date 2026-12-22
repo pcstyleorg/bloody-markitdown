@@ -1,0 +1,87 @@
+{
+ "name": "cu_retry_after_polling",
+ "kind": "cu",
+ "note": "",
+ "ctor": {
+  "endpoint": "https://example.cognitiveservices.azure.com/",
+  "credential": "k"
+ },
+ "info": {
+  "extension": ".pdf",
+  "mimetype": "application/pdf"
+ },
+ "data_b64": "eA==",
+ "responses": [
+  {
+   "status": 202,
+   "headers": {
+    "Operation-Location": "https://example.cognitiveservices.azure.com/contentunderstanding/analyzerResults/op-1?api-version=2026-06-01-preview"
+   },
+   "body_b64": ""
+  },
+  {
+   "status": 200,
+   "headers": {
+    "Content-Type": "application/json",
+    "Retry-After": "4"
+   },
+   "body_b64": "eyJpZCI6ICJvcC0xIiwgInN0YXR1cyI6ICJSdW5uaW5nIn0="
+  },
+  {
+   "status": 200,
+   "headers": {
+    "Content-Type": "application/json"
+   },
+   "body_b64": "eyJpZCI6ICJvcC0xIiwgInN0YXR1cyI6ICJOb3RTdGFydGVkIn0="
+  },
+  {
+   "status": 200,
+   "headers": {
+    "Content-Type": "application/json"
+   },
+   "body_b64": "eyJpZCI6ICJvcC0xIiwgInN0YXR1cyI6ICJTdWNjZWVkZWQiLCAicmVzdWx0IjogeyJhbmFseXplcklkIjogInByZWJ1aWx0LWRvY3VtZW50U2VhcmNoIiwgImFwaVZlcnNpb24iOiAiMjAyNi0wNi0wMS1wcmV2aWV3IiwgImNyZWF0ZWRBdCI6ICIyMDI2LTAxLTAxVDAwOjAwOjAwWiIsICJjb250ZW50cyI6IFt7ImtpbmQiOiAiZG9jdW1lbnQiLCAibWltZVR5cGUiOiAiYXBwbGljYXRpb24vcGRmIiwgIm1hcmtkb3duIjogImRvbmUifV19fQ=="
+  }
+ ],
+ "accepts": true,
+ "markdown": "---\nmimeType: application/pdf\n---\n<!-- InputPageNumber: 1 -->\n\ndone",
+ "requests": [
+  {
+   "method": "POST",
+   "url": "https://example.cognitiveservices.azure.com//contentunderstanding/analyzers/prebuilt-documentSearch:analyzeBinary?stringEncoding=codePoint&api-version=2026-06-01-preview",
+   "headers": {
+    "accept": "application/json",
+    "content-type": "application/pdf",
+    "ocp-apim-subscription-key": "k"
+   },
+   "body_b64": "eA=="
+  },
+  {
+   "method": "GET",
+   "url": "https://example.cognitiveservices.azure.com/contentunderstanding/analyzerResults/op-1?api-version=2026-06-01-preview",
+   "headers": {
+    "ocp-apim-subscription-key": "k"
+   },
+   "body_b64": ""
+  },
+  {
+   "method": "GET",
+   "url": "https://example.cognitiveservices.azure.com/contentunderstanding/analyzerResults/op-1?api-version=2026-06-01-preview",
+   "headers": {
+    "ocp-apim-subscription-key": "k"
+   },
+   "body_b64": ""
+  },
+  {
+   "method": "GET",
+   "url": "https://example.cognitiveservices.azure.com/contentunderstanding/analyzerResults/op-1?api-version=2026-06-01-preview",
+   "headers": {
+    "ocp-apim-subscription-key": "k"
+   },
+   "body_b64": ""
+  }
+ ],
+ "sleeps": [
+  4.0,
+  3
+ ]
+}

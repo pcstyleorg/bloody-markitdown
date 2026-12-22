@@ -1,0 +1,72 @@
+{
+ "name": "di_canceled_operation",
+ "kind": "docintel",
+ "note": "",
+ "ctor": {
+  "endpoint": "https://example.cognitiveservices.azure.com/",
+  "credential": "k"
+ },
+ "info": {
+  "extension": ".pdf",
+  "mimetype": "application/pdf"
+ },
+ "data_b64": "eA==",
+ "responses": [
+  {
+   "status": 202,
+   "headers": {
+    "Operation-Location": "https://example.cognitiveservices.azure.com/documentintelligence/documentModels/prebuilt-layout/analyzeResults/r-123?api-version=2024-11-30"
+   },
+   "body_b64": ""
+  },
+  {
+   "status": 200,
+   "headers": {
+    "Content-Type": "application/json",
+    "Retry-After": "2"
+   },
+   "body_b64": "eyJzdGF0dXMiOiAicnVubmluZyJ9"
+  },
+  {
+   "status": 200,
+   "headers": {
+    "Content-Type": "application/json"
+   },
+   "body_b64": "eyJzdGF0dXMiOiAiY2FuY2VsZWQifQ=="
+  }
+ ],
+ "accepts": true,
+ "error_type": "HttpResponseError",
+ "error": "Operation returned an invalid status 'OK'\nContent: {\"status\": \"canceled\"}",
+ "requests": [
+  {
+   "method": "POST",
+   "url": "https://example.cognitiveservices.azure.com//documentintelligence/documentModels/prebuilt-layout:analyze?api-version=2024-11-30&features=&outputContentFormat=markdown",
+   "headers": {
+    "accept": "application/json",
+    "content-type": "application/json",
+    "ocp-apim-subscription-key": "k"
+   },
+   "body_b64": "eyJiYXNlNjRTb3VyY2UiOiAiZUE9PSJ9"
+  },
+  {
+   "method": "GET",
+   "url": "https://example.cognitiveservices.azure.com/documentintelligence/documentModels/prebuilt-layout/analyzeResults/r-123?api-version=2024-11-30",
+   "headers": {
+    "ocp-apim-subscription-key": "k"
+   },
+   "body_b64": ""
+  },
+  {
+   "method": "GET",
+   "url": "https://example.cognitiveservices.azure.com/documentintelligence/documentModels/prebuilt-layout/analyzeResults/r-123?api-version=2024-11-30",
+   "headers": {
+    "ocp-apim-subscription-key": "k"
+   },
+   "body_b64": ""
+  }
+ ],
+ "sleeps": [
+  2.0
+ ]
+}

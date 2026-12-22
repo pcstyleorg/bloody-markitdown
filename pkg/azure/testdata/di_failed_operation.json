@@ -1,0 +1,54 @@
+{
+ "name": "di_failed_operation",
+ "kind": "docintel",
+ "note": "",
+ "ctor": {
+  "endpoint": "https://example.cognitiveservices.azure.com/",
+  "credential": "k"
+ },
+ "info": {
+  "extension": ".pdf",
+  "mimetype": "application/pdf"
+ },
+ "data_b64": "eA==",
+ "responses": [
+  {
+   "status": 202,
+   "headers": {
+    "Operation-Location": "https://example.cognitiveservices.azure.com/documentintelligence/documentModels/prebuilt-layout/analyzeResults/r-123?api-version=2024-11-30"
+   },
+   "body_b64": ""
+  },
+  {
+   "status": 200,
+   "headers": {
+    "Content-Type": "application/json"
+   },
+   "body_b64": "eyJzdGF0dXMiOiAiZmFpbGVkIiwgImVycm9yIjogeyJjb2RlIjogIkludGVybmFsU2VydmVyRXJyb3IiLCAibWVzc2FnZSI6ICJBbiB1bmV4cGVjdGVkIGVycm9yIG9jY3VycmVkLiJ9fQ=="
+  }
+ ],
+ "accepts": true,
+ "error_type": "HttpResponseError",
+ "error": "(InternalServerError) An unexpected error occurred.\nCode: InternalServerError\nMessage: An unexpected error occurred.",
+ "requests": [
+  {
+   "method": "POST",
+   "url": "https://example.cognitiveservices.azure.com//documentintelligence/documentModels/prebuilt-layout:analyze?api-version=2024-11-30&features=&outputContentFormat=markdown",
+   "headers": {
+    "accept": "application/json",
+    "content-type": "application/json",
+    "ocp-apim-subscription-key": "k"
+   },
+   "body_b64": "eyJiYXNlNjRTb3VyY2UiOiAiZUE9PSJ9"
+  },
+  {
+   "method": "GET",
+   "url": "https://example.cognitiveservices.azure.com/documentintelligence/documentModels/prebuilt-layout/analyzeResults/r-123?api-version=2024-11-30",
+   "headers": {
+    "ocp-apim-subscription-key": "k"
+   },
+   "body_b64": ""
+  }
+ ],
+ "sleeps": []
+}

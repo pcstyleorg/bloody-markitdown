@@ -1,0 +1,59 @@
+{
+ "name": "di_docx_token_features",
+ "kind": "docintel",
+ "note": "",
+ "ctor": {
+  "endpoint": "https://example.cognitiveservices.azure.com",
+  "credential": "token",
+  "features": [
+   "ocrHighResolution"
+  ],
+  "query_fields": [
+   "VendorName"
+  ]
+ },
+ "info": {
+  "extension": ".docx",
+  "mimetype": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+ },
+ "data_b64": "UEsDBGRvY3g=",
+ "responses": [
+  {
+   "status": 202,
+   "headers": {
+    "Operation-Location": "https://example.cognitiveservices.azure.com/documentintelligence/documentModels/prebuilt-layout/analyzeResults/r-123?api-version=2024-11-30"
+   },
+   "body_b64": ""
+  },
+  {
+   "status": 200,
+   "headers": {
+    "Content-Type": "application/json"
+   },
+   "body_b64": "eyJzdGF0dXMiOiAic3VjY2VlZGVkIiwgImNyZWF0ZWREYXRlVGltZSI6ICIyMDI2LTAxLTAxVDAwOjAwOjAwWiIsICJhbmFseXplUmVzdWx0IjogeyJhcGlWZXJzaW9uIjogIjIwMjQtMTEtMzAiLCAibW9kZWxJZCI6ICJwcmVidWlsdC1sYXlvdXQiLCAiY29udGVudCI6ICJkb2N4IGJvZHkifX0="
+  }
+ ],
+ "accepts": true,
+ "markdown": "docx body",
+ "requests": [
+  {
+   "method": "POST",
+   "url": "https://example.cognitiveservices.azure.com/documentintelligence/documentModels/prebuilt-layout:analyze?api-version=2024-11-30&features=&outputContentFormat=markdown",
+   "headers": {
+    "accept": "application/json",
+    "authorization": "Bearer tok-abc",
+    "content-type": "application/json"
+   },
+   "body_b64": "eyJiYXNlNjRTb3VyY2UiOiAiVUVzREJHUnZZM2c9In0="
+  },
+  {
+   "method": "GET",
+   "url": "https://example.cognitiveservices.azure.com/documentintelligence/documentModels/prebuilt-layout/analyzeResults/r-123?api-version=2024-11-30",
+   "headers": {
+    "authorization": "Bearer tok-abc"
+   },
+   "body_b64": ""
+  }
+ ],
+ "sleeps": []
+}

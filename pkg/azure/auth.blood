@@ -20,3 +20,15 @@ pub fn auth_header(credential: Credential, scope: str) -> (str, str) needs { htt
         .Default => fail markitdown.core.failed("ClientAuthenticationError", "DefaultAzureCredential is not ported yet"),
     }
 }
+
+/// What the converters do with a missing credential: `AzureKeyCredential(AZURE_API_KEY)` when
+/// that variable is set, else `DefaultAzureCredential`.
+pub fn resolve_credential(c: Credential) -> Credential needs { std.sys.Env } {
+    match c {
+        .Default => match std.sys.Env.var("AZURE_API_KEY") {
+            .Some(k) => .Key(k),
+            .None => .Default,
+        },
+        _ => c.clone(),
+    }
+}
