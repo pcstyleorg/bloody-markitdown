@@ -1,0 +1,186 @@
+namespace markitdown.ppt
+
+// Shapes: the Office Art records of a slide's drawing (MS-ODRAW 2.2) and what PowerPoint adds to them.
+
+/// Where a shape is, in units that only compare. A shape without a position comes first, as in the
+/// original.
+@derive(Copy)
+priv struct Place {
+    top: i64 = std.i64.MIN
+    left: i64 = std.i64.MIN
+}
+
+priv fn by_place(a: Place, b: Place) -> Ordering {
+    let t = a.top.cmp(b.top)
+    if t is .Equal { a.left.cmp(b.left) } else { t }
+}
+
+/// What one shape's records say about it. A shape without the atom that has its flags is as good as
+/// deleted.
+priv struct Shape {
+    /// The shape type (MSOSPT).
+    form: u64 = 0
+    id: u32 = 0
+    flags: u32 = FLAG_DELETED
+    /// The type of placeholder (PlaceholderEnum), or 0.
+    placeholder: u8 = 0
+    place: Place = Place {}
+    name: Span = Span {}
+    description: Span = Span {}
+    /// The name of the file that a picture came from.
+    file: Span = Span {}
+    text: Option<Span> = .None
+    /// The text of WordArt.
+    art: Span = Span {}
+    /// The external object that the shape shows: a document, a control, a sound or a film.
+    object: Option<u32> = .None
+    /// Whether the shape is a group that forms a table.
+    is_table: bool = false
+}
+
+priv const FLAG_GROUP: u32 = 0x001
+priv const FLAG_DELETED: u32 = 0x008
+/// The shape shows an embedded document or a control.
+priv const FLAG_OLE: u32 = 0x010
+priv const FLAG_CONNECTOR: u32 = 0x100
+priv const FORM_LINE: u64 = 20
+priv const FORM_PICTURE: u64 = 75
+
+priv const OPT_ROTATION: u64 = 0x0004
+priv const OPT_ART: u64 = 0x00C0
+priv const OPT_FILE: u64 = 0x0105
+priv const OPT_NAME: u64 = 0x0380
+priv const OPT_DESCRIPTION: u64 = 0x0381
+priv const OPT_TABLE: u64 = 0x039F
+
+/// Reads the records of a shape container.
+priv fn read_shape(d: [u8], s: Span) -> Shape requires s.at <= s.end && s.end <= d.len() {
+    let shape = Shape {}
+    let rotation: i64 = 0
+    let anchor: Option<[i64; 4]> = .None
+    let at = s.at
+    while has_record(at, s.end) {
+        let r = record_at(d, at, s.end)
+        let b = r.body
+        match r.kind {
+            RT_SHAPE_ATOM if size(b) >= 8 => {
+                shape.form = r.instance
+                shape.id = u32_at(d, b.at)
+                shape.flags = u32_at(d, b.at + 4)
+            },
+            RT_OPTIONS | RT_SECONDARY_OPTIONS | RT_TERTIARY_OPTIONS => read_options(mut shape, mut rotation, d, r),
+            RT_CLIENT_ANCHOR => anchor = client_anchor(d, b),
+            RT_CHILD_ANCHOR if size(b) >= 16 => anchor = .Some([i32_at(d, b.at + 4), i32_at(d, b.at), i32_at(d, b.at + 8), i32_at(d, b.at + 12)]),
+            RT_CLIENT_DATA => read_client_data(mut shape, d, b),
+            RT_CLIENT_TEXTBOX => shape.text = .Some(b),
+            _ => {},
+        }
+        at = b.end
+    }
+    if anchor is .Some(a) { shape.place = place_of(a, rotation) }
+    shape
+}
+
+/// A ClientAnchor as top, left, right and bottom, in numbers of 16 or 32 bits.
+priv fn client_anchor(d: [u8], s: Span) -> Option<[i64; 4]> requires s.at <= s.end && s.end <= d.len() {
+    if size(s) >= 16 { return .Some([i32_at(d, s.at), i32_at(d, s.at + 4), i32_at(d, s.at + 8), i32_at(d, s.at + 12)]) }
+    if size(s) < 8 { return .None }
+    .Some([i16_at(d, s.at), i16_at(d, s.at + 2), i16_at(d, s.at + 4), i16_at(d, s.at + 6)])
+}
+
+priv fn i16_at(d: [u8], at: u64) -> i64 requires at <= d.len() && d.len() - at >= 2 { u16_at(d, at).to_i16().to_i64() }
+
+/// Half a turn in the 16.16 fixed-point degrees of a rotation.
+priv const HALF_TURN: i64 = 180 << 16
+
+/// The place of a shape from its top, left, right and bottom. For a shape turned by about a quarter,
+/// those describe the turned shape, and a .pptx has the shape before it is turned. Doubled, so that
+/// its middle is exact.
+priv fn place_of(a: [i64; 4], rotation: i64) -> Place {
+    let turned = ((rotation % HALF_TURN) + HALF_TURN) % HALF_TURN
+    if turned < HALF_TURN / 4 || turned >= HALF_TURN / 4 * 3 { return Place { top: a[0] * 2, left: a[1] * 2 } }
+    let width = a[2] - a[1]
+    let height = a[3] - a[0]
+    Place { top: a[0] + a[3] - width, left: a[1] + a[2] - height }
+}
+
+/// Reads a property table: entries of 6 bytes, and after them the values that do not fit in one.
+priv fn read_options(mut shape: Shape, mut rotation: i64, d: [u8], r: Record) requires r.body.at <= r.body.end && r.body.end <= d.len() {
+    let b = r.body
+    let count = r.instance
+    if count > size(b) / 6 { return }
+    let value_at = b.at + count * 6
+    for i in 0..count {
+        let at = b.at + i * 6
+        let word = u16_at(d, at)
+        let value = u32_at(d, at + 2)
+        let data = Span {}
+        if word & 0x8000 != 0 {
+            if value.to_u64() > b.end - value_at { return }
+            data = Span { at: value_at, end: value_at + value.to_u64() }
+            value_at = data.end
+        }
+        match word & 0x3FFF {
+            OPT_ROTATION => rotation = value.to_i32().to_i64(),
+            OPT_ART => shape.art = data,
+            OPT_FILE => shape.file = data,
+            OPT_NAME => shape.name = data,
+            OPT_DESCRIPTION => shape.description = data,
+            OPT_TABLE => shape.is_table = value & 1 != 0,
+            _ => {},
+        }
+    }
+}
+
+priv fn read_client_data(mut shape: Shape, d: [u8], s: Span) requires s.at <= s.end && s.end <= d.len() {
+    let at = s.at
+    while has_record(at, s.end) {
+        let r = record_at(d, at, s.end)
+        match r.kind {
+            RT_PLACEHOLDER_ATOM if size(r.body) >= 5 => shape.placeholder = d[r.body.at + 4],
+            RT_EXTERNAL_OBJECT_REF_ATOM if size(r.body) >= 4 => shape.object = .Some(u32_at(d, r.body.at)),
+            _ => {},
+        }
+        at = r.body.end
+    }
+}
+
+/// One thing a slide shows.
+priv enum Item {
+    Shape(Shape)
+    /// A group and the span of its shapes.
+    Group { shape: Shape, members: Span }
+    /// The date, number or footer of a slide, which only the master has a shape for.
+    Field(u64)
+}
+
+priv struct Placed { place: Place, item: Item }
+
+/// The shapes of a group container in their order, except the one that stands for the group itself.
+priv fn members_of(d: [u8], s: Span) -> Vec<Placed> requires s.at <= s.end && s.end <= d.len() {
+    let found: Vec<Placed> = []
+    let at = s.at
+    while has_record(at, s.end) {
+        let r = record_at(d, at, s.end)
+        if r.kind == RT_SHAPE_CONTAINER {
+            let shape = read_shape(d, r.body)
+            if shape.flags & (FLAG_GROUP | FLAG_DELETED) == 0 { found.push(Placed { place: shape.place, item: .Shape(move shape) }) }
+        } else if r.kind == RT_GROUP_CONTAINER {
+            let shape = if child(d, r.body, RT_SHAPE_CONTAINER) is .Some(own) { read_shape(d, own.body) } else { Shape {} }
+            if shape.flags & FLAG_DELETED == 0 { found.push(Placed { place: shape.place, item: .Group { shape: move shape, members: r.body } }) }
+        }
+        at = r.body.end
+    }
+    found
+}
+
+/// The shapes of the drawing in a slide, master or notes container.
+priv fn drawing_of(d: [u8], page: Span) -> Vec<Placed> requires page.at <= page.end && page.end <= d.len() {
+    let drawing = child(d, page, RT_DRAWING) ?? return []
+    if !holds(d, drawing.body) { return [] }
+    let dg = child(d, drawing.body, RT_DRAWING_CONTAINER) ?? return []
+    if !holds(d, dg.body) { return [] }
+    let root = child(d, dg.body, RT_GROUP_CONTAINER) ?? return []
+    if !holds(d, root.body) { return [] }
+    members_of(d, root.body)
+}

@@ -1,0 +1,178 @@
+namespace markitdown.ppt
+
+// Text (MS-PPT 2.9). A text is a TextHeaderAtom, one atom of characters, and atoms about them, some
+// of which name a character that stands for a field such as the slide number.
+
+@derive(Copy)
+priv struct Text {
+    chars: Span = Span {}
+    /// Whether `chars` holds UTF-16 and not one byte for each character.
+    wide: bool = false
+    /// The records after the characters.
+    rest: Span = Span {}
+}
+
+/// What the fields of a slide's text show.
+@derive(Copy)
+priv struct Fields {
+    number: u64
+    footers: Footers
+}
+
+/// A HeadersFootersContainer: which of a slide's date, number, header and footer are shown, and
+/// their text, which is UTF-16.
+@derive(Copy)
+priv struct Footers {
+    flags: u64 = 0
+    date: Span = Span {}
+    header: Span = Span {}
+    footer: Span = Span {}
+}
+
+priv const HAS_DATE: u64 = 1
+priv const HAS_FIXED_DATE: u64 = 4
+priv const HAS_NUMBER: u64 = 8
+priv const HAS_FOOTER: u64 = 32
+
+priv fn footers_in(d: [u8], s: Span) -> Footers requires s.at <= s.end && s.end <= d.len() {
+    let f = Footers {}
+    let at = s.at
+    while has_record(at, s.end) {
+        let r = record_at(d, at, s.end)
+        if r.kind == RT_HEADERS_FOOTERS_ATOM && size(r.body) >= 4 {
+            f.flags = u16_at(d, r.body.at + 2)
+        } else if r.kind == RT_CSTRING {
+            match r.instance {
+                0 => f.date = r.body,
+                1 => f.header = r.body,
+                2 => f.footer = r.body,
+                _ => {},
+            }
+        }
+        at = r.body.end
+    }
+    f
+}
+
+/// Adds record `r` to the texts it belongs to: a header starts a text, and the rest go to the last.
+priv fn add_text_record(mut texts: Vec<Text>, r: Record) {
+    if r.kind == RT_TEXT_HEADER_ATOM {
+        texts.push(Text {})
+        return
+    }
+    if texts.is_empty() { return }
+    let last = texts.len() - 1
+    if r.kind == RT_TEXT_CHARS_ATOM || r.kind == RT_TEXT_BYTES_ATOM {
+        texts[last].chars = r.body
+        texts[last].wide = r.kind == RT_TEXT_CHARS_ATOM
+        texts[last].rest = Span { at: r.body.end, end: r.body.end }
+    } else if texts[last].rest.end != 0 {
+        texts[last].rest.end = r.body.end
+    }
+}
+
+/// The texts in a text box.
+priv fn texts_in(d: [u8], s: Span) -> Vec<Text> requires s.at <= s.end && s.end <= d.len() {
+    let texts: Vec<Text> = []
+    let at = s.at
+    while has_record(at, s.end) {
+        let r = record_at(d, at, s.end)
+        add_text_record(mut texts, r)
+        at = r.body.end
+    }
+    texts
+}
+
+/// A character that a field replaces: its index, and the type of the record that says so.
+@derive(Copy)
+priv struct Mark { index: u64, kind: u64 }
+
+priv fn marks_in(d: [u8], s: Span) -> Vec<Mark> requires s.at <= s.end && s.end <= d.len() {
+    let marks: Vec<Mark> = []
+    let at = s.at
+    while has_record(at, s.end) {
+        let r = record_at(d, at, s.end)
+        match r.kind {
+            RT_SLIDE_NUMBER_MC | RT_DATE_TIME_MC | RT_GENERIC_DATE_MC | RT_HEADER_MC | RT_FOOTER_MC | RT_RTF_DATE_TIME_MC if size(r.body) >= 4 => marks.push(Mark { index: u32_at(d, r.body.at).to_u64(), kind: r.kind }),
+            _ => {},
+        }
+        at = r.body.end
+    }
+    marks.sort_by { a, b => a.index.cmp(b.index) }
+    marks
+}
+
+/// Writes `t` with a line for each paragraph and, as python-pptx does, a vertical tab for each line
+/// break. A date that PowerPoint takes from the clock is left out.
+priv fn push_text(mut out: std.text.Builder, mut fuel: Fuel, d: [u8], t: Text, fields: Fields) fails { markitdown.core.Error }
+    requires t.chars.at <= t.chars.end && t.chars.end <= d.len() && t.rest.at <= t.rest.end && t.rest.end <= d.len()
+{
+    spend(mut fuel, size(t.chars))?
+    spend(mut fuel, size(t.rest))?
+    let width: u64 = if t.wide { 2 } else { 1 }
+    let at = t.chars.at
+    for m in marks_in(d, t.rest) {
+        if m.index >= size(t.chars) / width { break }
+        let to = t.chars.at + m.index * width
+        if to < at { continue }
+        push_chars(mut out, d, Span { at, end: to }, t.wide)
+        let words = match m.kind {
+            RT_GENERIC_DATE_MC => fields.footers.date,
+            RT_HEADER_MC => fields.footers.header,
+            RT_FOOTER_MC => fields.footers.footer,
+            _ => Span {},
+        }
+        if m.kind == RT_SLIDE_NUMBER_MC { out.push_u64(fields.number) }
+        spend(mut fuel, size(words))?
+        push_chars(mut out, d, words, true)
+        at = to + width
+    }
+    push_chars(mut out, d, Span { at, end: t.chars.end }, t.wide)
+}
+
+/// Writes the characters in `s`, in UTF-16 or one byte each.
+priv fn push_chars(mut out: std.text.Builder, d: [u8], s: Span, wide: bool) requires s.at <= s.end && s.end <= d.len() {
+    if !wide {
+        for at in s.at..s.end {
+            let b = d[at]
+            push_char(mut out, if b >= 0x80 && b < 0xA0 { WINDOWS_1252[(b - 0x80).to_u64()] } else { b.to_u32() })
+        }
+        return
+    }
+    let at = s.at
+    while s.end - at >= 2 {
+        let c = u16_at(d, at).to_u32()
+        at += 2
+        if c < 0xD800 || c > 0xDFFF {
+            push_char(mut out, c)
+            continue
+        }
+        let low: u32 = if s.end - at >= 2 { u16_at(d, at).to_u32() } else { 0 }
+        if c <= 0xDBFF && low >= 0xDC00 && low <= 0xDFFF {
+            let _ = out.push_scalar(0x10000 + ((c - 0xD800) << 10) + (low - 0xDC00))
+            at += 2
+        } else {
+            let _ = out.push_scalar(0xFFFD)
+        }
+    }
+}
+
+/// What a TextBytesAtom means by bytes 0x80 to 0x9F. The specification calls them control characters,
+/// but the programs that wrote them used the Windows code page, and LibreOffice reads them so.
+priv const WINDOWS_1252: [u32; 32] = [
+    0x20AC, 0x81, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x8D, 0x017D, 0x8F,
+    0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x9D, 0x017E, 0x0178,
+]
+
+/// Writes one character that is not a surrogate, or nothing for one that XML, and so a .pptx, cannot hold.
+priv fn push_char(mut out: std.text.Builder, c: u32) {
+    match c {
+        '\r' => out.push_byte('\n'),
+        '\t' | '\n' | 0x0B => out.push_byte(c.to_u8()),
+        0xFFFE | 0xFFFF => {},
+        _ if c < 0x20 => {},
+        _ => {
+            let _ = out.push_scalar(c)
+        },
+    }
+}

@@ -1,0 +1,321 @@
+/// Properties of reading presentations that the test writes itself, record by record.
+namespace markitdown.ppt
+
+/// A stream under construction.
+priv struct Writer {
+    d: std.bytes.Bytes
+    /// Where each object is, as the next save will list it: its identifier and offset.
+    moved: Vec<(u32, u32)> = []
+    last_edit: u32 = 0
+}
+
+priv fn atom(mut out: std.bytes.Bytes, kind: u64, instance: u64, body: [u8]) { push_record(mut out, kind, instance << 4, body) }
+
+/// A record that holds records.
+priv fn container(mut out: std.bytes.Bytes, kind: u64, instance: u64, body: [u8]) { push_record(mut out, kind, (instance << 4) | 15, body) }
+
+priv fn push_record(mut out: std.bytes.Bytes, kind: u64, head: u64, body: [u8]) {
+    out.push_u16_le(head.to_u16())
+    out.push_u16_le(kind.to_u16())
+    out.push_u32_le(body.len().to_u32())
+    out.push_bytes(body)
+}
+
+/// Little-endian words of 4 bytes.
+priv fn words(xs: [u32]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for x in xs { out.push_u32_le(x) }
+    out
+}
+
+/// Writes an object, which replaces any that has the same identifier.
+priv fn Writer.put(mut w: Writer, id: u32, kind: u64, body: [u8]) {
+    w.moved.push((id, w.d.len().to_u32()))
+    container(mut w.d, kind, 0, body)
+}
+
+/// Ends a save: lists the objects written since the one before.
+priv fn Writer.save(mut w: Writer) {
+    let list = std.bytes.Bytes.new()
+    for m in w.moved {
+        list.push_u32_le((1 << 20) | m.0)
+        list.push_u32_le(m.1)
+    }
+    let directory = w.d.len().to_u32()
+    atom(mut w.d, RT_PERSIST_DIRECTORY_ATOM, 0, list)
+    let edit = w.d.len().to_u32()
+    atom(mut w.d, RT_USER_EDIT_ATOM, 0, words([0, 0x03000000, w.last_edit, directory, 1, 0, 0]))
+    w.last_edit = edit
+    w.moved.clear()
+}
+
+priv fn current_user(edit: u32) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    atom(mut out, RT_CURRENT_USER_ATOM, 0, words([20, 0xE391C05F, edit, 0, 0]))
+    out
+}
+
+/// Draws a text, and writes the records for it: a header, and characters of one byte or of two.
+priv fn draw_text(mut t: std.Tape, mut out: std.bytes.Bytes) -> str {
+    let text = ""
+    let bytes = std.bytes.Bytes.new()
+    let wide = t.bool()
+    for i in 0..t.pick(12) + 1 {
+        // The first and last characters are not white space, which the converter strips in places.
+        match if i == 0 { t.pick(4) } else { t.pick(6) } {
+            0 => {
+                text.push("x")
+                if wide { bytes.push_u16_le(0x78) } else { bytes.push_byte(0x78) }
+            },
+            1 => {
+                text.push("é")
+                if wide { bytes.push_u16_le(0xE9) } else { bytes.push_byte(0xE9) }
+            },
+            2 => {
+                text.push("€")
+                if wide { bytes.push_u16_le(0x20AC) } else { bytes.push_byte(0x80) }
+            },
+            3 if wide => {
+                text.push("😀")
+                bytes.push_u16_le(0xD83D)
+                bytes.push_u16_le(0xDE00)
+            },
+            4 => {
+                text.push("\na")
+                bytes.push_byte(13)
+                if wide { bytes.push_byte(0) }
+                bytes.push_byte(0x61)
+                if wide { bytes.push_byte(0) }
+            },
+            _ => {
+                text.push("7")
+                if wide { bytes.push_u16_le(0x37) } else { bytes.push_byte(0x37) }
+            },
+        }
+    }
+    atom(mut out, RT_TEXT_HEADER_ATOM, 0, words([4]))
+    atom(mut out, if wide { RT_TEXT_CHARS_ATOM } else { RT_TEXT_BYTES_ATOM }, 0, bytes)
+    text
+}
+
+/// A shape and what it should read as.
+priv struct Drawn { top: u64, left: u64, bytes: std.bytes.Bytes, text: str }
+
+/// Draws the shapes of a slide or a group, each at a place of its own. `listed` gets the texts that
+/// the document has to list for the slide, and `titled` says whether one of the shapes is the title.
+priv fn draw_shapes(mut t: std.Tape, mut listed: std.bytes.Bytes, mut listed_count: u32, titled: bool, depth: u64) -> (std.bytes.Bytes, str) {
+    let shapes: Vec<Drawn> = []
+    for i in 0..t.pick(5) {
+        // Two shapes never have the same place, because `left` is.
+        let top = t.pick(4) * 100
+        let left = t.pick(20) * 10 + i
+        let anchor = std.bytes.Bytes.new()
+        for x in [top, left, left + 5, top + 5] { anchor.push_u16_le(x.to_u16()) }
+        let s = std.bytes.Bytes.new()
+        if depth > 0 && t.pick(4) == 0 {
+            let own = std.bytes.Bytes.new()
+            atom(mut own, RT_SHAPE_ATOM, 0, words([2048, 0x201]))
+            atom(mut own, RT_CLIENT_ANCHOR, 0, anchor)
+            container(mut s, RT_SHAPE_CONTAINER, 0, own)
+            let (inside, text) = draw_shapes(mut t, mut listed, mut listed_count, false, depth - 1)
+            s.push_bytes(inside)
+            let group = std.bytes.Bytes.new()
+            container(mut group, RT_GROUP_CONTAINER, 0, s)
+            shapes.push(Drawn { top, left, bytes: group, text })
+            continue
+        }
+        let picture = t.pick(4) == 0
+        // A picture can stand for an embedded document, or for a film or a sound.
+        let object = if picture { t.pick(4) } else { 0 }
+        let flags = if object == 1 { 0xA00 | FLAG_OLE } else { 0xA00 }
+        atom(mut s, RT_SHAPE_ATOM, if picture { FORM_PICTURE } else { 202 }, words([2048 + i.to_u32(), flags]))
+        atom(mut s, RT_CLIENT_ANCHOR, 0, anchor)
+        let text = if object == 1 || object == 2 { "" } else { "\n![Picture $i](Picture$i.jpg)\n" }
+        if object > 0 {
+            let reference = std.bytes.Bytes.new()
+            atom(mut reference, RT_EXTERNAL_OBJECT_REF_ATOM, 0, words([object.to_u32()]))
+            container(mut s, RT_CLIENT_DATA, 0, reference)
+        }
+        if !picture {
+            let is_title = titled && i == 0
+            if is_title {
+                let ph = std.bytes.Bytes.new()
+                atom(mut ph, RT_PLACEHOLDER_ATOM, 0, words([0, PH_TITLE.to_u32()]))
+                container(mut s, RT_CLIENT_DATA, 0, ph)
+            }
+            let box = std.bytes.Bytes.new()
+            if t.bool() {
+                text = draw_text(mut t, mut listed)
+                atom(mut box, RT_OUTLINE_TEXT_REF_ATOM, 0, words([listed_count]))
+                listed_count += 1
+            } else {
+                text = draw_text(mut t, mut box)
+            }
+            text = if is_title { "# $text\n" } else { "$text\n" }
+            container(mut s, RT_CLIENT_TEXTBOX, 0, box)
+        }
+        let whole = std.bytes.Bytes.new()
+        container(mut whole, RT_SHAPE_CONTAINER, 0, s)
+        shapes.push(Drawn { top, left, bytes: whole, text })
+    }
+    let out = std.bytes.Bytes.new()
+    for s in shapes { out.push_bytes(s.bytes) }
+    let text = ""
+    for top in 0..4 {
+        for left in 0..205 {
+            for s in shapes {
+                if s.top == top * 100 && s.left == left { text.push(s.text) }
+            }
+        }
+    }
+    (out, text)
+}
+
+/// The Drawing container around the shapes of a page.
+priv fn drawing(shapes: [u8]) -> std.bytes.Bytes {
+    let group = std.bytes.Bytes.new()
+    container(mut group, RT_GROUP_CONTAINER, 0, shapes)
+    let dg = std.bytes.Bytes.new()
+    container(mut dg, RT_DRAWING_CONTAINER, 0, group)
+    let out = std.bytes.Bytes.new()
+    container(mut out, RT_DRAWING, 0, dg)
+    out
+}
+
+/// Draws a presentation: its stream, its Current User stream, and the Markdown it should give.
+/// A slide is saved up to three times, each time with other shapes.
+priv fn draw_deck(mut t: std.Tape) -> (Vec<u8>, std.bytes.Bytes, str) {
+    let w = Writer { d: std.bytes.Bytes.new() }
+    let count = t.pick(4) + 1
+    let want: Vec<str> = Vec.filled(count, "")
+    let lists: Vec<std.bytes.Bytes> = []
+    for _ in 0..count { lists.push(std.bytes.Bytes.new()) }
+    let notes: Vec<bool> = Vec.filled(count, false)
+    for save in 0..t.pick(3) + 1 {
+        for i in 0..count {
+            if save > 0 && t.bool() { continue }
+            let id = i.to_u32()
+            notes[i] = t.bool()
+            let listed = std.bytes.Bytes.new()
+            let listed_count: u32 = 0
+            let titled = t.bool()
+            let (shapes, text) = draw_shapes(mut t, mut listed, mut listed_count, titled, 3)
+            let slide = std.bytes.Bytes.new()
+            atom(mut slide, RT_SLIDE_ATOM, 0, words([1, 0, 0, 0, if notes[i] { 500 + id } else { 0 }, 0]))
+            slide.push_bytes(drawing(shapes))
+            w.put(10 + id, RT_SLIDE, slide)
+            lists[i] = listed
+            want[i] = markitdown.core.rstrip("<!-- Slide number: ${i + 1} -->\n$text").to_owned()
+            if notes[i] {
+                let box = std.bytes.Bytes.new()
+                let said = draw_text(mut t, mut box)
+                let ph = std.bytes.Bytes.new()
+                atom(mut ph, RT_PLACEHOLDER_ATOM, 0, words([0, PH_NOTES_BODY.to_u32()]))
+                let s = std.bytes.Bytes.new()
+                atom(mut s, RT_SHAPE_ATOM, 1, words([1, 0xA00]))
+                container(mut s, RT_CLIENT_DATA, 0, ph)
+                container(mut s, RT_CLIENT_TEXTBOX, 0, box)
+                let whole = std.bytes.Bytes.new()
+                container(mut whole, RT_SHAPE_CONTAINER, 0, s)
+                w.put(50 + id, RT_NOTES, drawing(whole))
+                want[i].push("\n\n### Notes:\n$said")
+            }
+        }
+        let slides = std.bytes.Bytes.new()
+        let pages = std.bytes.Bytes.new()
+        for i in 0..count {
+            let id = i.to_u32()
+            atom(mut slides, RT_SLIDE_PERSIST_ATOM, 0, words([10 + id, 0, 0, 256 + id, 0]))
+            slides.push_bytes(lists[i])
+            if notes[i] { atom(mut pages, RT_SLIDE_PERSIST_ATOM, 0, words([50 + id, 0, 0, 500 + id, 0])) }
+        }
+        let media = std.bytes.Bytes.new()
+        atom(mut media, RT_EXTERNAL_MEDIA_ATOM, 0, words([2, 0]))
+        let video = std.bytes.Bytes.new()
+        container(mut video, RT_EXTERNAL_VIDEO, 0, media)
+        let film = std.bytes.Bytes.new()
+        container(mut film, RT_EXTERNAL_AVI_MOVIE, 0, video)
+        let doc = std.bytes.Bytes.new()
+        container(mut doc, RT_EXTERNAL_OBJECT_LIST, 0, film)
+        container(mut doc, RT_SLIDE_LIST_WITH_TEXT, 2, pages)
+        container(mut doc, RT_SLIDE_LIST_WITH_TEXT, 0, slides)
+        w.put(1, RT_DOCUMENT, doc)
+        w.save()
+    }
+    (w.d.view_of().to_vec(), current_user(w.last_edit), std.text.join(want, "\n\n"))
+}
+
+test "a drawn presentation reads back, from its last save" {
+    verify.property(.{ name: "ppt", seed: 11, trials: 400 }) { mut t =>
+        let (stream, user, want) = draw_deck(mut t)
+        (try render(stream, user)) == Result.Ok(want)
+    }
+}
+
+test "a damaged presentation reads or fails, and never grows much" {
+    let read: u64 = 0
+    verify.property(.{ name: "ppt damaged", seed: 12, trials: 1500 }) { mut t =>
+        let (stream, user, _) = draw_deck(mut t)
+        let limit = stream.len() * 8 + 1024
+        for _ in 0..t.pick(4) + 1 {
+            // Words are where records keep lengths, offsets and counts.
+            let at = t.pick(stream.len() - 4)
+            let odd: [u32; 8] = [0, 1, 8, 0xFFFFFFFF, 0xFFFFFFF8, 0x7FFFFFFF, stream.len().to_u32(), t.pick(stream.len()).to_u32()]
+            let word = odd[t.pick(8)]
+            let raw = words([word])
+            let size = t.pick(4) + 1
+            for i in 0..size { stream[at + i] = raw.view_of()[i] }
+        }
+        let got = try render(stream, user)
+        if got is .Ok(_) { read += 1 }
+        got is .Err(_) || (got.ok() ?? "").len() <= limit
+    }
+    assert read > 100
+}
+
+test "a slide that many entries name stops the conversion" {
+    let shapes = std.bytes.Bytes.new()
+    let box = std.bytes.Bytes.new()
+    atom(mut box, RT_TEXT_HEADER_ATOM, 0, words([4]))
+    let text: Vec<u8> = Vec.filled(20000, 0x61)
+    atom(mut box, RT_TEXT_BYTES_ATOM, 0, text)
+    let s = std.bytes.Bytes.new()
+    atom(mut s, RT_SHAPE_ATOM, 202, words([1, 0xA00]))
+    container(mut s, RT_CLIENT_TEXTBOX, 0, box)
+    container(mut shapes, RT_SHAPE_CONTAINER, 0, s)
+    let w = Writer { d: std.bytes.Bytes.new() }
+    w.put(10, RT_SLIDE, drawing(shapes))
+    let slides = std.bytes.Bytes.new()
+    for _ in 0..1000 { atom(mut slides, RT_SLIDE_PERSIST_ATOM, 0, words([10, 0, 0, 256, 0])) }
+    let doc = std.bytes.Bytes.new()
+    container(mut doc, RT_SLIDE_LIST_WITH_TEXT, 0, slides)
+    w.put(1, RT_DOCUMENT, doc)
+    w.save()
+    let r = try render(w.d, current_user(w.last_edit))
+    assert r == Result.Err(markitdown.core.failed("ValueError", "the presentation refers to the same records too many times"))
+}
+
+test "groups nest up to the limit, and deeper ones fail" {
+    for (depth, reads) in [(300u64, true), (301u64, false), (5000u64, false)] {
+        let inner = std.bytes.Bytes.new()
+        for _ in 0..depth {
+            let own = std.bytes.Bytes.new()
+            atom(mut own, RT_SHAPE_ATOM, 0, words([1, 0x201]))
+            let body = std.bytes.Bytes.new()
+            container(mut body, RT_SHAPE_CONTAINER, 0, own)
+            body.push_bytes(inner)
+            let next = std.bytes.Bytes.new()
+            container(mut next, RT_GROUP_CONTAINER, 0, body)
+            inner = next
+        }
+        let w = Writer { d: std.bytes.Bytes.new() }
+        w.put(10, RT_SLIDE, drawing(inner))
+        let slides = std.bytes.Bytes.new()
+        atom(mut slides, RT_SLIDE_PERSIST_ATOM, 0, words([10, 0, 0, 256, 0]))
+        let doc = std.bytes.Bytes.new()
+        container(mut doc, RT_SLIDE_LIST_WITH_TEXT, 0, slides)
+        w.put(1, RT_DOCUMENT, doc)
+        w.save()
+        assert (try render(w.d, current_user(w.last_edit))).is_ok() == reads
+    }
+}

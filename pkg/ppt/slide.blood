@@ -1,0 +1,301 @@
+namespace markitdown.ppt
+
+// A slide as Markdown: what `PptxConverter.convert` does for each slide.
+
+/// Where a master has the shapes for the date, the slide number and the footer.
+priv struct Master {
+    date: Option<Place> = .None
+    number: Option<Place> = .None
+    footer: Option<Place> = .None
+}
+
+// PlaceholderEnum.
+priv const PH_MASTER_TITLE: u8 = 0x01
+priv const PH_MASTER_CENTER_TITLE: u8 = 0x03
+priv const PH_MASTER_NOTES_BODY: u8 = 0x06
+priv const PH_MASTER_DATE: u8 = 0x07
+priv const PH_MASTER_NUMBER: u8 = 0x08
+priv const PH_MASTER_FOOTER: u8 = 0x09
+priv const PH_NOTES_BODY: u8 = 0x0C
+priv const PH_TITLE: u8 = 0x0D
+priv const PH_CENTER_TITLE: u8 = 0x0F
+priv const PH_VERTICAL_TITLE: u8 = 0x11
+
+/// The layout of a title slide (SlideLayoutType).
+priv const LAYOUT_TITLE: u32 = 0
+
+priv fn read_master(d: [u8], page: Page, mut fuel: Fuel) -> Master fails { markitdown.core.Error } requires page.record.at <= page.record.end && page.record.end <= d.len() {
+    spend(mut fuel, size(page.record))?
+    let m = Master {}
+    for p in drawing_of(d, page.record) {
+        if p.item is .Shape(s) {
+            match s.placeholder {
+                PH_MASTER_DATE => m.date = .Some(p.place),
+                PH_MASTER_NUMBER => m.number = .Some(p.place),
+                PH_MASTER_FOOTER => m.footer = .Some(p.place),
+                _ => {},
+            }
+        }
+    }
+    m
+}
+
+/// What the shapes of one page need to be written.
+priv struct Context {
+    fields: Fields
+    /// Where the title's text box is, or 0.
+    title: u64
+    films: [u32]
+}
+
+/// Writes slide `index` and its notes.
+priv fn push_slide(mut out: std.text.Builder, mut fuel: Fuel, d: [u8], deck: Deck, index: u64) fails { markitdown.core.Error } requires index < deck.slides.len() {
+    out.push_str("<!-- Slide number: ${index + 1} -->\n")
+    let page: view Page = deck.slides[index]
+    if page.kind != RT_SLIDE || !holds(d, page.record) { fail bad("slide ${index + 1} is missing") }
+    spend(mut fuel, size(page.record))?
+    let atom = child(d, page.record, RT_SLIDE_ATOM)
+    let master_id: u32 = 0
+    let notes_id: u32 = 0
+    let shows_fields = false
+    if atom is .Some(a) && holds(d, a.body) && size(a.body) >= 22 {
+        master_id = u32_at(d, a.body.at + 12)
+        notes_id = u32_at(d, a.body.at + 16)
+        let follows_master = u16_at(d, a.body.at + 20) & 1 != 0
+        shows_fields = follows_master && !(deck.bare_titles && u32_at(d, a.body.at) == LAYOUT_TITLE)
+    }
+    let footers = deck.slide_footers
+    if child(d, page.record, RT_HEADERS_FOOTERS) is .Some(own) && holds(d, own.body) { footers = footers_in(d, own.body) }
+    let shapes = drawing_of(d, page.record)
+    let title: u64 = 0
+    for p in shapes {
+        if p.item is .Shape(s) && is_title(s.placeholder) && s.text is .Some(box) {
+            title = box.at
+            break
+        }
+    }
+    if shows_fields && find_page(deck.masters_index, master_id) is .Some(m) && m < deck.masters.len() {
+        let master: view Master = deck.masters[m]
+        if footers.flags & HAS_FOOTER != 0 && master.footer is .Some(place) { shapes.push(Placed { place, item: .Field(RT_FOOTER_MC) }) }
+        if footers.flags & HAS_NUMBER != 0 && master.number is .Some(place) { shapes.push(Placed { place, item: .Field(RT_SLIDE_NUMBER_MC) }) }
+        if footers.flags & HAS_DATE != 0 && footers.flags & HAS_FIXED_DATE != 0 && master.date is .Some(place) { shapes.push(Placed { place, item: .Field(RT_GENERIC_DATE_MC) }) }
+    }
+    let cx = Context { fields: Fields { number: deck.first_number + index, footers }, title, films: deck.films.view_of() }
+    push_shapes(mut out, mut fuel, d, shapes, page.texts, cx, 0)?
+    if notes_id != 0 && find_page(deck.notes_index, notes_id) is .Some(n) && n < deck.notes.len() {
+        push_notes(mut out, mut fuel, d, deck, n, deck.first_number + index)?
+    }
+}
+
+priv fn is_title(placeholder: u8) -> bool {
+    match placeholder {
+        PH_TITLE | PH_CENTER_TITLE | PH_VERTICAL_TITLE | PH_MASTER_TITLE | PH_MASTER_CENTER_TITLE => true,
+        _ => false,
+    }
+}
+
+/// Writes the text of a notes page under its heading, unless it is blank.
+priv fn push_notes(mut out: std.text.Builder, mut fuel: Fuel, d: [u8], deck: Deck, index: u64, number: u64) fails { markitdown.core.Error } requires index < deck.notes.len() {
+    let page: view Page = deck.notes[index]
+    if page.kind != RT_NOTES || !holds(d, page.record) { return }
+    spend(mut fuel, size(page.record))?
+    for p in drawing_of(d, page.record) {
+        let .Shape(s) = p.item else { continue }
+        if s.placeholder != PH_NOTES_BODY && s.placeholder != PH_MASTER_NOTES_BODY { continue }
+        let text = shape_text(mut fuel, d, s, page.texts, Fields { number, footers: deck.notes_footers })?
+        if markitdown.core.strip(text) != "" {
+            let end = markitdown.core.rstrip(out.to_str()).len()
+            out.truncate(end)
+            out.push_str("\n\n### Notes:\n")
+            out.push_str(text)
+        }
+        return
+    }
+}
+
+/// The deepest nesting of groups that is followed, as in pkg/pptx.
+priv const MAX_GROUP_DEPTH: u64 = 300
+
+/// Writes `shapes` from top to bottom, and from left to right where the tops are the same.
+priv fn push_shapes(mut out: std.text.Builder, mut fuel: Fuel, d: [u8], move shapes: Vec<Placed>, texts: Vec<Text>, cx: Context, depth: u64) fails { markitdown.core.Error }
+    requires depth <= MAX_GROUP_DEPTH
+{
+    shapes.sort_by { a, b => by_place(a.place, b.place) }
+    for p in shapes.view_of() {
+        match p.item {
+            .Shape(s) => push_shape(mut out, mut fuel, d, s, texts, cx)?,
+            .Group { shape, members } => {
+                if depth == MAX_GROUP_DEPTH { fail markitdown.core.failed("RecursionError", "maximum recursion depth exceeded") }
+                if !holds(d, members) { continue }
+                let inside = members_of(d, members)
+                if shape.is_table && push_table(mut out, mut fuel, d, inside, texts, cx)? { continue }
+                push_shapes(mut out, mut fuel, d, move inside, texts, cx, depth + 1)?
+            },
+            .Field(kind) => {
+                let text = match kind {
+                    RT_SLIDE_NUMBER_MC => "${cx.fields.number}",
+                    RT_FOOTER_MC => string_of(mut fuel, d, cx.fields.footers.footer)?,
+                    _ => string_of(mut fuel, d, cx.fields.footers.date)?,
+                }
+                if text != "" { out.push_line(text) }
+            },
+        }
+    }
+}
+
+priv fn push_shape(mut out: std.text.Builder, mut fuel: Fuel, d: [u8], s: Shape, texts: Vec<Text>, cx: Context) fails { markitdown.core.Error } {
+    // In a .pptx, a document is a graphic frame and a film is not a picture, so neither is written.
+    if s.flags & FLAG_OLE != 0 { return }
+    if s.object is .Some(id) && (try std.slice.binary_search_by(cx.films, { f => f.cmp(id) })) is .Ok(_) { return }
+    if s.form == FORM_PICTURE {
+        push_picture(mut out, mut fuel, d, s)?
+        return
+    }
+    if s.flags & FLAG_CONNECTOR != 0 { return }
+    let text = shape_text(mut fuel, d, s, texts, cx.fields)?
+    if cx.title != 0 && s.text is .Some(box) && box.at == cx.title {
+        if markitdown.core.strip(text) == "" { return }
+        out.push_str("# ")
+        out.push_str(markitdown.core.lstrip(text))
+    } else {
+        out.push_str(text)
+    }
+    out.push_byte('\n')
+}
+
+/// The text of a shape.
+priv fn shape_text(mut fuel: Fuel, d: [u8], s: Shape, texts: Vec<Text>, fields: Fields) -> str fails { markitdown.core.Error } {
+    match s.text {
+        .Some(box) if holds(d, box) => box_text(mut fuel, d, box, texts, fields)?,
+        _ => string_of(mut fuel, d, s.art)?,
+    }
+}
+
+/// The text in a text box: its own, or the one that it refers to among those the document lists for
+/// the slide.
+priv fn box_text(mut fuel: Fuel, d: [u8], box: Span, texts: Vec<Text>, fields: Fields) -> str fails { markitdown.core.Error } requires box.at <= box.end && box.end <= d.len() {
+    let out = std.text.Builder.new()
+    if child(d, box, RT_OUTLINE_TEXT_REF_ATOM) is .Some(r) && holds(d, r.body) && size(r.body) >= 4 {
+        let index = u32_at(d, r.body.at).to_u64()
+        if index < texts.len() { push_text(mut out, mut fuel, d, texts[index], fields)? }
+        return out.finish()
+    }
+    let own = texts_in(d, box)
+    if !own.is_empty() { push_text(mut out, mut fuel, d, own[0], fields)? }
+    out.finish()
+}
+
+/// Writes a picture as `PptxConverter._convert_picture_to_markdown` does, with its alternative text or
+/// else its name. PowerPoint calls a shape without a name after its type and number, and saves the name
+/// of the picture's file as the alternative text.
+priv fn push_picture(mut out: std.text.Builder, mut fuel: Fuel, d: [u8], s: Shape) fails { markitdown.core.Error } {
+    let name = string_of(mut fuel, d, s.name)?
+    if name == "" { name = "Picture ${s.id % 1024}" }
+    let alt = string_of(mut fuel, d, s.description)?
+    if markitdown.core.strip(alt) == "" { alt = string_of(mut fuel, d, s.file)? }
+    if markitdown.core.strip(alt) == "" { alt = name.clone() }
+    out.push_str("\n![")
+    push_alt(mut out, alt)
+    out.push_str("](")
+    push_word_chars(mut out, name)
+    out.push_str(".jpg)\n")
+}
+
+/// The text in a span of UTF-16, without the zero that ends a property.
+priv fn string_of(mut fuel: Fuel, d: [u8], s: Span) -> str fails { markitdown.core.Error } {
+    if !holds(d, s) { return "" }
+    spend(mut fuel, size(s))?
+    let out = std.text.Builder.new()
+    push_chars(mut out, d, s, true)
+    out.finish()
+}
+
+/// `re.sub(r"\s+", " ", re.sub(r"[\r\n\[\]]", " ", s)).strip()`, as pkg/pptx has it.
+priv fn push_alt(mut out: std.text.Builder, s: str) {
+    let text = std.text.Builder.with_capacity(s.len())
+    let blank = false
+    for c in s.chars() {
+        let is_blank = c == '[' || c == ']' || markitdown.core.is_py_space(c)
+        if !is_blank {
+            let _ = text.push_scalar(c)
+        } else if !blank {
+            text.push_byte(' ')
+        }
+        blank = is_blank
+    }
+    out.push_str(markitdown.core.strip(text.finish()))
+}
+
+/// `re.sub(r"\W", "", s)`, as pkg/pptx has it.
+priv fn push_word_chars(mut out: std.text.Builder, s: str) {
+    for c in s.chars() {
+        if c == '_' || std.text.is_alphanumeric(c) {
+            let _ = out.push_scalar(c)
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Cell { place: Place, text: Option<Span> }
+
+/// The most columns or rows of a table in PowerPoint.
+priv const MAX_TABLE_SIDE: u64 = 75
+
+/// Writes a group that is a table, or answers false if the shapes do not form one. The cells are shapes
+/// with a place for text, and the rest are lines. A cell that covers more than one row or column leaves
+/// the others empty, as in a .pptx.
+priv fn push_table(mut out: std.text.Builder, mut fuel: Fuel, d: [u8], members: Vec<Placed>, texts: Vec<Text>, cx: Context) -> bool fails { markitdown.core.Error } {
+    let cells: Vec<Cell> = []
+    let tops: Vec<i64> = []
+    let lefts: Vec<i64> = []
+    for m in members {
+        match m.item {
+            .Shape(s) if s.flags & FLAG_CONNECTOR != 0 || s.form == FORM_LINE => {},
+            .Shape(s) => {
+                cells.push(Cell { place: m.place, text: s.text })
+                tops.push(m.place.top)
+                lefts.push(m.place.left)
+            },
+            _ => return false,
+        }
+    }
+    sort_unique(mut tops)
+    sort_unique(mut lefts)
+    // Every row and column has a cell, so this holds for all tables that PowerPoint can make, and it
+    // keeps the empty cells in proportion.
+    if cells.is_empty() || tops.len() > cells.len() * MAX_TABLE_SIDE / lefts.len() { return false }
+    cells.sort_by { a, b => by_place(a.place, b.place) }
+    let next: u64 = 0
+    for row in 0..tops.len() {
+        out.push_str("|")
+        for left in lefts {
+            out.push_byte(' ')
+            while next < cells.len() && cells[next].place.top == tops[row] && cells[next].place.left == left {
+                if cells[next].text is .Some(box) && holds(d, box) {
+                    markitdown.htmlmd.push_cell_text(mut out, markitdown.core.strip(box_text(mut fuel, d, box, texts, cx.fields)?))
+                }
+                next += 1
+            }
+            out.push_str(" |")
+        }
+        out.push_byte('\n')
+        if row == 0 {
+            out.push_str("|")
+            for _ in lefts { out.push_str(" --- |") }
+            out.push_byte('\n')
+        }
+    }
+    true
+}
+
+priv fn sort_unique(mut xs: Vec<i64>) {
+    xs.sort()
+    let kept: u64 = 0
+    for i in 0..xs.len() {
+        if kept == 0 || xs[i] != xs[kept - 1] {
+            xs[kept] = xs[i]
+            kept += 1
+        }
+    }
+    xs.truncate(kept)
+}

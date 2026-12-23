@@ -1,13 +1,59 @@
 namespace markitdown.ppt
 
-/// Whether the contents are one of PowerPoint 97 to 2003 presentations. Names and MIME types are not looked at.
+/// Whether the contents are a PowerPoint 97 to 2003 presentation. Names and MIME types are not looked at.
 pub fn accepts(data: [u8]) -> bool {
-    let _ = data
-    false
+    if !markitdown.cfb.is_cfb(data) { return false }
+    let .Ok(f) = try markitdown.cfb.open(data) else { return false }
+    is_stream(f, "PowerPoint Document")
 }
 
-/// The document as Markdown.
+/// The presentation as Markdown, laid out as the original lays out the same one saved as .pptx.
+///
+/// The original has no converter for this format. Two things that a .pptx shows are left out: a date
+/// that PowerPoint takes from the clock, and a chart, which this format keeps as an embedded document.
 pub fn convert(data: [u8]) -> markitdown.core.Converted fails { markitdown.core.Error } {
-    let _ = data
-    fail markitdown.core.failed("NotImplementedError", "")
+    let f = markitdown.cfb.open(data)?
+    // PowerPoint can save for its versions 95 and 97 in one file. The newer copy has its own storage.
+    let dir = if is_stream(f, "PP97_DUALSTORAGE/PowerPoint Document") { "PP97_DUALSTORAGE/" } else { "" }
+    let user = if is_stream(f, "${dir}Current User") { f.read("${dir}Current User")? } else { [] }
+    let stream = f.read("${dir}PowerPoint Document")?
+    // Only sectors that a damaged file reads again make a stream longer than the file.
+    if stream.len() > data.len() { stream.truncate(data.len()) }
+    if is_stream(f, "${dir}Header") && !is_current_user(user) { fail markitdown.core.failed("ValueError", "PowerPoint 95 presentations are not supported") }
+    markitdown.core.Converted { markdown: render(stream, user)? }
+}
+
+priv fn is_stream(f: markitdown.cfb.File, path: str) -> bool {
+    match f.find(path) {
+        .Some(e) => e.is_stream,
+        .None => false,
+    }
+}
+
+/// How many more bytes of records and text may be read. Slides, notes and texts are found by
+/// reference, so a damaged file can refer to one of them any number of times.
+@derive(Copy)
+priv struct Fuel { left: u64 }
+
+priv fn spend(mut f: Fuel, n: u64) fails { markitdown.core.Error } {
+    if n > f.left { fail markitdown.core.failed("ValueError", "the presentation refers to the same records too many times") }
+    f.left -= n
+}
+
+/// A sound file reads its records once and its texts twice. The rest is for footers, which every
+/// slide repeats.
+priv fn fuel_for(len: u64) -> Fuel { Fuel { left: len.saturating_mul(4).saturating_add(65536) } }
+
+/// The Markdown for a PowerPoint Document stream and its Current User stream.
+priv fn render(d: [u8], user: [u8]) -> str fails { markitdown.core.Error } {
+    let fuel = fuel_for(d.len())
+    let deck = read_deck(d, user, mut fuel)?
+    let out = std.text.Builder.with_capacity(d.len() / 16)
+    for i in 0..deck.slides.len() {
+        if i > 0 { out.push_str("\n\n") }
+        let page = std.text.Builder.new()
+        push_slide(mut page, mut fuel, d, deck, i)?
+        out.push_str(markitdown.core.rstrip(page.finish()))
+    }
+    out.finish()
 }
