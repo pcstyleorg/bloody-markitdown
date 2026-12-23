@@ -43,9 +43,9 @@ priv fn category_labels(d: markitdown.xmldom.Doc, xchart: u64) -> Vec<str> fails
         // `./c:ser[1]/c:cat//c:lvl[1]/c:pt`
         for cat in cats {
             for pt in d.descendants(cat, NS_C, "pt") {
-                let .Some(lvl) = d.nodes[pt].parent else { continue }
+                let .Some(lvl) = d.parent(pt) else { continue }
                 if !d.is_named(lvl, NS_C, "lvl") || lvl == cat { continue }
-                let .Some(holder) = d.nodes[lvl].parent else { continue }
+                let .Some(holder) = d.parent(lvl) else { continue }
                 if d.child(holder, NS_C, "lvl") == Option.Some(lvl) { pts.push(pt) }
             }
         }
@@ -81,12 +81,12 @@ priv fn category_labels(d: markitdown.xmldom.Doc, xchart: u64) -> Vec<str> fails
 priv fn category_count(d: markitdown.xmldom.Doc, xchart: u64) -> i64 fails { markitdown.core.Error } {
     for ser in d.children_named(xchart, NS_C, "ser") {
         for pc in d.descendants(ser, NS_C, "ptCount") {
-            let at = d.nodes[pc].parent
+            let at = d.parent(pc)
             let in_cat = false
             while at is .Some(a) {
                 if a == ser { break }
                 if d.is_named(a, NS_C, "cat") { in_cat = true }
-                at = d.nodes[a].parent
+                at = d.parent(a)
             }
             if !in_cat { continue }
             let .Some(v) = d.attr_ns(pc, "", "val") else { fail missing_attr(d, pc, "val") }
@@ -136,7 +136,7 @@ priv fn series_name(d: markitdown.xmldom.Doc, ser: u64) -> str {
         for pt in d.descendants(tx, NS_C, "pt") {
             for v in d.children_named(pt, NS_C, "v") {
                 for c in d.children(v) {
-                    if d.nodes[c].kind is .Text { return d.nodes[c].text.clone() }
+                    if d.kind(c) is .Text { return d.value(c).to_owned() }
                 }
             }
         }
@@ -179,16 +179,16 @@ priv fn chart_table(d: markitdown.xmldom.Doc) -> str fails { markitdown.core.Err
     }
     md.push("\n\n")
     let area = req_child(d, chart, NS_C, "c:plotArea")?
-    let xcharts = d.elements(area).filter { c => d.nodes[c].uri == NS_C && is_plot_tag(d.nodes[c].local) }
+    let xcharts = d.elements(area).filter { c => d.uri(c) == NS_C && is_plot_tag(d.local(c)) }
     if xcharts.is_empty() { fail py("IndexError", "tuple index out of range") }
-    let first_local = d.nodes[xcharts[0]].local.clone()
+    let first_local = d.local(xcharts[0]).to_owned()
     if !plot_supported(first_local) { fail py("ValueError", "unsupported plot type {$NS_C}$first_local") }
     let categories = category_labels(d, xcharts[0])?
     let sers = all_series(d, xcharts)?
     let kinds: Vec<bool> = []
     for ser in sers {
-        let parent = d.nodes[ser].parent ?? 0
-        let local = d.nodes[parent].local.clone()
+        let parent = d.parent(ser) ?? 0
+        let local = d.local(parent).to_owned()
         let .Some(xy) = series_kind(local) else { fail py("NotImplementedError", "series class for {$NS_C}$local not yet implemented") }
         kinds.push(xy)
     }

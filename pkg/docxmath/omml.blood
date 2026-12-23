@@ -71,11 +71,10 @@ priv fn children_list(doc: markitdown.xmldom.Doc, id: u64, include: [str], depth
     deep(depth)?
     let out: Vec<Item> = []
     for c in doc.elements(id) {
-        let n = doc.nodes[c]
-        if n.uri != OMML_URI { continue }
-        if include.len() > 0 && !listed(include, n.local) { continue }
+        if doc.uri(c) != OMML_URI { continue }
+        if include.len() > 0 && !listed(include, doc.local(c)) { continue }
         if convert(doc, c, depth)? is .Some(v) {
-            out.push(Item { tag: n.local.clone(), val: v })
+            out.push(Item { tag: doc.local(c).to_owned(), val: v })
         }
     }
     out
@@ -131,7 +130,7 @@ priv fn need_pr(items: Vec<Item>, name: str) -> Pr fails { markitdown.core.Error
 
 /// `call_method`, then `process_unknow` when that answers `None`.
 priv fn convert(doc: markitdown.xmldom.Doc, id: u64, frame: u64) -> Option<Val> fails { markitdown.core.Error } {
-    let tag = doc.nodes[id].local.clone()
+    let tag = doc.local(id).to_owned()
     // The frame of the next `process_children_list`: `call_method`, the method, then
     // `process_children` and its generator expression, or `process_children_dict`, or nothing
     // when the method iterates itself. A direct tag goes through `process_unknow` instead.
@@ -196,12 +195,12 @@ priv fn read_pr(doc: markitdown.xmldom.Doc, id: u64, frame: u64) -> Pr fails { m
     let pr = Pr {}
     deep(frame + 5)?
     for c in doc.elements(id) {
-        let n = doc.nodes[c]
-        if n.uri != OMML_URI { continue }
+        if doc.uri(c) != OMML_URI { continue }
+        let tag = doc.local(c).to_owned()
         let val = doc.attr_ns(c, OMML_URI, "val")
-        let known = n.local == "brk" || n.local == "chr" || n.local == "pos" || n.local == "begChr" || n.local == "endChr" || n.local == "type"
+        let known = tag == "brk" || tag == "chr" || tag == "pos" || tag == "begChr" || tag == "endChr" || tag == "type"
         deep(frame + if known { 7 } else { 6 })?
-        match n.local {
+        match tag {
             "brk" => pr.text.push(BRK),
             "chr" => pr.chr = val,
             "pos" => pr.pos = val,
@@ -366,9 +365,8 @@ priv fn do_r(doc: markitdown.xmldom.Doc, id: u64) -> str {
     let .Some(t) = doc.child(id, OMML_URI, "t") else { return "" }
     let text = ""
     for c in doc.children(t) {
-        let n = doc.nodes[c]
-        if n.kind is .Element { break }
-        if n.kind is .Text { text.push(n.text) }
+        if doc.kind(c) is .Element { break }
+        if doc.kind(c) is .Text { text.push(doc.value(c)) }
     }
     let at: u64 = 0
     while at < text.len() {

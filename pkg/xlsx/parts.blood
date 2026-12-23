@@ -35,10 +35,10 @@ priv fn read_part(p: Package, name: str, mut budget: markitdown.core.Budget) -> 
 
 /// The last child element of `id` called `name`: when an element repeats, the last one counts.
 priv fn last_child(d: markitdown.xmldom.Doc, id: u64, name: str) -> Option<u64> {
-    let at = d.nodes[id].last_child
+    let at = d.last_child(id)
     while at is .Some(c) {
         if d.is_named(c, "", name) { return .Some(c) }
-        at = d.nodes[c].prev
+        at = d.prev(c)
     }
     .None
 }
@@ -73,7 +73,7 @@ priv fn read_relations(p: Package, s: Schema, path: str, mut budget: markitdown.
     let out: Vec<Relation> = []
     let folder = parent_folder(parent_folder(path))
     for c in d.children(d.root) {
-        if d.nodes[c].kind is .Text { continue }
+        if d.kind(c) is .Text { continue }
         let bad = false
         let _ = check_element(s, "Relationship", d, c, .Lxml) catch {
             e => {

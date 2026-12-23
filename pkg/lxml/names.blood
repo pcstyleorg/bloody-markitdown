@@ -90,6 +90,32 @@ priv fn qname(mut p: Parser) -> Option<(str, str)> {
     .Some(("", whole))
 }
 
+/// `qname` as a place in `Parser.names`. A name read before is found by its bytes alone.
+priv fn written(mut p: Parser) -> Option<u64> {
+    if p.bad_from == std.u64.MAX {
+        let i = p.src.cur
+        while i < p.src.data.len() && p.src.data[i] < 0x80 && name_part(p.src.data[i].to_u32()) { i += 1 }
+        let after = octet(p.src.data, i)
+        if after != 0 && after < 0x80 {
+            if p.written.lookup_bytes(p.src.data[p.src.cur..i]) is .Some(id) {
+                if !p.names[id].odd {
+                    skip(mut p, i - p.src.cur)
+                    return .Some(id)
+                }
+            }
+        }
+    }
+    let .Some((prefix, local)) = qname(mut p) else { return .None }
+    let whole = joined(prefix, local)
+    if p.written.lookup(whole) is .Some(id) { return .Some(id) }
+    let role = if prefix == "" && local == "xmlns" { Role.Default } else if prefix == "xmlns" { Role.Prefix } else if prefix == "xml" && local == "space" { Role.Space } else { Role.Data }
+    let odd = prefix == "" && local.contains(":")
+    let id = p.names.len()
+    p.written.insert(whole.clone(), id)
+    p.names.push(Written { whole, prefix, local, role, odd })
+    .Some(id)
+}
+
 /// `xmlParseCharRef`: the character, or 0.
 priv fn char_ref(mut p: Parser) -> u32 {
     let v: u32 = 0
@@ -254,6 +280,29 @@ priv fn Value.char(mut v: Value, c: u32) {
     if c == ' ' { return v.blank() }
     let _ = v.out.push_scalar(c)
     v.space = false
+}
+
+/// `att_value`, added to `Parser.values`. Answers whether there was a value.
+priv fn attribute_value(mut p: Parser, normalize: bool) -> bool {
+    let quote = peek(p, 0)
+    if p.bad_from == std.u64.MAX && !normalize && (quote == '"' || quote == '\'') {
+        // Most values are plain ASCII.
+        let from = p.src.cur + 1
+        let i = from
+        while i < p.src.data.len() {
+            let c = p.src.data[i]
+            if c < 0x20 || c >= 0x80 || c == quote || c == '&' || c == '<' { break }
+            i += 1
+        }
+        if octet(p.src.data, i) == quote {
+            p.values.push(text_of(p, from, i))
+            skip(mut p, i + 1 - p.src.cur)
+            return true
+        }
+    }
+    let .Some(v) = att_value(mut p, normalize) else { return false }
+    p.values.push(v)
+    true
 }
 
 /// `xmlParseAttValueInternal`.

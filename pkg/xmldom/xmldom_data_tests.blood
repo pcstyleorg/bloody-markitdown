@@ -77,16 +77,16 @@ priv fn dump(data: [u8], et: bool) -> str {
             out.push("/\n")
             continue
         }
-        let n = doc.nodes.get_view(id) ?? continue
-        if n.kind is .Element {
-            if et { out.push("E ${n.uri}|${n.local}\n") } else { out.push("E ${n.qname}|${n.uri}|${n.local}\n") }
+        let kind = doc.kind(id)
+        if kind is .Element {
+            if et { out.push("E ${doc.uri(id)}|${doc.local(id)}\n") } else { out.push("E ${doc.qname(id)}|${doc.uri(id)}|${doc.local(id)}\n") }
             let lines: Vec<str> = []
-            for a in n.attrs {
+            for a in doc.attributes(id) {
                 if et {
-                    if a.qname == "xmlns" || a.qname.starts_with("xmlns:") { continue }
-                    lines.push("A ${a.uri}|${a.local}|${t_repr(a.value)}")
+                    if doc.is_declaration(a) { continue }
+                    lines.push("A ${doc.attr_uri(a)}|${doc.attr_local(a)}|${t_repr(doc.attr_value(a))}")
                 } else {
-                    lines.push("A ${a.qname}|${a.uri}|${a.local}|${t_repr(a.value)}")
+                    lines.push("A ${doc.attr_qname(a)}|${doc.attr_uri(a)}|${doc.attr_local(a)}|${t_repr(doc.attr_value(a))}")
                 }
             }
             lines.sort()
@@ -98,12 +98,12 @@ priv fn dump(data: [u8], et: bool) -> str {
                 k -= 1
                 stack.push((kids[k], false))
             }
-        } else if n.kind is .Text {
-            out.push("T ${t_repr(n.text)}\n")
-        } else if n.kind is .Comment {
-            out.push("C ${t_repr(n.text)}\n")
+        } else if kind is .Text {
+            out.push("T ${t_repr(doc.value(id))}\n")
+        } else if kind is .Comment {
+            out.push("C ${t_repr(doc.value(id))}\n")
         } else {
-            out.push("P ${n.qname}|${t_repr(n.text)}\n")
+            out.push("P ${doc.qname(id)}|${t_repr(doc.value(id))}\n")
         }
     }
     out

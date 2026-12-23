@@ -23,12 +23,12 @@ priv enum Flavor { Soup, Lxml }
 /// not bind).
 pub fn pre_process(part: [u8]) -> Vec<u8> fails { markitdown.core.Error } {
     let doc = soup_parse(part)?
-    let created = doc.nodes.len()
+    let created = doc.len()
     for id in doc.descendants(doc.root, "", "oMathPara") {
-        let p = doc.append(.None, element("w:p"))
+        let p = add_element(mut doc, .None, "w:p", "p")
         for child in doc.descendants(id, "", "oMath") {
             let r = replacement(mut doc, child, true)?
-            link(mut doc, p, r)
+            doc.link(p, r)
         }
         replace_with(mut doc, id, p)?
     }
@@ -36,7 +36,7 @@ pub fn pre_process(part: [u8]) -> Vec<u8> fails { markitdown.core.Error } {
         let r = replacement(mut doc, id, false)?
         replace_with(mut doc, id, r)?
     }
-    std.bytes.of_str(soup_xml(doc, created))
+    soup_xml(doc, created)
 }
 
 /// `_pre_process_strike`: `w:dstrike`, or any element named `dstrike`, becomes `strike`. Parts
@@ -46,7 +46,7 @@ pub fn pre_process_strike(part: [u8]) -> Vec<u8> fails { markitdown.core.Error }
     if !contains_bytes(part, b"dstrike") { return part.to_vec() }
     let doc = soup_parse(part)?
     for id in doc.descendants(doc.root, "", "dstrike") { rename(mut doc, id, "strike") }
-    std.bytes.of_str(soup_xml(doc, std.u64.MAX))
+    soup_xml(doc, std.u64.MAX)
 }
 
 /// `_pre_process_styles`: a `w:style` without `w:styleId` is removed, one without `w:type` gets
@@ -60,14 +60,15 @@ pub fn pre_process_styles(part: [u8]) -> Vec<u8> fails { markitdown.core.Error }
     for style in doc.children_named(root, W_URI, "style") {
         if doc.attr_ns(style, W_URI, "styleId") is .None {
             // lxml's `remove` takes the text after the element, its tail, along with it.
-            if doc.nodes[style].next is .Some(tail) {
-                if doc.nodes[tail].kind is .Text { detach(mut doc, tail) }
+            if doc.next(style) is .Some(tail) {
+                if doc.kind(tail) is .Text { doc.detach(tail) }
             }
-            detach(mut doc, style)
+            doc.detach(style)
             changed = true
         } else if doc.attr_ns(style, W_URI, "type") is .None {
             let prefix = attribute_prefix(mut doc, style, W_URI)
-            doc.nodes[style].attrs.push(markitdown.xmldom.Attr { qname: "$prefix:type", local: "type", uri: W_URI, value: "paragraph" })
+            let name = doc.name_id("$prefix:type", "type", W_URI)
+            doc.add_attr(style, name, "paragraph")
             changed = true
         }
     }
@@ -79,106 +80,99 @@ pub fn pre_process_styles(part: [u8]) -> Vec<u8> fails { markitdown.core.Error }
         changed = true
     }
     if !changed { return part.to_vec() }
-    let head = "<?xml version='1.0' encoding='utf-8'?>\n"
-    let kind = if doctype == "" { "" } else { "$doctype\n" }
-    std.bytes.of_str("$head$kind${write_xml(doc, doc.root, .Lxml, std.u64.MAX)}")
+    let out = std.bytes.Bytes.new()
+    out.push_str("<?xml version='1.0' encoding='utf-8'?>\n")
+    if doctype != "" { out.push_str("$doctype\n") }
+    write_xml(mut out, doc, doc.root, .Lxml, std.u64.MAX)
+    out.into_vec()
 }
 
 /// `str(soup)`.
-priv fn soup_xml(doc: markitdown.xmldom.Doc, created: u64) -> str {
-    let out = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
-    for id in doc.children(doc.root) { out.push(write_xml(doc, id, .Soup, created)) }
-    out
+priv fn soup_xml(doc: markitdown.xmldom.Doc, created: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
+    for id in doc.children(doc.root) { write_xml(mut out, doc, id, .Soup, created) }
+    out.into_vec()
 }
 
-/// Node `id` and everything below it as XML, with names as they are in `doc`. Nodes from index
-/// `created` on were made here, not parsed: BeautifulSoup writes such an element without content
-/// as `<w:p></w:p>`, not `<w:p/>`.
-priv fn write_xml(doc: markitdown.xmldom.Doc, id: u64, flavor: Flavor, created: u64) -> str {
-    let out = std.text.Builder.new()
+/// Writes node `id` and everything below it as XML, with names as they are in `doc`. Nodes from
+/// index `created` on were made here, not parsed: BeautifulSoup writes such an element without
+/// content as `<w:p></w:p>`, not `<w:p/>`.
+priv fn write_xml(mut out: std.bytes.Bytes, doc: markitdown.xmldom.Doc, id: u64, flavor: Flavor, created: u64) {
     let at = id
     loop {
-        let n = doc.nodes[at]
-        let descend = false
-        match n.kind {
+        match doc.kind(at) {
             .Element => {
                 out.push_str("<")
-                out.push_str(n.qname)
-                for a in ordered_attrs(n.attrs, flavor) {
-                    out.push_str(" ")
-                    out.push_str(a.qname)
-                    out.push_str("=")
-                    push_attr(mut out, a.value, flavor)
-                }
-                if n.first_child is .Some(_) {
+                out.push_str(doc.qname(at))
+                push_attrs(mut out, doc, at, flavor)
+                if doc.first_child(at) is .Some(c) {
                     out.push_str(">")
-                    descend = true
-                } else if at >= created {
+                    at = c
+                    continue
+                }
+                if at >= created {
                     out.push_str("></")
-                    out.push_str(n.qname)
+                    out.push_str(doc.qname(at))
                     out.push_str(">")
                 } else {
                     out.push_str("/>")
                 }
             },
-            .Text => push_text(mut out, n.text, flavor),
+            .Text => push_text(mut out, doc.value(at), flavor),
             .Comment => {
                 out.push_str("<!--")
-                out.push_str(n.text)
+                out.push_str(doc.value(at))
                 out.push_str("-->")
             },
             .Pi => {
                 out.push_str("<?")
-                out.push_str(n.qname)
+                out.push_str(doc.qname(at))
                 out.push_str(" ")
-                out.push_str(n.text)
+                out.push_str(doc.value(at))
                 out.push_str("?>")
             },
             .Reference => {
                 out.push_str("&")
-                out.push_str(n.qname)
+                out.push_str(doc.qname(at))
                 out.push_str(";")
             },
             .Doctype => {
                 out.push_str("<!DOCTYPE ")
-                out.push_str(n.text)
+                out.push_str(doc.value(at))
                 out.push_str(">\n")
             },
         }
-        if descend {
-            if n.first_child is .Some(c) {
-                at = c
-                continue
-            }
-        }
         // Close finished elements until a sibling is left to write.
-        let up = at
         loop {
-            if up == id { return out.finish() }
-            if doc.nodes[up].next is .Some(s) {
+            if at == id { return }
+            if doc.next(at) is .Some(s) {
                 at = s
                 break
             }
-            let .Some(p) = doc.nodes[up].parent else { return out.finish() }
+            let .Some(p) = doc.parent(at) else { return }
             out.push_str("</")
-            out.push_str(doc.nodes[p].qname)
+            out.push_str(doc.qname(p))
             out.push_str(">")
-            up = p
-            if up == id { return out.finish() }
+            at = p
         }
     }
 }
 
 /// BeautifulSoup's formatter writes attributes sorted by name, namespace declarations included;
 /// lxml keeps them in document order.
-priv fn ordered_attrs(attrs: Vec<markitdown.xmldom.Attr>, flavor: Flavor) -> Vec<markitdown.xmldom.Attr> {
-    let out = attrs.clone()
-    if flavor is .Lxml { return out }
-    out.sort_by { a, b => std.bytes.of_str(a.qname).view_of().cmp(std.bytes.of_str(b.qname).view_of()) }
-    out
+priv fn push_attrs(mut out: std.bytes.Bytes, doc: markitdown.xmldom.Doc, id: u64, flavor: Flavor) {
+    let attrs = doc.attributes(id).to_vec()
+    if flavor is .Soup && attrs.len() > 1 { attrs.sort_by { a, b => std.text.cmp(doc.attr_qname(a), doc.attr_qname(b)) } }
+    for a in attrs {
+        out.push_str(" ")
+        out.push_str(doc.attr_qname(a))
+        out.push_str("=")
+        push_attr(mut out, doc.attr_value(a), flavor)
+    }
 }
 
-priv fn push_text(mut out: std.text.Builder, s: str, flavor: Flavor) {
+priv fn push_text(mut out: std.bytes.Bytes, s: str, flavor: Flavor) {
     let start: u64 = 0
     for i in 0..s.len() {
         let c = s.byte(i)
@@ -197,7 +191,7 @@ priv fn push_text(mut out: std.text.Builder, s: str, flavor: Flavor) {
 }
 
 /// An attribute value with its quotes. BeautifulSoup writes tabs and line breaks as they are.
-priv fn push_attr(mut out: std.text.Builder, s: str, flavor: Flavor) {
+priv fn push_attr(mut out: std.bytes.Bytes, s: str, flavor: Flavor) {
     let soup = flavor is .Soup
     let quote = if soup && s.contains("\"") && !s.contains("'") { "'" } else { "\"" }
     out.push_str(quote)
@@ -241,80 +235,44 @@ priv fn soup_parse(part: [u8]) -> markitdown.xmldom.Doc fails { markitdown.core.
 priv fn attribute_prefix(mut doc: markitdown.xmldom.Doc, id: u64, uri: str) -> str {
     let at: Option<u64> = .Some(id)
     while at is .Some(e) {
-        for a in doc.nodes[e].attrs {
-            if a.qname.starts_with("xmlns:") && a.value == uri { return a.local.clone() }
+        for a in doc.attributes(e) {
+            if doc.attr_qname(a).starts_with("xmlns:") && doc.attr_value(a) == uri { return doc.attr_local(a).to_owned() }
         }
-        at = doc.nodes[e].parent
+        at = doc.parent(e)
     }
-    doc.nodes[id].attrs.push(markitdown.xmldom.Attr { qname: "xmlns:ns0", local: "ns0", uri: "", value: uri.clone() })
+    let name = doc.name_id("xmlns:ns0", "ns0", "")
+    doc.add_attr(id, name, uri)
     "ns0"
 }
 
-priv fn element(qname: str) -> markitdown.xmldom.Node {
-    let at = std.text.find(qname, ":") ?? 0
-    let local = if at == 0 { qname.clone() } else { qname[at + 1..].clone() }
-    markitdown.xmldom.Node { kind: .Element, qname: qname.clone(), local }
+priv fn add_element(mut doc: markitdown.xmldom.Doc, parent: Option<u64>, qname: str, local: str) -> u64 {
+    let name = doc.name_id(qname, local, "")
+    doc.add_element(parent, name)
 }
 
 /// Renames an element, keeping its prefix.
 priv fn rename(mut doc: markitdown.xmldom.Doc, id: u64, local: str) {
-    let q = doc.nodes[id].qname.clone()
+    let q = doc.qname(id).to_owned()
     let at = std.text.find(q, ":") ?? q.len()
-    doc.nodes[id].qname = if at < q.len() { "${q[..at]}:$local" } else { local.clone() }
-    doc.nodes[id].local = local.clone()
-}
-
-/// Makes the detached node `child` the last child of `parent`.
-priv fn link(mut doc: markitdown.xmldom.Doc, parent: u64, child: u64) {
-    doc.nodes[child].parent = .Some(parent)
-    doc.nodes[child].prev = doc.nodes[parent].last_child
-    if doc.nodes[parent].last_child is .Some(last) {
-        doc.nodes[last].next = .Some(child)
-    } else {
-        doc.nodes[parent].first_child = .Some(child)
-    }
-    doc.nodes[parent].last_child = .Some(child)
-}
-
-/// Takes node `id` out of the tree, with everything below it.
-priv fn detach(mut doc: markitdown.xmldom.Doc, id: u64) {
-    let prev = doc.nodes[id].prev
-    let next = doc.nodes[id].next
-    if doc.nodes[id].parent is .Some(p) {
-        if prev is .None { doc.nodes[p].first_child = next }
-        if next is .None { doc.nodes[p].last_child = prev }
-    }
-    if prev is .Some(a) { doc.nodes[a].next = next }
-    if next is .Some(b) { doc.nodes[b].prev = prev }
-    doc.nodes[id].parent = .None
-    doc.nodes[id].prev = .None
-    doc.nodes[id].next = .None
+    let name = doc.name_id(if at < q.len() { "${q[..at]}:$local" } else { local.clone() }, local, doc.uri(id).to_owned())
+    doc.rename(id, name)
 }
 
 /// `old.replace_with(new)` for a detached `new`.
 priv fn replace_with(mut doc: markitdown.xmldom.Doc, old: u64, new: u64) fails { markitdown.core.Error } {
-    let .Some(p) = doc.nodes[old].parent else {
+    if doc.parent(old) is .None {
         fail markitdown.core.failed("ValueError", "Cannot replace one element with another when the element to be replaced is not part of a tree.")
     }
-    let prev = doc.nodes[old].prev
-    let next = doc.nodes[old].next
-    doc.nodes[new].parent = .Some(p)
-    doc.nodes[new].prev = prev
-    doc.nodes[new].next = next
-    if prev is .Some(a) { doc.nodes[a].next = .Some(new) } else { doc.nodes[p].first_child = .Some(new) }
-    if next is .Some(b) { doc.nodes[b].prev = .Some(new) } else { doc.nodes[p].last_child = .Some(new) }
-    doc.nodes[old].parent = .None
-    doc.nodes[old].prev = .None
-    doc.nodes[old].next = .None
+    doc.replace(old, new)
 }
 
 /// `_get_omath_tag_replacement`: a detached `w:r` holding the equation's LaTeX in a `w:t`.
 priv fn replacement(mut doc: markitdown.xmldom.Doc, id: u64, block: bool) -> u64 fails { markitdown.core.Error } {
     let latex = omath_latex(doc, id)?
     let text = if block { "$$$$${latex}$$$$" } else { "$$${latex}$$" }
-    let r = doc.append(.None, element("w:r"))
-    let t = doc.append(.Some(r), element("w:t"))
-    let _ = doc.append(.Some(t), markitdown.xmldom.Node { kind: .Text, text })
+    let r = add_element(mut doc, .None, "w:r", "r")
+    let t = add_element(mut doc, .Some(r), "w:t", "t")
+    doc.append_text(t, text)
     r
 }
 
@@ -322,8 +280,11 @@ priv fn replacement(mut doc: markitdown.xmldom.Doc, id: u64, block: bool) -> u64
 /// template that binds the usual prefixes, and parsed again, so a prefix the template does not
 /// bind fails here as it does in the original.
 priv fn omath_latex(doc: markitdown.xmldom.Doc, id: u64) -> str fails { markitdown.core.Error } {
-    let source = "$MATH_ROOT_HEAD${write_xml(doc, id, .Soup, std.u64.MAX)}</w:document>"
-    let wrapped = markitdown.xmldom.parse_with(std.bytes.of_str(source), markitdown.xmldom.Options.element_tree()) catch { e => fail markitdown.core.failed("ParseError", e.message) }
+    let source = std.bytes.Bytes.new()
+    source.push_str(MATH_ROOT_HEAD)
+    write_xml(mut source, doc, id, .Soup, std.u64.MAX)
+    source.push_str("</w:document>")
+    let wrapped = markitdown.xmldom.parse_with(source, markitdown.xmldom.Options.element_tree()) catch { e => fail markitdown.core.failed("ParseError", e.message) }
     let .Some(math) = wrapped.child(wrapped.root, OMML_URI, "oMath") else { return "" }
     latex(wrapped, math)?
 }

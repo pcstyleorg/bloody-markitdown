@@ -3,19 +3,40 @@ namespace markitdown.lxml
 // Tags, text and the other things inside a document, and the two ways to walk one: libxml2's
 // pull parser for a strict parse and its push parser for BeautifulSoup, which feeds text in.
 
-/// An attribute that is not a namespace declaration. `uri` is `.None` for a prefix without a
-/// namespace.
-priv struct RawAttr { prefix: str, local: str, value: str, uri: Option<str> = .Some("") }
+/// An attribute that is not a namespace declaration: its place in `Parser.names`, and where its
+/// value is in `Parser.values`.
+@derive(Copy)
+priv struct RawAttr { name: u64, at: u64, len: u64, uri: Bound = .Plain }
 
-/// The namespace `prefix` is bound to; `.None` for none, and for a default one that is empty.
-priv fn namespace_of(p: Parser, prefix: str) -> Option<str> {
-    if prefix == "xml" { return .Some(XML_URI) }
+/// The namespace `prefix` is bound to; `.No` for none, and for a default one that is empty.
+priv fn namespace_of(p: Parser, prefix: str) -> Bound {
+    if prefix == "xml" { return .Scope(0) }
     let i = p.scopes.len()
     while i > p.floor {
         i -= 1
-        if p.scopes[i].prefix == prefix { return if p.scopes[i].uri == "" { .None } else { .Some(p.scopes[i].uri.clone()) } }
+        if p.scopes[i].prefix == prefix { return if p.scopes[i].uri == "" { .No } else { .Scope(i) } }
     }
-    .None
+    .No
+}
+
+/// The namespace of the tag, or the attribute with a prefix, called `name`.
+priv fn bound(mut p: Parser, name: u64, attribute: bool) -> Bound {
+    let known = meaning(p.names[name], attribute)
+    if known.bindings == p.bindings { return known.uri }
+    let uri = namespace_of(p, p.names[name].prefix)
+    learn(mut p.names[name], attribute, Meaning { bindings: p.bindings, uri })
+    uri
+}
+
+priv fn renumber(mut p: Parser) {
+    p.numbered += 1
+    p.bindings = p.numbered
+}
+
+/// Leaves the scope of a tag's namespaces.
+priv fn undeclare(mut p: Parser, tag: Tag) {
+    p.scopes.truncate(p.scopes.len() - tag.scopes)
+    p.bindings = tag.outside
 }
 
 /// `xmlParserNsPush`. `written` is false for a default from the DTD.
@@ -30,6 +51,7 @@ priv fn declare(mut p: Parser, prefix: str, uri: str, written: bool) {
         }
     }
     p.scopes.push(Scope { prefix: prefix.clone(), uri: uri.clone(), element: p.element })
+    renumber(mut p)
 }
 
 /// The namespace declaration `xmlns="uri"`, or `xmlns:prefix="uri"`.
@@ -84,41 +106,44 @@ priv fn start_tag(mut p: Parser) -> Option<Tag> {
     skip(mut p, 1)
     p.element += 1
     let before = p.scopes.len()
-    let .Some((prefix, local)) = qname(mut p) else {
+    let outside = p.bindings
+    let .Some(name) = written(mut p) else {
         fatal(mut p, "StartTag: invalid element name")
         return .None
     }
-    let element = joined(prefix, local)
     let _ = skip_blanks(mut p)
     grow(mut p)
     let space = if p.tags.len() > 0 { p.tags[p.tags.len() - 1].space } else { Space.Unset }
     if space is .HasText { space = .Unset }
-    let attrs: Vec<RawAttr> = []
+    p.raw.clear()
+    p.values.clear()
     while peek(p, 0) != '>' && !(peek(p, 0) == '/' && peek(p, 1) == '>') && is_byte_char(peek(p, 0)) && !p.stopped {
-        let .Some((aprefix, alocal)) = qname(mut p) else {
+        let .Some(attribute) = written(mut p) else {
             fatal(mut p, "error parsing attribute name")
             break
         }
-        let value: Option<str> = .None
+        let at = p.values.len()
+        let found = false
         let _ = skip_blanks(mut p)
         if peek(p, 0) == '=' {
             next(mut p)
             let _ = skip_blanks(mut p)
-            let normalize = !is_cdata(p, element, joined(aprefix, alocal))
-            value = att_value(mut p, normalize)
+            let normalize = !p.decls.is_empty() && !is_cdata(p, p.names[name].whole, p.names[attribute].whole)
+            found = attribute_value(mut p, normalize)
         } else {
-            fatal(mut p, "Specification mandates value for attribute $alocal")
+            fatal(mut p, "Specification mandates value for attribute ${p.names[attribute].local}")
         }
-        if move value is .Some(v) {
-            if aprefix == "" && alocal == "xmlns" {
-                declaration(mut p, "", v)
-            } else if aprefix == "xmlns" {
-                declaration(mut p, alocal, v)
+        if found {
+            let role = p.names[attribute].role
+            if role is .Default {
+                declaration(mut p, "", p.values[at..].clone())
+            } else if role is .Prefix {
+                declaration(mut p, p.names[attribute].local.clone(), p.values[at..].clone())
             } else {
-                if aprefix == "xml" && alocal == "space" {
-                    if v == "default" { space = .Default } else if v == "preserve" { space = .Preserve } else { warn(mut p) }
+                if role is .Space {
+                    if p.values[at..] == "default" { space = .Default } else if p.values[at..] == "preserve" { space = .Preserve } else { warn(mut p) }
                 }
-                attrs.push(RawAttr { prefix: aprefix, local: alocal, value: v.clone() })
+                p.raw.push(RawAttr { name: attribute, at, len: p.values.len() - at })
             }
         }
         grow(mut p)
@@ -130,35 +155,36 @@ priv fn start_tag(mut p: Parser) -> Option<Tag> {
     }
     // Namespaces are the only defaults of the DTD that reach the tree.
     for i in 0..p.decls.len() {
-        if p.decls[i].elem != element { continue }
+        if p.decls[i].elem != p.names[name].whole { continue }
         let given: Option<str> = if p.decls[i].value is .Some(v) { .Some(v.clone()) } else { .None }
         let .Some(v) = given else { continue }
         let n = p.decls[i].name.clone()
         if n == "xmlns" { declare(mut p, "", v, false) } else if n.starts_with("xmlns:") { declare(mut p, n[6..].clone(), v, false) }
     }
-    for i in 0..attrs.len() {
-        if attrs[i].prefix == "" { continue }
-        let uri = namespace_of(p, attrs[i].prefix)
-        if uri is .None { ns_error(mut p, "Namespace prefix ${attrs[i].prefix} for ${attrs[i].local} on $local is not defined") }
-        attrs[i].uri = uri
+    for i in 0..p.raw.len() {
+        let a = p.raw[i]
+        if p.names[a.name].prefix == "" { continue }
+        p.raw[i].uri = bound(mut p, a.name, true)
+        if p.raw[i].uri is .No { ns_error(mut p, "Namespace prefix ${p.names[a.name].prefix} for ${p.names[a.name].local} on ${p.names[name].local} is not defined") }
     }
-    for i in 1..attrs.len() {
-        let .Some(uri) = attrs[i].uri.clone() else { continue }
+    for i in 1..p.raw.len() {
+        let a = p.raw[i]
+        if a.uri is .No { continue }
         for j in 0..i {
-            if attrs[j].local != attrs[i].local || attrs[j].uri != attrs[i].uri { continue }
-            if attrs[j].prefix == attrs[i].prefix {
-                fatal(mut p, "Attribute ${joined(attrs[i].prefix, attrs[i].local)} redefined")
-            } else {
-                ns_error(mut p, "Namespaced Attribute ${attrs[i].local} in '$uri' redefined")
+            let b = p.raw[j]
+            if a.name == b.name {
+                fatal(mut p, "Attribute ${p.names[a.name].whole} redefined")
+                break
             }
+            if b.uri is .No || p.names[b.name].local != p.names[a.name].local || uri_of(p.scopes, b.uri) != uri_of(p.scopes, a.uri) { continue }
+            ns_error(mut p, "Namespaced Attribute ${p.names[a.name].local} in '${uri_of(p.scopes, a.uri)}' redefined")
             break
         }
     }
-    let uri = namespace_of(p, prefix)
-    if prefix != "" && uri is .None { ns_error(mut p, "Namespace prefix $prefix on $local is not defined") }
-    let scopes = p.scopes.len() - before
-    let tag = Tag { name: local, prefix, uri: uri ?? "", line, scopes, space }
-    if !p.stopped && !put_start(mut p.sink, tag, p.scopes[before..], attrs) {
+    let uri = bound(mut p, name, false)
+    if uri is .No && p.names[name].prefix != "" { ns_error(mut p, "Namespace prefix ${p.names[name].prefix} on ${p.names[name].local} is not defined") }
+    let tag = Tag { name, uri, line, scopes: p.scopes.len() - before, outside, space }
+    if !p.stopped && !put_start(mut p.sink, mut p.names, tag, p.scopes, p.raw, p.values) {
         fatal(mut p, "Excessive depth in document: 256, use XML_PARSE_HUGE option")
         halt(mut p)
     }
@@ -173,29 +199,44 @@ priv fn is_cdata(p: Parser, element: str, attribute: str) -> bool {
 }
 
 priv fn end_element(mut p: Parser, tag: Tag) {
-    if !p.stopped { put_end(mut p.sink, tag) }
-    p.scopes.truncate(p.scopes.len() - tag.scopes)
+    if !p.stopped { put_end(mut p.sink, p.names, tag, p.scopes) }
+    undeclare(mut p, tag)
 }
 
 /// `xmlParseEndTag2`, for the innermost open element.
 priv fn end_tag(mut p: Parser) {
     let tag = p.tags.pop() catch { NotFound { .. } => return }
     skip(mut p, 2)
-    // An end tag for a prefixed name is read as two parts, and only the second is reported.
-    let written: Option<(str, str)> = if tag.prefix == "" {
-        if name(mut p) is .Some(n) { .Some(("", n.clone())) } else { .None }
-    } else {
-        qname(mut p)
+    let same = passes_name(mut p, tag.name)
+    let other = "unparsable"
+    if !same {
+        // The end tag for a prefixed name is read as two parts, and only the second is reported.
+        if p.names[tag.name].prefix == "" {
+            if name(mut p) is .Some(n) {
+                same = n == p.names[tag.name].local
+                other = n.clone()
+            }
+        } else if qname(mut p) is .Some((prefix, local)) {
+            same = prefix == p.names[tag.name].prefix && local == p.names[tag.name].local
+            other = local.clone()
+        }
     }
     grow(mut p)
     let _ = skip_blanks(mut p)
     if peek(p, 0) != '>' { fatal(mut p, "expected '>'") } else { skip(mut p, 1) }
-    let same = if written is .Some((prefix, local)) { prefix == tag.prefix && local == tag.name } else { false }
-    if !same {
-        let (_, local) = written ?? ("", "unparsable")
-        fatal(mut p, "Opening and ending tag mismatch: ${tag.name} line ${tag.line} and $local")
-    }
+    if !same { fatal(mut p, "Opening and ending tag mismatch: ${p.names[tag.name].local} line ${tag.line} and $other") }
     end_element(mut p, tag)
+}
+
+/// Passes the name an end tag most often has: the one of its start tag.
+priv fn passes_name(mut p: Parser, name: u64) -> bool {
+    if p.bad_from != std.u64.MAX { return false }
+    let want: [u8] = p.names[name].whole
+    let end = p.src.cur + want.len()
+    let after = octet(p.src.data, end)
+    if after == 0 || after >= 0x80 || name_part(after.to_u32()) || p.src.data[p.src.cur..end] != want { return false }
+    skip(mut p, want.len())
+    true
 }
 
 /// `xmlParseCharDataInternal`: text up to a tag or a reference.
@@ -250,42 +291,39 @@ priv fn char_data(mut p: Parser) {
     char_data_complex(mut p)
 }
 
+/// `xmlCharacters`: hands on the text from `from` to `to`, unless it is white space to leave out.
 priv fn hand_text(mut p: Parser, from: u64, to: u64) {
-    let text = text_of(p, from, to)
-    characters(mut p, text, to)
+    if p.stopped || dropped(mut p, from, to) { return }
+    put_text(mut p.sink, p.src.data[from..to])
 }
 
-/// `xmlCharacters`: hands on text that ends at `to`, unless it is white space to leave out.
-priv fn characters(mut p: Parser, text: str, to: u64) {
-    if p.stopped { return }
-    if p.drop_blanks && p.tags.len() > 0 {
-        let top = p.tags.len() - 1
-        if left_out(p, p.tags[top].space, text, to) { return }
-        if p.tags[top].space is .Unset { p.tags[top].space = .HasText }
-    }
-    put_text(mut p.sink, text)
+/// Whether the text from `from` to `to` is white space to leave out.
+priv fn dropped(mut p: Parser, from: u64, to: u64) -> bool {
+    if !p.drop_blanks || p.tags.len() == 0 { return false }
+    let top = p.tags.len() - 1
+    if left_out(p, p.tags[top].space, p.src.data[from..to], to) { return true }
+    if p.tags[top].space is .Unset { p.tags[top].space = .HasText }
+    false
 }
 
 /// `areBlanks`, which guesses from what is around white space whether it is only layout. What a
 /// DTD says about the element is not looked at.
-priv fn left_out(p: Parser, space: Space, text: str, to: u64) -> bool {
+priv fn left_out(p: Parser, space: Space, text: [u8], to: u64) -> bool {
     if space is .Preserve | .HasText { return false }
-    for i in 0..text.len() {
-        if !is_blank(text.byte(i)) { return false }
-    }
+    for c in text { if !is_blank(c) { return false } }
     let after = octet(p.src.data, to)
     if after != '<' && after != '\r' { return false }
     if p.sink.open.len() == 0 { return false }
-    let node = p.sink.doc.nodes.get_view(p.sink.open[p.sink.open.len() - 1])
-    let .Some(n) = node else { return false }
-    let .Some(first) = n.first_child else { return !(after == '<' && octet(p.src.data, to + 1) == '/') }
-    let last = n.last_child ?? first
-    !(p.sink.doc.nodes[first].kind is .Text) && !(p.sink.doc.nodes[last].kind is .Text)
+    let node = p.sink.open[p.sink.open.len() - 1]
+    let .Some(first) = p.sink.doc.first_child(node) else { return !(after == '<' && octet(p.src.data, to + 1) == '/') }
+    let last = p.sink.doc.last_child(node) ?? first
+    !(p.sink.doc.kind(first) is .Text) && !(p.sink.doc.kind(last) is .Text)
 }
 
 /// `xmlParseCharDataComplex`: the same, one character at a time.
 priv fn char_data_complex(mut p: Parser) {
     let out = ""
+    let from = p.src.cur
     let (c, n) = current_text(mut p)
     while c != '<' && c != '&' && is_char(c) {
         if c == ']' && peek(p, 1) == ']' && peek(p, 2) == '>' { fatal(mut p, "Sequence ']]>' not allowed in content") }
@@ -295,7 +333,7 @@ priv fn char_data_complex(mut p: Parser) {
         c = c2
         n = n2
     }
-    if out != "" { characters(mut p, out, p.src.cur) }
+    if out != "" && !p.stopped && !dropped(mut p, from, p.src.cur) { put_text(mut p.sink, out) }
     if at_end(p) || c == '<' || c == '&' { return }
     if c == 0 && peek(p, 0) != 0 {
         let b = peek(p, 0)
@@ -346,7 +384,9 @@ priv fn parse_entity(mut p: Parser, id: u64) {
         return
     }
     let floor = p.floor
+    let bindings = p.bindings
     p.floor = p.scopes.len()
+    renumber(mut p)
     let muted = p.sink.muted
     p.sink.muted = true
     if push_input(mut p, id) {
@@ -362,6 +402,7 @@ priv fn parse_entity(mut p: Parser, id: u64) {
     }
     p.sink.muted = muted
     p.floor = floor
+    p.bindings = bindings
     p.entities[id].parsed = true
     p.entities[id].checked = true
 }
@@ -413,7 +454,7 @@ priv fn content(mut p: Parser) {
 
 priv fn unfinished(mut p: Parser) {
     let t = p.tags.len() - 1
-    fatal(mut p, "Premature end of data in tag ${p.tags[t].name} line ${p.tags[t].line}")
+    fatal(mut p, "Premature end of data in tag ${p.names[p.tags[t].name].local} line ${p.tags[t].line}")
 }
 
 /// `xmlParseElementStart`: whether an element was opened that is not closed already.
@@ -430,12 +471,12 @@ priv fn element(mut p: Parser) -> bool {
         return false
     }
     if peek(p, 0) != '>' {
-        fatal(mut p, "Couldn't find end of Start Tag ${tag.name} line ${tag.line}")
-        p.scopes.truncate(p.scopes.len() - tag.scopes)
+        fatal(mut p, "Couldn't find end of Start Tag ${p.names[tag.name].local} line ${tag.line}")
+        undeclare(mut p, tag)
         return false
     }
     skip(mut p, 1)
-    p.tags.push(move tag)
+    p.tags.push(tag)
     true
 }
 
@@ -808,10 +849,10 @@ priv fn push_element(mut p: Parser) -> bool {
         end_element(mut p, tag)
     } else if peek(p, 0) == '>' {
         next(mut p)
-        p.tags.push(move tag)
+        p.tags.push(tag)
     } else {
-        fatal(mut p, "Couldn't find end of Start Tag ${tag.name}")
-        p.scopes.truncate(p.scopes.len() - tag.scopes)
+        fatal(mut p, "Couldn't find end of Start Tag ${p.names[tag.name].local}")
+        undeclare(mut p, tag)
     }
     true
 }

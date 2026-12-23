@@ -119,13 +119,14 @@ priv fn check_custom_properties(s: Schema, d: markitdown.xmldom.Doc) fails { mar
     for p in d.children_named(d.root, "", "property") {
         // The last keyword the constructor got decides the type.
         let kind = ""
-        for a in d.nodes[p].attrs {
-            let known = a.local == "name" || a.local == "pid" || a.local == "fmtid" || a.local == "linkTarget" || a.local == "xmlns"
-            if a.uri == "" && !known && !a.qname.starts_with("xmlns:") { kind = a.local.clone() }
+        for a in d.attributes(p) {
+            let local = d.attr_local(a)
+            let known = local == "name" || local == "pid" || local == "fmtid" || local == "linkTarget"
+            if d.attr_uri(a) == "" && !known && !d.is_declaration(a) { kind = local.to_owned() }
         }
         let empty = false
         for c in d.elements(p) {
-            let local: view str = d.nodes[c].local
+            let local: view str = d.local(c)
             if names_one_of(["lpwstr", "i4", "r8", "filetime", "bool"], local) {
                 kind = local.to_owned()
                 empty = node_text(d, c, .Lxml) is .None

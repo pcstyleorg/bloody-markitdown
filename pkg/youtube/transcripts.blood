@@ -389,11 +389,11 @@ pub fn parse_transcript(raw: str) -> Vec<Snippet> fails { markitdown.core.Error 
 priv fn element_text(doc: markitdown.xmldom.Doc, el: u64) -> Option<str> {
     let text: Option<str> = .None
     for c in doc.children(el) {
-        match doc.nodes[c].kind {
+        match doc.kind(c) {
             .Element => break,
             .Text => {
                 let t = text ?? ""
-                t.push(doc.nodes[c].text)
+                t.push(doc.value(c))
                 text = .Some(t)
             },
             _ => {},

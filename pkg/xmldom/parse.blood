@@ -16,12 +16,20 @@ priv struct AttDecl {
 }
 
 /// An attribute as written, before namespaces are applied.
+@derive(Copy)
 priv struct RawAttr {
-    qname: str
-    value: str
-    /// Where the name starts, for a duplicate.
+    /// Where the name is in the input, or that and the name of `Parser.decls[decl]`.
     at: u64
+    end: u64
+    decl: Option<u64> = .None
+    /// Where the value is in `Doc.chars`.
+    value: u64
+    len: u64
 }
+
+/// The state an element's end goes back to: how many bindings there were, and their number.
+@derive(Copy)
+priv struct Mark { scopes: u64, bindings: u32 }
 
 /// A general entity of the internal subset. `text` is `.None` for one outside the document, whose
 /// content is not read.
@@ -85,7 +93,12 @@ priv struct Parser {
     doc: Doc
     open: Vec<u64>
     scopes: Vec<Binding>
-    marks: Vec<u64>
+    /// A number for what `scopes` holds, which no other content has had, and the highest so far.
+    bindings: u32
+    numbered: u32
+    marks: Vec<Mark>
+    /// The attributes of the tag being read.
+    raw: Vec<RawAttr>
     decls: Vec<AttDecl>
     entities: Entities
     /// The DTD has an external subset or a parameter entity reference, so expat skips
@@ -96,7 +109,8 @@ priv struct Parser {
     pe_seen: bool
     doctype_seen: bool
     root_done: bool
-    text: str
+    /// Where in `Doc.chars` text starts that no node has yet.
+    pending: Option<u64>
 }
 
 priv fn error_at(s: str, at: u64, message: str) -> Error {
@@ -383,10 +397,13 @@ priv fn parse_document(d: Decoded, options: Options) -> Doc fails { Error } {
         utf16: d.utf16 != ""
         latin1: d.latin1 || d.utf16 != ""
         options
-        doc: Doc { nodes: [], root: 0 }
+        doc: Doc.new()
         open: []
         scopes: [Binding { prefix: "xml", uri: XML_URI }]
+        bindings: 1
+        numbered: 1
         marks: []
+        raw: []
         decls: []
         entities: Entities { direct: s.len() }
         external: false
@@ -394,8 +411,9 @@ priv fn parse_document(d: Decoded, options: Options) -> Doc fails { Error } {
         pe_seen: false
         doctype_seen: false
         root_done: false
-        text: ""
+        pending: .None
     }
+    p.doc.chars.reserve(s.len() - d.start)
     if has_at(s, p.pos, p.limit, "<?xml") && (p.pos + 5 == p.limit || is_ws(s.byte(p.pos + 5)) || s.byte(p.pos + 5) == '?') {
         p.xml_decl(s, d.utf16, d.pending)?
     }
@@ -574,9 +592,8 @@ priv fn Parser.comment(mut p: Parser, s: str, keep: bool) fails { Error } {
         }
     }
     if keep && p.options.comments && !p.open.is_empty() {
-        let text = normalize_newlines(s[start + 4..i])
         let parent = p.open[p.open.len() - 1]
-        let _ = p.doc.append(.Some(parent), Node { kind: .Comment, text })
+        let _ = p.doc.add_leaf(.Some(parent), .Comment, "", normalize_newlines(s[start + 4..i]))
     }
     p.pos = i + 3
 }
@@ -645,8 +662,7 @@ priv fn Parser.pi(mut p: Parser, s: str, keep: bool) -> bool fails { Error } {
     if target == "xml" { return true }
     if keep && p.options.pis && !p.open.is_empty() {
         let parent = p.open[p.open.len() - 1]
-        let node = Node { kind: .Pi, qname: target.clone(), local: target.clone(), text: normalize_newlines(s[data_at..i]) }
-        let _ = p.doc.append(.Some(parent), move node)
+        let _ = p.doc.add_leaf(.Some(parent), .Pi, target, normalize_newlines(s[data_at..i]))
     }
     false
 }
@@ -764,18 +780,16 @@ priv fn collapse_spaces(v: str) -> str {
     out
 }
 
-/// Moves pending text into the document.
+/// Makes a node of the pending text.
 priv fn Parser.flush_text(mut p: Parser) {
-    if p.text.is_empty() { return }
-    let text = std.mem.replace(mut p.text, "")
-    let parent = p.open[p.open.len() - 1]
-    if p.doc.nodes[parent].last_child is .Some(last) {
-        if p.doc.nodes[last].kind is .Text {
-            p.doc.nodes[last].text.push(text)
-            return
-        }
-    }
-    let _ = p.doc.append(.Some(parent), Node { kind: .Text, text })
+    let .Some(at) = p.pending else { return }
+    p.pending = .None
+    if p.doc.chars.len() > at { end_text(mut p.doc, p.open[p.open.len() - 1], at) }
+}
+
+/// Text follows, straight into `Doc.chars`.
+priv fn Parser.start_text(mut p: Parser) {
+    if p.pending is .None { p.pending = .Some(p.doc.chars.len()) }
 }
 
 /// Puts the text of the entity referred to at `at` in the place of the reference.
@@ -855,7 +869,8 @@ priv fn Parser.content(mut p: Parser, s: str, level: u64) fails { Error } {
         } else if b == '&' {
             let name = ""
             let at = p.pos
-            p.pos = reference(p.lim(), s, at, at, mut p.text, mut name)?
+            p.start_text()
+            p.pos = reference(p.lim(), s, at, at, mut p.doc.chars, mut name)?
             if name == "#" { fail error_at(s, at, BAD_CHAR) }
             if name != "" { p.entity(s, at, name)? }
         } else {
@@ -866,6 +881,7 @@ priv fn Parser.content(mut p: Parser, s: str, level: u64) fails { Error } {
 
 /// Reads a run of character data into the pending text.
 priv fn Parser.char_data(mut p: Parser, s: str) fails { Error } {
+    p.start_text()
     let i = p.pos
     let from = i
     let limit = p.limit
@@ -878,8 +894,8 @@ priv fn Parser.char_data(mut p: Parser, s: str) fails { Error } {
             continue
         }
         if b == '\r' && !p.inside {
-            p.text.push(s[from..i])
-            p.text.push("\n")
+            p.doc.chars.push(s[from..i])
+            p.doc.chars.push("\n")
             if i + 1 < limit && s.byte(i + 1) == '\n' { i += 1 }
             i += 1
             from = i
@@ -893,7 +909,7 @@ priv fn Parser.char_data(mut p: Parser, s: str) fails { Error } {
         }
         i += 1
     }
-    p.text.push(s[from..i])
+    p.doc.chars.push(s[from..i])
     p.pos = i
 }
 
@@ -930,7 +946,10 @@ priv fn Parser.cdata(mut p: Parser, s: str) fails { Error } {
         i += 1
     }
     text.push(s[from..i])
-    if p.options.cdata { p.text.push(text) }
+    if p.options.cdata {
+        p.start_text()
+        p.doc.chars.push(text)
+    }
     p.pos = i + 3
 }
 
@@ -956,20 +975,24 @@ priv fn Parser.end_tag(mut p: Parser, s: str, level: u64) fails { Error } {
     if p.open.len() == level { fail error_at(s, start, "asynchronous entity") }
     let top = p.open[p.open.len() - 1]
     let name: view str = s[name_at..end]
-    if name != p.doc.nodes[top].qname { fail error_at(s, name_at, "mismatched tag") }
+    if name != p.doc.qname(top) { fail error_at(s, name_at, "mismatched tag") }
     p.flush_text()
     p.pos += 1
     p.open.truncate(p.open.len() - 1)
-    let mark = p.marks[p.marks.len() - 1]
+    p.unbind(p.marks[p.marks.len() - 1])
     p.marks.truncate(p.marks.len() - 1)
-    p.scopes.truncate(mark)
 }
 
-priv fn lookup_scope(scopes: Vec<Binding>, prefix: view str) -> Option<str> {
+priv fn Parser.unbind(mut p: Parser, to: Mark) {
+    p.scopes.truncate(to.scopes)
+    p.bindings = to.bindings
+}
+
+priv fn lookup_scope(scopes: Vec<Binding>, prefix: str) -> Option<u64> {
     let i = scopes.len()
     while i > 0 {
         i -= 1
-        if scopes[i].prefix == prefix { return .Some(scopes[i].uri.clone()) }
+        if scopes[i].prefix == prefix { return .Some(i) }
     }
     .None
 }
@@ -990,11 +1013,39 @@ priv fn Parser.bind(mut p: Parser, s: str, start: u64, prefix: str, uri: str) fa
     if !is_xml && xml_uri { fail error_at(s, start, "prefix must not be bound to one of the reserved namespace names") }
     if !is_xml && uri == XMLNS_URI { fail error_at(s, start, "prefix must not be bound to one of the reserved namespace names") }
     p.scopes.push(Binding { prefix: prefix.clone(), uri: uri.clone() })
+    p.numbered += 1
+    p.bindings = p.numbered
 }
 
-priv fn local_part(qname: view str) -> str {
-    let i = qname.find(":") ?? qname.len()
-    if i == qname.len() { qname.to_owned() } else { sub(qname, i + 1, qname.len()) }
+/// The colon in a name, or its end.
+priv fn colon(qname: str) -> u64 {
+    for i in 0..qname.len() { if qname.byte(i) == ':' { return i } }
+    qname.len()
+}
+
+/// The name in the document of a tag, or an attribute, written `qname`.
+priv fn Parser.resolve(mut p: Parser, s: str, start: u64, qname: str, attribute: bool) -> u32 fails { Error } {
+    if p.doc.name_in(qname, p.bindings, attribute) is .Some(id) { return id }
+    let at = colon(qname)
+    let plain = at == qname.len()
+    let local = if plain { 0 } else { at + 1 }
+    let declares = attribute && !plain && qname[..at] == "xmlns"
+    let id = if (plain && attribute) || declares {
+        p.doc.name_id(qname, qname[local..], "")
+    } else if lookup_scope(p.scopes, qname[..if plain { 0 } else { at }]) is .Some(k) {
+        p.doc.name_id(qname, qname[local..], p.scopes[k].uri)
+    } else if plain {
+        p.doc.name_id(qname, qname, "")
+    } else {
+        fail error_at(s, start, "unbound prefix")
+    }
+    p.doc.bind_name(id, p.bindings, attribute)
+    id
+}
+
+/// The name of an attribute as written.
+priv fn raw_name(s: str, decls: Vec<AttDecl>, a: RawAttr) -> view str {
+    if a.decl is .Some(k) { decls[k].name } else { s[a.at..a.end] }
 }
 
 /// Reads a start tag and opens its element. Answers whether it was an empty-element tag.
@@ -1002,8 +1053,11 @@ priv fn Parser.start_tag(mut p: Parser, s: str) -> bool fails { Error } {
     let start = p.pos
     let lim = p.lim()
     let name_end = scan_qname(lim, s, start + 1, start)?
-    let raw: Vec<RawAttr> = []
-    let troubles: Vec<Trouble> = []
+    if !p.open.is_empty() { p.flush_text() }
+    p.raw.clear()
+    // Only the first trouble can be told, and it belongs to attribute `troubled`.
+    let trouble = Trouble {}
+    let troubled: u64 = 0
     p.entities.skips = p.skips_entities()
     p.entities.direct = std.num.max<u64>(p.entities.direct, start)
     let i = name_end
@@ -1039,89 +1093,83 @@ priv fn Parser.start_tag(mut p: Parser, s: str) -> bool fails { Error } {
         if i >= lim.limit { fail fail_eof(lim, s, start, "unclosed token") }
         let q = s.byte(i)
         if q != '"' && q != '\'' { fail error_at(s, i, invalid()) }
-        let value = ""
-        let trouble = Trouble {}
-        i = attr_value(lim, s, i, start, mut value, mut trouble, mut p.entities)?
-        raw.push(RawAttr { qname: sub(s, at, an_end), value, at })
-        troubles.push(trouble)
+        let value = p.doc.chars.len()
+        let fine = trouble.message == ""
+        i = attr_value(lim, s, i, start, mut p.doc.chars, mut trouble, mut p.entities)?
+        if fine && trouble.message != "" { troubled = p.raw.len() }
+        p.raw.push(RawAttr { at, end: an_end, value, len: p.doc.chars.len() - value })
     }
     p.pos = i
-    let qname: view str = s[start + 1..name_end]
-    let mark = p.scopes.len()
-    let attrs: Vec<Attr> = []
-    for k in 0..raw.len() {
+    let before = Mark { scopes: p.scopes.len(), bindings: p.bindings }
+    for k in 0..p.raw.len() {
+        let a = p.raw[k]
+        let q = raw_name(s, p.decls, a)
         for j in 0..k {
-            if raw[j].qname == raw[k].qname { fail error_at(s, raw[k].at, "duplicate attribute") }
+            if raw_name(s, p.decls, p.raw[j]) == q { fail error_at(s, a.at, "duplicate attribute") }
         }
-        if troubles[k].message != "" { fail error_at(s, troubles[k].at ?? start, troubles[k].message) }
-        let a = raw.get_view(k) ?? continue
-        if a.qname == "xmlns" {
-            p.bind(s, start, "", a.value.clone())?
-        } else if a.qname.starts_with("xmlns:") {
-            p.bind(s, start, sub(a.qname, 6, a.qname.len()), a.value.clone())?
-        }
-    }
-    if !p.decls.is_empty() { p.apply_decls(s, start, qname, mut raw)? }
-    for a in move raw {
-        let local = local_part(a.qname)
-        attrs.push(Attr { qname: a.qname, local, uri: "", value: a.value })
-    }
-    for k in 0..attrs.len() {
-        let q = attrs.get_view(k) ?? continue
-        if q.qname.len() == q.local.len() || q.qname.starts_with("xmlns:") { continue }
-        let prefix: view str = q.qname[..q.qname.len() - q.local.len() - 1]
-        let .Some(uri) = lookup_scope(p.scopes, prefix) else { fail error_at(s, start, "unbound prefix") }
-        attrs[k].uri = uri
-    }
-    for k in 0..attrs.len() {
-        if attrs[k].uri.is_empty() { continue }
-        for j in 0..k {
-            if attrs[j].uri == attrs[k].uri && attrs[j].local == attrs[k].local { fail error_at(s, start, "duplicate attribute") }
+        if trouble.message != "" && k == troubled { fail error_at(s, trouble.at ?? start, trouble.message) }
+        if q.starts_with("xmlns") {
+            if q == "xmlns" {
+                p.bind(s, start, "", sub(p.doc.chars, a.value, a.value + a.len))?
+            } else if q.byte(5) == ':' {
+                p.bind(s, start, sub(q, 6, q.len()), sub(p.doc.chars, a.value, a.value + a.len))?
+            }
         }
     }
-    let local = local_part(qname)
-    let uri = if local.len() == qname.len() {
-        lookup_scope(p.scopes, "") ?? ""
-    } else {
-        let prefix: view str = qname[..qname.len() - local.len() - 1]
-        let .Some(u) = lookup_scope(p.scopes, prefix) else { fail error_at(s, start, "unbound prefix") }
-        u
+    if !p.decls.is_empty() { p.apply_decls(s, start, s[start + 1..name_end])? }
+    let first = p.doc.attrs.len()
+    for k in 0..p.raw.len() {
+        let a = p.raw[k]
+        let name = if a.decl is .Some(d) { p.resolve(s, start, p.decls[d].name.clone(), true)? } else { p.resolve(s, start, s[a.at..a.end], true)? }
+        p.doc.attrs.push(Attr { name, at: a.value.to_u32(), len: a.len.to_u32() })
     }
-    if !p.open.is_empty() { p.flush_text() }
-    let node = Node { kind: .Element, qname: qname.to_owned(), local, uri, attrs }
+    for k in first..p.doc.attrs.len() {
+        let a = p.doc.attrs[k]
+        if p.doc.attr_uri(a) == "" { continue }
+        for j in first..k {
+            let b = p.doc.attrs[j]
+            if a.name == b.name || (p.doc.attr_local(a) == p.doc.attr_local(b) && p.doc.attr_uri(a) == p.doc.attr_uri(b)) { fail error_at(s, start, "duplicate attribute") }
+        }
+    }
+    let name = p.resolve(s, start, s[start + 1..name_end], false)?
     let parent = if p.open.is_empty() { Option<u64>.None } else { Option<u64>.Some(p.open[p.open.len() - 1]) }
-    let id = p.doc.append(parent, move node)
+    let id = append_node(mut p.doc, parent, Node { kind: .Element, name, at: first.to_u32(), len: (p.doc.attrs.len() - first).to_u32() })
     if parent is .None { p.doc.root = id }
     if empty {
-        p.scopes.truncate(mark)
+        p.unbind(before)
     } else {
         p.open.push(id)
-        p.marks.push(mark)
+        p.marks.push(before)
     }
     empty
 }
 
 /// Normalizes attributes whose declared type is not CDATA, and adds declared defaults: namespace
 /// declarations always, others when `attribute_defaults` is set.
-priv fn Parser.apply_decls(mut p: Parser, s: str, start: u64, qname: view str, mut raw: Vec<RawAttr>) fails { Error } {
+priv fn Parser.apply_decls(mut p: Parser, s: str, start: u64, qname: str) fails { Error } {
     for k in 0..p.decls.len() {
-        let d = p.decls.get_view(k) ?? continue
-        if d.elem != qname { continue }
+        if p.decls[k].elem != qname { continue }
+        let name = p.decls[k].name.clone()
         let found = false
-        for a in mut raw {
-            if a.qname == d.name {
-                found = true
-                if !d.cdata { a.value = collapse_spaces(a.value) }
+        for i in 0..p.raw.len() {
+            let a = p.raw[i]
+            if raw_name(s, p.decls, a) != name { continue }
+            found = true
+            if !p.decls[k].cdata {
+                let value = collapse_spaces(p.doc.chars[a.value..a.value + a.len])
+                p.raw[i].value = p.doc.chars.len()
+                p.raw[i].len = value.len()
+                p.doc.chars.push(value)
             }
         }
         if found { continue }
-        let .Some(v) = d.value else { continue }
-        let is_ns = d.name == "xmlns" || d.name.starts_with("xmlns:")
-        if is_ns {
-            let prefix = if d.name == "xmlns" { "" } else { sub(d.name, 6, d.name.len()) }
-            p.bind(s, start, prefix, v.clone())?
+        let .Some(v) = p.decls[k].value.clone() else { continue }
+        let is_ns = name == "xmlns" || name.starts_with("xmlns:")
+        if is_ns { p.bind(s, start, if name == "xmlns" { "" } else { sub(name, 6, name.len()) }, v)? }
+        if is_ns || p.options.attribute_defaults {
+            p.raw.push(RawAttr { at: start, end: start, decl: .Some(k), value: p.doc.chars.len(), len: v.len() })
+            p.doc.chars.push(v)
         }
-        if is_ns || p.options.attribute_defaults { raw.push(RawAttr { qname: d.name.clone(), value: v.clone(), at: start }) }
     }
 }
 

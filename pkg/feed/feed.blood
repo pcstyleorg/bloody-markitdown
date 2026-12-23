@@ -53,23 +53,21 @@ priv fn parse_error(e: markitdown.xmldom.Error) -> markitdown.core.Error {
 /// `_feed_type`: `"rss"`, `"atom"` or `""`.
 priv fn feed_type(doc: markitdown.xmldom.Doc) -> str {
     let root = doc.root
-    let n = doc.nodes[root]
-    if n.qname == "rss" { return "rss" }
-    if n.local == "feed" && (n.uri == "" || n.uri == ATOM_NAMESPACE) && !children(doc, root, "entry").is_empty() { return "atom" }
+    if doc.qname(root) == "rss" { return "rss" }
+    if doc.local(root) == "feed" && (doc.uri(root) == "" || doc.uri(root) == ATOM_NAMESPACE) && !children(doc, root, "entry").is_empty() { return "atom" }
     ""
 }
 
 /// `_get_children`: the child elements of `id` named `tag` in `id`'s own namespace. Fields are
 /// selected on their owner, without borrowing descendant metadata.
 priv fn children(doc: markitdown.xmldom.Doc, id: u64, tag: str) -> Vec<u64> {
-    let uri = if tag == "content:encoded" { CONTENT_NAMESPACE } else { doc.nodes[id].uri.clone() }
+    let uri = if tag == "content:encoded" { CONTENT_NAMESPACE } else { doc.uri(id).to_owned() }
     let local = if tag == "content:encoded" { "encoded" } else { tag.clone() }
     let out: Vec<u64> = []
-    let at = doc.nodes[id].first_child
+    let at = doc.first_child(id)
     while at is .Some(c) {
-        let n = doc.nodes[c]
-        if n.kind is .Element && n.uri == uri && n.local == local { out.push(c) }
-        at = n.next
+        if doc.kind(c) is .Element && doc.uri(c) == uri && doc.local(c) == local { out.push(c) }
+        at = doc.next(c)
     }
     out
 }
@@ -127,32 +125,31 @@ priv fn read_content(doc: markitdown.xmldom.Doc, element: u64, kind: Kind) -> st
         match step {
             .Emit(s) => out.push_str(s),
             .Visit(id) => {
-                let n = doc.nodes[id]
-                match n.kind {
+                match doc.kind(id) {
                     .Text => {
-                        if kind is .Text || (kind is .Html && n.parent == .Some(element)) {
-                            out.push_str(n.text)
+                        if kind is .Text || (kind is .Html && doc.parent(id) == .Some(element)) {
+                            out.push_str(doc.value(id))
                         } else {
-                            out.push_str(escape(n.text, false))
+                            out.push_str(escape(doc.value(id).to_owned(), false))
                         }
                     },
                     .Element => {
                         if kind is .Text {
-                            if is_text_break(lower_name(n.local)) {
+                            if is_text_break(lower_name(doc.local(id).to_owned())) {
                                 out.push_str("\n")
                                 stack.push(.Emit("\n"))
                             }
                         } else {
-                            let name = if n.uri == XHTML_NAMESPACE { n.local.clone() } else { n.qname.clone() }
+                            let name = if doc.uri(id) == XHTML_NAMESPACE { doc.local(id).to_owned() } else { doc.qname(id).to_owned() }
                             let attrs = ""
                             // minidom lists namespace declarations before the other attributes.
                             for pass in 0..2 {
-                                for a in n.attrs {
-                                    let decl = a.qname == "xmlns" || a.qname.starts_with("xmlns:")
-                                    if decl == (pass == 0) { attrs.push(" ${a.qname}=\"${escape(a.value, true)}\"") }
+                                for a in doc.attributes(id) {
+                                    let qname = doc.attr_qname(a)
+                                    if doc.is_declaration(a) == (pass == 0) { attrs.push(" $qname=\"${escape(doc.attr_value(a).to_owned(), true)}\"") }
                                 }
                             }
-                            if n.first_child is .Some(_) {
+                            if doc.first_child(id) is .Some(_) {
                                 out.push_str("<$name$attrs>")
                                 stack.push(.Emit("</$name>"))
                             } else {
@@ -171,10 +168,10 @@ priv fn read_content(doc: markitdown.xmldom.Doc, element: u64, kind: Kind) -> st
 
 /// Pushes the children of `id` so that the first is popped first.
 priv fn push_children(doc: markitdown.xmldom.Doc, id: u64, mut stack: Vec<Step>) {
-    let at = doc.nodes[id].last_child
+    let at = doc.last_child(id)
     while at is .Some(c) {
         stack.push(.Visit(c))
-        at = doc.nodes[c].prev
+        at = doc.prev(c)
     }
 }
 
@@ -418,10 +415,10 @@ priv fn field_base_url(doc: markitdown.xmldom.Doc, element: u64, tag: str, docum
     let bases: Vec<str> = []
     let at = child(doc, element, tag)
     while at is .Some(n) {
-        if doc.nodes[n].kind is .Element {
+        if doc.kind(n) is .Element {
             if doc.attr_ns(n, XML_NAMESPACE, "base") is .Some(b) { bases.push(b) }
         }
-        at = doc.nodes[n].parent
+        at = doc.parent(n)
     }
     let base = document_url.clone()
     let i = bases.len()

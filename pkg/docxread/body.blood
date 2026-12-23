@@ -46,7 +46,7 @@ priv fn read_notes(env: Env, name: str, kind: NoteKind, mut notes: Vec<Note>, mu
     for id in x_children(t, .Some(t.root), tag) {
         let note_type = x_attr(t, .Some(id), "w:type")
         if note_type is .Some(v) && (v == "continuationSeparator" || v == "separator") { continue }
-        let body = read_all(env, px, mut s, px.tree.nodes[id].children)?.elements
+        let body = read_all(env, px, mut s, x_kids(px.tree, id))?.elements
         let note_id = required(t, id, "w:id")?
         let key = "${if kind is .Footnote { "f" } else { "e" }}:$note_id"
         let note = Note { key: NoteKey { kind, id: note_id }, body }
@@ -66,7 +66,7 @@ priv fn read_comments(env: Env, name: str) -> Vec<Comment> fails { markitdown.co
     let s = State {}
     let out: Vec<Comment> = []
     for id in x_children(t, .Some(t.root), "w:comment") {
-        let body = read_all(env, px, mut s, px.tree.nodes[id].children)?.elements
+        let body = read_all(env, px, mut s, x_kids(px.tree, id))?.elements
         let comment_id = required(t, id, "w:id")?
         out.push(Comment {
             id: comment_id
@@ -89,7 +89,7 @@ priv fn optional_attr(t: XTree, id: u64, name: str) -> Option<str> {
 priv fn read_all(env: Env, px: Px, mut s: State, ids: [u64]) -> RR fails { markitdown.core.Error } {
     let out = RR {}
     for id in ids {
-        if !px.tree.nodes[id].is_text { read_node(env, px, mut s, id, mut out)? }
+        if !is_text(px.tree, id) { read_node(env, px, mut s, id, mut out)? }
     }
     out
 }
@@ -97,7 +97,7 @@ priv fn read_all(env: Env, px: Px, mut s: State, ids: [u64]) -> RR fails { marki
 /// `read_child_elements`, also for the null element.
 priv fn read_children(env: Env, px: Px, mut s: State, id: Option<u64>) -> RR fails { markitdown.core.Error } {
     let .Some(i) = id else { return RR {} }
-    read_all(env, px, mut s, px.tree.nodes[i].children)?
+    read_all(env, px, mut s, x_kids(px.tree, i))?
 }
 
 priv fn rr_append(mut out: RR, move r: RR) {
@@ -107,7 +107,7 @@ priv fn rr_append(mut out: RR, move r: RR) {
 
 /// `body_xml`'s `read`: dispatches one element to its handler and appends what it makes.
 priv fn read_node(env: Env, px: Px, mut s: State, id: u64, mut out: RR) fails { markitdown.core.Error } {
-    let cost: u64 = if px.tree.nodes[id].name == "w:sdt" { 5 } else { 4 }
+    let cost: u64 = if x_name(px.tree, id) == "w:sdt" { 5 } else { 4 }
     if s.cost + cost > MAX_BODY_COST { fail recursion_error() }
     s.cost += cost
     dispatch(env, px, mut s, id, mut out)?
@@ -116,7 +116,7 @@ priv fn read_node(env: Env, px: Px, mut s: State, id: u64, mut out: RR) fails { 
 
 priv fn dispatch(env: Env, px: Px, mut s: State, id: u64, mut out: RR) fails { markitdown.core.Error } {
     let t = px.tree
-    let name = t.nodes[id].name.clone()
+    let name = x_name(t, id).to_owned()
     match name {
         "w:t" => out.elements.push(.Text(x_text(t, id))),
         "w:r" => read_run(env, px, mut s, id, mut out)?,
@@ -132,7 +132,7 @@ priv fn dispatch(env: Env, px: Px, mut s: State, id: u64, mut out: RR) fails { m
             let props = x_child(t, .Some(id), "w:trPr")
             if x_child(t, props, "w:del") is .Some(_) { return }
             let is_header = x_child(t, props, "w:tblHeader").is_some()
-            let kids = read_all(env, px, mut s, t.nodes[id].children)?
+            let kids = read_all(env, px, mut s, x_kids(t, id))?
             out.elements.push(.Row(TableRow { children: kids.elements, is_header }))
             out.extra.append_move(move kids.extra)
         },
@@ -145,7 +145,7 @@ priv fn dispatch(env: Env, px: Px, mut s: State, id: u64, mut out: RR) fails { m
                     if v < 0 { 0 } else { v.to_u64() }
                 },
             }
-            let kids = read_all(env, px, mut s, t.nodes[id].children)?
+            let kids = read_all(env, px, mut s, x_kids(t, id))?
             let vmerge = match x_child(t, props, "w:vMerge") {
                 .None => false,
                 .Some(v) => {
@@ -157,11 +157,11 @@ priv fn dispatch(env: Env, px: Px, mut s: State, id: u64, mut out: RR) fails { m
             out.extra.append_move(move kids.extra)
         },
         "w:customXml" | "w:ins" | "w:moveFromRangeEnd" | "w:moveFromRangeStart" | "w:moveTo" | "w:moveToRangeEnd" | "w:moveToRangeStart" | "w:object" | "w:smartTag" | "w:drawing" | "v:group" | "v:rect" | "v:roundrect" | "v:shape" | "v:textbox" | "w:txbxContent" => {
-            let kids = read_all(env, px, mut s, t.nodes[id].children)?
+            let kids = read_all(env, px, mut s, x_kids(t, id))?
             rr_append(mut out, move kids)
         },
         "w:pict" => {
-            let kids = read_all(env, px, mut s, t.nodes[id].children)?
+            let kids = read_all(env, px, mut s, x_kids(t, id))?
             out.extra.append_move(move kids.extra)
             out.extra.append_move(move kids.elements)
         },
@@ -245,7 +245,7 @@ priv fn read_run(env: Env, px: Px, mut s: State, id: u64, mut out: RR) fails { m
         _ => .None,
     }
     let (style_id, style_name) = read_style(t, props, "w:rStyle", env.styles.character)
-    let kids = read_all(env, px, mut s, t.nodes[id].children)?
+    let kids = read_all(env, px, mut s, x_kids(t, id))?
     let children = kids.elements
     let k = s.fields.len()
     while k > 0 {
@@ -276,12 +276,12 @@ priv fn read_paragraph(env: Env, px: Px, mut s: State, id: u64, mut out: RR) fai
     let t = px.tree
     let props = x_child(t, .Some(id), "w:pPr")
     if x_child(t, x_child(t, props, "w:rPr"), "w:del") is .Some(_) {
-        for c in t.nodes[id].children { s.deleted.push(c) }
+        for c in x_kids(t, id) { s.deleted.push(c) }
         return
     }
     let alignment = x_attr(t, x_child(t, props, "w:jc"), "w:val")
     let ids: Vec<u64> = std.mem.take(mut s.deleted)
-    for c in t.nodes[id].children { ids.push(c) }
+    for c in x_kids(t, id) { ids.push(c) }
     let (style_id, style_name) = read_style(t, props, "w:pStyle", env.styles.paragraph)
     let kids = read_all(env, px, mut s, ids)?
     let numbering = read_numbering_properties(env, t, style_id, x_child(t, props, "w:numPr"))?
@@ -431,7 +431,7 @@ priv fn read_table(env: Env, px: Px, mut s: State, id: u64, mut out: RR) fails {
     let t = px.tree
     let props = x_child(t, .Some(id), "w:tblPr")
     let (style_id, style_name) = read_style(t, props, "w:tblStyle", env.styles.table)
-    let kids = read_all(env, px, mut s, t.nodes[id].children)?
+    let kids = read_all(env, px, mut s, x_kids(t, id))?
     let children = calculate_row_spans(move kids.elements)
     out.elements.push(.Table(Table { children, style_id, style_name }))
     out.extra.append_move(move kids.extra)
@@ -491,7 +491,7 @@ priv fn read_hyperlink(env: Env, px: Px, mut s: State, id: u64, mut out: RR) fai
         .Some(v) if v != "" => .Some(v),
         _ => .None,
     }
-    let kids = read_all(env, px, mut s, t.nodes[id].children)?
+    let kids = read_all(env, px, mut s, x_kids(t, id))?
     if rid is .Some(r) {
         let href = rels_target(px.rels, r)?
         if anchor is .Some(a) { href = replace_fragment(href, a) }

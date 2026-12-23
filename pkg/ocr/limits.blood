@@ -548,5 +548,5 @@ priv fn is_svg(data: [u8]) -> bool {
         if token.kind is .Declaration { return false }
     }
     let doc = markitdown.xmldom.parse(data) catch { markitdown.xmldom.Error { .. } => return false }
-    doc.is_named(doc.root, "http://www.w3.org/2000/svg", "svg") && doc.nodes[doc.root].uri == "http://www.w3.org/2000/svg"
+    doc.is_named(doc.root, "http://www.w3.org/2000/svg", "svg") && doc.uri(doc.root) == "http://www.w3.org/2000/svg"
 }

@@ -31,8 +31,8 @@ test "references to declared entities stay in the tree, and are replaced in attr
     assert t.attr(t.root, "x") == Option.Some("1v2")
     let kids = t.children(t.root)
     assert kids.len() == 3
-    assert t.nodes[kids[1]].kind == .Reference
-    assert t.nodes[kids[1]].qname == "e"
+    assert t.kind(kids[1]) == .Reference
+    assert t.qname(kids[1]) == "e"
     assert t.text(t.root) == "xy"
 }
 
@@ -53,7 +53,7 @@ priv fn text_nodes(t: markitdown.xmldom.Doc) -> Vec<str> {
     let out: Vec<str> = []
     let at = t.next_in(t.root, t.root)
     while at is .Some(n) {
-        if t.nodes[n].kind is .Text { out.push(t.nodes[n].text.clone()) }
+        if t.kind(n) is .Text { out.push(t.value(n).to_owned()) }
         at = t.next_in(n, t.root)
     }
     out
@@ -65,10 +65,10 @@ test "soup repairs a broken document, collapses blanks and takes the last prefix
     assert t.children(t.root).len() == 1
     let kids = t.children(a)
     assert kids.len() == 5
-    assert t.nodes[kids[0]].text == "\n"
-    assert t.nodes[kids[1]].qname == "q:b"
+    assert t.value(kids[0]) == "\n"
+    assert t.qname(kids[1]) == "q:b"
     assert t.text(kids[1]) == " "
-    assert t.nodes[kids[2]].text == "x  y"
-    assert t.nodes[kids[4]].kind == .Comment
-    assert soup("nothing").nodes.len() == 1
+    assert t.value(kids[2]) == "x  y"
+    assert t.kind(kids[4]) == .Comment
+    assert soup("nothing").len() == 1
 }

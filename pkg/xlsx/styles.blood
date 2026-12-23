@@ -95,7 +95,7 @@ priv fn order_of(w: Whole) -> i64 {
 priv fn list_len(d: markitdown.xmldom.Doc, name: str) -> u64 {
     let n: u64 = 0
     if last_child(d, d.root, name) is .Some(id) {
-        for c in d.children(id) { if !(d.nodes[c].kind is .Text) { n += 1 } }
+        for c in d.children(id) { if !(d.kind(c) is .Text) { n += 1 } }
     }
     n
 }

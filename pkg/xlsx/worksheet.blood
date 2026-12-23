@@ -53,7 +53,7 @@ priv struct Recorder {
     outside: u64 = 0
 }
 
-priv fn new_recorder() -> Recorder { Recorder { doc: markitdown.xmldom.Doc { nodes: [], root: 0 } } }
+priv fn new_recorder() -> Recorder { Recorder { doc: markitdown.xmldom.Doc.new() } }
 
 /// Adds an event to the recording. Answers the element that just ended, if it was recorded.
 priv fn record(mut r: Recorder, move e: Event, wanted: [str]) -> Option<u64> {
@@ -64,7 +64,12 @@ priv fn record(mut r: Recorder, move e: Event, wanted: [str]) -> Option<u64> {
                 return .None
             }
             let parent: Option<u64> = if r.open.is_empty() { .None } else { .Some(r.open[r.open.len() - 1]) }
-            let id = r.doc.append(parent, move node)
+            let name = r.doc.name_id(node.local, node.local, node.uri)
+            let id = r.doc.add_element(parent, name)
+            for a in node.attrs {
+                let name = r.doc.name_id(a.local, a.local, a.uri)
+                r.doc.add_attr(id, name, a.value)
+            }
             r.open.push(id)
             .None
         },
@@ -82,18 +87,10 @@ priv fn record(mut r: Recorder, move e: Event, wanted: [str]) -> Option<u64> {
 }
 
 /// `element.clear()`, and once nothing is open, a fresh start.
-priv fn forget(mut r: Recorder, id: u64) {
-    if r.open.is_empty() {
-        r.doc.nodes.clear()
-        return
-    }
-    r.doc.nodes[id].first_child = .None
-    r.doc.nodes[id].last_child = .None
-    r.doc.nodes[id].attrs = []
-}
+priv fn forget(mut r: Recorder, id: u64) { if r.open.is_empty() { r.doc.clear() } else { r.doc.empty(id) } }
 
 /// Whether element `id` of a stream is `name` in the main namespace.
-priv fn is_main(d: markitdown.xmldom.Doc, id: u64, name: str) -> bool { d.nodes[id].local == name && d.nodes[id].uri == "" }
+priv fn is_main(d: markitdown.xmldom.Doc, id: u64, name: str) -> bool { d.local(id) == name && d.uri(id) == "" }
 
 /// `ReadOnlyWorksheet._get_size`, whose result pandas throws away. It fails for a sheet whose
 /// `dimension` is not a range, and for XML that is broken before the end of the cells.
@@ -186,8 +183,8 @@ priv fn read_rows(c: Context, data: [u8], mut shared: u64) -> Vec<Vec<markitdown
         let e = next_event(mut stream, data)?
         if e is .End { break }
         if record(mut r, move e, HANDLED) is .Some(id) {
-            if r.doc.nodes[id].uri == "" && names_one_of(HANDLED, r.doc.nodes[id].local) {
-                if r.doc.nodes[id].local == "row" { read_row(c, r.doc, id, mut out, mut shared)? } else { check_property(c.schema, r.doc, id)? }
+            if r.doc.uri(id) == "" && names_one_of(HANDLED, r.doc.local(id)) {
+                if r.doc.local(id) == "row" { read_row(c, r.doc, id, mut out, mut shared)? } else { check_property(c.schema, r.doc, id)? }
                 forget(mut r, id)
             }
         }
@@ -197,7 +194,7 @@ priv fn read_rows(c: Context, data: [u8], mut shared: u64) -> Vec<Vec<markitdown
 
 /// The dispatch in `WorkSheetParser.parse` for everything but rows.
 priv fn check_property(s: Schema, d: markitdown.xmldom.Doc, id: u64) fails { markitdown.core.Error } {
-    let tag: view str = d.nodes[id].local
+    let tag: view str = d.local(id)
     if tag == "col" {
         let .Some(min) = attribute(d, id, "min") else { fail markitdown.core.failed("KeyError", "'min'") }
         let .Some(n) = parse_int(min) else { fail int_error(min) }
@@ -230,10 +227,10 @@ priv fn read_row(c: Context, d: markitdown.xmldom.Doc, id: u64, mut out: Rows, m
     let column: u64 = 0
     let columns: Vec<u64> = []
     let cells: Vec<markitdown.sheet.Cell> = []
-    let at = d.nodes[id].first_child
+    let at = d.first_child(id)
     while at is .Some(e) {
-        at = d.nodes[e].next
-        if !(d.nodes[e].kind is .Element) { continue }
+        at = d.next(e)
+        if !(d.kind(e) is .Element) { continue }
         cells.push(read_cell(c, d, e, mut column, mut shared)?)
         columns.push(column)
     }
@@ -326,10 +323,10 @@ priv fn read_cell(c: Context, d: markitdown.xmldom.Doc, id: u64, mut column: u64
 
 /// The first child called `name` in the main namespace.
 priv fn first_main(d: markitdown.xmldom.Doc, id: u64, name: str) -> Option<u64> {
-    let at = d.nodes[id].first_child
+    let at = d.first_child(id)
     while at is .Some(c) {
-        if d.nodes[c].kind is .Element && is_main(d, c, name) { return .Some(c) }
-        at = d.nodes[c].next
+        if d.kind(c) is .Element && is_main(d, c, name) { return .Some(c) }
+        at = d.next(c)
     }
     .None
 }

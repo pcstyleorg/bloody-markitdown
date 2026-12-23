@@ -1,19 +1,14 @@
 namespace markitdown.docxread
 
-/// One node of mammoth's own XML tree (`mammoth/docx/xmlparser.py`): an element named with
-/// mammoth's prefixes (`w:p`, or `{uri}local` for a namespace it does not know), or a text node.
-priv struct XNode {
-    name: str = ""
-    is_text: bool = false
-    text: str = ""
-    attrs: Vec<XAttr> = []
-    children: Vec<u64> = []
+/// A parsed part as mammoth's own XML tree has it (`mammoth/docx/xmlparser.py`): elements named
+/// with mammoth's prefixes (`w:p`, or `{uri}local` for a namespace it does not know), and text.
+priv struct XTree {
+    doc: markitdown.xmldom.Doc
+    /// The document element.
+    root: u64
+    /// mammoth's form of each of the document's names, `""` for namespace declarations.
+    names: Vec<str>
 }
-
-priv struct XAttr { name: str, value: str }
-
-/// A parsed part. `nodes[root]` is the document element.
-priv struct XTree { nodes: Vec<XNode>, root: u64 }
 
 /// Deeper XML than this fails the way Python's recursion limit makes mammoth fail when
 /// markitdown calls it: minidom's tree converts with two frames a level.
@@ -49,51 +44,75 @@ priv fn convert_name(uri: str, local: str) -> str {
 
 /// `office_xml.read`: parses a part and collapses `mc:AlternateContent` to its `mc:Fallback`.
 priv fn parse_xml(data: [u8]) -> XTree fails { markitdown.core.Error } {
-    let src = markitdown.xmldom.parse_with(data, markitdown.xmldom.Options { cdata: false, entities: true }) catch { e => fail markitdown.core.failed(if e.kind == "" { "ExpatError" } else { e.kind }, e.message) }
-    let t = XTree { nodes: [], root: 0 }
-    let top = convert(src, src.root, true, mut t, 0)?
-    let .Some(root) = top.get_cloned(0) else { fail markitdown.core.failed("IndexError", "list index out of range") }
-    if t.nodes[root].is_text { fail markitdown.core.failed("AttributeError", "'XmlText' object has no attribute 'find_children'") }
-    t.root = root
+    let doc = markitdown.xmldom.parse_with(data, markitdown.xmldom.Options { cdata: false, entities: true }) catch { e => fail markitdown.core.failed(if e.kind == "" { "ExpatError" } else { e.kind }, e.message) }
+    let names: Vec<str> = []
+    for i in 0..doc.name_count().to_u32() {
+        names.push(if doc.name_text(i) == "xmlns" || doc.name_text(i).starts_with("xmlns:") { "" } else { convert_name(doc.name_uri(i).to_owned(), doc.name_local(i).to_owned()) })
+    }
+    let t = XTree { root: doc.root, doc, names }
+    let (choices, others) = survey(t)?
+    for id in others { t.doc.detach(id) }
+    for id in choices {
+        let kids = if x_child(t, .Some(id), "mc:Fallback") is .Some(fallback) { t.doc.children(fallback) } else { [] }
+        if id == t.root {
+            if kids.is_empty() { fail markitdown.core.failed("IndexError", "list index out of range") }
+            if is_text(t, kids[0]) { fail markitdown.core.failed("AttributeError", "'XmlText' object has no attribute 'find_children'") }
+            t.root = kids[0]
+            return t
+        }
+        for k in kids {
+            t.doc.detach(k)
+            t.doc.insert_before(id, k)
+        }
+        t.doc.detach(id)
+    }
     t
 }
 
-/// Converts node `id` of `src` and answers the nodes that take its place: none for a comment,
-/// the children of `mc:Fallback` for collapsed alternate content, else one node.
-priv fn convert(src: markitdown.xmldom.Doc, id: u64, collapse: bool, mut t: XTree, depth: u64) -> Vec<u64> fails { markitdown.core.Error } {
-    if depth > MAX_XML_DEPTH { fail recursion_error() }
-    let n = src.nodes[id]
-    match n.kind {
-        .Text => {
-            let at = t.nodes.len()
-            t.nodes.push(XNode { is_text: true, text: n.text.clone() })
-            return [at]
-        },
-        .Element => {},
-        _ => return [],
-    }
-    let name = convert_name(n.uri, n.local)
-    let inner = collapse && name != "mc:AlternateContent"
-    let children: Vec<u64> = []
-    for c in src.children(id) {
-        let got = convert(src, c, inner, mut t, depth + 1)?
-        for g in got { children.push(g) }
-    }
-    if collapse && name == "mc:AlternateContent" {
-        for c in children {
-            if t.nodes[c].name == "mc:Fallback" { return t.nodes[c].children.clone() }
+/// The outermost `mc:AlternateContent` elements, which are the ones that collapse, and the
+/// comments and processing instructions, which mammoth leaves out.
+priv fn survey(t: XTree) -> (Vec<u64>, Vec<u64>) fails { markitdown.core.Error } {
+    let choices: Vec<u64> = []
+    let others: Vec<u64> = []
+    let inside: Option<u64> = .None
+    let depth: u64 = 0
+    let at = t.root
+    loop {
+        if depth > MAX_XML_DEPTH { fail recursion_error() }
+        match t.doc.kind(at) {
+            .Element => {
+                if inside is .None && x_name(t, at) == "mc:AlternateContent" {
+                    choices.push(at)
+                    inside = .Some(at)
+                }
+            },
+            .Text => {},
+            _ => others.push(at),
         }
-        return []
+        if t.doc.first_child(at) is .Some(c) {
+            at = c
+            depth += 1
+            continue
+        }
+        loop {
+            if inside == .Some(at) { inside = .None }
+            if at == t.root { return (choices, others) }
+            if t.doc.next(at) is .Some(n) {
+                at = n
+                break
+            }
+            at = t.doc.parent(at) ?? t.root
+            depth -= 1
+        }
     }
-    let attrs: Vec<XAttr> = []
-    for a in n.attrs {
-        if a.qname == "xmlns" || a.qname.starts_with("xmlns:") { continue }
-        attrs.push(XAttr { name: convert_name(a.uri, a.local), value: a.value.clone() })
-    }
-    let at = t.nodes.len()
-    t.nodes.push(XNode { name, attrs, children })
-    [at]
 }
+
+priv fn is_text(t: XTree, id: u64) -> bool { t.doc.kind(id) is .Text }
+
+/// The name of an element, `""` for text.
+priv fn x_name(t: XTree, id: u64) -> view str { if is_text(t, id) { "" } else { t.names[t.doc.name_of(id).to_u64()] } }
+
+priv fn x_kids(t: XTree, id: u64) -> Vec<u64> { t.doc.children(id) }
 
 priv fn recursion_error() -> markitdown.core.Error {
     markitdown.core.failed("RecursionError", "maximum recursion depth exceeded")
@@ -104,8 +123,8 @@ priv fn recursion_error() -> markitdown.core.Error {
 priv fn x_attr(t: XTree, id: Option<u64>, name: str) -> Option<str> {
     let .Some(i) = id else { return .None }
     let found: Option<str> = .None
-    for a in t.nodes[i].attrs {
-        if a.name == name { found = .Some(a.value.clone()) }
+    for a in t.doc.attributes(i) {
+        if t.names[t.doc.attr_name(a).to_u64()] == name { found = .Some(t.doc.attr_value(a).to_owned()) }
     }
     found
 }
@@ -113,36 +132,21 @@ priv fn x_attr(t: XTree, id: Option<u64>, name: str) -> Option<str> {
 /// `find_child`: the first child element called `name`.
 priv fn x_child(t: XTree, id: Option<u64>, name: str) -> Option<u64> {
     let .Some(i) = id else { return .None }
-    for c in t.nodes[i].children {
-        if !t.nodes[c].is_text && t.nodes[c].name == name { return .Some(c) }
+    let at = t.doc.first_child(i)
+    while at is .Some(c) {
+        if x_name(t, c) == name { return .Some(c) }
+        at = t.doc.next(c)
     }
     .None
 }
 
 /// `find_children`: every child element called `name`.
 priv fn x_children(t: XTree, id: Option<u64>, name: str) -> Vec<u64> {
-    let out: Vec<u64> = []
-    let .Some(i) = id else { return out }
-    for c in t.nodes[i].children {
-        if !t.nodes[c].is_text && t.nodes[c].name == name { out.push(c) }
-    }
+    let .Some(i) = id else { return [] }
+    let out = x_kids(t, i)
+    out.retain { c => x_name(t, c) == name }
     out
 }
 
 /// `_inner_text`: all text below a node.
-priv fn x_text(t: XTree, id: u64) -> str {
-    let out = ""
-    let stack: Vec<u64> = [id]
-    while (try stack.pop()).ok() is .Some(n) {
-        if t.nodes[n].is_text {
-            out.push(t.nodes[n].text)
-        } else {
-            let k = t.nodes[n].children.len()
-            while k > 0 {
-                k -= 1
-                stack.push(t.nodes[n].children[k])
-            }
-        }
-    }
-    out
-}
+priv fn x_text(t: XTree, id: u64) -> str { t.doc.text(id) }

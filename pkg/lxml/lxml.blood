@@ -12,7 +12,6 @@ namespace markitdown.lxml
 pub struct Error { pub message: str }
 
 /// What `etree.fromstring` gives.
-@derive(Show)
 pub struct Document {
     pub tree: markitdown.xmldom.Doc
     /// The document type declaration as written, `""` without one.
@@ -47,11 +46,53 @@ priv struct Entity {
 
 priv struct Scope { prefix: str, uri: str, element: u64 }
 
+/// The namespace a name is in: `No` for a prefix without one, `Plain` for an attribute without a
+/// prefix, and else a place in `Parser.scopes`.
+@derive(Copy, Eq)
+priv enum Bound { No, Plain, Scope(u64) }
+
+/// What an attribute is beside data.
+@derive(Copy, Eq)
+priv enum Role { Data, Default, Prefix, Space }
+
+/// A name found in tags, which is taken apart once.
+priv struct Written {
+    whole: str
+    prefix: str
+    local: str
+    role: Role
+    /// It is not a proper name, which is an error wherever it is read.
+    odd: bool
+    tag: Meaning = Meaning {}
+    attribute: Meaning = Meaning {}
+}
+
+/// What a name meant when it was last looked up: its namespace, which holds while
+/// `Parser.bindings` is the same, and its name in the tree, which also needs `Sink.state`.
+@derive(Copy)
+priv struct Meaning {
+    bindings: u32 = 0
+    uri: Bound = .No
+    state: u32 = 0
+    name: u32 = 0
+    /// As in `Sink.prefix_of`.
+    prefix: u32 = 0
+}
+
+priv fn meaning(w: Written, attribute: bool) -> Meaning { if attribute { w.attribute } else { w.tag } }
+
+priv fn learn(mut w: Written, attribute: bool, m: Meaning) {
+    if attribute { w.attribute = m } else { w.tag = m }
+}
+
 /// What `xml:space` and the text so far say about blank text in an element.
 @derive(Copy, Eq)
 priv enum Space { Unset, Default, Preserve, HasText }
 
-priv struct Tag { name: str, prefix: str, uri: str, line: u64, scopes: u64, space: Space }
+/// An open element. `name` is a place in `Parser.names`, `scopes` how many namespaces it declares,
+/// and `outside` what `Parser.bindings` was before them.
+@derive(Copy)
+priv struct Tag { name: u64, uri: Bound, line: u64, scopes: u64, outside: u32, space: Space }
 
 /// What the internal subset says about one attribute.
 priv struct AttDecl {
@@ -76,7 +117,16 @@ priv struct Parser {
     first_line: u64 = 0
     /// Whether the last thing logged was an error, not a warning.
     last_error: bool = false
-    scopes: Vec<Scope> = []
+    /// The namespaces declared so far, after the one of `xml`.
+    scopes: Vec<Scope> = [Scope { prefix: "xml", uri: XML_URI, element: 0 }]
+    /// A number for what `scopes` and `floor` are, which nothing else has had, and the highest so far.
+    bindings: u32 = 1
+    numbered: u32 = 1
+    names: Vec<Written> = []
+    written: Map<str, u64> = Map.new()
+    /// The attributes of the tag being read, and their values one after another.
+    raw: Vec<RawAttr> = []
+    values: str = ""
     /// Namespaces before this index are out of sight, as those outside an entity are.
     floor: u64 = 0
     element: u64 = 0

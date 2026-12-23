@@ -200,14 +200,14 @@ priv enum Reader { Lxml, ElementTree }
 /// `node.text`: the text before the first child, or `.None`.
 priv fn node_text(d: markitdown.xmldom.Doc, id: u64, reader: Reader) -> Option<str> {
     let out = ""
-    let at = d.nodes[id].first_child
+    let at = d.first_child(id)
     while at is .Some(c) {
-        if d.nodes[c].kind is .Text {
-            out.push(d.nodes[c].text)
-        } else if d.nodes[c].kind is .Element || reader is .Lxml {
+        if d.kind(c) is .Text {
+            out.push(d.value(c))
+        } else if d.kind(c) is .Element || reader is .Lxml {
             break
         }
-        at = d.nodes[c].next
+        at = d.next(c)
     }
     if out == "" { .None } else { .Some(out) }
 }
@@ -281,14 +281,16 @@ priv fn Schema.class(s: Schema, name: str) -> view Class { s.classes[s.index.get
 /// the end, and so do those it renames.
 priv fn read_attributes(class: Class, d: markitdown.xmldom.Doc, id: u64, mut k: Keywords) {
     let renamed: Vec<(str, Val)> = []
-    for a in d.nodes[id].attrs {
-        if a.uri != "" || a.qname == "xmlns" || a.qname.starts_with("xmlns:") { continue }
-        if a.local.contains("-") {
-            renamed.push((a.local.replace("-", "_"), .Str(a.value.clone())))
+    for a in d.attributes(id) {
+        if d.attr_uri(a) != "" || d.is_declaration(a) { continue }
+        let local = d.attr_local(a).to_owned()
+        let value = Val.Str(d.attr_value(a).to_owned())
+        if local.contains("-") {
+            renamed.push((local.replace("-", "_"), move value))
             continue
         }
-        let name = mask_keyword(a.local)
-        if name != a.local { renamed.push((name, .Str(a.value.clone()))) } else { k.set(class, name, .Str(a.value.clone())) }
+        let name = mask_keyword(local)
+        if name != local { renamed.push((name, move value)) } else { k.set(class, name, move value) }
     }
     for n in class.namespaced {
         if d.attr_ns(id, n.1, n.0) is .Some(v) { k.set(class, n.0, .Str(v)) }
@@ -300,11 +302,11 @@ priv fn Schema.read_children(s: Schema, class: Class, d: markitdown.xmldom.Doc, 
     if class.path.ends_with(".DefinedName") {
         if node_text(d, id, reader) is .Some(text) { k.set(class, "attr_text", .Str(text)) }
     }
-    let at = d.nodes[id].first_child
+    let at = d.first_child(id)
     while at is .Some(c) {
-        at = d.nodes[c].next
-        if !(d.nodes[c].kind is .Element) { continue }
-        let tag = mask_keyword(d.nodes[c].local)
+        at = d.next(c)
+        if !(d.kind(c) is .Element) { continue }
+        let tag = mask_keyword(d.local(c).to_owned())
         let .Some(f) = find_field(class, tag) else { continue }
         let v = s.child_value(class.fields[f], d, c, reader)?
         if class.fields[f].kind is .Sequence(_) | .ValueSequence {
@@ -331,10 +333,10 @@ priv fn Schema.child_value(s: Schema, f: Field, d: markitdown.xmldom.Doc, c: u64
     match f.kind {
         .NestedSequence(name) => {
             let gap = false
-            let at = d.nodes[c].first_child
+            let at = d.first_child(c)
             while at is .Some(e) {
-                at = d.nodes[e].next
-                if d.nodes[e].kind is .Text || (d.nodes[e].kind is .Comment && reader is .ElementTree) { continue }
+                at = d.next(e)
+                if d.kind(e) is .Text || (d.kind(e) is .Comment && reader is .ElementTree) { continue }
                 if check_element(s, name, d, e, reader)? is .Nothing { gap = true }
             }
             .Objects { gap }
@@ -674,20 +676,20 @@ priv fn is_plain_range(t: str) -> bool {
 priv fn Schema.check_fill(s: Schema, d: markitdown.xmldom.Doc, id: u64, reader: Reader) -> Val fails { markitdown.core.Error } {
     let first: Option<u64> = .None
     for c in d.children(id) {
-        if d.nodes[c].kind is .Element && first is .None { first = .Some(c) }
-        if d.nodes[c].kind is .Comment && first is .None && reader is .Lxml { fail type_error("argument of type '_cython_3_3_2.cython_function_or_method' is not iterable") }
+        if d.kind(c) is .Element && first is .None { first = .Some(c) }
+        if d.kind(c) is .Comment && first is .None && reader is .Lxml { fail type_error("argument of type '_cython_3_3_2.cython_function_or_method' is not iterable") }
     }
     let .Some(child) = first else { return .Nothing }
-    if !d.nodes[child].local.contains("patternFill") { return check_element(s, "GradientFill", d, child, reader)? }
+    if !d.local(child).contains("patternFill") { return check_element(s, "GradientFill", d, child, reader)? }
     // `PatternFill._from_tree` takes every attribute and child as it comes.
     let class = s.class("PatternFill")
     let k = Keywords { values: [Option<Val>.None for _ in class.params] }
-    for a in d.nodes[child].attrs {
-        if a.qname == "xmlns" || a.qname.starts_with("xmlns:") { continue }
-        let name = if a.uri == "" { a.local.clone() } else { "{${a.uri}}${a.local}" }
-        k.set(class, name, .Str(a.value.clone()))
+    for a in d.attributes(child) {
+        if d.is_declaration(a) { continue }
+        let name = if d.attr_uri(a) == "" { d.attr_local(a).to_owned() } else { "{${d.attr_uri(a)}}${d.attr_local(a)}" }
+        k.set(class, name, .Str(d.attr_value(a).to_owned()))
     }
-    for c in d.elements(child) { k.set(class, d.nodes[c].local, check_element(s, "Color", d, c, reader)?) }
+    for c in d.elements(child) { k.set(class, d.local(c).to_owned(), check_element(s, "Color", d, c, reader)?) }
     s.init(class, "PatternFill", k)?
     .Object("Fill")
 }

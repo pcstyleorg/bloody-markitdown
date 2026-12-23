@@ -2,7 +2,7 @@ namespace markitdown.xlsx
 
 // Sheets and shared strings can be far larger than the other parts, and openpyxl reads them with
 // ElementTree's `iterparse`. `Stream` reads them the same way: an element at a time, in constant
-// memory. Its nodes carry `uri: ""` in the main spreadsheet namespace, which spares a copy of that
+// memory. Its elements carry `uri: ""` in the main spreadsheet namespace, which spares a copy of that
 // long name for every cell; elements without a namespace carry `uri: "?"`.
 //
 // `Stream` tells what expat takes from what it refuses, and no more. What expat says about bad
@@ -10,11 +10,16 @@ namespace markitdown.xlsx
 // It also reads parts with a DOCTYPE, whole, because declarations bear on tags and references.
 
 priv enum Event {
-    Open(markitdown.xmldom.Node)
+    Open(Element)
     Text(str)
     Close
     End
 }
+
+/// A start tag, without the namespaces it declares.
+priv struct Element { local: str, uri: str, attrs: Vec<Attribute> }
+
+priv struct Attribute { local: str, uri: str, value: str }
 
 /// expat does not take the input.
 @derive(Copy)
@@ -98,19 +103,19 @@ priv fn tree_event(mut s: Stream) -> Event {
 priv fn Tree.next(mut t: Tree) -> Event {
     if t.ended { return .End }
     let id = t.at
-    let text = t.doc.nodes[id].kind is .Text
+    let text = t.doc.kind(id) is .Text
     if !text && !t.leaving {
-        if t.doc.nodes[id].first_child is .Some(c) { t.at = c } else { t.leaving = true }
-        return .Open(stream_node(t.doc.nodes[id]))
+        if t.doc.first_child(id) is .Some(c) { t.at = c } else { t.leaving = true }
+        return .Open(stream_element(t.doc, id))
     }
-    let event = if text { Event.Text(t.doc.nodes[id].text.clone()) } else { Event.Close }
+    let event = if text { Event.Text(t.doc.value(id).to_owned()) } else { Event.Close }
     t.leaving = false
     if id == t.doc.root {
         t.ended = true
-    } else if t.doc.nodes[id].next is .Some(n) {
+    } else if t.doc.next(id) is .Some(n) {
         t.at = n
     } else {
-        t.at = t.doc.nodes[id].parent ?? t.doc.root
+        t.at = t.doc.parent(id) ?? t.doc.root
         t.leaving = true
     }
     event
@@ -118,11 +123,13 @@ priv fn Tree.next(mut t: Tree) -> Event {
 
 /// An element of a whole document as the stream gives it: without its relatives and namespace
 /// declarations, and with the short namespaces.
-priv fn stream_node(n: markitdown.xmldom.Node) -> markitdown.xmldom.Node {
-    let attrs: Vec<markitdown.xmldom.Attr> = []
-    for a in n.attrs { if a.qname != "xmlns" && !a.qname.starts_with("xmlns:") { attrs.push(a.clone()) } }
-    let uri = if n.uri == MAIN_NS { "" } else if n.uri == "" { "?" } else { n.uri.clone() }
-    markitdown.xmldom.Node { kind: .Element, local: n.local.clone(), uri, attrs }
+priv fn stream_element(d: markitdown.xmldom.Doc, id: u64) -> Element {
+    let attrs: Vec<Attribute> = []
+    for a in d.attributes(id) {
+        if !d.is_declaration(a) { attrs.push(Attribute { local: d.attr_local(a).to_owned(), uri: d.attr_uri(a).to_owned(), value: d.attr_value(a).to_owned() }) }
+    }
+    let uri = if d.uri(id) == MAIN_NS { "" } else if d.uri(id) == "" { "?" } else { d.uri(id).to_owned() }
+    Element { local: d.local(id).to_owned(), uri, attrs }
 }
 
 /// The Python exception that `e` stands for under ElementTree.
@@ -187,7 +194,7 @@ priv fn read_event(mut s: Stream, data: [u8]) -> Event fails { Refused } {
                     s.scopes.truncate(mark)
                     s.closing = true
                 }
-                return .Open(markitdown.xmldom.Node { kind: .Element, local, uri, attrs })
+                return .Open(Element { local, uri, attrs })
             },
             .EndTag => {
                 if s.open.is_empty() { fail Refused {} }
@@ -289,8 +296,8 @@ priv fn resolve(scopes: Vec<Scope>, prefix: [u8], element: bool) -> str fails { 
     fail Refused {}
 }
 
-priv fn read_attrs(token: xml.Token, buf: [u8], scopes: Vec<Scope>) -> Vec<markitdown.xmldom.Attr> fails { Refused } {
-    let out: Vec<markitdown.xmldom.Attr> = []
+priv fn read_attrs(token: xml.Token, buf: [u8], scopes: Vec<Scope>) -> Vec<Attribute> fails { Refused } {
+    let out: Vec<Attribute> = []
     // The full names of attributes with a prefix, which may repeat under another prefix.
     let seen: std.BTreeMap<str, bool> = std.BTreeMap.new()
     let it = token.attrs(buf)
@@ -307,7 +314,7 @@ priv fn read_attrs(token: xml.Token, buf: [u8], scopes: Vec<Scope>) -> Vec<marki
             if seen.contains(full) { fail Refused {} }
             seen.insert(full, true)
         }
-        out.push(markitdown.xmldom.Attr { qname: local.clone(), local, uri, value: attribute_value(a.raw_value(buf))? })
+        out.push(Attribute { local, uri, value: attribute_value(a.raw_value(buf))? })
     }
     out
 }

@@ -19,8 +19,7 @@ priv const GD_CHART: str = "http://schemas.openxmlformats.org/drawingml/2006/cha
 priv const GD_TABLE: str = "http://schemas.openxmlformats.org/drawingml/2006/table"
 
 priv fn clark(d: markitdown.xmldom.Doc, e: u64) -> str {
-    let n = d.nodes.get_view(e)
-    if n is .Some(x) { "{${x.uri}}${x.local}" } else { "" }
+    if e < d.len() { "{${d.uri(e)}}${d.local(e)}" } else { "" }
 }
 
 priv fn missing_child(tag: str) -> markitdown.core.Error {
@@ -40,13 +39,12 @@ priv fn req_child(d: markitdown.xmldom.Doc, e: u64, uri: str, tag: str) -> u64 f
 
 /// lxml's `element.text`: the text before the first child node, `.None` when there is none.
 priv fn lead_text(d: markitdown.xmldom.Doc, e: u64) -> Option<str> {
-    let .Some(c) = d.nodes[e].first_child else { return .None }
-    if d.nodes[c].kind is .Text { .Some(d.nodes[c].text.clone()) } else { .None }
+    let .Some(c) = d.first_child(e) else { return .None }
+    if d.kind(c) is .Text { .Some(d.value(c).to_owned()) } else { .None }
 }
 
 priv fn local_of(d: markitdown.xmldom.Doc, e: u64) -> str {
-    let n = d.nodes.get_view(e)
-    if n is .Some(x) { if x.kind is .Element { x.local.clone() } else { "" } } else { "" }
+    if e < d.len() && d.kind(e) is .Element { d.local(e).to_owned() } else { "" }
 }
 
 /// Whether `e` is one of the children `CT_GroupShape.iter_shape_elms` yields.
@@ -168,7 +166,7 @@ priv fn own_coord(d: markitdown.xmldom.Doc, e: u64, cls: Cls, axis: Axis) -> Opt
 /// `cSld/spTree` of a slide-like part.
 priv fn sp_tree(d: markitdown.xmldom.Doc) -> u64 fails { markitdown.core.Error } {
     match local_of(d, d.root) {
-        "sld" | "notes" | "sldLayout" | "sldMaster" | "notesMaster" if d.nodes[d.root].uri == NS_P => {},
+        "sld" | "notes" | "sldLayout" | "sldMaster" | "notesMaster" if d.uri(d.root) == NS_P => {},
         _ => fail no_attribute("lxml.etree._Element", "spTree"),
     }
     let c = req_child(d, d.root, NS_P, "p:cSld")?

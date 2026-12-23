@@ -106,7 +106,7 @@ pub fn elements_by_tag_name(doc: markitdown.xmldom.Doc, name: str) -> Vec<u64> {
     let out: Vec<u64> = []
     let at: Option<u64> = .Some(doc.root)
     while at is .Some(n) {
-        if doc.nodes[n].kind is .Element && doc.nodes[n].qname == name { out.push(n) }
+        if doc.kind(n) is .Element && doc.qname(n) == name { out.push(n) }
         at = doc.next_in(n, doc.root)
     }
     out

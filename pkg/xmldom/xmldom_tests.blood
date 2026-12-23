@@ -2,7 +2,7 @@ namespace markitdown.xmldom
 
 test "names resolve through nested namespace declarations" {
     let doc = parse(b"<?xml version=\"1.0\"?><a xmlns=\"u1\" xmlns:p=\"u2\" p:k=\"v&amp;w\" k=\"x\"><p:b/><c xmlns=\"u3\"><d/></c><e/></a>")?
-    assert doc.nodes[doc.root].uri == "u1"
+    assert doc.uri(doc.root) == "u1"
     assert doc.attr_ns(doc.root, "u2", "k") == Option.Some("v&w")
     assert doc.attr_ns(doc.root, "", "k") == Option.Some("x")
     assert doc.attr(doc.root, "p:k") == Option.Some("v&w")
@@ -61,7 +61,7 @@ test "minidom refuses a namespace holding its separator, ElementTree does not" {
     let data = b"<a xmlns:p=\"u v\"><p:b/></a>"
     assert (try parse(data)) is .Err(_)
     let doc = parse_with(data, Options.element_tree())?
-    assert doc.nodes[doc.nodes[doc.root].first_child ?? 0].uri == "u v"
+    assert doc.uri(doc.first_child(doc.root) ?? 0) == "u v"
 }
 
 test "UTF-16 with a byte order mark, and attribute values normalized" {

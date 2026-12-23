@@ -75,7 +75,7 @@ pub fn read(parts: Vec<Part>) -> Document fails { markitdown.core.Error } {
         fail markitdown.core.failed("ValueError", "Could not find the body element: are you sure this is a docx file?")
     }
     let s = State {}
-    let children = read_all(env, px, mut s, px.tree.nodes[body].children)?.elements
+    let children = read_all(env, px, mut s, x_kids(px.tree, body))?.elements
     Document { children, notes, comments }
 }
 
