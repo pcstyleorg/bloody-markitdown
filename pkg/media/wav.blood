@@ -36,7 +36,10 @@ priv struct Reader {
     riff: Chunk
 }
 
-priv fn file_read(mut r: Reader, n: u64) -> (u64, u64) {
+/// Reads up to `n` bytes of the file. Returns where they start and how many.
+priv fn file_read(mut r: Reader, n: u64) -> (u64, u64)
+    ensures { t => t.1 == 0 || t.0 <= r.data.len() && r.data.len() - t.0 >= t.1 }
+{
     let start = r.pos
     let avail = if r.pos < r.data.len() { r.data.len() - r.pos } else { 0 }
     let take = std.num.min(n, avail)
@@ -45,7 +48,9 @@ priv fn file_read(mut r: Reader, n: u64) -> (u64, u64) {
 }
 
 /// `_Chunk.read` on the RIFF chunk, reading the file. Returns where the bytes start and how many.
-priv fn riff_read(mut r: Reader, n: u64) -> (u64, u64) {
+priv fn riff_read(mut r: Reader, n: u64) -> (u64, u64)
+    ensures { t => t.1 == 0 || t.0 <= r.data.len() && r.data.len() - t.0 >= t.1 }
+{
     if r.riff.read >= r.riff.size { return (r.pos, 0) }
     let want = std.num.min(n, r.riff.size - r.riff.read)
     let (start, got) = file_read(mut r, want)
@@ -58,7 +63,9 @@ priv fn riff_read(mut r: Reader, n: u64) -> (u64, u64) {
 }
 
 /// `_Chunk.read` on a chunk inside RIFF.
-priv fn inner_read(mut r: Reader, mut c: Chunk, n: u64) -> (u64, u64) {
+priv fn inner_read(mut r: Reader, mut c: Chunk, n: u64) -> (u64, u64)
+    ensures { t => t.1 == 0 || t.0 <= r.data.len() && r.data.len() - t.0 >= t.1 }
+{
     if c.read >= c.size { return (r.pos, 0) }
     let want = std.num.min(n, c.size - c.read)
     let (start, got) = riff_read(mut r, want)
@@ -71,8 +78,9 @@ priv fn inner_read(mut r: Reader, mut c: Chunk, n: u64) -> (u64, u64) {
 }
 
 /// `_Chunk.skip` on a chunk inside RIFF: a relative seek of the RIFF chunk, which raises a bare
-/// `RuntimeError` past its end.
-priv fn inner_skip(mut r: Reader, mut c: Chunk) fails { WavError } {
+/// `RuntimeError` past its end. A read that ends a chunk of odd size exactly, which reads the pad
+/// byte too, is always short, so `read_wav` has failed before it would skip.
+priv fn inner_skip(mut r: Reader, mut c: Chunk) fails { WavError } requires c.read <= c.size {
     let n = c.size - c.read + (c.size & 1)
     let to = r.riff.read + n
     if to > r.riff.size { fail .Seek }
@@ -81,9 +89,9 @@ priv fn inner_skip(mut r: Reader, mut c: Chunk) fails { WavError } {
     c.read += n
 }
 
-priv fn le16(d: [u8], at: u64) -> u64 { d[at].to_u64() | (d[at + 1].to_u64() << 8) }
+priv fn le16(d: [u8], at: u64) -> u64 requires at <= d.len() && d.len() - at >= 2 ensures { v => v <= 65535 } { d[at].to_u64() | (d[at + 1].to_u64() << 8) }
 
-priv fn le32(d: [u8], at: u64) -> u64 { le16(d, at) | (le16(d, at + 2) << 16) }
+priv fn le32(d: [u8], at: u64) -> u64 requires at <= d.len() && d.len() - at >= 4 { le16(d, at) | (le16(d, at + 2) << 16) }
 
 const PCM_GUID: [u8; 16] = b"\x01\x00\x00\x00\x00\x00\x10\x00\x80\x00\x00\xaa\x00\x38\x9b\x71"
 

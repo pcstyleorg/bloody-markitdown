@@ -27,7 +27,19 @@ pub fn transcribe_audio(data: [u8], audio_format: str, language: str) -> str nee
     } else {
         fail markitdown.core.failed("ValueError", "Unsupported audio format: $audio_format")
     }
-    let transcript = recognize_google(audio, language)?
+    spoken(recognize_google(audio, language)?)
+}
+
+/// Transcribes audio the original refuses: ffmpeg decodes it with the demuxer `ffmpeg_format`,
+/// the way `transcribe_audio` decodes MP3, and the rest is the same.
+pub fn transcribe_more(data: [u8], ffmpeg_format: str, language: str) -> str needs { http.Client, std.sys.Process, std.sys.Fs, std.sys.Env } fails { markitdown.core.Error } {
+    let seg = pydub_from_file(data, ffmpeg_format)?
+    let audio = audio_from_channels(seg.channels, seg.sample_width, seg.frame_rate, seg.data)?
+    spoken(recognize_google(audio, language)?)
+}
+
+/// The transcript stripped, or `[No speech detected]`.
+priv fn spoken(transcript: str) -> str {
     let text = markitdown.core.strip(transcript).to_owned()
     if text == "" { "[No speech detected]" } else { text }
 }
@@ -85,7 +97,7 @@ pub fn flac_body(audio: AudioData) -> Vec<u8> fails { markitdown.core.Error } {
 
 /// A FLAC stream with no frames: the marker and a lone STREAMINFO block for `total` 16-bit
 /// mono samples at `rate`, with no MD5.
-priv fn header_only_flac(rate: u64, total: u64) -> Vec<u8> {
+priv fn header_only_flac(rate: u64, total: u64) -> Vec<u8> ensures { r => r.len() == 42 } {
     let out = std.bytes.Bytes.new()
     out.push_bytes(b"fLaC\x80\x00\x00\x22\x10\x00\x10\x00\x00\x00\x00\x00\x00\x00")
     out.push_byte((rate >> 12).to_u8())

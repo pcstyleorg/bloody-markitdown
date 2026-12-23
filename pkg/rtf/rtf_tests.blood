@@ -68,3 +68,8 @@ test "RTF files with code pages convert as the sample plugin converts them" {
         assert fixture_diffs(true)? == ""
     }
 }
+
+test "a control word cut short by a multibyte character in a picture document does not trap" {
+    // striprtf 0.0.35 gives " a€".
+    assert rtf_to_text("{\\rtf1 \\pict\\bin1 x} a\\pic\u{20AC}}")? == " a\u{20AC}"
+}

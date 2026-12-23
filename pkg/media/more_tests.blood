@@ -1,0 +1,103 @@
+namespace markitdown.media
+
+// Formats the original refuses. The fixtures are the first second of test.wav, which ffmpeg
+// converted to each format; no original output exists for them.
+
+priv const MORE_AUDIO: [(str, str); 6] = [
+    ("test.flac", "flac"),
+    ("test.ogg", "ogg"),
+    ("test.opus", "ogg"),
+    ("test.aac", "aac"),
+    ("test.aiff", "aiff"),
+    ("test.wma", "asf"),
+]
+
+test "each new audio format is told apart by its bytes, and the original's are not" {
+    provide { std.sys.Host } {
+        for f in MORE_AUDIO {
+            let data = std.sys.Fs.read("testdata/files-media/${f.0}")?
+            assert more_audio_format(data) == f.1
+            assert accepts_more_audio(data)
+            assert !accepts_more_images(data)
+        }
+        for name in ["test.wav", "test.mp3", "test.m4a", "test.jpg", "random.bin", "test.pdf"] {
+            let data = std.sys.Fs.read("testdata/files/$name")?
+            assert !accepts_more_audio(data)
+            assert !accepts_more_images(data)
+        }
+    }
+}
+
+test "ADTS needs layer 0 and may follow an ID3 tag; MP3 frames are not AAC" {
+    assert more_audio_format(b"\xff\xf1\x50\x80\x02\x1f\xfc") == "aac"
+    assert more_audio_format(b"\xff\xfb\x50\x80\x02\x1f\xfc") == ""
+    assert more_audio_format(b"\xff\xf1\x3c\x80\x02\x1f\xfc") == ""
+    assert more_audio_format(b"ID3\x04\x00\x00\x00\x00\x00\x01-\xff\xf9\x50\x80\x02\x1f\xfc") == "aac"
+    assert more_audio_format(b"ID3\x04\x00\x00\x00\x00\x00\x01-\xff\xfb\x50\x80\x02\x1f\xfc") == ""
+    assert more_audio_format(b"OggS\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x13OpusHead") == "ogg"
+    assert more_audio_format(b"OggS\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x13Speex   ") == ""
+    assert more_audio_format(b"FORM\x00\x00\x00\x00AIFC") == "aiff"
+    assert more_audio_format(b"") == ""
+}
+
+test "each new picture format gives the MIME type a vision model expects" {
+    assert more_image_mimetype(b"GIF89a\x01\x00") == .Some("image/gif")
+    assert more_image_mimetype(b"RIFF\x00\x00\x00\x00WEBPVP8 ") == .Some("image/webp")
+    assert more_image_mimetype(b"II*\x00\x08\x00\x00\x00") == .Some("image/tiff")
+    assert more_image_mimetype(b"MM\x00*\x00\x00\x00\x08") == .Some("image/tiff")
+    assert more_image_mimetype(b"BM\x00\x00\x00\x00\x00\x00\x00\x00\x36\x00\x00\x00\x28\x00\x00\x00") == .Some("image/bmp")
+    assert more_image_mimetype(b"BMW is a car maker.") == .None
+    assert more_image_mimetype(b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic") == .Some("image/heic")
+    assert more_image_mimetype(b"\x00\x00\x00\x1cftypavif\x00\x00\x00\x00avifmif1miaf") == .Some("image/avif")
+    assert more_image_mimetype(b"\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00mif1avif") == .Some("image/avif")
+    assert more_image_mimetype(b"\x00\x00\x00\x14ftypmif1\x00\x00\x00\x00mif1avif") == .Some("image/heif")
+    assert more_image_mimetype(b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2") == .None
+    assert more_image_mimetype(b"\x00\x00\x00\x18ftypM4A \x00\x00\x02\x00M4A isom") == .None
+}
+
+priv layer EchoLlm: markitdown.core.Llm {
+    fn configured() -> bool { true }
+    fn caption(req: markitdown.core.CaptionRequest) -> Option<str> fails { markitdown.core.Error } {
+        .Some(req.mimetype.clone())
+    }
+}
+
+test "a new picture is captioned with the type its bytes show, and the original's keep their rule" {
+    provide { EchoLlm, std.sys.Process.Test, std.sys.Fs.Empty, std.sys.Env.Test } {
+        let off = markitdown.core.Options { exiftool_path: .Some("") }
+        let gif: [u8; 8] = b"GIF89a\x01\x00"
+        assert convert_image(gif, markitdown.core.StreamInfo { extension: .Some(".gif") }, off)?.markdown == "\n# Description:\nimage/gif\n"
+        assert convert_image(gif, markitdown.core.StreamInfo {}, off)?.markdown == "\n# Description:\nimage/gif\n"
+        assert convert_image(gif, markitdown.core.StreamInfo { extension: .Some(".jpg") }, off)?.markdown == "\n# Description:\nimage/jpeg\n"
+    }
+    provide { markitdown.core.Llm.None, std.sys.Process.Test, std.sys.Fs.Empty, std.sys.Env.Test } {
+        let off = markitdown.core.Options { exiftool_path: .Some("") }
+        assert convert_image(b"GIF89a\x01\x00", markitdown.core.StreamInfo {}, off)?.markdown == ""
+    }
+}
+
+test "new audio is decoded by ffmpeg and transcribed like MP3" {
+    provide { std.sys.Host } {
+        let off = markitdown.core.Options { exiftool_path: .Some("") }
+        let answer = http.StubReply.Ok { status: 200, body: std.bytes.of_str("{\"result\":[{\"alternative\":[{\"transcript\":\"12345\"}]}]}\n") }
+        for f in MORE_AUDIO {
+            let data = std.sys.Fs.read("testdata/files-media/${f.0}")?
+            let body: Vec<u8> = []
+            let got = provide { http.Client.Stub(http.ClientStubConfig.empty().with_default_reply(answer.clone())) } {
+                let md = convert_audio(data, markitdown.core.StreamInfo {}, off)?.markdown
+                let reqs = http.ClientStubCtrl.requests()
+                if reqs.len() == 1 && reqs[0].body is http.ClientBody.Bytes { data } { body = data.clone() }
+                md
+            }
+            assert got == "### Audio Transcript:\n12345"
+            // About a second of 16-bit mono samples, whatever the codec added or dropped.
+            assert body.len() > 42 && body.view_of()[0..4] == b"fLaC"[..]
+        }
+        // A name the original takes keeps the original's handling, even for FLAC bytes.
+        let flac_bytes = std.sys.Fs.read("testdata/files-media/test.flac")?
+        let named = provide { http.Client.Stub(http.ClientStubConfig.empty().with_default_reply(answer.clone())) } {
+            convert_audio(flac_bytes, markitdown.core.StreamInfo { extension: .Some(".WAV") }, off)?.markdown
+        }
+        assert named == ""
+    }
+}

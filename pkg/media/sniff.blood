@@ -1,0 +1,98 @@
+namespace markitdown.media
+
+// Pictures and audio the original refuses, told apart by their first bytes alone.
+
+/// Whether `magic` lies in `data` at `at`.
+priv fn has_at(data: [u8], at: u64, magic: [u8]) -> bool
+    ensures { r => !r || at <= data.len() && data.len() - at >= magic.len() }
+{
+    at <= data.len() && data.len() - at >= magic.len() && data[at..at + magic.len()] == magic
+}
+
+priv fn be32(d: [u8], at: u64) -> u64 requires at <= d.len() && d.len() - at >= 4 {
+    (d[at].to_u64() << 24) | (d[at + 1].to_u64() << 16) | (d[at + 2].to_u64() << 8) | d[at + 3].to_u64()
+}
+
+priv fn le32_at(d: [u8], at: u64) -> u64 requires at <= d.len() && d.len() - at >= 4 {
+    d[at].to_u64() | (d[at + 1].to_u64() << 8) | (d[at + 2].to_u64() << 16) | (d[at + 3].to_u64() << 24)
+}
+
+/// The MIME type of a GIF, WebP, TIFF, BMP, HEIC or AVIF picture, `image/heif` for another
+/// HEIF picture, or `.None` for anything else.
+pub fn more_image_mimetype(data: [u8]) -> Option<str> {
+    if has_at(data, 0, b"GIF87a") || has_at(data, 0, b"GIF89a") { return .Some("image/gif") }
+    if has_at(data, 0, b"RIFF") && has_at(data, 8, b"WEBP") { return .Some("image/webp") }
+    if has_at(data, 0, b"II*\x00") || has_at(data, 0, b"MM\x00*") { return .Some("image/tiff") }
+    if is_bmp(data) { return .Some("image/bmp") }
+    heif_mimetype(data)
+}
+
+/// `BM` alone starts too much text, so the size of the header after the file header must also
+/// be one that a Windows or OS/2 bitmap uses.
+priv fn is_bmp(data: [u8]) -> bool {
+    if !has_at(data, 0, b"BM") || data.len() < 18 { return false }
+    let header = le32_at(data, 14)
+    header == 12 || header == 16 || header == 40 || header == 52 || header == 56 || header == 64 || header == 108 || header == 124
+}
+
+/// The type an ISO base media `ftyp` box names: its major brand, else, for the generic HEIF
+/// brands `mif1` and `msf1`, the first compatible brand that says AVIF or HEIC.
+priv fn heif_mimetype(data: [u8]) -> Option<str> {
+    if data.len() < 16 || !has_at(data, 4, b"ftyp") { return .None }
+    let major = brand_mimetype(data[8..12])
+    if major != "" { return .Some(major) }
+    if !has_at(data, 8, b"mif1") && !has_at(data, 8, b"msf1") { return .None }
+    let end = std.num.min(be32(data, 0), data.len())
+    let at: u64 = 16
+    while at < end && end - at >= 4 {
+        let m = brand_mimetype(data[at..at + 4])
+        if m != "" { return .Some(m) }
+        at += 4
+    }
+    .Some("image/heif")
+}
+
+priv fn brand_mimetype(b: [u8]) -> str requires b.len() == 4 {
+    if b == b"avif"[..] || b == b"avis"[..] { return "image/avif" }
+    let heic: [[u8; 4]; 8] = [b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"hevm", b"hevs"]
+    for h in heic {
+        if b == h[..] { return "image/heic" }
+    }
+    ""
+}
+
+/// The ffmpeg demuxer for FLAC, Ogg Vorbis or Opus, ADTS AAC (after an optional ID3 tag),
+/// AIFF or AIFF-C, or ASF (which holds WMA), or `""` for anything else.
+pub fn more_audio_format(data: [u8]) -> str {
+    if has_at(data, 0, b"fLaC") { return "flac" }
+    if has_at(data, 0, b"OggS") && data.len() >= 27 {
+        let body = 27 + data[26].to_u64()
+        if has_at(data, body, b"\x01vorbis") || has_at(data, body, b"OpusHead") { return "ogg" }
+    }
+    if has_at(data, 0, b"FORM") && (has_at(data, 8, b"AIFF") || has_at(data, 8, b"AIFC")) { return "aiff" }
+    if has_at(data, 0, b"\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9\x00\xaa\x00\x62\xce\x6c") { return "asf" }
+    if is_adts(data, id3_end(data)) { return "aac" }
+    ""
+}
+
+/// Where the ID3v2 tag at the start of `data` ends, or 0 when there is none.
+priv fn id3_end(data: [u8]) -> u64 {
+    if !has_at(data, 0, b"ID3") || data.len() < 10 { return 0 }
+    let size: u64 = 0
+    for i in 6..10 {
+        if data[i] >= 0x80 { return 0 }
+        size = (size << 7) | data[i].to_u64()
+    }
+    let footer: u64 = if data[5] & 0x10 != 0 { 10 } else { 0 }
+    10 + size + footer
+}
+
+/// An ADTS frame header at `at`: the sync word, layer 0 (MP3 frames have another layer), a
+/// sampling rate that exists, and a frame no shorter than its header.
+priv fn is_adts(data: [u8], at: u64) -> bool {
+    if !(at <= data.len() && data.len() - at >= 7) { return false }
+    if data[at] != 0xFF || data[at + 1] & 0xF6 != 0xF0 { return false }
+    if (data[at + 2] >> 2) & 15 >= 13 { return false }
+    let frame = ((data[at + 3] & 3).to_u64() << 11) | (data[at + 4].to_u64() << 3) | (data[at + 5] >> 5).to_u64()
+    frame >= 7
+}
