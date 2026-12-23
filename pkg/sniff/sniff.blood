@@ -97,6 +97,15 @@ priv fn features(data: [u8]) -> [u16; 2048] {
     tokens
 }
 
+/// The MIME type of every content type that lists `extension`, which has no dot.
+pub fn mime_types_of(extension: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for row in KINDS {
+        for e in row.extensions.split(" ") { if e == extension && e != "" { out.push(row.mime_type.clone()) } }
+    }
+    out
+}
+
 /// The content type table's entry for a label in `KINDS`.
 priv fn kind(label: str) -> Kind {
     let at: u64 = 0
