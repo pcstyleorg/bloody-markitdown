@@ -27,16 +27,16 @@ priv fn py_lower(name: [u8]) -> str {
 }
 
 /// An open element. `name` is its place in `TAGS`, or that many more than its place among the
-/// other names met so far.
+/// other names met so far, and `last` its last child, or 0.
 @derive(Copy)
-priv struct Open { node: u32, name: u32 }
+priv struct Open { node: u32, name: u32, last: u32 = 0 }
 
 /// The BeautifulSoup object while the tokenizer feeds it.
 priv struct Builder {
     source: [u8]
     nodes: Vec<Item>
     pool: std.bytes.Bytes
-    /// The open elements, outermost first, below the document itself.
+    /// The document itself and the open elements, outermost first.
     open: Vec<Open>
     /// How many open elements have each name.
     open_names: Vec<u32>
@@ -63,7 +63,7 @@ priv fn Builder.new(source: [u8]) -> Builder {
         // Most pages need less. Memory that is not used costs nothing.
         nodes: Vec.with_capacity(source.len() / 16 + 16)
         pool: std.bytes.Bytes.new()
-        open: []
+        open: [Open { node: TOP, name: 0 }]
         open_names: Vec.filled(TAGS.len(), 0)
         others: std.BTreeMap.new()
         ignore_end: Vec.filled(TAGS.len(), 0)
@@ -83,13 +83,12 @@ priv fn Builder.new(source: [u8]) -> Builder {
 /// Adds a node at the end of the innermost open element.
 priv fn Builder.add(mut b: Builder, move node: Item) -> u32 {
     let id = b.nodes.len().to_u32()
-    let parent = if b.open.is_empty() { TOP } else { b.open[b.open.len() - 1].node }
-    let prev = b.nodes[parent].last
-    node.parent = parent
-    node.prev = prev
+    let top = b.open.len() - 1
+    node.parent = b.open[top].node
+    node.prev = b.open[top].last
+    b.open[top].last = id
+    if node.prev == 0 { b.nodes[node.parent].first = id } else { b.nodes[node.prev].next = id }
     b.nodes.push(node)
-    b.nodes[parent].last = id
-    if prev == 0 { b.nodes[parent].first = id } else { b.nodes[prev].next = id }
     id
 }
 
@@ -172,17 +171,17 @@ priv fn Builder.name_number(mut b: Builder, name: str) -> u64 {
     n
 }
 
-/// Adds the element whose start tag is `source[from..to]`.
-priv fn Builder.start_tag(mut b: Builder, known: u64, from: u64, to: u64, self_closing: bool) requires known <= TAGS.len() && from < to && to <= b.source.len() {
+/// Adds the element whose start tag starts at `from`, after the `<`.
+priv fn Builder.start_tag(mut b: Builder, known: u64, from: u64, raw: RawTag) requires known <= TAGS.len() && from < raw.end && raw.end <= b.source.len() {
     b.end_text(.Text)
     let tag = if known < TAGS.len() { TAGS[known].1 } else { Tag.Other }
-    let block = is_block(tag) || is_heading(b.source[from..to])
-    let id = b.add(Item { kind: .Element, tag, block, from: from.to_u32(), to: to.to_u32() })
+    let block = is_block(tag) || is_heading(b.source[from..raw.end])
+    let id = b.add(Item { kind: .Element, tag, block, initials: raw.initials, from: from.to_u32(), to: raw.end.to_u32() })
     if is_void(tag) {
-        if !self_closing { b.ignore_end[known] += 1 }
+        if !raw.self_closing { b.ignore_end[known] += 1 }
         return
     }
-    if self_closing { return }
+    if raw.self_closing { return }
     let name = if known < TAGS.len() { known } else { b.name_number(py_lower(b.source[from..name_end(b.source, from)])) }
     b.open.push(Open { node: id, name: name.to_u32() })
     b.open_names[name] += 1
@@ -192,7 +191,7 @@ priv fn Builder.start_tag(mut b: Builder, known: u64, from: u64, to: u64, self_c
 
 /// Closes the innermost open element with the name `source[from..to]`, and all inside it.
 priv fn Builder.end_tag(mut b: Builder, from: u64, to: u64) requires from < to && to <= b.source.len() {
-    let name = known_name(b.source[from..to])
+    let name = known_name(b.source, from, to)
     if name < TAGS.len() && b.ignore_end[name] > 0 {
         b.ignore_end[name] -= 1
         return
@@ -203,7 +202,9 @@ priv fn Builder.end_tag(mut b: Builder, from: u64, to: u64) requires from < to &
         name = other.to_u64()
     }
     if b.open_names[name] == 0 { return }
-    while b.open.try_pop() is .Some(o) {
+    while b.open.len() > 1 {
+        let o = b.open[b.open.len() - 1]
+        b.open.truncate(b.open.len() - 1)
         b.open_names[o.name] -= 1
         if o.name < TAGS.len() {
             let tag = TAGS[o.name].1
@@ -215,9 +216,11 @@ priv fn Builder.end_tag(mut b: Builder, from: u64, to: u64) requires from < to &
 }
 
 /// `tag_index`, also for a name that is only ASCII when Python has lowered it.
-priv fn known_name(name: [u8]) -> u64 ensures { r => r <= TAGS.len() } {
-    let at = tag_index(name)
-    if at < TAGS.len() || std.bytes.is_ascii(name) { at } else { tag_index(py_lower(name)) }
+priv fn known_name(b: [u8], from: u64, to: u64) -> u64 requires from < to && to <= b.len() ensures { r => r <= TAGS.len() } {
+    let at = tag_index(b, from, to)
+    if at < TAGS.len() || std.bytes.is_ascii(b[from..to]) { return at }
+    let lowered = py_lower(b[from..to])
+    if lowered.is_empty() { at } else { tag_index(lowered, 0, lowered.len()) }
 }
 
 /// The offset after the name that starts at `at`.
@@ -284,20 +287,27 @@ priv fn scan_attr(b: [u8], mut at: u64) -> Scanned requires at > 0 && at <= b.le
 
 @derive(Copy)
 priv struct RawTag {
+    /// `initial` of each attribute's name.
+    initials: u32
     /// The offset after `>`.
     end: u64
     /// Whether it ends in `/>`.
     self_closing: bool
 }
 
+/// One bit for the first letter and the length of a name. Most tags do not have the attribute that
+/// is asked for, and this tells without another look at them.
+priv fn initial(first: u8, len: u64) -> u32 { 1u32 << (((first & 31).to_u32() + (len & 31).to_u32()) & 31) }
+
 /// Reads the rest of a tag from the end of its name. `.None` when it does not end.
 priv fn scan_tag(b: [u8], at: u64) -> Option<RawTag> requires at > 0 && at <= b.len() {
-    if at < b.len() && b[at] == '>' { return .Some(RawTag { end: at + 1, self_closing: false }) }
+    if at < b.len() && b[at] == '>' { return .Some(RawTag { initials: 0, end: at + 1, self_closing: false }) }
     let p = at
+    let initials: u32 = 0
     loop {
         match scan_attr(b, mut p) {
-            .Attr(_) => {},
-            .End { self_closing } => return .Some(RawTag { end: p + 1, self_closing }),
+            .Attr(a) => { initials |= initial(b[a.name], a.name_end - a.name) },
+            .End { self_closing } => return .Some(RawTag { initials, end: p + 1, self_closing }),
             .Cut => return .None,
         }
     }
@@ -462,7 +472,7 @@ priv fn Tokenizer.start_tag(mut t: Tokenizer, b: [u8], i: u64) -> Option<u64> re
     let name = i + 1
     let after = name_end(b, name)
     let .Some(raw) = scan_tag(b, after) else { return .None }
-    let known = known_name(b[name..after])
+    let known = known_name(b, name, after)
     if raw.end - after > INT_DIGITS_MAX { check_numbers(b[name..raw.end], mut t.out.error) }
     let tag = if known < TAGS.len() { TAGS[known].1 } else { Tag.Other }
     if t.skip_scripts && tag is .Script | .Style {
@@ -474,7 +484,7 @@ priv fn Tokenizer.start_tag(mut t: Tokenizer, b: [u8], i: u64) -> Option<u64> re
         t.mode = .Normal
         return .Some(end)
     }
-    t.out.start_tag(known, name, raw.end, raw.self_closing)
+    t.out.start_tag(known, name, raw)
     if !raw.self_closing {
         t.mode = mode_after(tag)
         if !(t.mode is .Normal) { t.raw_name = TAGS[known].0 }

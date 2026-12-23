@@ -14,18 +14,54 @@ const TEXT_BREAK_ELEMENTS: [str; 32] = ["address", "article", "aside", "blockquo
 priv enum Kind { Text, Html, Xhtml, Binary }
 
 /// Whether RssConverter should be tried. `.rss`, `.atom` and the RSS and Atom MIME types are
-/// accepted outright; `.xml`, `text/xml` and `application/xml` only when the bytes parse as XML
-/// whose document element makes an RSS or Atom feed.
+/// accepted outright; `.xml`, `text/xml` and `application/xml` only when the document element makes
+/// an RSS or Atom feed.
+///
+/// Differs: the original declines malformed RSS. Here `convert` finds that out, and its failure
+/// lets the next converter try, as declining does.
 pub fn accepts(data: [u8], info: markitdown.core.StreamInfo) -> bool {
     let ext = info.ext_lower()
     let mime = info.mime_lower()
     if ext == ".rss" || ext == ".atom" { return true }
     if mime.starts_with("application/rss") || mime.starts_with("application/atom") { return true }
     if ext == ".xml" || mime.starts_with("text/xml") || mime.starts_with("application/xml") {
+        if root_name(data) is .Some(root) {
+            if root == "rss" { return true }
+            if root != "feed" && !root.ends_with(":feed") { return false }
+        }
         let doc = markitdown.xmldom.parse(data) catch { markitdown.xmldom.Error { .. } => return false }
         return feed_type(doc) != ""
     }
     false
+}
+
+/// The name of the document element, or `.None` where only the parser can tell: after a document
+/// type with declarations, and in encodings that do not extend ASCII.
+priv fn root_name(data: [u8]) -> Option<str> {
+    let n = data.len()
+    let at: u64 = if data.starts_with(b"\xEF\xBB\xBF") { 3 } else { 0 }
+    loop {
+        while at < n && std.bytes.is_space(data[at]) { at += 1 }
+        let rest = data[at..]
+        if rest.starts_with(b"<?") {
+            at = std.bytes.find(data, at, n, b"?>")
+        } else if rest.starts_with(b"<!--") {
+            at = std.bytes.find(data, at, n, b"-->")
+        } else if rest.starts_with(b"<!DOCTYPE") {
+            at = std.bytes.find_byte2(data, at, n, '[', '>')
+            if at < n && data[at] == '[' { return .None }
+        } else {
+            break
+        }
+        at = std.num.min(std.bytes.find_byte(data, at, n, '>') + 1, n)
+    }
+    if at == n || data[at] != '<' { return .None }
+    let end = at + 1
+    while end < n && !std.bytes.is_space(data[end]) && data[end] != '/' && data[end] != '>' {
+        if data[end] == 0 { return .None }
+        end += 1
+    }
+    .Some(std.text.from_utf8_lossy(data[at + 1..end]))
 }
 
 /// `RssConverter.convert`. The document URL that relative links resolve against is

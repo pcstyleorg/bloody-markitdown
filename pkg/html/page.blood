@@ -9,6 +9,8 @@ pub struct Item {
     pub tag: Tag = .Other
     /// Whether it is an element that text does not flow around.
     pub block: bool = false
+    /// `initial` of the name of each attribute.
+    priv initials: u32 = 0
     /// Whether the text is in `Page.pool` and not in the source.
     priv pooled: bool = false
     /// Where the text is. An element has its start tag here, from the name to the `>`.
@@ -16,7 +18,6 @@ pub struct Item {
     priv to: u32 = 0
     pub parent: u32 = 0
     pub first: u32 = 0
-    pub last: u32 = 0
     pub prev: u32 = 0
     pub next: u32 = 0
 }
@@ -80,7 +81,7 @@ pub fn Page.find(p: Page, id: u32, tag: Tag) -> u32 requires id < p.nodes.len() 
 pub fn Page.extract(mut p: Page, id: u32) requires id < p.nodes.len() {
     let n = p.nodes[id]
     if n.prev != 0 { p.nodes[n.prev].next = n.next } else if p.nodes[n.parent].first == id { p.nodes[n.parent].first = n.next }
-    if n.next != 0 { p.nodes[n.next].prev = n.prev } else if p.nodes[n.parent].last == id { p.nodes[n.parent].last = n.prev }
+    if n.next != 0 { p.nodes[n.next].prev = n.prev }
     p.nodes[id].parent = 0
     p.nodes[id].prev = 0
     p.nodes[id].next = 0
@@ -152,7 +153,7 @@ pub fn AttrSpan.read(a: AttrSpan, tag: [u8]) -> str requires a.value <= a.value_
 /// counts. bs4 also puts single spaces between the words of `class` and a few others, which is
 /// left out here.
 pub fn Page.attr(p: Page, id: u32, name: str) -> Option<str> requires id < p.nodes.len() {
-    if !(p.nodes[id].kind is .Element) { return .None }
+    if name.is_empty() || p.nodes[id].initials & initial(name.byte(0), name.len()) == 0 { return .None }
     let tag = p.text(id)
     let found: Option<AttrSpan> = .None
     let at: u64 = 0
@@ -199,6 +200,5 @@ pub fn Page.set_text(mut p: Page, id: u32, text: [u8]) requires id < p.nodes.len
 pub fn Page.set_string(mut p: Page, id: u32, text: str) requires id < p.nodes.len() && p.nodes[id].first != 0 {
     let child = p.nodes[id].first
     p.nodes[child] = Item { kind: .Text, parent: id }
-    p.nodes[id].last = child
     p.set_text(child, text)
 }

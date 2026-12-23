@@ -83,9 +83,10 @@ test "string looks through single children only" {
 
 test "every known name is found in its table, in any case" {
     for (name, tag) in TAGS {
-        assert TAGS[tag_index(name)].1 == tag && TAGS[tag_index(std.text.upper(name))].0 == name
+        let upper = std.text.upper(name)
+        assert TAGS[tag_index(name, 0, name.len())].1 == tag && TAGS[tag_index("<$upper longer>", 1, name.len() + 1)].0 == name
     }
-    for name in ["", "x", "aa", "spam", "blockquot", "tablet"] { assert tag_index(name) == TAGS.len() }
+    for name in ["x", "aa", "spam", "blockquot", "blockquotes", "tablet", "a\0"] { assert tag_index(name, 0, name.len()) == TAGS.len() }
 }
 
 test "a page read without scripts is the page with them taken out" {

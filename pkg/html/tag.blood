@@ -38,27 +38,47 @@ const TAGS: [(str, Tag); 104] = [
     ("video", .Video), ("wbr", .Wbr), ("xmp", .Xmp),
 ]
 
-/// Where a name is in `SLOTS`. The factors were searched for so that no two names share a place.
-priv fn slot(name: [u8]) -> u64 requires name.len() > 0 ensures { r => r < 512 } {
-    let n = name.len()
-    let mixed = (n & 63) * 51 + (name[0] | 32).to_u64() * 37 + (name[n / 2] | 32).to_u64() * 47 + (name[n - 1] | 32).to_u64() * 34
-    mixed & 511
+/// The first eight letters of the name `b[from..to]` in lowercase, as one number.
+priv fn letters(b: [u8], from: u64, to: u64) -> u64 requires from < to && to <= b.len() {
+    let n = std.num.min(to - from, 8)
+    let word: u64 = 0
+    if b.len() - from >= 8 {
+        word = std.bytes.load_u64_le(b, from) << (64 - n * 8) >> (64 - n * 8)
+    } else {
+        for i in 0..n { word |= b[from + i].to_u64() << (i * 8) }
+    }
+    // Letters and little else have this bit, and capitals lack the one to its right.
+    word | (word & 0x4040_4040_4040_4040) >> 1
 }
+
+/// Where a name is in `SLOTS`. The factor was searched for so that no two names share a place.
+@overflow(wrap)
+priv fn slot(word: u64) -> u64 ensures { r => r < 512 } { word * 0xD535ED8DF6E0FC29 >> 55 }
 
 priv fn slots() -> [u8; 512] {
     let out: [u8; 512] = [0; 512]
-    for i in 0..TAGS.len() { out[slot(TAGS[i].0)] = i.to_u8() + 1 }
+    for i in 0..TAGS.len() { out[slot(letters(TAGS[i].0, 0, TAGS[i].0.len()))] = i.to_u8() + 1 }
+    out
+}
+
+priv fn words() -> [u64; 104] {
+    let out: [u64; 104] = [0; 104]
+    for i in 0..TAGS.len() { out[i] = letters(TAGS[i].0, 0, TAGS[i].0.len()) }
     out
 }
 
 /// One more than the place in `TAGS` of the name that hashes there, or 0.
 const SLOTS: [u8; 512] = slots()
 
-/// The place in `TAGS` of a name in any case, or `TAGS.len()`.
-priv fn tag_index(name: [u8]) -> u64 ensures { r => r <= TAGS.len() } {
-    if name.is_empty() { return TAGS.len() }
-    let at = SLOTS[slot(name)].to_u64()
-    if at == 0 || at > TAGS.len() || !same_letters(name, TAGS[at - 1].0) { return TAGS.len() }
+/// The `letters` of every name in `TAGS`.
+const WORDS: [u64; 104] = words()
+
+/// The place in `TAGS` of the name `b[from..to]` in any case, or `TAGS.len()`.
+priv fn tag_index(b: [u8], from: u64, to: u64) -> u64 requires from < to && to <= b.len() ensures { r => r <= TAGS.len() } {
+    let word = letters(b, from, to)
+    let at = SLOTS[slot(word)].to_u64()
+    if at == 0 || at > TAGS.len() || WORDS[at - 1] != word || TAGS[at - 1].0.len() != to - from { return TAGS.len() }
+    if to - from > 8 && !same_letters(b[from..to], TAGS[at - 1].0) { return TAGS.len() }
     at - 1
 }
 
@@ -99,6 +119,7 @@ priv fn container_kind(tag: Tag) -> Option<Kind> {
 priv fn preserves_space(tag: Tag) -> bool { tag is .Pre | .Textarea }
 
 priv fn is_void_name(name: str) -> bool {
-    let at = tag_index(name)
+    if name.is_empty() { return false }
+    let at = tag_index(name, 0, name.len())
     at < TAGS.len() && is_void(TAGS[at].1)
 }
