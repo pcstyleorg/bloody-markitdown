@@ -366,13 +366,13 @@ priv fn related_part(rels: Vec<Rel>, id: str) -> u64 fails { markitdown.core.Err
 
 /// The part reached by `related_by`, required to load as `class` because the original then
 /// asks it for `attribute`.
-priv fn related_as(pkg: Package, from: u64, reltype: str, class: str, attribute: str) -> u64 fails { markitdown.core.Error } {
+priv fn related_as(pkg: Package, from: u64, reltype: str, class: str, attribute: str) -> u64 fails { markitdown.core.Error } requires from < pkg.parts.len() {
     let p = related_by(pkg.parts[from].rels, reltype)?
     require_class(pkg, p, class, attribute)?
     p
 }
 
-priv fn require_class(pkg: Package, p: u64, class: str, attribute: str) fails { markitdown.core.Error } {
+priv fn require_class(pkg: Package, p: u64, class: str, attribute: str) fails { markitdown.core.Error } requires p < pkg.parts.len() {
     let actual = part_class(pkg.parts[p].content_type)
     if actual != class {
         fail no_attribute(actual, attribute)
@@ -380,6 +380,6 @@ priv fn require_class(pkg: Package, p: u64, class: str, attribute: str) fails { 
 }
 
 /// The parsed XML of a part whose class parses it.
-priv fn doc_of(pkg: Package, p: u64) -> u64 {
+priv fn doc_of(pkg: Package, p: u64) -> u64 requires p < pkg.parts.len() ensures { r => r < pkg.docs.len() } {
     pkg.parts[p].doc ?? 0
 }

@@ -12,10 +12,11 @@ namespace markitdown.pptx
 /// Pillow's `MAX_IMAGE_PIXELS`. Twice this many pixels raises `DecompressionBombError`.
 priv const MAX_IMAGE_PIXELS: u64 = 89_478_485
 
-priv fn be16(b: [u8], at: u64) -> u64 { (b[at].to_u64() << 8) | b[at + 1].to_u64() }
-priv fn le16(b: [u8], at: u64) -> u64 { (b[at + 1].to_u64() << 8) | b[at].to_u64() }
-priv fn be32(b: [u8], at: u64) -> u64 { (be16(b, at) << 16) | be16(b, at + 2) }
-priv fn le32(b: [u8], at: u64) -> u64 { (le16(b, at + 2) << 16) | le16(b, at) }
+// The readers below are called only where the caller has checked that the bytes are there.
+priv fn be16(b: [u8], at: u64) -> u64 requires at <= b.len() && b.len() - at >= 2 { (b[at].to_u64() << 8) | b[at + 1].to_u64() }
+priv fn le16(b: [u8], at: u64) -> u64 requires at <= b.len() && b.len() - at >= 2 { (b[at + 1].to_u64() << 8) | b[at].to_u64() }
+priv fn be32(b: [u8], at: u64) -> u64 requires at <= b.len() && b.len() - at >= 4 { (be16(b, at) << 16) | be16(b, at + 2) }
+priv fn le32(b: [u8], at: u64) -> u64 requires at <= b.len() && b.len() - at >= 4 { (le16(b, at + 2) << 16) | le16(b, at) }
 priv fn signed32(v: u64) -> i64 { v.to_u32().to_i32().to_i64() }
 priv fn signed16(v: u64) -> i64 { v.to_u16().to_i16().to_i64() }
 
@@ -301,9 +302,9 @@ priv fn tiff_ok(b: [u8]) -> bool {
     size_ok(w, h)
 }
 
-priv fn tiff_u16(b: [u8], at: u64, le: bool) -> u64 { if le { le16(b, at) } else { be16(b, at) } }
-priv fn tiff_u32(b: [u8], at: u64, le: bool) -> u64 { if le { le32(b, at) } else { be32(b, at) } }
-priv fn tiff_u64(b: [u8], at: u64, le: bool) -> u64 {
+priv fn tiff_u16(b: [u8], at: u64, le: bool) -> u64 requires at <= b.len() && b.len() - at >= 2 { if le { le16(b, at) } else { be16(b, at) } }
+priv fn tiff_u32(b: [u8], at: u64, le: bool) -> u64 requires at <= b.len() && b.len() - at >= 4 { if le { le32(b, at) } else { be32(b, at) } }
+priv fn tiff_u64(b: [u8], at: u64, le: bool) -> u64 requires at <= b.len() && b.len() - at >= 8 {
     if le { (le32(b, at + 4) << 32) | le32(b, at) } else { (be32(b, at) << 32) | be32(b, at + 4) }
 }
 
@@ -339,8 +340,8 @@ priv fn stub_size_ok(w: i64, h: i64) -> bool {
     pixels <= 2 * MAX_IMAGE_PIXELS
 }
 
-/// Python's `//` on integers.
-priv fn floor_div(a: i64, b: i64) -> i64 {
+/// Python's `//` on integers, for a positive divisor.
+priv fn floor_div(a: i64, b: i64) -> i64 requires b > 0 {
     let q = a / b
     if (a % b != 0) && ((a < 0) != (b < 0)) { q - 1 } else { q }
 }
