@@ -135,6 +135,10 @@ pub fn Reader.read_member(r: Reader, info: Member, mut budget: markitdown.core.B
     if info.size > member_limit { fail budget.exceeded("Archive $limit_name limit exceeded: ${py_repr(info.name)}") }
     if budget.archive_bytes > limits.max_total_bytes || info.size > limits.max_total_bytes - budget.archive_bytes { fail budget.exceeded("Archive total expansion limit exceeded") }
 
+    if inflate_sound(r.data, info) is .Some(bytes) {
+        budget.archive_bytes += bytes.len()
+        return bytes
+    }
     let x = open_member(r.data, info)?
     let out: Vec<u8> = []
     let member_bytes: u64 = 0
@@ -164,6 +168,20 @@ pub fn Reader.read_member(r: Reader, info: Member, mut budget: markitdown.core.B
         if chunk.is_empty() { return out }
         push_slice(mut out, chunk)
     }
+}
+
+/// A deflated member without a fault, inflated in one go. `.None` stands for anything else, which
+/// the step by step decoder then reads or refuses as Python does.
+priv fn inflate_sound(data: [u8], info: Member) -> Option<Vec<u8>>
+    ensures { found => match found { .Some(bytes) => bytes.len() == info.size, .None => true } }
+{
+    if info.method != 8 { return .None }
+    let start = (try member_start(data, info, "")).ok()?
+    if start > data.len() || info.compressed_size > data.len() - start { return .None }
+    let opts = std.compress.deflate.Options { max_out: info.size, max_blocks: std.u64.MAX, size_hint: std.num.min<u64>(info.size, 67_108_864) }
+    let .Ok(done) = try std.compress.deflate.inflate_consumed(data[start..start + info.compressed_size], opts, std.compress.deflate.WINDOW) else { return .None }
+    if done.bytes.len() != info.size || std.hash.crc32(done.bytes) != info.crc { return .None }
+    .Some(move done.bytes)
 }
 
 /// `max(0, compressed * numerator // denominator)` for the ratio's exact `as_integer_ratio()`,

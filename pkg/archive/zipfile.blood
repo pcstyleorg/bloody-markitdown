@@ -36,6 +36,7 @@ pub fn Reader.read_plain(r: Reader, i: u64, max_bytes: u64, mut budget: markitdo
     }
     let too_long = "Archive member size limit exceeded: ${py_repr(info.name)}"
     if info.size > std.num.min<u64>(max_bytes, MAX_STEP) { fail budget.exceeded(too_long) }
+    if inflate_sound(r.data, info) is .Some(bytes) { return bytes }
     let from = std.num.min<u64>(start, r.data.len())
     let got = std.num.min<u64>(info.compressed_size, r.data.len() - from)
     if got == 0 && info.compressed_size > 0 { fail markitdown.core.failed("EOFError", "") }
