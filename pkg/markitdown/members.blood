@@ -1,0 +1,178 @@
+namespace markitdown
+
+// The members of ZIP and tar files, converted on several threads.
+
+/// The most threads that convert members, and how many packed bytes are worth another one.
+const MAX_THREADS: u64 = 8
+const THREAD_BYTES: u64 = 32_768
+
+/// How far below the limit on unpacked bytes the parallel results are trusted. Reading a member
+/// reserves a little more than it takes.
+const SPARE_BYTES: u64 = 1_048_576
+
+/// A member of a ZIP or tar file.
+priv enum Packed {
+    Zip(markitdown.archive.Member)
+    /// And whether its bytes were charged for already.
+    Tar(markitdown.archive.TarMember, bool)
+}
+
+/// How a member came out on a thread of its own.
+priv struct Ahead {
+    /// `.None` for a member that nothing reads.
+    text: Result<Option<str>, markitdown.core.Error>
+    /// The budget after it, which started as the budget of the whole archive.
+    after: markitdown.core.Budget
+}
+
+/// Converts the members under `title`, each under its own heading. Threads convert them ahead with a
+/// budget of their own. Here they are taken in order, and one that would not have fitted in the budget
+/// left by those before it is converted again with that. So the answer, or the failure, is that of
+/// one thread.
+priv fn convert_members(
+    md: MarkItDown,
+    data: [u8],
+    members: Vec<Packed>,
+    title: str,
+    opts: markitdown.core.Options,
+    mut budget: markitdown.core.Budget,
+) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { markitdown.core.Error } {
+    let start = budget.clone()
+    let ahead = convert_ahead(md, data, members, opts, start)
+    let out = std.text.Builder.from_str(title)
+    let i: u64 = 0
+    for tried in move ahead {
+        let member = members[i]
+        i += 1
+        let text: Option<str> = .None
+        match move tried {
+            .Some(a) if fits(start, a, budget) => {
+                budget.archive_bytes += a.after.archive_bytes - start.archive_bytes
+                budget.archive_entries += a.after.archive_entries - start.archive_entries
+                budget.pdf_chars += a.after.pdf_chars - start.pdf_chars
+                match move a.text {
+                    .Ok(found) => text = move found,
+                    .Err(e) => fail e,
+                }
+            },
+            _ => text = convert_member(md, data, member, opts, mut budget)?,
+        }
+        if text is .Some(markdown) {
+            out.push_str("## File: ${name_of(member)}\n\n")
+            out.push_str(markdown)
+            out.push_str("\n\n")
+        }
+    }
+    markitdown.core.Converted { markdown: markitdown.core.finish_stripped(move out) }
+}
+
+priv fn name_of(m: Packed) -> str {
+    match m {
+        .Zip(z) => z.name.clone(),
+        .Tar(t, _) => t.name.clone(),
+    }
+}
+
+/// How many bytes the member takes in the archive.
+priv fn packed_size(m: Packed) -> u64 {
+    match m {
+        .Zip(z) => z.compressed_size,
+        .Tar(t, _) => t.size,
+    }
+}
+
+/// Whether the member would have come out the same with the budget as it is now.
+priv fn fits(start: markitdown.core.Budget, a: Ahead, now: markitdown.core.Budget) -> bool {
+    if a.after.failure.is_some() || a.after.archive_bytes < start.archive_bytes || a.after.pdf_chars < start.pdf_chars || a.after.archive_entries < start.archive_entries { return false }
+    let bytes = now.archive_bytes.saturating_add(a.after.archive_bytes - start.archive_bytes)
+    let chars = now.pdf_chars.saturating_add(a.after.pdf_chars - start.pdf_chars)
+    let entries = now.archive_entries.saturating_add(a.after.archive_entries - start.archive_entries)
+    bytes.saturating_add(SPARE_BYTES) <= now.archive.max_total_bytes && chars <= now.pdf.max_total_chars && entries <= now.archive.max_entries
+}
+
+/// Converts members on several threads, the largest first. `.None` stands for one that was not
+/// converted, as all are when the work is not worth a second thread.
+priv fn convert_ahead(
+    md: MarkItDown,
+    data: [u8],
+    members: Vec<Packed>,
+    opts: markitdown.core.Options,
+    start: markitdown.core.Budget,
+) -> Vec<Option<Ahead>> needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } ensures { r => r.len() == members.len() } {
+    let out: Vec<Option<Ahead>> = [.None for _ in members]
+    let total: u64 = 0
+    for m in members { total = total.saturating_add(packed_size(m)) }
+    let wanted = std.num.min<u64>(std.num.min<u64>(1 + total / THREAD_BYTES, MAX_THREADS), members.len())
+    if wanted <= 1 { return out }
+    let threads = std.num.min<u64>(wanted, std.tasks.Tasks.width())
+    if threads <= 1 { return out }
+    let order = [i for i in 0..members.len()]
+    order.sort_by { a, b => packed_size(members[b]).cmp(packed_size(members[a])) }
+    let next = std.sync.Atomic.new(0u64)
+    let spent = std.sync.Atomic.new(start.archive_bytes)
+    let failed = std.sync.Atomic.new(false)
+    // The environment itself does not cross threads.
+    let env = std.sys.Env.snapshot()
+    let done = std.tasks.run_workers(threads) { _ =>
+        let mine: Vec<(u64, Ahead)> = []
+        loop {
+            // Past the limit, or after a failure, most of the rest would be for nothing.
+            if failed.load(.Relaxed) || spent.load(.Relaxed) > start.archive.max_total_bytes { break }
+            let k = next.fetch_add(1, .Relaxed)
+            if k >= order.len() { break }
+            let own = start.clone()
+            let text = try convert_apart(md, data, members[order[k]], opts, env, mut own)
+            if text is .Err(_) { failed.store(true, .Relaxed) }
+            let _ = spent.fetch_add(own.archive_bytes.saturating_sub(start.archive_bytes), .Relaxed)
+            mine.push((order[k], Ahead { text, after: own }))
+        }
+        mine
+    }
+    for found in move done {
+        for (i, a) in move found { out[i] = .Some(move a) }
+    }
+    out
+}
+
+/// `convert_member` on another thread, with the environment as it was.
+priv fn convert_apart(
+    md: MarkItDown,
+    data: [u8],
+    member: Packed,
+    opts: markitdown.core.Options,
+    env: std.sys.EnvMap,
+    mut budget: markitdown.core.Budget,
+) -> Option<str> needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { markitdown.core.Error } {
+    provide { std.sys.Env.Fixed(env.clone()) } { convert_member(md, data, member, opts, mut budget)? }
+}
+
+/// The Markdown of one member, or `.None` when nothing reads it.
+priv fn convert_member(
+    md: MarkItDown,
+    data: [u8],
+    member: Packed,
+    opts: markitdown.core.Options,
+    mut budget: markitdown.core.Budget,
+) -> Option<str> needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { markitdown.core.Error } {
+    let name = name_of(member)
+    let info = markitdown.core.StreamInfo {
+        extension: .Some(markitdown.core.splitext(name))
+        filename: .Some(markitdown.core.basename(name).clone())
+    }
+    let tried: Result<markitdown.core.Converted, markitdown.core.Error> = match member {
+        .Zip(z) => {
+            let bytes = markitdown.archive.read_member_from(data, z, mut budget)?
+            try convert_shared(md, bytes, info, opts, mut budget)
+        },
+        .Tar(t, paid) => {
+            t.charge(paid, mut budget)?
+            try convert_shared(md, data[t.start..t.start + t.size], info, opts, mut budget)
+        },
+    }
+    let converted = match move tried {
+        .Ok(c) => c,
+        .Err(markitdown.core.Error.Unsupported(_) | markitdown.core.Error.AllFailed(_)) => return .None,
+        .Err(e) => fail e,
+    }
+    .Some(move converted.markdown)
+}

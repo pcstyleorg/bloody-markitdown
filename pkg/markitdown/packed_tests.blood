@@ -82,3 +82,34 @@ test "damaged tar and compressed files convert or fail" {
         }
     }
 }
+
+test "threads and one thread print the same, whatever the limits" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let page = std.sys.Fs.read("testdata/files/test_blog.html")?
+        let members: Vec<(str, Vec<u8>)> = [("page.html", page.clone()), ("tree.tgz", std.sys.Fs.read("testdata/archive/tree.tgz")?), ("cut.docx", b"PK\x03\x04 cut".to_vec())]
+        // Hexadecimal digits pack to about half, so every member is worth a thread.
+        for k in 0..12 {
+            let text = ""
+            for i in 0..5000 { text.push("${((k * 5000 + i).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 24)} ${i}\n") }
+            members.push(("$k.txt", std.bytes.of_str(text)))
+            if k == 6 { members.push(("inner.zip", zipped([("a.html", page.clone()), ("b.txt", std.bytes.of_str(text))])?)) }
+        }
+        let data = zipped(members)?
+        let total: u64 = 0
+        for (_, bytes) in members { total += bytes.len() }
+        let whole = convert_alone(MarkItDown.new(), data, archive_info("o.zip"))?
+        assert whole.contains("## File: 11.txt") && whole.contains("## File: tree.tgz") && !whole.contains("cut.docx")
+        verify.property(.{ name: "limits", seed: 3, trials: 25 }) { mut t =>
+            let archive_limits = markitdown.core.ArchiveLimits {}
+            match t.pick(5) {
+                0 => archive_limits.max_entries = 1 + t.pick(40),
+                1 => archive_limits.max_depth = 1 + t.pick(3),
+                _ => archive_limits.max_total_bytes = 1 + t.pick(total + SPARE_BYTES * 2),
+            }
+            let md = MarkItDown { archive_limits }
+            let many = try convert_alone(md, data, archive_info("o.zip"))
+            let one = provide { std.tasks.Tasks.Deterministic } { try convert_alone(md, data, archive_info("o.zip")) }
+            many == one
+        }
+    }
+}

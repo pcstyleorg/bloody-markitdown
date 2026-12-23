@@ -12,39 +12,15 @@ priv fn convert_zip(
     opts: markitdown.core.Options,
     mut budget: markitdown.core.Budget,
 ) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { markitdown.core.Error } {
-    let archive = markitdown.archive.open(data, mut budget)?
+    let members = markitdown.archive.open_members(data, mut budget)?
     let source = set_or(set_or(info.url, info.local_path), info.filename)
     let path = set_or(source, .Some("(unknown)")) ?? ""
-    let out = std.text.Builder.from_str("Content from the zip file `$path`:\n\n")
-    let result = try convert_members(md, archive, opts, mut budget, mut out)
+    // A plain archive skips members it cannot decompress. A document format fails on them.
+    let packed = [Packed.Zip(m.clone()) for m in members if m.method == 0 || m.method == 8]
+    let result = try convert_members(md, data, packed, "Content from the zip file `$path`:\n\n", opts, mut budget)
     markitdown.archive.close(mut budget)
-    result?
-    markitdown.core.Converted { markdown: markitdown.core.finish_stripped(move out) }
-}
-
-priv fn convert_members(
-    md: MarkItDown,
-    archive: markitdown.archive.Reader,
-    opts: markitdown.core.Options,
-    mut budget: markitdown.core.Budget,
-    mut out: std.text.Builder,
-) needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { markitdown.core.Error } {
-    for i in 0..archive.members.len() {
-        budget.check()?
-        let member = archive.members[i]
-        // A plain archive skips members it cannot decompress. A document format fails on them.
-        if member.method != 0 && member.method != 8 { continue }
-        let info = markitdown.core.StreamInfo {
-            extension: .Some(markitdown.core.splitext(member.name))
-            filename: .Some(markitdown.core.basename(member.name).clone())
-        }
-        let bytes = archive.read_at(i, mut budget)?
-        let converted = convert_shared(md, bytes, info, opts, mut budget) catch {
-            markitdown.core.Error.Unsupported(_) | markitdown.core.Error.AllFailed(_) => continue,
-            e => fail e,
-        }
-        out.push_str("## File: ${member.name}\n\n")
-        out.push_str(converted.markdown)
-        out.push_str("\n\n")
+    match move result {
+        .Ok(converted) => converted,
+        .Err(e) => fail e,
     }
 }

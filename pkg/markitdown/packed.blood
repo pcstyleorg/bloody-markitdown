@@ -12,36 +12,12 @@ priv fn convert_tar(
     let members = markitdown.archive.open_tar(data, mut budget)?
     let source = set_or(set_or(info.url, info.local_path), info.filename)
     let path = set_or(source, .Some("(unknown)")) ?? ""
-    let out = std.text.Builder.from_str("Content from the tar file `$path`:\n\n")
-    let result = try convert_tar_members(md, data, members, opts, paid, mut budget, mut out)
+    let packed = [Packed.Tar(m.clone(), paid) for m in members]
+    let result = try convert_members(md, data, packed, "Content from the tar file `$path`:\n\n", opts, mut budget)
     markitdown.archive.close(mut budget)
-    result?
-    markitdown.core.Converted { markdown: markitdown.core.finish_stripped(move out) }
-}
-
-priv fn convert_tar_members(
-    md: MarkItDown,
-    data: [u8],
-    members: Vec<markitdown.archive.TarMember>,
-    opts: markitdown.core.Options,
-    paid: bool,
-    mut budget: markitdown.core.Budget,
-    mut out: std.text.Builder,
-) needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { markitdown.core.Error } {
-    for member in members {
-        let info = markitdown.core.StreamInfo {
-            extension: .Some(markitdown.core.splitext(member.name))
-            filename: .Some(markitdown.core.basename(member.name).clone())
-        }
-        member.charge(paid, mut budget)?
-        let bytes = data[member.start..member.start + member.size]
-        let converted = convert_shared(md, bytes, info, opts, mut budget) catch {
-            markitdown.core.Error.Unsupported(_) | markitdown.core.Error.AllFailed(_) => continue,
-            e => fail e,
-        }
-        out.push_str("## File: ${member.name}\n\n")
-        out.push_str(converted.markdown)
-        out.push_str("\n\n")
+    match move result {
+        .Ok(converted) => converted,
+        .Err(e) => fail e,
     }
 }
 

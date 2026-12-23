@@ -57,10 +57,30 @@ priv fn gzip_header(data: [u8], start: u64) -> u64 fails { markitdown.core.Error
     at
 }
 
+/// The contents of a file with one member and without a fault, inflated in one go. `.None` stands for
+/// anything else, which `gunzip` then reads or refuses as Python does.
+priv fn gunzip_sound(data: [u8], max: u64) -> Option<Vec<u8>>
+    ensures { found => match found { .Some(bytes) => bytes.len() <= max, .None => true } }
+{
+    let at = (try gzip_header(data, 0)).ok()?
+    let end = data.len().saturating_sub(8)
+    if at > end { return .None }
+    let size = le32(data, end + 4).to_u64()
+    if size > max { return .None }
+    let opts = std.compress.deflate.Options { max_out: size, max_blocks: std.u64.MAX, size_hint: std.num.min<u64>(size, 67_108_864) }
+    let .Ok(done) = try std.compress.deflate.inflate_consumed(data[at..end], opts, std.compress.deflate.WINDOW) else { return .None }
+    if done.consumed != end - at || done.bytes.len() != size || std.hash.crc32(done.bytes) != le32(data, end) { return .None }
+    .Some(move done.bytes)
+}
+
 /// `gzip.open(data).read()` onto the end of `out`, which may grow to `max` bytes.
 priv fn gunzip(data: [u8], max: u64, mut out: Vec<u8>) fails { markitdown.core.Error, Full }
     requires out.len() <= max
 {
+    if out.is_empty() && gunzip_sound(data, max) is .Some(bytes) {
+        out = bytes
+        return
+    }
     let z = inflater_new()
     let at: u64 = 0
     while at < data.len() {
