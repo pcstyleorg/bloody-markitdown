@@ -1,0 +1,211 @@
+namespace markitdown.lxml
+
+// Where parsed elements go: lxml's tree, or the one BeautifulSoup makes from lxml's events.
+
+/// The nesting at which lxml gives up on a tree.
+const MAX_DEPTH: u64 = 256
+
+priv struct Sink {
+    doc: markitdown.xmldom.Doc
+    open: Vec<u64> = []
+    /// The content of an entity is being checked, which leaves no trace.
+    muted: bool = false
+    soup: bool
+    /// BeautifulSoup's `nsmaps`: per open element that has an entry, the URIs it declares with
+    /// their prefixes. `None` in the original is an empty list here.
+    maps: Vec<Vec<(str, str)>> = []
+    /// The prefix of each open element, `.None` without a namespace.
+    prefixes: Vec<Option<str>> = []
+    /// Text BeautifulSoup has not made a node of.
+    data: std.text.Builder
+    has_data: bool = false
+}
+
+priv fn new_sink(soup: bool) -> Sink {
+    let s = Sink { doc: markitdown.xmldom.Doc { nodes: [], root: 0 }, soup, data: std.text.Builder.new() }
+    if soup {
+        s.doc.root = s.doc.append(.None, markitdown.xmldom.Node { kind: .Element, qname: "[document]", local: "[document]" })
+        s.open.push(0)
+        s.prefixes.push(.None)
+        s.maps.push([(XML_URI, "xml")])
+    }
+    s
+}
+
+priv fn finish_sink(move s: Sink) -> markitdown.xmldom.Doc {
+    s.end_data()
+    s.doc
+}
+
+priv fn Sink.top(s: Sink) -> Option<u64> { if s.open.len() > 0 { .Some(s.open[s.open.len() - 1]) } else { .None } }
+
+/// Opens an element. False when it is nested too deeply for a tree.
+priv fn put_start(mut s: Sink, tag: Tag, scopes: [Scope], attrs: Vec<RawAttr>) -> bool {
+    if s.soup {
+        s.soup_start(tag, scopes, attrs)
+        return true
+    }
+    if s.muted { return true }
+    if s.open.len() >= MAX_DEPTH { return false }
+    let out: Vec<markitdown.xmldom.Attr> = []
+    for d in scopes { out.push(declaration_attr(d)) }
+    for a in attrs {
+        let whole = joined(a.prefix, a.local)
+        if a.uri is .Some(uri) {
+            out.push(markitdown.xmldom.Attr { qname: whole, local: a.local.clone(), uri: uri.clone(), value: a.value.clone() })
+        } else {
+            out.push(markitdown.xmldom.Attr { qname: whole.clone(), local: whole, uri: "", value: a.value.clone() })
+        }
+    }
+    let whole = joined(tag.prefix, tag.name)
+    let local = if tag.prefix != "" && tag.uri == "" { whole.clone() } else { tag.name.clone() }
+    let id = s.doc.append(s.top(), markitdown.xmldom.Node { kind: .Element, qname: whole, local, uri: tag.uri.clone(), attrs: out })
+    if s.open.len() == 0 { s.doc.root = id }
+    s.open.push(id)
+    true
+}
+
+priv fn declaration_attr(d: Scope) -> markitdown.xmldom.Attr {
+    let qname = if d.prefix == "" { "xmlns" } else { "xmlns:${d.prefix}" }
+    markitdown.xmldom.Attr { qname, local: if d.prefix == "" { "xmlns" } else { d.prefix.clone() }, uri: "", value: d.uri.clone() }
+}
+
+priv fn put_end(mut s: Sink, tag: Tag) {
+    if s.soup { return s.soup_end(tag) }
+    if !s.muted { s.open.truncate(s.open.len() - 1) }
+}
+
+priv fn put_text(mut s: Sink, text: str) {
+    if s.soup {
+        s.data.push_str(text)
+        s.has_data = true
+    } else if !s.muted {
+        if s.top() is .Some(at) { s.doc.append_text(at, text) }
+    }
+}
+
+priv fn put_comment(mut s: Sink, text: str) { s.node(.Comment, "", text) }
+
+/// A processing instruction. The node's `qname` is its target and `text` the rest.
+priv fn put_pi(mut s: Sink, target: str, text: str) { s.node(.Pi, target, text) }
+
+priv fn put_reference(mut s: Sink, name: str) { s.node(.Reference, name, "") }
+
+/// BeautifulSoup's `Doctype`; lxml's tree keeps it apart.
+priv fn put_doctype(mut s: Sink, text: str) {
+    if s.soup { s.node(.Doctype, "", text) }
+}
+
+priv fn Sink.node(mut s: Sink, kind: markitdown.xmldom.Kind, qname: str, text: str) {
+    if s.muted { return }
+    s.end_data()
+    let .Some(at) = s.top() else { return }
+    // BeautifulSoup replaces a blank comment as it does blank text.
+    let kept = if s.soup && !(kind is .Pi) { collapsed(text) } else { text.clone() }
+    let _ = s.doc.append(.Some(at), markitdown.xmldom.Node { kind, qname: qname.clone(), text: kept })
+}
+
+/// `BeautifulSoup.endData`: makes a node of the text so far.
+priv fn Sink.end_data(mut s: Sink) {
+    if !s.has_data { return }
+    let text = collapsed(s.data.to_str())
+    s.data.clear()
+    s.has_data = false
+    if s.top() is .Some(at) { let _ = s.doc.append(.Some(at), markitdown.xmldom.Node { kind: .Text, text }) }
+}
+
+/// Text of nothing but ASCII white space becomes one line feed if it has any, else one space.
+priv fn collapsed(s: str) -> str {
+    let feed = false
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !(c == ' ' || c == '\n' || c == '\t' || c == 12 || c == '\r') { return s.clone() }
+        if c == '\n' { feed = true }
+    }
+    if feed { "\n" } else { " " }
+}
+
+/// `LXMLTreeBuilderForXML.start`.
+priv fn Sink.soup_start(mut s: Sink, tag: Tag, scopes: [Scope], attrs: Vec<RawAttr>) {
+    s.end_data()
+    let out: Vec<markitdown.xmldom.Attr> = []
+    if scopes.len() == 0 {
+        if s.maps.len() > 1 { s.maps.push([]) }
+    } else {
+        let map: Vec<(str, str)> = []
+        for d in scopes {
+            // Of two prefixes for one URI, the last counts.
+            map.retain { m => m.0 != d.uri }
+            map.push((d.uri.clone(), d.prefix.clone()))
+        }
+        s.maps.push(move map)
+    }
+    for a in attrs {
+        // lxml drops a prefix without a namespace.
+        let (uri, local) = soup_name(a.uri ?? "", a.local)
+        let qname = joined(s.soup_prefix(uri) ?? "", local)
+        set_attr(mut out, markitdown.xmldom.Attr { qname, local, uri, value: a.value.clone() })
+    }
+    for d in scopes { set_attr(mut out, declaration_attr(d)) }
+    let (uri, local) = soup_name(tag.uri, tag.name)
+    let prefix = s.soup_prefix(uri)
+    let qname = joined(prefix ?? "", local)
+    let id = s.doc.append(s.top(), markitdown.xmldom.Node { kind: .Element, qname, local, uri, attrs: out })
+    s.open.push(id)
+    s.prefixes.push(prefix)
+}
+
+/// `_getNsTag`, which splits lxml's `{uri}name` at the first `}`, even one inside the URI.
+priv fn soup_name(uri: str, local: str) -> (str, str) {
+    let at = uri.find("}") catch { NotFound { .. } => return (uri.clone(), local.clone()) }
+    (uri[..at].clone(), "${uri[at + 1..]}}$local")
+}
+
+/// Adds an attribute, or gives the one of that name its value, as a Python dict does.
+priv fn set_attr(mut attrs: Vec<markitdown.xmldom.Attr>, move a: markitdown.xmldom.Attr) {
+    for i in 0..attrs.len() {
+        if attrs[i].qname == a.qname {
+            attrs[i].value = a.value.clone()
+            return
+        }
+    }
+    attrs.push(move a)
+}
+
+/// `_prefix_for_namespace`: the innermost prefix declared for `uri`.
+priv fn Sink.soup_prefix(s: Sink, uri: str) -> Option<str> {
+    if uri == "" { return .None }
+    let i = s.maps.len()
+    while i > 0 {
+        i -= 1
+        for m in s.maps[i] {
+            if m.0 == uri { return .Some(m.1.clone()) }
+        }
+    }
+    .None
+}
+
+/// `LXMLTreeBuilderForXML.end`: closes every element up to the innermost of that name, or
+/// nothing when there is none.
+priv fn Sink.soup_end(mut s: Sink, tag: Tag) {
+    s.end_data()
+    let (uri, local) = soup_name(tag.uri, tag.name)
+    let prefix = s.soup_prefix(uri)
+    let named = false
+    for i in 1..s.open.len() {
+        if s.doc.nodes[s.open[i]].local == local { named = true }
+    }
+    while named && s.open.len() > 1 {
+        let last = s.open.len() - 1
+        let found = s.doc.nodes[s.open[last]].local == local && s.prefixes[last] == prefix
+        s.open.truncate(last)
+        s.prefixes.truncate(last)
+        if found { break }
+        // The search stops when no open element has the name.
+        named = false
+        for i in 1..s.open.len() {
+            if s.doc.nodes[s.open[i]].local == local { named = true }
+        }
+    }
+    if s.maps.len() > 1 { s.maps.truncate(s.maps.len() - 1) }
+}

@@ -396,7 +396,7 @@ priv fn element_text(doc: markitdown.xmldom.Doc, el: u64) -> Option<str> {
                 t.push(doc.nodes[c].text)
                 text = .Some(t)
             },
-            .Comment | .Pi => {},
+            _ => {},
         }
     }
     text

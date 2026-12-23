@@ -1,0 +1,74 @@
+namespace markitdown.lxml
+
+/// How libxml2's `xmlParseURIReference`, RFC 3986 with small liberties, reads `s`: `.None` when
+/// it is no URI reference, else whether it has a scheme.
+priv fn uri_scheme(s: str) -> Option<bool> {
+    let b: [u8] = s
+    let i: u64 = 0
+    if is_letter(octet(b, 0)) {
+        while is_letter(octet(b, i)) || is_digit(octet(b, i)) || octet(b, i) == '+' || octet(b, i) == '-' || octet(b, i) == '.' { i += 1 }
+    }
+    let scheme = i > 0 && octet(b, i) == ':'
+    i = if scheme { i + 1 } else { 0 }
+    if octet(b, i) == '/' && octet(b, i + 1) == '/' {
+        let .Some(end) = authority_end(b, i + 2) else { return .None }
+        i = end
+        if i < b.len() && b[i] != '/' && b[i] != '?' && b[i] != '#' { return .None }
+    } else if !scheme {
+        // Without a scheme, a colon in the first step of the path would look like one.
+        while path_step(b, i) > 0 && octet(b, i) != ':' { i += path_step(b, i) }
+        if octet(b, i) == ':' { return .None }
+    }
+    while octet(b, i) == '/' || path_step(b, i) > 0 { i += if b[i] == '/' { 1 } else { path_step(b, i) } }
+    if octet(b, i) == '?' {
+        i += 1
+        while octet(b, i) == '/' || octet(b, i) == '?' || path_step(b, i) > 0 { i += std.num.max<u64>(path_step(b, i), 1) }
+    }
+    if octet(b, i) == '#' {
+        i += 1
+        while path_step(b, i) > 0 || is_one_of(octet(b, i), "/?[]") { i += std.num.max<u64>(path_step(b, i), 1) }
+    }
+    if i == b.len() { .Some(scheme) } else { .None }
+}
+
+/// Where `user@host:port` starting at `from` ends.
+priv fn authority_end(b: [u8], from: u64) -> Option<u64> {
+    let i = from
+    while path_step(b, i) > 0 && octet(b, i) != '@' { i += path_step(b, i) }
+    i = if octet(b, i) == '@' { i + 1 } else { from }
+    if octet(b, i) == '[' {
+        while i < b.len() && b[i] != ']' { i += 1 }
+        if i == b.len() { return .None }
+        i += 1
+    } else {
+        while path_step(b, i) > 0 && b[i] != '@' && b[i] != ':' { i += path_step(b, i) }
+    }
+    if octet(b, i) == ':' {
+        let digits = i + 1
+        i = digits
+        while is_digit(octet(b, i)) { i += 1 }
+        let port = std.num.parse_u64(std.text.from_utf8_lossy(b[digits..i])) ?? std.u64.MAX
+        if port > 2_147_483_647 { return .None }
+    }
+    .Some(i)
+}
+
+/// The length of the path character at `i`, or 0.
+priv fn path_step(b: [u8], i: u64) -> u64 {
+    let c = octet(b, i)
+    if is_letter(c) || is_digit(c) || is_one_of(c, "-._~!$&'()*+,;=:@") { return 1 }
+    if c == '%' && digit(octet(b, i + 1), true) is .Some(_) && digit(octet(b, i + 2), true) is .Some(_) { 3 } else { 0 }
+}
+
+priv fn octet(b: [u8], i: u64) -> u8 { if i < b.len() { b[i] } else { 0 } }
+
+priv fn is_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn is_one_of(c: u8, set: str) -> bool {
+    for x in std.bytes.of_str(set) {
+        if x == c { return true }
+    }
+    false
+}

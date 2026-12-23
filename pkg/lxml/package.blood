@@ -1,0 +1,10 @@
+/// `markitdown.lxml`: XML read as lxml and BeautifulSoup's XML mode read it, errors included.
+Package {
+    name: "markitdown.lxml"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "markitdown.charset" }
+        Dep { name: "markitdown.xmldom" }
+    ]
+}

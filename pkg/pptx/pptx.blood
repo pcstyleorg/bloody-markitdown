@@ -72,7 +72,7 @@ priv fn read_deck(data: [u8], opts: markitdown.core.Options, mut budget: markitd
 priv fn walk_deck(data: [u8], opts: markitdown.core.Options, mut budget: markitdown.core.Budget, mut pieces: Vec<Piece>) fails { markitdown.core.Error } {
     let reader = markitdown.archive.open(data, mut budget)?
     defer markitdown.archive.close(mut budget)
-    let pkg = open_package(move reader, mut budget)?
+    let pkg = open_package(reader, mut budget)?
     let prs = related_by(pkg.rels, "officeDocument")?
     let ct = pkg.parts[prs].content_type.clone()
     if ct != CT_PRS_MAIN && ct != CT_PRS_MACRO {
@@ -198,7 +198,7 @@ priv fn picture_info(pkg: Package, slide: u64, e: u64, cls: Cls, mut budget: mar
     if cls is .PhPicture | .Picture {
         let found = (try image_part(pkg, slide, e)).ok()
         if found is .Some(p) {
-            let blob = part_blob(pkg, p, mut budget)?
+            let blob = pkg.parts[p].blob.clone()
             if image_content_type(blob) is .Some(ct) {
                 pic.content_type = .Some(ct)
                 pic.filename = .Some("image.${partname_ext(pkg.parts[p].name)}")
@@ -210,7 +210,7 @@ priv fn picture_info(pkg: Package, slide: u64, e: u64, cls: Cls, mut budget: mar
     if svg_part(pkg, slide, e) is .Some(p) {
         let name: str = markitdown.core.basename(pkg.parts[p].name).clone()
         pic.filename = if name == "" { .None } else { .Some(name) }
-        pic.blob = .Some(part_blob(pkg, p, mut budget)?)
+        pic.blob = .Some(pkg.parts[p].blob.clone())
         pic.content_type = .Some("image/svg+xml")
     }
     pic

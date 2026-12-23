@@ -39,7 +39,16 @@ pub fn Options.element_tree() -> Options {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Kind { Element, Text, Comment, Pi }
+pub enum Kind {
+    Element
+    Text
+    Comment
+    Pi
+    /// A reference to the entity `qname`, which only `markitdown.lxml` keeps.
+    Reference
+    /// BeautifulSoup's document type, from `markitdown.lxml`.
+    Doctype
+}
 
 /// One attribute. `qname` is as written (`r:id`); `uri` is the namespace its prefix is bound to,
 /// `""` for an unprefixed attribute. Namespace declarations are kept as attributes too.

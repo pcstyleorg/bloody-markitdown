@@ -1,0 +1,503 @@
+namespace markitdown.lxml
+
+// A port of the parts of libxml2 2.14.6 (`parser.c`, `parserInternals.c` and `SAX2.c`) that
+// lxml 6.2.1 reaches in the original: which documents it accepts, the tree it builds, and the
+// message and position of the first error. Functions keep the order of the C code, as the
+// first error depends on it. Nothing is ever loaded from outside the document.
+//
+// Left out: validity errors for `xml:id` and for DTD declarations that repeat.
+
+/// The document is not one lxml accepts. `message` is the text of the `XMLSyntaxError`.
+@derive(Eq, Show)
+pub struct Error { pub message: str }
+
+/// What `etree.fromstring` gives.
+@derive(Show)
+pub struct Document {
+    pub tree: markitdown.xmldom.Doc
+    /// The document type declaration as written, `""` without one.
+    pub doctype: str
+}
+
+/// Text being read: the document, or the content of an entity.
+priv struct Input {
+    data: Vec<u8>
+    cur: u64 = 0
+    line: u64 = 1
+    col: u64 = 1
+    id: u64 = 0
+    entity: Option<u64> = .None
+    /// Bytes that are not UTF-8 were reported, which happens once.
+    bad: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum EntityKind { Internal, External, Unparsed, Parameter, ExternalParameter }
+
+priv struct Entity {
+    name: str
+    kind: EntityKind
+    content: str = ""
+    /// How much text expanding it once gives, for the limit on expansion.
+    expanded: u64 = 0
+    checked: bool = false
+    parsed: bool = false
+    expanding: bool = false
+}
+
+priv struct Scope { prefix: str, uri: str, element: u64 }
+
+/// What `xml:space` and the text so far say about blank text in an element.
+@derive(Copy, Eq)
+priv enum Space { Unset, Default, Preserve, HasText }
+
+priv struct Tag { name: str, prefix: str, uri: str, line: u64, scopes: u64, space: Space }
+
+/// What the internal subset says about one attribute.
+priv struct AttDecl {
+    elem: str
+    name: str
+    cdata: bool
+    value: Option<str>
+}
+
+priv struct Parser {
+    src: Input
+    outer: Vec<Input> = []
+    inputs: u64 = 0
+    /// Reading on from here meets the end of what the document's encoding could decode.
+    bad_from: u64 = std.u64.MAX
+    /// Go on after an error, as BeautifulSoup asks for.
+    recover: bool = false
+    drop_blanks: bool = false
+    stopped: bool = false
+    well_formed: bool = true
+    first: str = ""
+    first_line: u64 = 0
+    /// Whether the last thing logged was an error, not a warning.
+    last_error: bool = false
+    scopes: Vec<Scope> = []
+    /// Namespaces before this index are out of sight, as those outside an entity are.
+    floor: u64 = 0
+    element: u64 = 0
+    tags: Vec<Tag> = []
+    /// The encoding is settled, so the XML declaration does not change it.
+    encoding_known: bool = false
+    encoding_declared: bool = false
+    standalone: bool = false
+    external: bool = false
+    pe_seen: bool = false
+    entities: Vec<Entity> = []
+    general: Map<str, u64> = Map.new()
+    parameter: Map<str, u64> = Map.new()
+    decls: Vec<AttDecl> = []
+    /// How much text entities have put into the document.
+    copied: u64 = 0
+    sink: Sink
+}
+
+const XML_URI: str = "http://www.w3.org/XML/1998/namespace"
+const XMLNS_URI: str = "http://www.w3.org/2000/xmlns/"
+const INVALID: u32 = 0x20_0000
+const MAX_NAME: u64 = 50_000
+
+/// Parses a document as `etree.fromstring` does with a parser that keeps entity references
+/// (`resolve_entities=False`). A reference in the content stays in the tree as a `.Reference`
+/// node; one in an attribute is replaced, as reading the attribute does. `drop_blanks` is
+/// `remove_blank_text`, which leaves out most white space between tags.
+pub fn parse(data: [u8], drop_blanks: bool) -> Document fails { Error } {
+    let p = Parser { src: Input { data: data.to_vec() }, drop_blanks, sink: new_sink(false) }
+    utf32(mut p)
+    let doctype = document(mut p)
+    if !p.well_formed || p.last_error { fail Error { message: "${p.first} (<string>, line ${p.first_line})" } }
+    Document { tree: finish_sink(move p.sink), doctype }
+}
+
+/// Parses text as `BeautifulSoup(text, features="xml")` does, taking what it can from a broken
+/// document. The root is an element named `[document]` that stands for the `BeautifulSoup`
+/// object, so text, comments and the like may be beside the document element, or it may be
+/// missing. Names carry the prefixes BeautifulSoup gives them, and text of only ASCII white
+/// space is one line feed or space.
+pub fn soup(text: str) -> markitdown.xmldom.Doc {
+    let from: u64 = if text.starts_with("\u{FEFF}") { 3 } else { 0 }
+    let p = Parser { src: Input { data: std.bytes.of_str(text[from..]) }, recover: true, encoding_known: true, sink: new_sink(true) }
+    push_document(mut p)
+    finish_sink(move p.sink)
+}
+
+priv fn fatal(mut p: Parser, message: str) {
+    log(mut p, message)
+    if p.stopped { return }
+    p.well_formed = false
+    // What follows cannot change a strict parse that has failed.
+    if !p.recover { p.stopped = true }
+}
+
+priv fn halt(mut p: Parser) { p.stopped = true }
+
+/// An error that leaves the document well-formed, such as a prefix without a namespace.
+priv fn ns_error(mut p: Parser, message: str) { log(mut p, message) }
+
+priv fn log(mut p: Parser, message: str) {
+    if p.stopped { return }
+    p.last_error = true
+    if p.first != "" { return }
+    // An error inside an entity is placed at its reference.
+    let up = p.outer.len()
+    let (line, col) = if up > 0 { (p.outer[up - 1].line, p.outer[up - 1].col) } else { (p.src.line, p.src.col) }
+    p.first = "$message, line $line, column $col"
+    p.first_line = line
+}
+
+/// A warning matters only in that lxml looks at the last thing logged.
+priv fn warn(mut p: Parser) {
+    if !p.stopped { p.last_error = false }
+}
+
+priv fn peek(p: Parser, ahead: u64) -> u8 {
+    let i = p.src.cur + ahead
+    if i < p.src.data.len() { p.src.data[i] } else { 0 }
+}
+
+priv fn at_end(p: Parser) -> bool { p.src.cur >= p.src.data.len() }
+
+priv fn looking_at(p: Parser, lit: str) -> bool {
+    for k in 0..lit.len() {
+        if peek(p, k) != lit.byte(k) { return false }
+    }
+    true
+}
+
+/// Passes `n` bytes known not to hold a line feed.
+priv fn skip(mut p: Parser, n: u64) {
+    p.src.cur += n
+    p.src.col += n
+}
+
+/// Passes one character of `n` bytes.
+priv fn step(mut p: Parser, n: u64) {
+    if peek(p, 0) == '\n' {
+        p.src.line += 1
+        p.src.col = 1
+    } else {
+        p.src.col += 1
+    }
+    p.src.cur += n
+}
+
+/// `GROW`: reading ahead, which is when a decoder reports bytes it cannot read.
+priv fn grow(mut p: Parser) {
+    if p.src.cur >= p.bad_from && p.outer.len() == 0 {
+        p.bad_from = std.u64.MAX
+        bad_bytes(mut p)
+    }
+}
+
+priv fn bad_bytes(mut p: Parser) {
+    if p.src.bad { return }
+    fatal(mut p, "Invalid bytes in character encoding")
+    p.src.bad = true
+}
+
+/// The length of the UTF-8 character at `i`, 0 when the bytes are not one, and whether only
+/// the end of the input is to blame.
+priv fn utf8_len(b: [u8], i: u64) -> (u64, bool) {
+    let c = b[i]
+    let n: u64 = if c < 0xE0 { 2 } else if c < 0xF0 { 3 } else { 4 }
+    for k in 1..n {
+        if i + k >= b.len() { return (0, true) }
+        if b[i + k] & 0xC0 != 0x80 { return (0, false) }
+    }
+    let c1 = b[i + 1]
+    let ok = match n {
+        2 => c >= 0xC2,
+        3 => !(c == 0xE0 && c1 < 0xA0) && !(c == 0xED && c1 >= 0xA0),
+        _ => c <= 0xF4 && !(c == 0xF0 && c1 < 0x90) && !(c == 0xF4 && c1 >= 0x90),
+    }
+    (if ok { n } else { 0 }, false)
+}
+
+priv fn decode_at(b: [u8], i: u64, n: u64) -> u32 {
+    let c = b[i].to_u32()
+    let v: u32 = if n == 2 { c & 0x1F } else if n == 3 { c & 0x0F } else { c & 0x07 }
+    for k in 1..n { v = (v << 6) | (b[i + k] & 0x3F).to_u32() }
+    v
+}
+
+/// `xmlNextChar`.
+priv fn next(mut p: Parser) {
+    grow(mut p)
+    if at_end(p) { return }
+    let c = peek(p, 0)
+    if c < 0x80 {
+        if c == '\n' || c == '\r' {
+            p.src.cur += if c == '\r' && peek(p, 1) == '\n' { 2 } else { 1 }
+            p.src.line += 1
+            p.src.col = 1
+        } else {
+            skip(mut p, 1)
+        }
+        return
+    }
+    p.src.col += 1
+    let (n, _) = utf8_len(p.src.data, p.src.cur)
+    if n == 0 { bad_bytes(mut p) }
+    p.src.cur += std.num.max<u64>(n, 1)
+}
+
+/// `xmlCurrentChar`: the character here and its length. A carriage return is a line feed, and
+/// the one before a line feed is passed. Bytes that are not UTF-8 give `INVALID`; a character
+/// cut off by the end, or the end itself, gives 0 with no length.
+priv fn current(mut p: Parser) -> (u32, u64) {
+    grow(mut p)
+    let c = peek(p, 0)
+    if c < 0x80 {
+        if c == '\r' {
+            if peek(p, 1) == '\n' { p.src.cur += 1 }
+            return ('\n', 1)
+        }
+        if c == 0 {
+            if at_end(p) { return (0, 0) }
+            fatal(mut p, "Invalid character: Char 0x0 out of allowed range\n")
+        }
+        return (c.to_u32(), 1)
+    }
+    let (n, cut) = utf8_len(p.src.data, p.src.cur)
+    if n > 0 { return (decode_at(p.src.data, p.src.cur, n), n) }
+    if cut { return (0, 0) }
+    bad_bytes(mut p)
+    (INVALID, 1)
+}
+
+/// `xmlCurrentCharRecover`.
+priv fn current_text(mut p: Parser) -> (u32, u64) {
+    let (c, n) = current(mut p)
+    (if c == INVALID { 0xFFFD } else { c }, n)
+}
+
+/// `xmlUTF8MultibyteLen`.
+priv fn multibyte(mut p: Parser, message: str) -> u64 {
+    let (n, _) = utf8_len(p.src.data, p.src.cur)
+    if n == 0 {
+        bad_bytes(mut p)
+    } else if n == 3 && peek(p, 0) == 0xEF && peek(p, 1) == 0xBF && peek(p, 2) >= 0xBE {
+        fatal(mut p, message)
+    }
+    n
+}
+
+priv fn is_blank(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+
+/// `IS_BYTE_CHAR`.
+priv fn is_byte_char(c: u8) -> bool { c >= 0x20 || c == '\t' || c == '\n' || c == '\r' }
+
+/// `IS_CHAR`.
+priv fn is_char(c: u32) -> bool {
+    if c < 0x20 { return c == '\t' || c == '\n' || c == '\r' }
+    c <= 0xD7FF || (c >= 0xE000 && c <= 0xFFFD) || (c >= 0x10000 && c <= 0x10FFFF)
+}
+
+/// Passes white space and tells whether there was any.
+priv fn skip_blanks(mut p: Parser) -> bool {
+    let n: u64 = 0
+    while is_blank(peek(p, 0)) {
+        step(mut p, 1)
+        n += 1
+    }
+    if n > 4 { grow(mut p) }
+    n > 0
+}
+
+/// The bytes read from `from` to `to`, as text.
+priv fn text_of(p: Parser, from: u64, to: u64) -> str { std.text.from_utf8_lossy(p.src.data[from..to]) }
+
+/// What `%.50s` prints of `s`. lxml writes a message that is not UTF-8, as one cut inside a
+/// character is, with escapes for everything above ASCII.
+priv fn first_50(s: str) -> str {
+    if s.len() <= 50 { return s.clone() }
+    if s.is_char_boundary(50) { return s[..50].clone() }
+    let out = ""
+    let b: [u8] = s
+    for c in b[..50] {
+        if c < 0x80 { out.push_byte(c) } else { out.push("\\x${hex_digit(c >> 4)}${hex_digit(c & 15)}") }
+    }
+    out
+}
+
+priv fn hex_digit(d: u8) -> str {
+    let digits = "0123456789abcdef"
+    digits[d.to_u64()..d.to_u64() + 1].clone()
+}
+
+/// UTF-32, which lxml recognizes before it hands the document to libxml2.
+priv fn utf32(mut p: Parser) {
+    let b = p.src.data
+    if b.len() < 4 { return }
+    let mark = [b[0], b[1], b[2], b[3]]
+    let little = mark == [0xFF, 0xFE, 0, 0] || mark == ['<', 0, 0, 0]
+    let big = mark == [0, 0, 0xFE, 0xFF] || mark == [0, 0, 0, '<']
+    if !little && !big { return }
+    let from: u64 = if mark[0] == '<' || mark[3] == '<' { 0 } else { 4 }
+    p.src.cur = from
+    decode_rest(mut p, if little { "utf-32-le" } else { "utf-32-be" })
+    p.encoding_known = true
+}
+
+/// `xmlDetectEncoding`.
+priv fn detect_encoding(mut p: Parser) {
+    let b: [u8; 4] = [peek(p, 0), peek(p, 1), peek(p, 2), peek(p, 3)]
+    if p.src.data.len() < 4 { return }
+    if b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF {
+        p.src.cur += 3
+        p.encoding_known = true
+        return
+    }
+    if p.encoding_known { return }
+    let marked = (b[0] == 0xFE && b[1] == 0xFF) || (b[0] == 0xFF && b[1] == 0xFE)
+    let big = b[0] == 0xFE && marked || b == [0, '<', 0, '?']
+    let little = b[0] == 0xFF && marked || b == ['<', 0, '?', 0]
+    if !big && !little { return }
+    if marked { p.src.cur += 2 }
+    decode_rest(mut p, if big { "utf-16-be" } else { "utf-16-le" })
+    p.encoding_known = true
+}
+
+/// `xmlSetDeclaredEncoding`.
+priv fn set_encoding(mut p: Parser, label: str) {
+    if p.encoding_known {
+        // Another name than the one found from the first bytes is a warning.
+        if !p.recover { warn(mut p) }
+        p.encoding_declared = true
+        return
+    }
+    let lower = std.text.ascii_lower_str(label)
+    if lower != "utf-8" && lower != "utf8" {
+        let .Some(codec) = codec_of(lower) else {
+            fatal(mut p, "Unsupported encoding: $label")
+            return
+        }
+        decode_rest(mut p, codec)
+    }
+    p.encoding_known = true
+    p.encoding_declared = true
+}
+
+/// Turns what is left of the document into UTF-8. libxml2 does so 4000 bytes at a time, when
+/// fewer than 250 are left to read, and that is when it finds bytes it cannot decode.
+priv fn decode_rest(mut p: Parser, codec: str) {
+    let from = p.src.cur
+    let rest = p.src.data[from..].to_vec()
+    let good = markitdown.charset.decode(rest, codec) catch { e => {
+        // The longest start of it that decodes. A character cut in half does not end it.
+        let low: u64 = 0
+        let high = rest.len()
+        while low + 1 < high {
+            let mid = (low + high) / 2
+            if decodable(rest, mid, codec) is .Some(_) { low = mid } else { high = mid }
+        }
+        let end = decodable(rest, low, codec) ?? 0
+        let start = markitdown.charset.decode(rest[..end], codec) ?? ""
+        let ready: u64 = 4000
+        while ready <= start.len() { ready += 4000 }
+        // Half a character at the very end is only missed there. These are Python's words for it.
+        let halved = match e {
+            .Failed { message, .. } => message.contains("incomplete multibyte sequence") || message.contains("truncated data") || message.contains("unexpected end of data"),
+            _ => false,
+        }
+        p.bad_from = if halved { std.u64.MAX - 1 } else if ready == 4000 { from } else { from + ready - 4000 - 250 }
+        start
+    } }
+    p.src.data.truncate(from)
+    p.src.data.append_copy(std.bytes.of_str(good))
+    grow(mut p)
+}
+
+/// The end, at most three bytes before `end`, up to which `b` decodes.
+priv fn decodable(b: [u8], end: u64, codec: str) -> Option<u64> {
+    for cut in 0..4 {
+        if cut > end { return .None }
+        if (try markitdown.charset.decode(b[..end - cut], codec)).is_ok() { return .Some(end - cut) }
+    }
+    .None
+}
+
+/// The codecs of `markitdown.charset` with the labels libxml2 and its iconv know them by.
+/// iconv's other encodings (such as VISCII, EUC-TW and UCS-4) are not ported and count as
+/// unsupported.
+const LABELS: [str; 64] = [
+    "ascii ansi_x3.4-1968 ansi_x3.4-1986 ascii cp367 csascii ibm367 iso-ir-6 iso646-us us us-ascii"
+    "big5 big-5 big-five big5 bigfive cn-big5 csbig5"
+    "big5hkscs big5-hkscs big5hkscs"
+    "cp1250 cp1250 ms-ee windows-1250"
+    "cp1251 cp1251 ms-cyrl windows-1251"
+    "cp1252 cp1252 ms-ansi windows-1252"
+    "cp1253 cp1253 ms-greek windows-1253"
+    "cp1254 cp1254 ms-turk windows-1254"
+    "cp1255 cp1255 ms-hebr windows-1255"
+    "cp1256 cp1256 ms-arab windows-1256"
+    "cp1257 cp1257 winbaltrim windows-1257"
+    "cp1258 cp1258 windows-1258"
+    "cp850 cp850 cspc850multilingual ibm850"
+    "cp862 cp862 cspc862latinhebrew ibm862"
+    "cp866 cp866 csibm866 ibm866"
+    "cp874 cp874 windows-874"
+    "cp932 cp932 ms_kanji"
+    "cp949 cp949 uhc"
+    "cp950 cp950"
+    "euc_jp cseucpkdfmtjapanese euc-jp eucjp"
+    "euc_kr cseuckr euc-kr euckr"
+    "gb18030 gb18030"
+    "gb2312 cn-gb csgb2312 euc-cn euccn gb2312"
+    "gbk cp936 gbk ms936 windows-936"
+    "hp-roman8 cshproman8 hp-roman8 r8 roman8"
+    "hz hz hz-gb-2312"
+    "iso2022_jp csiso2022jp iso-2022-jp"
+    "iso2022_jp_1 iso-2022-jp-1"
+    "iso2022_jp_2 csiso2022jp2 iso-2022-jp-2"
+    "iso2022_kr csiso2022kr iso-2022-kr"
+    "iso8859-1 cp819 csisolatin1 ibm819 iso-8859-1 iso-ir-100 iso-latin-1 iso8859-1 iso_8859-1 l1 latin1"
+    "iso8859-10 csisolatin6 iso-8859-10 iso-ir-157 iso8859-10 iso_8859-10 l6 latin6"
+    "iso8859-11 iso-8859-11 iso8859-11"
+    "iso8859-13 iso-8859-13 iso-ir-179 iso8859-13 l7 latin7"
+    "iso8859-14 iso-8859-14 iso-celtic iso-ir-199 iso8859-14 iso_8859-14 l8 latin8"
+    "iso8859-15 iso-8859-15 iso-ir-203 iso8859-15 iso_8859-15 latin-9"
+    "iso8859-16 iso-8859-16 iso-ir-226 iso8859-16 iso_8859-16 l10 latin10"
+    "iso8859-2 csisolatin2 iso-8859-2 iso-ir-101 iso8859-2 iso_8859-2 l2 latin2"
+    "iso8859-3 csisolatin3 iso-8859-3 iso-ir-109 iso8859-3 iso_8859-3 l3 latin3"
+    "iso8859-4 csisolatin4 iso-8859-4 iso-ir-110 iso8859-4 iso_8859-4 l4 latin4"
+    "iso8859-5 csisolatincyrillic cyrillic iso-8859-5 iso-ir-144 iso8859-5 iso_8859-5"
+    "iso8859-6 arabic asmo-708 csisolatinarabic ecma-114 iso-8859-6 iso-ir-127 iso8859-6 iso_8859-6"
+    "iso8859-7 csisolatingreek ecma-118 elot_928 greek greek8 iso-8859-7 iso-ir-126 iso8859-7 iso_8859-7"
+    "iso8859-8 csisolatinhebrew hebrew iso-8859-8 iso-ir-138 iso8859-8 iso_8859-8"
+    "iso8859-9 csisolatin5 iso-8859-9 iso-ir-148 iso8859-9 iso_8859-9 l5 latin5"
+    "johab cp1361 johab"
+    "koi8-r cskoi8r koi8-r"
+    "koi8-t koi8-t"
+    "koi8-u koi8-u"
+    "kz1048 kz-1048 rk1048 strk1048-2002"
+    "mac-cyrillic maccyrillic"
+    "mac-greek macgreek"
+    "mac-iceland maciceland"
+    "mac-latin2 maccentraleurope"
+    "mac-roman csmacintosh mac macintosh macroman"
+    "mac-turkish macturkish"
+    "ptcp154 cp154 csptcp154 cyrillic-asian pt154 ptcp154"
+    "shift_jis csshiftjis shift-jis shift_jis sjis"
+    "tis-620 iso-ir-166 tis-620 tis620 tis620-0 tis620.2529-1 tis620.2533-0"
+    "utf-16-be ucs-2be utf-16be"
+    "utf-16-le ucs-2le utf-16 utf-16le utf16"
+    "utf-32-be utf-32be utf-32"
+    "utf-32-le utf-32le"
+    "utf-7 unicode-1-1-utf-7 utf-7"
+]
+
+/// The codec for a label in lower case.
+priv fn codec_of(label: str) -> Option<str> {
+    for row in LABELS {
+        let words = row.split(" ")
+        for w in words[1..] {
+            if w == label { return .Some(words[0].clone()) }
+        }
+    }
+    .None
+}

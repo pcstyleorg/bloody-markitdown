@@ -1,0 +1,817 @@
+namespace markitdown.lxml
+
+// Tags, text and the other things inside a document, and the two ways to walk one: libxml2's
+// pull parser for a strict parse and its push parser for BeautifulSoup, which feeds text in.
+
+/// An attribute that is not a namespace declaration. `uri` is `.None` for a prefix without a
+/// namespace.
+priv struct RawAttr { prefix: str, local: str, value: str, uri: Option<str> = .Some("") }
+
+/// The namespace `prefix` is bound to; `.None` for none, and for a default one that is empty.
+priv fn namespace_of(p: Parser, prefix: str) -> Option<str> {
+    if prefix == "xml" { return .Some(XML_URI) }
+    let i = p.scopes.len()
+    while i > p.floor {
+        i -= 1
+        if p.scopes[i].prefix == prefix { return if p.scopes[i].uri == "" { .None } else { .Some(p.scopes[i].uri.clone()) } }
+    }
+    .None
+}
+
+/// `xmlParserNsPush`. `written` is false for a default from the DTD.
+priv fn declare(mut p: Parser, prefix: str, uri: str, written: bool) {
+    if prefix == "xml" { return }
+    let i = p.scopes.len()
+    while i > 0 && p.scopes[i - 1].element == p.element {
+        i -= 1
+        if p.scopes[i].prefix == prefix {
+            if written { fatal(mut p, if prefix == "" { "Attribute xmlns redefined" } else { "Attribute xmlns:$prefix redefined" }) }
+            return
+        }
+    }
+    p.scopes.push(Scope { prefix: prefix.clone(), uri: uri.clone(), element: p.element })
+}
+
+/// The namespace declaration `xmlns="uri"`, or `xmlns:prefix="uri"`.
+priv fn declaration(mut p: Parser, prefix: str, uri: str) {
+    let named = prefix != ""
+    if prefix == "xml" {
+        if uri != XML_URI { ns_error(mut p, "xml namespace prefix mapped to wrong URI") }
+        return
+    }
+    let label = if named { "xmlns:$prefix" } else { "xmlns" }
+    if named {
+        if uri == XML_URI {
+            ns_error(mut p, "xml namespace URI mapped to wrong prefix")
+            return
+        }
+        if prefix == "xmlns" {
+            ns_error(mut p, "redefinition of the xmlns prefix is forbidden")
+            return
+        }
+        if uri == XMLNS_URI {
+            ns_error(mut p, "reuse of the xmlns namespace name is forbidden")
+            return
+        }
+        if uri == "" {
+            ns_error(mut p, "$label: Empty XML namespace is not allowed")
+            return
+        }
+    }
+    if uri != "" {
+        match uri_scheme(uri) {
+            .None => ns_error(mut p, "$label: '$uri' is not a valid URI"),
+            .Some(scheme) => { if !scheme && !named { warn(mut p) } },
+        }
+        if uri == XML_URI {
+            ns_error(mut p, "xml namespace URI cannot be the default namespace")
+            return
+        }
+        if uri == XMLNS_URI {
+            ns_error(mut p, "reuse of the xmlns namespace name is forbidden")
+            return
+        }
+    }
+    declare(mut p, prefix, uri, true)
+}
+
+/// `a:b`, or `b` without a prefix.
+priv fn joined(prefix: str, local: str) -> str { if prefix == "" { local.clone() } else { "$prefix:$local" } }
+
+/// `xmlParseStartTag2`: reads a start tag up to its `>` or `/>` and hands the element on.
+priv fn start_tag(mut p: Parser) -> Option<Tag> {
+    let line = p.src.line
+    skip(mut p, 1)
+    p.element += 1
+    let before = p.scopes.len()
+    let .Some((prefix, local)) = qname(mut p) else {
+        fatal(mut p, "StartTag: invalid element name")
+        return .None
+    }
+    let element = joined(prefix, local)
+    let _ = skip_blanks(mut p)
+    grow(mut p)
+    let space = if p.tags.len() > 0 { p.tags[p.tags.len() - 1].space } else { Space.Unset }
+    if space is .HasText { space = .Unset }
+    let attrs: Vec<RawAttr> = []
+    while peek(p, 0) != '>' && !(peek(p, 0) == '/' && peek(p, 1) == '>') && is_byte_char(peek(p, 0)) && !p.stopped {
+        let .Some((aprefix, alocal)) = qname(mut p) else {
+            fatal(mut p, "error parsing attribute name")
+            break
+        }
+        let value: Option<str> = .None
+        let _ = skip_blanks(mut p)
+        if peek(p, 0) == '=' {
+            next(mut p)
+            let _ = skip_blanks(mut p)
+            let normalize = !is_cdata(p, element, joined(aprefix, alocal))
+            value = att_value(mut p, normalize)
+        } else {
+            fatal(mut p, "Specification mandates value for attribute $alocal")
+        }
+        if move value is .Some(v) {
+            if aprefix == "" && alocal == "xmlns" {
+                declaration(mut p, "", v)
+            } else if aprefix == "xmlns" {
+                declaration(mut p, alocal, v)
+            } else {
+                if aprefix == "xml" && alocal == "space" {
+                    if v == "default" { space = .Default } else if v == "preserve" { space = .Preserve } else { warn(mut p) }
+                }
+                attrs.push(RawAttr { prefix: aprefix, local: alocal, value: v.clone() })
+            }
+        }
+        grow(mut p)
+        if peek(p, 0) == '>' || (peek(p, 0) == '/' && peek(p, 1) == '>') { break }
+        if !skip_blanks(mut p) {
+            fatal(mut p, "attributes construct error")
+            break
+        }
+    }
+    // Namespaces are the only defaults of the DTD that reach the tree.
+    for i in 0..p.decls.len() {
+        if p.decls[i].elem != element { continue }
+        let given: Option<str> = if p.decls[i].value is .Some(v) { .Some(v.clone()) } else { .None }
+        let .Some(v) = given else { continue }
+        let n = p.decls[i].name.clone()
+        if n == "xmlns" { declare(mut p, "", v, false) } else if n.starts_with("xmlns:") { declare(mut p, n[6..].clone(), v, false) }
+    }
+    for i in 0..attrs.len() {
+        if attrs[i].prefix == "" { continue }
+        let uri = namespace_of(p, attrs[i].prefix)
+        if uri is .None { ns_error(mut p, "Namespace prefix ${attrs[i].prefix} for ${attrs[i].local} on $local is not defined") }
+        attrs[i].uri = uri
+    }
+    for i in 1..attrs.len() {
+        let .Some(uri) = attrs[i].uri.clone() else { continue }
+        for j in 0..i {
+            if attrs[j].local != attrs[i].local || attrs[j].uri != attrs[i].uri { continue }
+            if attrs[j].prefix == attrs[i].prefix {
+                fatal(mut p, "Attribute ${joined(attrs[i].prefix, attrs[i].local)} redefined")
+            } else {
+                ns_error(mut p, "Namespaced Attribute ${attrs[i].local} in '$uri' redefined")
+            }
+            break
+        }
+    }
+    let uri = namespace_of(p, prefix)
+    if prefix != "" && uri is .None { ns_error(mut p, "Namespace prefix $prefix on $local is not defined") }
+    let scopes = p.scopes.len() - before
+    let tag = Tag { name: local, prefix, uri: uri ?? "", line, scopes, space }
+    if !p.stopped && !put_start(mut p.sink, tag, p.scopes[before..], attrs) {
+        fatal(mut p, "Excessive depth in document: 256, use XML_PARSE_HUGE option")
+        halt(mut p)
+    }
+    .Some(tag)
+}
+
+priv fn is_cdata(p: Parser, element: str, attribute: str) -> bool {
+    for d in p.decls {
+        if d.elem == element && d.name == attribute { return d.cdata }
+    }
+    true
+}
+
+priv fn end_element(mut p: Parser, tag: Tag) {
+    if !p.stopped { put_end(mut p.sink, tag) }
+    p.scopes.truncate(p.scopes.len() - tag.scopes)
+}
+
+/// `xmlParseEndTag2`, for the innermost open element.
+priv fn end_tag(mut p: Parser) {
+    let tag = p.tags.pop() catch { NotFound { .. } => return }
+    skip(mut p, 2)
+    // An end tag for a prefixed name is read as two parts, and only the second is reported.
+    let written: Option<(str, str)> = if tag.prefix == "" {
+        if name(mut p) is .Some(n) { .Some(("", n.clone())) } else { .None }
+    } else {
+        qname(mut p)
+    }
+    grow(mut p)
+    let _ = skip_blanks(mut p)
+    if peek(p, 0) != '>' { fatal(mut p, "expected '>'") } else { skip(mut p, 1) }
+    let same = if written is .Some((prefix, local)) { prefix == tag.prefix && local == tag.name } else { false }
+    if !same {
+        let (_, local) = written ?? ("", "unparsable")
+        fatal(mut p, "Opening and ending tag mismatch: ${tag.name} line ${tag.line} and $local")
+    }
+    end_element(mut p, tag)
+}
+
+/// `xmlParseCharDataInternal`: text up to a tag or a reference.
+priv fn char_data(mut p: Parser) {
+    grow(mut p)
+    // Where text not handed on yet starts, and where in the document that is.
+    let line = p.src.line
+    let col = p.src.col
+    let i = p.src.cur
+    loop {
+        while i < p.src.data.len() {
+            let c = p.src.data[i]
+            if c == '\n' {
+                p.src.line += 1
+                p.src.col = 1
+            } else if c == '\t' || (c >= 0x20 && c < 0x80 && c != '<' && c != '&' && c != ']') {
+                p.src.col += 1
+            } else if c == ']' {
+                if octet(p.src.data, i + 1) == ']' && octet(p.src.data, i + 2) == '>' {
+                    // libxml2 drops the text before it, and goes on after the first bracket.
+                    fatal(mut p, "Sequence ']]>' not allowed in content")
+                    p.src.cur = i + 1
+                    return
+                }
+                p.src.col += 1
+            } else {
+                break
+            }
+            i += 1
+        }
+        if i > p.src.cur {
+            hand_text(mut p, p.src.cur, i)
+            p.src.cur = i
+            line = p.src.line
+            col = p.src.col
+        }
+        let c = peek(p, 0)
+        if c == '<' || c == '&' { return }
+        if c == '\r' && peek(p, 1) == '\n' {
+            // The carriage return is passed, and the line feed starts the next piece.
+            p.src.cur += 1
+            i = p.src.cur + 1
+            p.src.line += 1
+            p.src.col = 1
+            let after = octet(p.src.data, i)
+            if (after >= 0x20 && after <= 0x7F) || after == '\t' || after == '\n' { continue }
+        }
+        break
+    }
+    p.src.line = line
+    p.src.col = col
+    char_data_complex(mut p)
+}
+
+priv fn hand_text(mut p: Parser, from: u64, to: u64) {
+    let text = text_of(p, from, to)
+    characters(mut p, text, to)
+}
+
+/// `xmlCharacters`: hands on text that ends at `to`, unless it is white space to leave out.
+priv fn characters(mut p: Parser, text: str, to: u64) {
+    if p.stopped { return }
+    if p.drop_blanks && p.tags.len() > 0 {
+        let top = p.tags.len() - 1
+        if left_out(p, p.tags[top].space, text, to) { return }
+        if p.tags[top].space is .Unset { p.tags[top].space = .HasText }
+    }
+    put_text(mut p.sink, text)
+}
+
+/// `areBlanks`, which guesses from what is around white space whether it is only layout. What a
+/// DTD says about the element is not looked at.
+priv fn left_out(p: Parser, space: Space, text: str, to: u64) -> bool {
+    if space is .Preserve | .HasText { return false }
+    for i in 0..text.len() {
+        if !is_blank(text.byte(i)) { return false }
+    }
+    let after = octet(p.src.data, to)
+    if after != '<' && after != '\r' { return false }
+    if p.sink.open.len() == 0 { return false }
+    let node = p.sink.doc.nodes.get_view(p.sink.open[p.sink.open.len() - 1])
+    let .Some(n) = node else { return false }
+    let .Some(first) = n.first_child else { return !(after == '<' && octet(p.src.data, to + 1) == '/') }
+    let last = n.last_child ?? first
+    !(p.sink.doc.nodes[first].kind is .Text) && !(p.sink.doc.nodes[last].kind is .Text)
+}
+
+/// `xmlParseCharDataComplex`: the same, one character at a time.
+priv fn char_data_complex(mut p: Parser) {
+    let out = ""
+    let (c, n) = current_text(mut p)
+    while c != '<' && c != '&' && is_char(c) {
+        if c == ']' && peek(p, 1) == ']' && peek(p, 2) == '>' { fatal(mut p, "Sequence ']]>' not allowed in content") }
+        out.push_scalar(c)
+        step(mut p, n)
+        let (c2, n2) = current_text(mut p)
+        c = c2
+        n = n2
+    }
+    if out != "" { characters(mut p, out, p.src.cur) }
+    if at_end(p) || c == '<' || c == '&' { return }
+    if c == 0 && peek(p, 0) != 0 {
+        let b = peek(p, 0)
+        let upper = std.text.ascii_upper_str("${hex_digit(b >> 4)}${hex_digit(b & 15)}")
+        fatal(mut p, "Incomplete UTF-8 sequence starting with $upper")
+        step(mut p, 1)
+    } else {
+        fatal(mut p, "PCDATA invalid Char value $c")
+        step(mut p, n)
+    }
+}
+
+/// `xmlParseReference`.
+priv fn reference(mut p: Parser) {
+    if peek(p, 1) == '#' {
+        let c = char_ref(mut p)
+        if c == 0 || p.stopped { return }
+        let s = ""
+        s.push_scalar(c)
+        put_text(mut p.sink, s)
+        return
+    }
+    let .Some(n) = entity_ref(mut p) else { return }
+    match lookup_entity(mut p, n, false) {
+        .Missing => {
+            if !p.recover && !p.stopped { put_reference(mut p.sink, n) }
+        },
+        .Predefined(c) => {
+            // After an error libxml2 no longer replaces these, so BeautifulSoup loses them.
+            if !p.well_formed || p.stopped { return }
+            let s = ""
+            s.push_scalar(c)
+            put_text(mut p.sink, s)
+        },
+        .Declared(id) => {
+            if p.entities[id].kind is .Internal && !p.entities[id].parsed { parse_entity(mut p, id) }
+            entity_check(mut p, p.entities[id].expanded)
+            if !p.stopped { put_reference(mut p.sink, n) }
+        },
+    }
+}
+
+/// `xmlCtxtParseEntity`: checks the content of an entity, once.
+priv fn parse_entity(mut p: Parser, id: u64) {
+    if p.entities[id].expanding {
+        fatal(mut p, "Detected an entity reference loop")
+        halt(mut p)
+        return
+    }
+    let floor = p.floor
+    p.floor = p.scopes.len()
+    let muted = p.sink.muted
+    p.sink.muted = true
+    if push_input(mut p, id) {
+        p.entities[id].expanding = true
+        let tags = std.mem.replace(mut p.tags, [])
+        content(mut p)
+        if !at_end(p) { fatal(mut p, "chunk is not well balanced") }
+        p.tags = move tags
+        p.entities[id].expanding = false
+        let size = p.src.data.len()
+        pop_input(mut p)
+        if !p.entities[id].checked { p.entities[id].expanded += size }
+    }
+    p.sink.muted = muted
+    p.floor = floor
+    p.entities[id].parsed = true
+    p.entities[id].checked = true
+}
+
+/// Starts reading the content of an entity.
+priv fn push_input(mut p: Parser, id: u64) -> bool {
+    if p.outer.len() + 1 >= 20 {
+        fatal(mut p, "Maximum entity nesting depth exceeded")
+        halt(mut p)
+        return false
+    }
+    p.inputs += 1
+    let content = Input { data: std.bytes.of_str(p.entities[id].content), id: p.inputs, entity: .Some(id) }
+    p.outer.push(std.mem.replace(mut p.src, move content))
+    true
+}
+
+priv fn pop_input(mut p: Parser) {
+    let up = p.outer.pop() catch { NotFound { .. } => return }
+    p.src = move up
+}
+
+/// `xmlParseContentInternal` in the pull parser. Goes on to the end tag of the element whose
+/// content it is, or to the end.
+priv fn content(mut p: Parser) {
+    let outside = p.tags.len()
+    while !at_end(p) && !p.stopped {
+        let c = peek(p, 0)
+        if c == '<' {
+            match peek(p, 1) {
+                '?' => pi(mut p),
+                '!' if looking_at(p, "<![CDATA[") => cdata(mut p),
+                '!' if looking_at(p, "<!--") => comment(mut p),
+                '/' => {
+                    if p.tags.len() <= outside { return }
+                    end_tag(mut p)
+                },
+                _ => { let _ = element(mut p) },
+            }
+        } else if c == '&' {
+            reference(mut p)
+        } else {
+            char_data(mut p)
+        }
+        grow(mut p)
+    }
+    if p.tags.len() > outside && !p.stopped { unfinished(mut p) }
+}
+
+priv fn unfinished(mut p: Parser) {
+    let t = p.tags.len() - 1
+    fatal(mut p, "Premature end of data in tag ${p.tags[t].name} line ${p.tags[t].line}")
+}
+
+/// `xmlParseElementStart`: whether an element was opened that is not closed already.
+priv fn element(mut p: Parser) -> bool {
+    if p.tags.len() > 256 {
+        fatal(mut p, "Excessive depth in document: ${p.tags.len()} use XML_PARSE_HUGE option")
+        halt(mut p)
+        return false
+    }
+    let .Some(tag) = start_tag(mut p) else { return false }
+    if peek(p, 0) == '/' && peek(p, 1) == '>' {
+        skip(mut p, 2)
+        end_element(mut p, tag)
+        return false
+    }
+    if peek(p, 0) != '>' {
+        fatal(mut p, "Couldn't find end of Start Tag ${tag.name} line ${tag.line}")
+        p.scopes.truncate(p.scopes.len() - tag.scopes)
+        return false
+    }
+    skip(mut p, 1)
+    p.tags.push(move tag)
+    true
+}
+
+/// `xmlParseComment`.
+priv fn comment(mut p: Parser) {
+    skip(mut p, 4)
+    grow(mut p)
+    let out = ""
+    let i = p.src.cur
+    loop {
+        while i < p.src.data.len() {
+            let c = p.src.data[i]
+            if c == '\n' {
+                p.src.line += 1
+                p.src.col = 1
+            } else if c == '\t' || (c >= 0x20 && c < 0x80 && c != '-') {
+                p.src.col += 1
+            } else {
+                break
+            }
+            i += 1
+        }
+        if i > p.src.cur {
+            out.push(text_of(p, p.src.cur, i))
+            p.src.cur = i
+        }
+        let c = peek(p, 0)
+        if c == '\r' && peek(p, 1) == '\n' {
+            p.src.cur += 1
+            i = p.src.cur + 1
+            p.src.line += 1
+            p.src.col = 1
+            continue
+        }
+        if c != '-' { break }
+        if peek(p, 1) == '-' {
+            if peek(p, 2) == '>' {
+                skip(mut p, 3)
+                if !p.stopped { put_comment(mut p.sink, out) }
+                return
+            }
+            fatal(mut p, if out == "" { "Double hyphen within comment" } else { "Double hyphen within comment: <!--${first_50(out)}" })
+            i += 1
+            p.src.col += 1
+        }
+        i += 1
+        p.src.col += 1
+    }
+    comment_complex(mut p, out)
+}
+
+/// `xmlParseCommentComplex`: the same, one character at a time, after `out`.
+priv fn comment_complex(mut p: Parser, start: str) {
+    let out = start.clone()
+    // The two characters before the one being read.
+    let last: [u32; 2] = [0, 0]
+    for k in 0..2 {
+        let (c, n) = current_text(mut p)
+        if c == 0 {
+            fatal(mut p, "Comment not terminated")
+            return
+        }
+        if !is_char(c) {
+            fatal(mut p, "xmlParseComment: invalid xmlChar value $c")
+            return
+        }
+        last[k] = c
+        step(mut p, n)
+    }
+    let (c, n) = current_text(mut p)
+    if c == 0 {
+        fatal(mut p, "Comment not terminated")
+        return
+    }
+    while is_char(c) && !(c == '>' && last[1] == '-' && last[0] == '-') {
+        if last[1] == '-' && last[0] == '-' { fatal(mut p, "Comment must not contain '--' (double-hyphen)") }
+        out.push_scalar(last[0])
+        last[0] = last[1]
+        last[1] = c
+        step(mut p, n)
+        let (c2, n2) = current_text(mut p)
+        c = c2
+        n = n2
+    }
+    if c == 0 {
+        fatal(mut p, "Comment not terminated \n<!--${first_50(out)}")
+    } else if !is_char(c) {
+        fatal(mut p, "xmlParseComment: invalid xmlChar value $c")
+    } else {
+        next(mut p)
+        if !p.stopped { put_comment(mut p.sink, out) }
+    }
+}
+
+/// `xmlParsePI`.
+priv fn pi(mut p: Parser) {
+    skip(mut p, 2)
+    let .Some(target) = name(mut p) else {
+        fatal(mut p, "xmlParsePI : no target name")
+        return
+    }
+    let lower = std.text.ascii_lower_str(target)
+    if target == "xml" {
+        fatal(mut p, "XML declaration allowed only at the start of the document")
+    } else if lower == "xml" {
+        fatal(mut p, "Invalid PI name")
+    } else if target != "xml-stylesheet" && target != "xml-model" {
+        if lower.starts_with("xml") { warn(mut p) }
+        if target.contains(":") { ns_error(mut p, "colons are forbidden from PI names '$target'") }
+    }
+    if peek(p, 0) == '?' && peek(p, 1) == '>' {
+        skip(mut p, 2)
+        if !p.stopped { put_pi(mut p.sink, target, "") }
+        return
+    }
+    if !skip_blanks(mut p) { fatal(mut p, "ParsePI: PI $target space expected") }
+    let out = std.text.Builder.new()
+    let (c, n) = current_text(mut p)
+    while is_char(c) && !(c == '?' && peek(p, 1) == '>') {
+        let _ = out.push_scalar(c)
+        step(mut p, n)
+        let (c2, n2) = current_text(mut p)
+        c = c2
+        n = n2
+    }
+    if c != '?' {
+        fatal(mut p, "ParsePI: PI $target never end ...")
+        return
+    }
+    skip(mut p, 2)
+    if !p.stopped { put_pi(mut p.sink, target, out.to_str()) }
+}
+
+/// `xmlParseCDSect`.
+priv fn cdata(mut p: Parser) {
+    skip(mut p, 9)
+    let last: [u32; 2] = [0, 0]
+    for k in 0..2 {
+        let (c, n) = current_text(mut p)
+        if !is_char(c) {
+            fatal(mut p, "Unregistered error message")
+            return
+        }
+        last[k] = c
+        step(mut p, n)
+    }
+    let out = std.text.Builder.new()
+    let (c, n) = current_text(mut p)
+    while is_char(c) && !(last[0] == ']' && last[1] == ']' && c == '>') {
+        let _ = out.push_scalar(last[0])
+        last[0] = last[1]
+        last[1] = c
+        step(mut p, n)
+        let (c2, n2) = current_text(mut p)
+        c = c2
+        n = n2
+    }
+    let text = out.to_str()
+    if c != '>' {
+        fatal(mut p, "CData section not finished\n${first_50(text)}")
+        return
+    }
+    step(mut p, n)
+    if !p.stopped { put_text(mut p.sink, text) }
+}
+
+/// `xmlParseXMLDecl`.
+priv fn xml_declaration(mut p: Parser) {
+    skip(mut p, 5)
+    let _ = skip_blanks(mut p)
+    if version_info(mut p) is .Some(v) {
+        if v != "1.0" {
+            if v.starts_with("1.") { warn(mut p) } else { fatal(mut p, "Unsupported version '$v'") }
+        }
+    } else {
+        fatal(mut p, "Malformed declaration expecting version")
+    }
+    if !is_blank(peek(p, 0)) {
+        if peek(p, 0) == '?' && peek(p, 1) == '>' {
+            skip(mut p, 2)
+            return
+        }
+        fatal(mut p, "Blank needed here")
+    }
+    encoding_declaration(mut p)
+    if p.encoding_declared && !is_blank(peek(p, 0)) {
+        if peek(p, 0) == '?' && peek(p, 1) == '>' {
+            skip(mut p, 2)
+            return
+        }
+        fatal(mut p, "Blank needed here")
+    }
+    grow(mut p)
+    let _ = skip_blanks(mut p)
+    standalone_declaration(mut p)
+    let _ = skip_blanks(mut p)
+    if peek(p, 0) == '?' && peek(p, 1) == '>' {
+        skip(mut p, 2)
+        return
+    }
+    fatal(mut p, "parsing XML declaration: '?>' expected")
+    while !p.stopped && peek(p, 0) != 0 {
+        let c = peek(p, 0)
+        next(mut p)
+        if c == '>' { return }
+    }
+}
+
+/// `=` and the opening quote of a pseudo-attribute, which is 0 when there is none.
+priv fn equals_quote(mut p: Parser) -> Option<u8> {
+    let _ = skip_blanks(mut p)
+    if peek(p, 0) != '=' {
+        fatal(mut p, "expected '='")
+        return .None
+    }
+    next(mut p)
+    let _ = skip_blanks(mut p)
+    let q = peek(p, 0)
+    if q == '"' || q == '\'' {
+        next(mut p)
+        return .Some(q)
+    }
+    fatal(mut p, "String not started expecting ' or \"")
+    .None
+}
+
+priv fn close_quote(mut p: Parser, quote: u8) -> bool {
+    let closed = peek(p, 0) == quote
+    if closed { next(mut p) } else { fatal(mut p, "String not closed expecting \" or '") }
+    closed
+}
+
+priv fn version_info(mut p: Parser) -> Option<str> {
+    if !looking_at(p, "version") { return .None }
+    skip(mut p, 7)
+    let .Some(q) = equals_quote(mut p) else { return .None }
+    let from = p.src.cur
+    let version: Option<str> = .None
+    if is_digit(peek(p, 0)) {
+        next(mut p)
+        if peek(p, 0) == '.' {
+            next(mut p)
+            while is_digit(peek(p, 0)) { next(mut p) }
+            version = .Some(text_of(p, from, p.src.cur))
+        }
+    }
+    let _ = close_quote(mut p, q)
+    version
+}
+
+priv fn encoding_declaration(mut p: Parser) {
+    let _ = skip_blanks(mut p)
+    if !looking_at(p, "encoding") { return }
+    skip(mut p, 8)
+    let .Some(q) = equals_quote(mut p) else { return }
+    let from = p.src.cur
+    if is_letter(peek(p, 0)) {
+        while is_letter(peek(p, 0)) || is_digit(peek(p, 0)) || is_one_of(peek(p, 0), "._-") { next(mut p) }
+    } else {
+        fatal(mut p, "Invalid XML encoding name")
+    }
+    let label = text_of(p, from, p.src.cur)
+    if !close_quote(mut p, q) || label == "" { return }
+    set_encoding(mut p, label)
+}
+
+priv fn standalone_declaration(mut p: Parser) {
+    if !looking_at(p, "standalone") { return }
+    skip(mut p, 10)
+    let .Some(q) = equals_quote(mut p) else { return }
+    if looking_at(p, "no") {
+        skip(mut p, 2)
+    } else if looking_at(p, "yes") {
+        p.standalone = true
+        skip(mut p, 3)
+    } else {
+        fatal(mut p, "standalone accepts only 'yes' or 'no'")
+    }
+    let _ = close_quote(mut p, q)
+}
+
+/// `xmlParseMisc`.
+priv fn misc(mut p: Parser) {
+    while !p.stopped {
+        let _ = skip_blanks(mut p)
+        grow(mut p)
+        if looking_at(p, "<?") { pi(mut p) } else if looking_at(p, "<!--") { comment(mut p) } else { return }
+    }
+}
+
+priv fn start_of_document(mut p: Parser) {
+    if looking_at(p, "<?xml") && is_blank(peek(p, 5)) { xml_declaration(mut p) }
+}
+
+/// Reads a document type declaration, if there is one, and gives it as written.
+priv fn doctype(mut p: Parser) -> str {
+    if p.stopped || !looking_at(p, "<!DOCTYPE") { return "" }
+    let from = p.src.cur
+    doctype_declaration(mut p)
+    if peek(p, 0) == '[' { internal_subset(mut p) } else if peek(p, 0) == '>' { next(mut p) }
+    text_of(p, from, p.src.cur)
+}
+
+/// `xmlParseDocument`, the pull parser. Answers the document type declaration.
+priv fn document(mut p: Parser) -> str {
+    detect_encoding(mut p)
+    if p.stopped { return "" }
+    if peek(p, 0) == 0 {
+        fatal(mut p, "Document is empty")
+        return ""
+    }
+    start_of_document(mut p)
+    misc(mut p)
+    let declared = doctype(mut p)
+    if declared != "" { misc(mut p) }
+    if p.stopped { return "" }
+    if peek(p, 0) != '<' {
+        fatal(mut p, "Start tag expected, '<' not found")
+        return ""
+    }
+    if element(mut p) {
+        content(mut p)
+        if p.stopped { return "" }
+        if p.tags.len() > 0 { if at_end(p) { unfinished(mut p) } else { end_tag(mut p) } }
+    }
+    misc(mut p)
+    if p.first == "" {
+        if !at_end(p) { fatal(mut p, "Extra content at the end of the document") } else if p.bad_from != std.u64.MAX { bad_bytes(mut p) }
+    }
+    declared
+}
+
+/// `xmlParseChunk` and `xmlParseTryOrFinish`, the push parser, given everything at once: the
+/// pieces BeautifulSoup feeds in only make it wait for the rest of a tag or a comment.
+priv fn push_document(mut p: Parser) {
+    if at_end(p) { return }
+    detect_encoding(mut p)
+    start_of_document(mut p)
+    misc(mut p)
+    if doctype(mut p) != "" { misc(mut p) }
+    if p.stopped || peek(p, 0) != '<' { return }
+    if !push_element(mut p) { return }
+    while p.tags.len() > 0 && !at_end(p) && !p.stopped {
+        let c = peek(p, 0)
+        if c == '&' {
+            reference(mut p)
+        } else if c != '<' {
+            char_data(mut p)
+        } else if peek(p, 1) == '/' {
+            end_tag(mut p)
+        } else if peek(p, 1) == '?' {
+            pi(mut p)
+        } else if looking_at(p, "<!--") {
+            comment(mut p)
+        } else if looking_at(p, "<![CDATA[") {
+            cdata(mut p)
+        } else if !push_element(mut p) {
+            return
+        }
+    }
+    if p.tags.len() == 0 { misc(mut p) }
+}
+
+/// A start tag in the push parser. False ends the document, as a tag without a name does. An
+/// element whose tag does not end is handed on but never closed.
+priv fn push_element(mut p: Parser) -> bool {
+    let .Some(tag) = start_tag(mut p) else { return false }
+    if peek(p, 0) == '/' && peek(p, 1) == '>' {
+        skip(mut p, 2)
+        end_element(mut p, tag)
+    } else if peek(p, 0) == '>' {
+        next(mut p)
+        p.tags.push(move tag)
+    } else {
+        fatal(mut p, "Couldn't find end of Start Tag ${tag.name}")
+        p.scopes.truncate(p.scopes.len() - tag.scopes)
+    }
+    true
+}

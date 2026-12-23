@@ -1,0 +1,570 @@
+namespace markitdown.lxml
+
+// The document type declaration and its internal subset. Only entities, the types of attributes
+// and default namespaces matter later; the rest is read for its errors.
+
+/// White space inside the subset, going on in the text around a parameter entity that ends
+/// here (`xmlSkipBlankCharsPE`).
+priv fn skip_blanks_pe(mut p: Parser) -> bool {
+    let any = skip_blanks(mut p)
+    while p.src.entity is .Some(_) && peek(p, 0) == 0 && !p.stopped {
+        pop_parameter(mut p)
+        let _ = skip_blanks(mut p)
+        any = true
+    }
+    any
+}
+
+/// `xmlPopPE`.
+priv fn pop_parameter(mut p: Parser) {
+    let .Some(id) = p.src.entity else { return }
+    p.entities[id].expanding = false
+    if !p.entities[id].checked {
+        p.entities[id].expanded += p.src.data.len()
+        p.entities[id].checked = true
+    }
+    pop_input(mut p)
+    entity_check(mut p, p.entities[id].expanded)
+}
+
+/// `xmlParseDocTypeDecl`: up to the `[` or the `>`.
+priv fn doctype_declaration(mut p: Parser) {
+    skip(mut p, 9)
+    if !skip_blanks(mut p) { fatal(mut p, "Space required after 'DOCTYPE'") }
+    let root = name(mut p)
+    if root is .None { fatal(mut p, "xmlParseDocTypeDecl : no DOCTYPE name !") }
+    let _ = skip_blanks(mut p)
+    let (public, system) = external_id(mut p, true)
+    p.external = public is .Some(_) || system is .Some(_)
+    let _ = skip_blanks(mut p)
+    if !p.stopped {
+        let text = root ?? ""
+        if public is .Some(id) {
+            text.push(" PUBLIC \"$id\"")
+            if system is .Some(uri) { text.push(" \"$uri\"") }
+        } else if system is .Some(uri) {
+            text.push(" SYSTEM \"$uri\"")
+        }
+        put_doctype(mut p.sink, text)
+    }
+    if peek(p, 0) != '[' && peek(p, 0) != '>' { fatal(mut p, "DOCTYPE improperly terminated") }
+}
+
+/// `xmlParseExternalID`: a public and a system identifier. A notation (`strict` unset) may do
+/// without the second.
+priv fn external_id(mut p: Parser, strict: bool) -> (Option<str>, Option<str>) {
+    let public: Option<str> = .None
+    if looking_at(p, "SYSTEM") {
+        skip(mut p, 6)
+        if !skip_blanks(mut p) { fatal(mut p, "Space required after 'SYSTEM'") }
+    } else if looking_at(p, "PUBLIC") {
+        skip(mut p, 6)
+        if !skip_blanks(mut p) { fatal(mut p, "Space required after 'PUBLIC'") }
+        public = literal(mut p, true)
+        if public is .None { fatal(mut p, "PUBLIC, the Public Identifier is missing") }
+        let space = skip_blanks(mut p)
+        if strict {
+            if !space { fatal(mut p, "Space required after the Public Identifier") }
+        } else if !space || (peek(p, 0) != '"' && peek(p, 0) != '\'') {
+            return (public, .None)
+        }
+    } else {
+        return (.None, .None)
+    }
+    let system = literal(mut p, false)
+    if system is .None { fatal(mut p, "SYSTEM or PUBLIC, the URI is missing") }
+    (public, system)
+}
+
+/// `xmlParseSystemLiteral` and `xmlParsePubidLiteral`.
+priv fn literal(mut p: Parser, public: bool) -> Option<str> {
+    let quote = peek(p, 0)
+    if quote != '"' && quote != '\'' {
+        fatal(mut p, "SystemLiteral \" or ' expected")
+        return .None
+    }
+    next(mut p)
+    let out = ""
+    let kind = if public { "Public ID" } else { "SystemLiteral" }
+    loop {
+        let (c, n) = if public { (peek(p, 0).to_u32(), 1u64) } else { current_text(mut p) }
+        if c == quote.to_u32() || !(if public { is_public_char(c) } else { is_char(c) }) {
+            if c == quote.to_u32() { next(mut p) } else { fatal(mut p, "Unfinished System or Public ID \" or ' expected") }
+            return .Some(out)
+        }
+        if out.len() >= MAX_NAME {
+            fatal(mut p, "Name too long: $kind")
+            return .None
+        }
+        out.push_scalar(c)
+        if public { next(mut p) } else { step(mut p, n) }
+    }
+}
+
+priv fn is_public_char(c: u32) -> bool {
+    if c == ' ' || c == '\r' || c == '\n' { return true }
+    if c > 0x7F { return false }
+    let b = c.to_u8()
+    is_letter(b) || is_digit(b) || is_one_of(b, "-'()+,./:=?;!*#@$$_%")
+}
+
+/// `xmlParseInternalSubset`, from its `[` past the `>` of the declaration.
+priv fn internal_subset(mut p: Parser) {
+    let outside = p.outer.len()
+    next(mut p)
+    let _ = skip_blanks(mut p)
+    while (peek(p, 0) != ']' || p.outer.len() > outside) && !p.stopped {
+        if looking_at(p, "<!") {
+            markup_declaration(mut p)
+        } else if looking_at(p, "<?") {
+            pi(mut p)
+        } else if peek(p, 0) == '%' {
+            parameter_reference(mut p)
+        } else {
+            fatal(mut p, "Content error in the internal subset")
+            break
+        }
+        let _ = skip_blanks_pe(mut p)
+        grow(mut p)
+    }
+    while p.outer.len() > outside { pop_parameter(mut p) }
+    if peek(p, 0) == ']' {
+        next(mut p)
+        let _ = skip_blanks(mut p)
+    }
+    if p.well_formed && peek(p, 0) != '>' {
+        fatal(mut p, "DOCTYPE improperly terminated")
+        return
+    }
+    next(mut p)
+}
+
+/// `xmlParseMarkupDecl`, at a `<!`.
+priv fn markup_declaration(mut p: Parser) {
+    match peek(p, 2) {
+        'E' => {
+            if peek(p, 3) == 'L' { element_declaration(mut p) } else if peek(p, 3) == 'N' { entity_declaration(mut p) } else { skip(mut p, 2) }
+        },
+        'A' => attribute_declaration(mut p),
+        'N' => notation_declaration(mut p),
+        '-' => { if peek(p, 3) == '-' { comment(mut p) } else { skip(mut p, 2) } },
+        _ => {
+            fatal(mut p, "Content error in the internal subset")
+            skip(mut p, 2)
+        },
+    }
+}
+
+/// `xmlParsePEReference`: goes on in the text of a parameter entity.
+priv fn parameter_reference(mut p: Parser) {
+    next(mut p)
+    let .Some(n) = name(mut p) else {
+        fatal(mut p, "PEReference: no name")
+        return
+    }
+    if peek(p, 0) != ';' {
+        fatal(mut p, "PEReference: expecting ';'")
+        return
+    }
+    next(mut p)
+    p.pe_seen = true
+    let .Some(id) = p.parameter.lookup(n) else {
+        undeclared(mut p, n)
+        return
+    }
+    if p.entities[id].kind is .ExternalParameter { return }
+    if p.entities[id].expanding {
+        fatal(mut p, "Detected an entity reference loop")
+        halt(mut p)
+        return
+    }
+    if push_input(mut p, id) { p.entities[id].expanding = true }
+}
+
+/// The end of a declaration that began in input `from`.
+priv fn close_declaration(mut p: Parser, from: u64, what: str) {
+    if p.src.id != from { fatal(mut p, "$what doesn't start and stop in the same entity") }
+    next(mut p)
+}
+
+/// `xmlParseNotationDecl`.
+priv fn notation_declaration(mut p: Parser) {
+    skip(mut p, 2)
+    if !looking_at(p, "NOTATION") { return }
+    let from = p.src.id
+    skip(mut p, 8)
+    if !skip_blanks_pe(mut p) {
+        fatal(mut p, "Space required after '<!NOTATION'")
+        return
+    }
+    let .Some(n) = name(mut p) else {
+        fatal(mut p, "NOTATION: Name expected here")
+        return
+    }
+    if n.contains(":") { ns_error(mut p, "colons are forbidden from notation names '$n'") }
+    if !skip_blanks_pe(mut p) {
+        fatal(mut p, "Space required after the NOTATION name'")
+        return
+    }
+    let (public, system) = external_id(mut p, false)
+    let _ = skip_blanks_pe(mut p)
+    if peek(p, 0) != '>' {
+        fatal(mut p, "'>' required to close NOTATION declaration")
+        return
+    }
+    close_declaration(mut p, from, "Notation declaration")
+    if public is .None && system is .None { fatal(mut p, "SAX.xmlSAX2NotationDecl($n) externalID or PublicID missing") }
+}
+
+/// `xmlParseEntityDecl`.
+priv fn entity_declaration(mut p: Parser) {
+    skip(mut p, 2)
+    if !looking_at(p, "ENTITY") { return }
+    let from = p.src.id
+    skip(mut p, 6)
+    if !skip_blanks_pe(mut p) { fatal(mut p, "Space required after '<!ENTITY'") }
+    let parameter = peek(p, 0) == '%'
+    if parameter {
+        next(mut p)
+        if !skip_blanks_pe(mut p) { fatal(mut p, "Space required after '%%'") }
+    }
+    let .Some(n) = name(mut p) else {
+        fatal(mut p, "xmlParseEntityDecl: no name")
+        return
+    }
+    if n.contains(":") { ns_error(mut p, "colons are forbidden from entities names '$n'") }
+    if !skip_blanks_pe(mut p) { fatal(mut p, "Space required after the entity name") }
+    if peek(p, 0) == '"' || peek(p, 0) == '\'' {
+        let value = entity_value(mut p)
+        if value is .Some(v) { declare_entity(mut p, Entity { name: n.clone(), kind: if parameter { .Parameter } else { .Internal }, content: v.clone() }) }
+    } else {
+        let (public, system) = external_id(mut p, true)
+        if public is .None && system is .None { fatal(mut p, "Entity value required") }
+        let fragment = if system is .Some(uri) { uri.contains("#") } else { false }
+        if fragment { fatal(mut p, "Fragment not allowed") }
+        if parameter {
+            if system is .Some(_) && !fragment { declare_entity(mut p, Entity { name: n.clone(), kind: .ExternalParameter }) }
+        } else {
+            if peek(p, 0) != '>' && !skip_blanks_pe(mut p) { fatal(mut p, "Space required before 'NDATA'") }
+            if looking_at(p, "NDATA") {
+                skip(mut p, 5)
+                if !skip_blanks_pe(mut p) { fatal(mut p, "Space required after 'NDATA'") }
+                let _ = name(mut p)
+                declare_entity(mut p, Entity { name: n.clone(), kind: .Unparsed })
+            } else {
+                declare_entity(mut p, Entity { name: n.clone(), kind: .External })
+            }
+        }
+    }
+    let _ = skip_blanks_pe(mut p)
+    if peek(p, 0) != '>' {
+        fatal(mut p, "xmlParseEntityDecl: entity $n not terminated")
+        halt(mut p)
+        return
+    }
+    close_declaration(mut p, from, "Entity declaration")
+}
+
+/// `xmlSAX2EntityDecl`. The first declaration of a name counts.
+priv fn declare_entity(mut p: Parser, move e: Entity) {
+    if p.stopped { return }
+    if p.recover {
+        // BeautifulSoup takes the document type for itself, so libxml2 has no place to put an
+        // entity, and gives up.
+        halt(mut p)
+        return
+    }
+    let parameter = e.kind is .Parameter | .ExternalParameter
+    if !parameter && predefined(e.name) is .Some(c) && !same_as_predefined(e, c) {
+        warn(mut p)
+        return
+    }
+    let known = if parameter { p.parameter.contains(e.name) } else { p.general.contains(e.name) }
+    if known { return }
+    let id = p.entities.len()
+    if parameter { p.parameter.insert(e.name.clone(), id) } else { p.general.insert(e.name.clone(), id) }
+    p.entities.push(move e)
+}
+
+/// Whether a declaration of a predefined entity says what it already means.
+priv fn same_as_predefined(e: Entity, c: u32) -> bool {
+    if !(e.kind is .Internal) { return false }
+    let v = std.text.ascii_lower_str(e.content)
+    let plain = ""
+    plain.push_scalar(c)
+    if e.content == plain { return c != '<' && c != '&' }
+    let b = c.to_u8()
+    e.content == "&#$c;" || v == "&#x${hex_digit(b >> 4)}${hex_digit(b & 15)};"
+}
+
+/// `xmlParseEntityValue`.
+priv fn entity_value(mut p: Parser) -> Option<str> {
+    let quote = peek(p, 0)
+    p.src.cur += 1
+    let from = p.src.cur
+    loop {
+        if p.stopped { return .None }
+        if at_end(p) {
+            fatal(mut p, "(null)")
+            return .None
+        }
+        let c = peek(p, 0)
+        if c == 0 {
+            fatal(mut p, "invalid character in entity value")
+            return .None
+        }
+        if c == quote { break }
+        step(mut p, 1)
+        grow(mut p)
+    }
+    let value = entity_text(mut p, from, p.src.cur)
+    step(mut p, 1)
+    .Some(value)
+}
+
+/// `xmlExpandPEsInEntityValue`: replaces character references and checks the rest.
+priv fn entity_text(mut p: Parser, from: u64, to: u64) -> str {
+    // What comes before bytes that are not UTF-8 is still looked at.
+    let end = from
+    let cut = false
+    while end < to && !cut {
+        let n: u64 = if p.src.data[end] < 0x80 { 1 } else { utf8_len(p.src.data[..to], end).0 }
+        cut = n == 0
+        end += n
+    }
+    let s = text_of(p, from, end)
+    let out = ""
+    let k: u64 = 0
+    while k < s.len() && !p.stopped {
+        let c = s.byte(k)
+        if c == '%' {
+            k += 1
+            let .Some(n) = text_name(s, mut k) else {
+                fatal(mut p, "xmlParseStringPEReference: no name")
+                return out
+            }
+            if byte_at(s, k) != ';' {
+                fatal(mut p, "EntityRef: expecting ';'")
+                return out
+            }
+            p.pe_seen = true
+            if p.parameter.contains(n) { fatal(mut p, "PEReferences forbidden in internal subset") } else { undeclared(mut p, n) }
+            return out
+        }
+        if c == '&' && byte_at(s, k + 1) == '#' {
+            let r = text_char_ref(mut p, s, mut k)
+            if r == 0 { return out }
+            out.push_scalar(r)
+            continue
+        }
+        let start = k
+        if c == '&' {
+            k += 1
+            let known = text_name(s, mut k) is .Some(_)
+            if !known || byte_at(s, k) != ';' {
+                fatal(mut p, "EntityValue: '&' forbidden except for entities references")
+                return out
+            }
+            k += 1
+        } else if !is_byte_char(c) {
+            fatal(mut p, "invalid character in entity value")
+            return out
+        } else {
+            let d = std.text.decode_char(s, k)
+            if !is_char(d.c) { fatal(mut p, "invalid character in entity value") }
+            k += d.len
+        }
+        out.push(s[start..k])
+    }
+    if cut { bad_bytes(mut p) }
+    out
+}
+
+/// `xmlParseAttributeListDecl`.
+priv fn attribute_declaration(mut p: Parser) {
+    skip(mut p, 2)
+    if !looking_at(p, "ATTLIST") { return }
+    let from = p.src.id
+    skip(mut p, 7)
+    if !skip_blanks_pe(mut p) { fatal(mut p, "Space required after '<!ATTLIST'") }
+    let .Some(elem) = name(mut p) else {
+        fatal(mut p, "ATTLIST: no name for Element")
+        return
+    }
+    let _ = skip_blanks_pe(mut p)
+    while peek(p, 0) != '>' && !p.stopped {
+        let .Some(n) = name(mut p) else {
+            fatal(mut p, "ATTLIST: no name for Attribute")
+            break
+        }
+        if !skip_blanks_pe(mut p) {
+            fatal(mut p, "Space required after the attribute name")
+            break
+        }
+        let cdata = looking_at(p, "CDATA")
+        if !attribute_type(mut p) { break }
+        if !skip_blanks_pe(mut p) {
+            fatal(mut p, "Space required after the attribute type")
+            break
+        }
+        let value: Option<str> = .None
+        if looking_at(p, "#REQUIRED") {
+            skip(mut p, 9)
+        } else if looking_at(p, "#IMPLIED") {
+            skip(mut p, 8)
+        } else {
+            if looking_at(p, "#FIXED") {
+                skip(mut p, 6)
+                if !skip_blanks_pe(mut p) { fatal(mut p, "Space required after '#FIXED'") }
+            }
+            value = att_value(mut p, !cdata)
+            if value is .None { fatal(mut p, "Attribute default value declaration error") }
+        }
+        if peek(p, 0) != '>' && !skip_blanks_pe(mut p) {
+            fatal(mut p, "Space required after the attribute default value")
+            break
+        }
+        let known = false
+        for d in p.decls {
+            if d.elem == elem && d.name == n { known = true }
+        }
+        if !known { p.decls.push(AttDecl { elem: elem.clone(), name: n, cdata, value }) }
+    }
+    if peek(p, 0) == '>' { close_declaration(mut p, from, "Attribute list declaration") }
+}
+
+/// `xmlParseAttributeType`: whether there is one.
+priv fn attribute_type(mut p: Parser) -> bool {
+    for t in ["CDATA", "IDREFS", "IDREF", "ID", "ENTITY", "ENTITIES", "NMTOKENS", "NMTOKEN"] {
+        if looking_at(p, t) {
+            skip(mut p, t.len())
+            return true
+        }
+    }
+    let notation = looking_at(p, "NOTATION")
+    if notation {
+        skip(mut p, 8)
+        if !skip_blanks_pe(mut p) {
+            fatal(mut p, "Space required after 'NOTATION'")
+            return false
+        }
+    }
+    if peek(p, 0) != '(' {
+        fatal(mut p, if notation { "NOTATION: Name expected here" } else { "'(' required to start ATTLIST enumeration" })
+        return false
+    }
+    loop {
+        next(mut p)
+        let _ = skip_blanks_pe(mut p)
+        let found = if notation { name(mut p) } else { nmtoken(mut p) }
+        if found is .None {
+            fatal(mut p, if notation { "Name expected in NOTATION declaration" } else { "NmToken expected in ATTLIST enumeration" })
+            return false
+        }
+        let _ = skip_blanks_pe(mut p)
+        if peek(p, 0) != '|' || p.stopped { break }
+    }
+    if peek(p, 0) != ')' {
+        fatal(mut p, if notation { "'>' required to close NOTATION declaration" } else { "')' required to finish ATTLIST enumeration" })
+        return false
+    }
+    next(mut p)
+    true
+}
+
+/// `xmlParseElementDecl`.
+priv fn element_declaration(mut p: Parser) {
+    skip(mut p, 2)
+    if !looking_at(p, "ELEMENT") { return }
+    let from = p.src.id
+    skip(mut p, 7)
+    if !skip_blanks_pe(mut p) {
+        fatal(mut p, "Space required after 'ELEMENT'")
+        return
+    }
+    let .Some(n) = name(mut p) else {
+        fatal(mut p, "xmlParseElementDecl: no name for Element")
+        return
+    }
+    if !skip_blanks_pe(mut p) { fatal(mut p, "Space required after the element name") }
+    if looking_at(p, "EMPTY") {
+        skip(mut p, 5)
+    } else if looking_at(p, "ANY") {
+        skip(mut p, 3)
+    } else if peek(p, 0) == '(' {
+        let id = p.src.id
+        next(mut p)
+        let _ = skip_blanks_pe(mut p)
+        if looking_at(p, "#PCDATA") { mixed_content(mut p, id) } else { let _ = children_content(mut p, id, 1) }
+    } else {
+        fatal(mut p, "xmlParseElementDecl: 'EMPTY', 'ANY' or '(' expected")
+        return
+    }
+    let _ = skip_blanks_pe(mut p)
+    if peek(p, 0) != '>' { fatal(mut p, "expected '>'") } else { close_declaration(mut p, from, "Element declaration") }
+}
+
+/// `xmlParseElementMixedContentDecl`.
+priv fn mixed_content(mut p: Parser, from: u64) {
+    skip(mut p, 7)
+    let _ = skip_blanks_pe(mut p)
+    if peek(p, 0) == ')' {
+        close_declaration(mut p, from, "Element content declaration")
+        if peek(p, 0) == '*' { next(mut p) }
+        return
+    }
+    while peek(p, 0) == '|' && !p.stopped {
+        next(mut p)
+        let _ = skip_blanks_pe(mut p)
+        if name(mut p) is .None {
+            fatal(mut p, "xmlParseElementMixedContentDecl : Name expected")
+            return
+        }
+        let _ = skip_blanks_pe(mut p)
+    }
+    if peek(p, 0) == ')' && peek(p, 1) == '*' {
+        close_declaration(mut p, from, "Element content declaration")
+        skip(mut p, 1)
+    } else {
+        fatal(mut p, "MixedContentDecl : '|' or ')*' expected")
+    }
+}
+
+/// `xmlParseElementChildrenContentDeclPriv`, after its `(`: whether the group is complete.
+priv fn children_content(mut p: Parser, from: u64, depth: u64) -> bool {
+    if depth > MAX_DEPTH {
+        fatal(mut p, "xmlParseElementChildrenContentDecl : depth $depth too deep, use XML_PARSE_HUGE")
+        return false
+    }
+    let separator: u8 = 0
+    loop {
+        let _ = skip_blanks_pe(mut p)
+        if peek(p, 0) == '(' {
+            let id = p.src.id
+            next(mut p)
+            let _ = skip_blanks_pe(mut p)
+            if !children_content(mut p, id, depth + 1) { return false }
+        } else if name(mut p) is .None {
+            fatal(mut p, "ContentDecl : Name or '(' expected")
+            return false
+        } else if is_one_of(peek(p, 0), "?*+") {
+            next(mut p)
+        }
+        let _ = skip_blanks_pe(mut p)
+        let c = peek(p, 0)
+        if c == ')' || p.stopped { break }
+        if c != ',' && c != '|' {
+            fatal(mut p, "ContentDecl : ',' '|' or ')' expected")
+            return false
+        }
+        if separator != 0 && c != separator {
+            fatal(mut p, "xmlParseElementChildrenContentDecl : '${if separator == ',' { "," } else { "|" }}' expected")
+            return false
+        }
+        separator = c
+        next(mut p)
+    }
+    close_declaration(mut p, from, "Element content declaration")
+    if is_one_of(peek(p, 0), "?*+") { next(mut p) }
+    true
+}

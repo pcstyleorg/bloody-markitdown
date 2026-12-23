@@ -1,0 +1,74 @@
+namespace markitdown.lxml
+
+// Expected values come from lxml 6.2.1 with libxml2 2.14.6, and from BeautifulSoup 4 on top.
+
+test "a refused document gives lxml's first error and its place" {
+    let cases: [([u8], str); 12] = [
+        (b"", "Document is empty, line 1, column 1 (<string>, line 1)"),
+        (b"<a>\n<b></a>", "Opening and ending tag mismatch: b line 2 and a, line 2, column 8 (<string>, line 2)"),
+        (b"<a><b x='1' x='2'/></a>", "Attribute x redefined, line 1, column 18 (<string>, line 1)"),
+        (b"<w:a/>", "Namespace prefix w on a is not defined, line 1, column 5 (<string>, line 1)"),
+        (b"<a/>x", "Extra content at the end of the document, line 1, column 5 (<string>, line 1)"),
+        (b"<a>&foo;</a>", "Entity 'foo' not defined, line 1, column 9 (<string>, line 1)"),
+        (b"<a>\xff</a>", "Invalid bytes in character encoding, line 1, column 4 (<string>, line 1)"),
+        (b"<a xmlns='##'/>", "xmlns: '##' is not a valid URI, line 1, column 14 (<string>, line 1)"),
+        (b"<?xml version='1.0' encoding='UTF-'?><a/>", "Unsupported encoding: UTF-, line 1, column 36 (<string>, line 1)"),
+        (b"<!DOCTYPE a [<!ENTITY e '<b>'>]><a>&e;</a>", "Premature end of data in tag b line 1, line 1, column 38 (<string>, line 1)"),
+        (b"<!DOCTYPE a [<!ENTITY e '&e;'>]><a>&e;</a>", "Detected an entity reference loop, line 1, column 38 (<string>, line 1)"),
+        (std.bytes.of_str(std.text.repeat("<a>", 257)), "Excessive depth in document: 256, use XML_PARSE_HUGE option, line 1, column 771 (<string>, line 1)"),
+    ]
+    for (data, want) in cases {
+        let r = try parse(data, false)
+        let .Err(e) = r else { assert false; continue }
+        assert e.message == want
+    }
+}
+
+test "references to declared entities stay in the tree, and are replaced in attributes" {
+    let d = parse(b"<!DOCTYPE a [<!ENTITY e 'v'>]><a x='1&e;2'>x&e;y</a>", false)?
+    assert d.doctype == "<!DOCTYPE a [<!ENTITY e 'v'>]>"
+    let t = d.tree
+    assert t.attr(t.root, "x") == Option.Some("1v2")
+    let kids = t.children(t.root)
+    assert kids.len() == 3
+    assert t.nodes[kids[1]].kind == .Reference
+    assert t.nodes[kids[1]].qname == "e"
+    assert t.text(t.root) == "xy"
+}
+
+test "the document's encoding is used" {
+    for data in [b"<?xml version='1.0' encoding='windows-1252'?><a>\x80</a>".to_vec(), b"\xff\xfe\0\0<\0\0\0a\0\0\0>\0\0\0\xac\x20\0\0<\0\0\0/\0\0\0a\0\0\0>\0\0\0".to_vec()] {
+        let t = parse(data, false)?.tree
+        assert t.text(t.root) == "€"
+    }
+}
+
+test "blank text goes only where libxml2 takes it for layout" {
+    let data = b"<a>\n <b> </b> <c xml:space='preserve'> <d/></c> t <d/> </a>"
+    assert text_nodes(parse(data, true)?.tree) == [" ", " ", " t ", " "]
+    assert text_nodes(parse(data, false)?.tree) == ["\n ", " ", " ", " ", " t ", " "]
+}
+
+priv fn text_nodes(t: markitdown.xmldom.Doc) -> Vec<str> {
+    let out: Vec<str> = []
+    let at = t.next_in(t.root, t.root)
+    while at is .Some(n) {
+        if t.nodes[n].kind is .Text { out.push(t.nodes[n].text.clone()) }
+        at = t.next_in(n, t.root)
+    }
+    out
+}
+
+test "soup repairs a broken document, collapses blanks and takes the last prefix of a URI" {
+    let t = soup("<a xmlns:p='u' xmlns:q='u'>\n  <p:b> \t</p:b>x &nope; y<c></a><!--z-->")
+    let .Some(a) = t.child(t.root, "", "a") else { assert false; return }
+    assert t.children(t.root).len() == 1
+    let kids = t.children(a)
+    assert kids.len() == 5
+    assert t.nodes[kids[0]].text == "\n"
+    assert t.nodes[kids[1]].qname == "q:b"
+    assert t.text(kids[1]) == " "
+    assert t.nodes[kids[2]].text == "x  y"
+    assert t.nodes[kids[4]].kind == .Comment
+    assert soup("nothing").nodes.len() == 1
+}

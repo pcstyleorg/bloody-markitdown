@@ -12,6 +12,7 @@ priv const NS_ASVG: str = "http://schemas.microsoft.com/office/drawing/2016/SVG/
 priv const NS_PR: str = "http://schemas.openxmlformats.org/package/2006/relationships"
 priv const NS_CT: str = "http://schemas.openxmlformats.org/package/2006/content-types"
 
+priv const REL_TAG: str = "{http://schemas.openxmlformats.org/package/2006/relationships}Relationship"
 priv const RT_BASE: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
 
 priv const CT_PRS_MAIN: str = "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"
@@ -29,25 +30,30 @@ priv struct Rel {
 priv struct Part {
     name: str
     content_type: str
-    member: u64
+    blob: Vec<u8>
     /// Indexes `Package.docs`.
     doc: Option<u64> = .None
     rels: Vec<Rel> = []
 }
 
 priv struct Package {
-    reader: markitdown.archive.Reader
     parts: Vec<Part>
     docs: Vec<markitdown.xmldom.Doc>
     rels: Vec<Rel>
 }
 
-/// A relationship as written, before its target is resolved.
+/// A relationship as written, before its target is resolved. python-pptx reads the attributes
+/// one at a time, and fails for a missing one when it does.
 priv struct RawRel {
-    id: str
-    reltype: str
-    target_ref: str
-    external: bool
+    id: Option<str>
+    reltype: Option<str>
+    target_ref: Option<str>
+    mode: str
+}
+
+priv fn needed(value: Option<str>, name: str, element: str) -> str fails { markitdown.core.Error } {
+    if value is .Some(v) { return v.clone() }
+    fail py("InvalidXmlError", "required '$name' attribute not present on element $element")
 }
 
 /// The rels of one partname reached by the walk.
@@ -152,44 +158,46 @@ priv fn partname_ext(partname: str) -> str {
     if e.starts_with(".") { e[1..].clone() } else { e }
 }
 
-/// Parses one XML part or rels item the way `pptx.oxml.parse_xml` does. A document lxml
-/// refuses fails as `XMLSyntaxError` with `markitdown.xmldom`'s message, not libxml2's.
+/// Parses one XML part or rels item the way `pptx.oxml.parse_xml` does.
 priv fn parse_xml(data: [u8]) -> markitdown.xmldom.Doc fails { markitdown.core.Error } {
-    markitdown.xmldom.parse(data) catch { e => fail py("XMLSyntaxError", e.message) }
+    let parsed = markitdown.lxml.parse(data, true) catch { e => fail py("XMLSyntaxError", e.message) }
+    parsed.tree
 }
 
-/// The member index for each partname, the last of duplicate names winning as in a Python dict.
-priv fn member_index(members: Vec<markitdown.archive.Member>) -> Map<str, u64> {
-    let index: Map<str, u64> = Map.new()
-    for i in 0..members.len() {
-        index.insert("/${members[i].name}", i)
+/// `_ZipPkgReader._blobs`: every member of the archive by partname, read in archive order, the
+/// last of duplicate names standing for all of them.
+priv fn read_blobs(reader: markitdown.archive.Reader, mut budget: markitdown.core.Budget) -> Map<str, Vec<u8>> fails { markitdown.core.Error } {
+    let last: Map<str, u64> = Map.new()
+    for i in 0..reader.members.len() { last.insert(reader.members[i].name.clone(), i) }
+    let blobs: Map<str, Vec<u8>> = Map.new()
+    for m in reader.members {
+        let name = "/${m.name}"
+        if blobs.contains(name) { continue }
+        let .Some(i) = last.lookup(m.name) else { continue }
+        blobs.insert(name, reader.read_at(i, mut budget)?)
     }
-    index
+    blobs
 }
 
-priv fn read_member(pkg_reader: markitdown.archive.Reader, index: Map<str, u64>, partname: str, mut budget: markitdown.core.Budget) -> Vec<u8> fails { markitdown.core.Error } {
-    let .Some(i) = index.lookup(partname) else { fail key_error("no member '$partname' in package") }
-    pkg_reader.read_at(i, mut budget)?
+/// Fails where the root is not the element python-pptx has a class for, as `attribute` is then
+/// missing.
+priv fn require_root(doc: markitdown.xmldom.Doc, uri: str, local: str, attribute: str) fails { markitdown.core.Error } {
+    if !doc.is_named(doc.root, uri, local) { fail no_attribute("lxml.etree._Element", attribute) }
 }
 
 priv fn raw_rels(doc: markitdown.xmldom.Doc) -> Vec<RawRel> fails { markitdown.core.Error } {
+    require_root(doc, NS_PR, "Relationships", "relationship_lst")?
     let out: Vec<RawRel> = []
     for e in doc.children_named(doc.root, NS_PR, "Relationship") {
-        let tag = "{$NS_PR}Relationship"
-        let .Some(id) = doc.attr_ns(e, "", "Id") else { fail py("InvalidXmlError", "required 'Id' attribute not present on element $tag") }
-        let .Some(reltype) = doc.attr_ns(e, "", "Type") else { fail py("InvalidXmlError", "required 'Type' attribute not present on element $tag") }
-        let .Some(target_ref) = doc.attr_ns(e, "", "Target") else { fail py("InvalidXmlError", "required 'Target' attribute not present on element $tag") }
-        let mode = doc.attr_ns(e, "", "TargetMode") ?? "Internal"
-        out.push(RawRel { id, reltype, target_ref, external: mode == "External" })
+        out.push(RawRel { id: doc.attr_ns(e, "", "Id"), reltype: doc.attr_ns(e, "", "Type"), target_ref: doc.attr_ns(e, "", "Target"), mode: doc.attr_ns(e, "", "TargetMode") ?? "Internal" })
     }
     out
 }
 
-priv fn rels_for(pkg_reader: markitdown.archive.Reader, index: Map<str, u64>, partname: str, mut budget: markitdown.core.Budget) -> Vec<RawRel> fails { markitdown.core.Error } {
-    let uri = rels_uri(partname)
-    if !index.contains(uri) { return [] }
-    let data = read_member(pkg_reader, index, uri, mut budget)?
-    raw_rels(parse_xml(data)?)?
+/// `_xml_rels_for`, up to the relationships it holds.
+priv fn rels_for(blobs: Map<str, Vec<u8>>, partname: str) -> Vec<RawRel> fails { markitdown.core.Error } {
+    let .Some(data) = blobs.get_view(rels_uri(partname)) else { return [] }
+    raw_rels(parse_xml(data[..])?)?
 }
 
 /// `_ContentTypeMap`: overrides by lowercased partname, then defaults by lowercased extension.
@@ -200,17 +208,16 @@ priv struct ContentTypes {
 
 priv fn content_types(doc: markitdown.xmldom.Doc) -> ContentTypes fails { markitdown.core.Error } {
     let types = ContentTypes { overrides: Map.new(), defaults: Map.new() }
+    require_root(doc, NS_CT, "Types", "override_lst")?
     for e in doc.children_named(doc.root, NS_CT, "Override") {
         let tag = "{$NS_CT}Override"
-        let .Some(name) = doc.attr_ns(e, "", "PartName") else { fail py("InvalidXmlError", "required 'PartName' attribute not present on element $tag") }
-        let .Some(ct) = doc.attr_ns(e, "", "ContentType") else { fail py("InvalidXmlError", "required 'ContentType' attribute not present on element $tag") }
-        types.overrides.insert(std.text.lower(name), ct)
+        let name = needed(doc.attr_ns(e, "", "PartName"), "PartName", tag)?
+        types.overrides.insert(std.text.lower(name), needed(doc.attr_ns(e, "", "ContentType"), "ContentType", tag)?)
     }
     for e in doc.children_named(doc.root, NS_CT, "Default") {
         let tag = "{$NS_CT}Default"
-        let .Some(ext) = doc.attr_ns(e, "", "Extension") else { fail py("InvalidXmlError", "required 'Extension' attribute not present on element $tag") }
-        let .Some(ct) = doc.attr_ns(e, "", "ContentType") else { fail py("InvalidXmlError", "required 'ContentType' attribute not present on element $tag") }
-        types.defaults.insert(std.text.lower(ext), ct)
+        let ext = needed(doc.attr_ns(e, "", "Extension"), "Extension", tag)?
+        types.defaults.insert(std.text.lower(ext), needed(doc.attr_ns(e, "", "ContentType"), "ContentType", tag)?)
     }
     types
 }
@@ -223,8 +230,8 @@ priv fn ContentTypes.lookup(t: ContentTypes, partname: str) -> str fails { marki
 
 /// `_PackageLoader._xml_rels`: the rels of the package and of every partname it reaches,
 /// depth first, in the order Python's recursion visits them.
-priv fn walk_rels(pkg_reader: markitdown.archive.Reader, index: Map<str, u64>, mut budget: markitdown.core.Budget) -> Vec<RelsEntry> fails { markitdown.core.Error } {
-    let entries: Vec<RelsEntry> = [RelsEntry { name: "/", rels: rels_for(pkg_reader, index, "/", mut budget)? }]
+priv fn walk_rels(blobs: Map<str, Vec<u8>>) -> Vec<RelsEntry> fails { markitdown.core.Error } {
+    let entries: Vec<RelsEntry> = [RelsEntry { name: "/", rels: rels_for(blobs, "/")? }]
     let visited: Set<str> = Set.new()
     let _ = visited.insert("/")
     // Each frame is an entry and the next of its rels to follow.
@@ -239,31 +246,39 @@ priv fn walk_rels(pkg_reader: markitdown.archive.Reader, index: Map<str, u64>, m
         stack[top] = (entry, next + 1)
         let rel = entries[entry].rels.get_view(next)
         let .Some(r) = rel else { continue }
-        if r.external { continue }
-        let target = from_rel_ref(base_uri(entries[entry].name), r.target_ref)
+        if r.mode == "External" { continue }
+        let target = from_rel_ref(base_uri(entries[entry].name), needed(r.target_ref, "Target", REL_TAG)?)
         if visited.contains(target) { continue }
         let _ = visited.insert(target.clone())
-        let rels = rels_for(pkg_reader, index, target, mut budget)?
+        let rels = rels_for(blobs, target)?
         entries.push(RelsEntry { name: target, rels })
         stack.push((entries.len() - 1, 0))
     }
     entries
 }
 
-/// Resolves raw rels against the loaded parts, dropping internal ones whose target is missing
-/// and letting a repeated `Id` replace the earlier one in place, as the rels dict does.
-priv fn resolve_rels(base: str, raw: Vec<RawRel>, by_name: Map<str, u64>) -> Vec<Rel> {
+/// `_Relationships.load_from_xml`: resolves raw rels against the loaded parts, dropping internal
+/// ones whose target is missing and letting a repeated `Id` replace the earlier one in place, as
+/// the rels dict does.
+priv fn resolve_rels(base: str, raw: Vec<RawRel>, by_name: Map<str, u64>) -> Vec<Rel> fails { markitdown.core.Error } {
     let out: Vec<Rel> = []
     for r in raw {
+        let external = r.mode == "External"
         let target: u64 = 0
-        if !r.external {
-            let .Some(t) = by_name.lookup(from_rel_ref(base, r.target_ref)) else { continue }
-            target = t
+        let target_ref = needed(r.target_ref, "Target", REL_TAG)?
+        if !external {
+            let name = from_rel_ref(base, target_ref)
+            match by_name.lookup(name) {
+                .Some(t) => target = t,
+                // Only a target mode that is neither of the two gets this far without a part.
+                .None => if r.mode == "Internal" { continue } else { fail key_error(name) },
+            }
         }
-        let rel = Rel { id: r.id.clone(), reltype: r.reltype.clone(), external: r.external, target }
+        let id = needed(r.id, "Id", REL_TAG)?
+        let rel = Rel { id: id.clone(), reltype: needed(r.reltype, "Type", REL_TAG)?, external, target }
         let found: Option<u64> = .None
         for i in 0..out.len() {
-            if out[i].id == r.id { found = .Some(i) }
+            if out[i].id == id { found = .Some(i) }
         }
         if found is .Some(i) { out[i] = rel } else { out.push(rel) }
     }
@@ -271,47 +286,49 @@ priv fn resolve_rels(base: str, raw: Vec<RawRel>, by_name: Map<str, u64>) -> Vec
 }
 
 /// `OpcPackage.open`: loads every part reachable by relationships from an opened archive.
-///
-/// Python reads every member when it opens the archive, so a damaged member that no
-/// relationship reaches fails there and not here.
-priv fn open_package(move pkg_reader: markitdown.archive.Reader, mut budget: markitdown.core.Budget) -> Package fails { markitdown.core.Error } {
-    let index = member_index(pkg_reader.members)
-    let types = content_types(parse_xml(read_member(pkg_reader, index, "/[Content_Types].xml", mut budget)?)?)?
-    let entries = walk_rels(pkg_reader, index, mut budget)?
+priv fn open_package(reader: markitdown.archive.Reader, mut budget: markitdown.core.Budget) -> Package fails { markitdown.core.Error } {
+    let blobs = read_blobs(reader, mut budget)?
+    let .Some(manifest) = blobs.get_view("/[Content_Types].xml") else { fail key_error("no member '/[Content_Types].xml' in package") }
+    let types = content_types(parse_xml(manifest[..])?)?
+    let entries = walk_rels(blobs)?
     let parts: Vec<Part> = []
     let by_name: Map<str, u64> = Map.new()
     let part_entries: Vec<u64> = []
     let docs: Vec<markitdown.xmldom.Doc> = []
     for i in 1..entries.len() {
         let name = entries[i].name.clone()
-        let .Some(member) = index.lookup(name) else { continue }
+        let .Some(blob) = blobs.remove(name) else { continue }
         let ct = types.lookup(name)?
         let doc: Option<u64> = .None
         if is_xml_class(part_class(ct)) {
-            docs.push(parse_xml(pkg_reader.read_at(member, mut budget)?)?)
+            docs.push(parse_xml(blob)?)
             doc = .Some(docs.len() - 1)
         }
         by_name.insert(name.clone(), parts.len())
-        parts.push(Part { name, content_type: ct, member, doc })
+        parts.push(Part { name, content_type: ct, blob, doc })
         part_entries.push(i)
     }
     for p in 0..parts.len() {
         let base = base_uri(parts[p].name)
-        parts[p].rels = resolve_rels(base, entries[part_entries[p]].rels, by_name)
+        parts[p].rels = resolve_rels(base, entries[part_entries[p]].rels, by_name)?
     }
-    let rels = resolve_rels("/", entries[0].rels, by_name)
-    Package { reader: pkg_reader, parts, docs, rels }
+    let rels = resolve_rels("/", entries[0].rels, by_name)?
+    Package { parts, docs, rels }
 }
 
 /// `_Relationships.part_with_reltype`.
 priv fn related_by(rels: Vec<Rel>, reltype: str) -> u64 fails { markitdown.core.Error } {
     let full = "$RT_BASE$reltype"
     let found: Vec<u64> = []
+    let external = false
     for r in rels {
-        if r.reltype == full { found.push(r.target) }
+        if r.reltype != full { continue }
+        found.push(r.target)
+        external = r.external
     }
     if found.is_empty() { fail key_error("no relationship of type '$full' in collection") }
     if found.len() > 1 { fail py("ValueError", "multiple relationships of type '$full' in collection") }
+    if external { fail external_target() }
     found[0]
 }
 
@@ -325,11 +342,15 @@ priv fn count_related(rels: Vec<Rel>, reltype: str) -> u64 {
     n
 }
 
+priv fn external_target() -> markitdown.core.Error {
+    py("ValueError", "`.target_part` property on _Relationship is undefined when target-mode is external")
+}
+
 /// `Part.related_part(rId)`.
 priv fn related_part(rels: Vec<Rel>, id: str) -> u64 fails { markitdown.core.Error } {
     for r in rels {
         if r.id == id {
-            if r.external { fail py("ValueError", "`.target_part` property on _Relationship is undefined when target-mode is external") }
+            if r.external { fail external_target() }
             return r.target
         }
     }
@@ -354,9 +375,4 @@ priv fn require_class(pkg: Package, p: u64, class: str, attribute: str) fails { 
 /// The parsed XML of a part whose class parses it.
 priv fn doc_of(pkg: Package, p: u64) -> u64 {
     pkg.parts[p].doc ?? 0
-}
-
-/// The bytes of a part.
-priv fn part_blob(pkg: Package, p: u64, mut budget: markitdown.core.Budget) -> Vec<u8> fails { markitdown.core.Error } {
-    pkg.reader.read_at(pkg.parts[p].member, mut budget)?
 }
