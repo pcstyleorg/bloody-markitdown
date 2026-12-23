@@ -56,7 +56,10 @@ priv fn settled_by_extension(converters: Vec<Converter>, md: MarkItDown, data: [
         let other = markitdown.core.StreamInfo { mimetype: .Some(mime.clone()), ..info.clone() }
         if reads_mimetype(first) || first_to_accept(converters, md, data, other) != .Some(first) { return .None }
     }
-    if reads_charset(first) {
+    if reads_charset(first) && is_plain_utf8(data) {
+        // Detection sees only the first 64 KiB, and could settle on less than all of it needs.
+        info.charset = .Some("utf-8")
+    } else if reads_charset(first) {
         // Up to this length the charset is guessed from all of the data, as the converters do.
         if data.len() > CHARSET_SAMPLE { return .None }
         if markitdown.charset.detect(data) is .Some(found) {
@@ -65,6 +68,13 @@ priv fn settled_by_extension(converters: Vec<Converter>, md: MarkItDown, data: [
         }
     }
     .Some(Settled { converter: first, info })
+}
+
+/// Whether text is UTF-8 beyond doubt. Of the charsets that also look like it, UTF-16 has NUL
+/// bytes, ISO-2022 has escapes, and HZ has `~{`, which are left to detection.
+priv fn is_plain_utf8(data: [u8]) -> bool {
+    let n = data.len()
+    n > 0 && std.bytes.find_byte2(data, 0, n, 0, 0x1B) == n && std.bytes.find(data, 0, n, b"~{") == n && std.bytes.is_valid_utf8(data)
 }
 
 priv fn first_to_accept(converters: Vec<Converter>, md: MarkItDown, data: [u8], info: markitdown.core.StreamInfo) -> Option<Converter> {
