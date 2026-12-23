@@ -15,7 +15,7 @@ priv fn convert_shared(
     mut budget: markitdown.core.Budget,
 ) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error } {
     budget.check()?
-    let result = try convert_guessed(md, data, guess_stream_info(data, hint), opts, mut budget)
+    let result = try convert_guessed(md, data, hint, opts, mut budget)
     // A converter must not turn a limit it swallowed into success, or into an ordinary failure.
     budget.check()?
     match move result {
@@ -25,15 +25,25 @@ priv fn convert_shared(
 }
 
 /// `_convert_with_context`: tries every converter on every guess, then on no information at all,
-/// and answers the first success.
+/// and answers the first success. The original guesses before it tries anything; here a converter
+/// that is first for every possible guess runs before that.
 priv fn convert_guessed(
     md: MarkItDown,
     data: [u8],
-    guesses: Vec<markitdown.core.StreamInfo>,
+    hint: markitdown.core.StreamInfo,
     opts: markitdown.core.Options,
     mut budget: markitdown.core.Budget,
 ) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error } {
     let converters = registered(md)
+    let early: Option<markitdown.core.Error> = .None
+    if settled_by_extension(converters, md, data, hint) is .Some(c) {
+        let tried = try run_converter(c, md, data, guess_from_name(hint), opts, mut budget)
+        match move tried {
+            .Ok(found) => return normalized(found),
+            .Err(e) => early = .Some(e),
+        }
+    }
+    let guesses = guess_stream_info(data, hint)
     let unknown = markitdown.core.StreamInfo {}
     let on_disk = guesses.len() > 0 && guesses[0].local_path is .Some(_)
     let attempts: u64 = 0
@@ -42,19 +52,27 @@ priv fn convert_guessed(
         let info = if i < guesses.len() { guesses[i] } else { unknown }
         for c in converters {
             if !accepts(c, md, data, info) { continue }
-            let found = run_converter(c, md, data, info, opts, mut budget) catch {
-                markitdown.core.Error.Limit(message) => fail markitdown.core.Error.Limit(message),
-                e => {
+            // The first converter to accept the first guess is the one that ran early.
+            let tried: Result<markitdown.core.Converted, markitdown.core.Error> = match early.take() {
+                .Some(e) => .Err(e),
+                .None => try run_converter(c, md, data, info, opts, mut budget),
+            }
+            match move tried {
+                .Ok(found) => return normalized(found),
+                .Err(markitdown.core.Error.Limit(message)) => fail markitdown.core.Error.Limit(message.clone()),
+                .Err(e) => {
                     attempts += 1
                     report.push(attempt_line(c, if on_disk && reads_file(c) { as_file_error(e) } else { e }))
-                    continue
                 },
             }
-            return markitdown.core.Converted { markdown: markitdown.core.normalize_output(found.markdown), title: found.title }
         }
     }
     if attempts > 0 { fail markitdown.core.Error.AllFailed("File conversion failed after $attempts attempts:\n$report") }
     fail markitdown.core.Error.Unsupported(NO_CONVERTER)
+}
+
+priv fn normalized(found: markitdown.core.Converted) -> markitdown.core.Converted {
+    markitdown.core.Converted { markdown: markitdown.core.normalize_output(found.markdown), title: found.title.clone() }
 }
 
 /// Whether the original's converter seeks in the file it is given. The PDF converters copy it to

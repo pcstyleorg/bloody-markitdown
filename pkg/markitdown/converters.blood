@@ -83,6 +83,22 @@ priv fn converter_name(c: Converter) -> str {
     }
 }
 
+/// Whether `run_converter` gives the same for every charset in `info`.
+priv fn ignores_charset(c: Converter) -> bool {
+    match c {
+        .Image | .Audio => true,
+        _ => ignores_mimetype(c),
+    }
+}
+
+/// Whether `run_converter` gives the same for every charset and MIME type in `info`.
+priv fn ignores_mimetype(c: Converter) -> bool {
+    match c {
+        .Docx | .Xlsx | .Xls | .Pptx | .Pdf | .Epub | .Msg | .Zip | .Ocr(_) => true,
+        _ => false,
+    }
+}
+
 priv fn accepts(c: Converter, md: MarkItDown, data: [u8], info: markitdown.core.StreamInfo) -> bool {
     match c {
         .Text => markitdown.text.accepts_text(data, info),

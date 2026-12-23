@@ -5,14 +5,7 @@ const CHARSET_SAMPLE: u64 = 65_536
 /// `_get_stream_info_guesses`: what the input could be, most likely first. When the content
 /// contradicts what the caller or the file name said, the caller's version comes first.
 priv fn guess_stream_info(data: [u8], base: markitdown.core.StreamInfo) -> Vec<markitdown.core.StreamInfo> {
-    let enhanced = base.clone()
-    if base.mimetype is .None && base.extension is .Some(ext) {
-        enhanced.mimetype = markitdown.sniff.guess_type(ext)
-    }
-    if base.extension is .None && base.mimetype is .Some(mime) {
-        enhanced.extension = markitdown.sniff.guess_extension(mime)
-    }
-
+    let enhanced = guess_from_name(base)
     let .Some(kind) = markitdown.sniff.identify(data) else { return [enhanced] }
     if kind.label == "unknown" { return [enhanced] }
 
@@ -32,6 +25,42 @@ priv fn guess_stream_info(data: [u8], base: markitdown.core.StreamInfo) -> Vec<m
         }]
     }
     [enhanced, markitdown.core.StreamInfo { mimetype: .Some(kind.mime_type.clone()), extension, charset, ..base.clone() }]
+}
+
+/// `enhanced_guess`: the extension and the MIME type completed from each other.
+priv fn guess_from_name(base: markitdown.core.StreamInfo) -> markitdown.core.StreamInfo {
+    let enhanced = base.clone()
+    if base.mimetype is .None && base.extension is .Some(ext) {
+        enhanced.mimetype = markitdown.sniff.guess_type(ext)
+    }
+    if base.extension is .None && base.mimetype is .Some(mime) {
+        enhanced.extension = markitdown.sniff.guess_extension(mime)
+    }
+    enhanced
+}
+
+/// The converter that comes first whatever the content looks like. There is one when `base` has
+/// only an extension, and the converter for it does not read what the content would add to the
+/// first guess: a charset, or another MIME type that goes with the extension. The slow look at the
+/// content can then wait until this converter has failed.
+priv fn settled_by_extension(converters: Vec<Converter>, md: MarkItDown, data: [u8], base: markitdown.core.StreamInfo) -> Option<Converter> {
+    let .Some(extension) = base.extension else { return .None }
+    if base.mimetype is .Some(_) || base.charset is .Some(_) { return .None }
+    let named = guess_from_name(base)
+    let .Some(first) = first_to_accept(converters, md, data, named) else { return .None }
+    if !ignores_charset(first) { return .None }
+    for mime in markitdown.sniff.mime_types_of(without_dots(extension)) {
+        if named.mimetype == .Some(mime.clone()) { continue }
+        if !ignores_mimetype(first) { return .None }
+        let other = markitdown.core.StreamInfo { mimetype: .Some(mime.clone()), ..named.clone() }
+        if first_to_accept(converters, md, data, other) != .Some(first) { return .None }
+    }
+    .Some(first)
+}
+
+priv fn first_to_accept(converters: Vec<Converter>, md: MarkItDown, data: [u8], info: markitdown.core.StreamInfo) -> Option<Converter> {
+    for c in converters { if accepts(c, md, data, info) { return .Some(c) } }
+    .None
 }
 
 /// Whether what the content looks like agrees with everything `base` says.
