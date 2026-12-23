@@ -195,7 +195,7 @@ priv fn decode_utf8(data: [u8]) -> str fails { markitdown.core.Error } {
     std.text.from_utf8_lossy(data)
 }
 
-priv fn decode_error(data: [u8], at: u64, len: u64, reason: str) -> markitdown.core.Error {
+priv fn decode_error(data: [u8], at: u64, len: u64, reason: str) -> markitdown.core.Error requires at < data.len() && len >= 1 && len <= 4 {
     let what = if len == 1 { "byte 0x${hex(data[at].to_u64(), 2)} in position $at" } else { "bytes in position $at-${at + len - 1}" }
     markitdown.core.failed("UnicodeDecodeError", "'utf-8' codec can't decode $what: $reason")
 }

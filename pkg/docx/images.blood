@@ -78,12 +78,12 @@ priv fn replace_images(html: str, move fragments: Vec<markitdown.html.Dom>) -> s
     soup.to_html(markitdown.html.ROOT)
 }
 
-priv fn is_phrasing(soup: markitdown.html.Dom, id: u64) -> bool {
+priv fn is_phrasing(soup: markitdown.html.Dom, id: u64) -> bool requires id < soup.nodes.len() {
     soup.nodes[id].kind is .Element && listed(PHRASING_CONTAINERS, soup.nodes[id].name)
 }
 
 /// `link.find_parent("a")`.
-priv fn parent_link(soup: markitdown.html.Dom, id: u64) -> Option<u64> {
+priv fn parent_link(soup: markitdown.html.Dom, id: u64) -> Option<u64> requires id < soup.nodes.len() {
     let at = soup.nodes[id].parent
     while at is .Some(p) {
         if soup.is_element(p, "a") { return .Some(p) }
@@ -94,7 +94,7 @@ priv fn parent_link(soup: markitdown.html.Dom, id: u64) -> Option<u64> {
 
 /// `_lift_out_of_parent`: the parent is split around `node`, which ends up between the two
 /// halves. A half left empty is dropped, and `node` inherits the `id` of a parent it replaces.
-priv fn lift_out_of_parent(mut soup: markitdown.html.Dom, node: u64) {
+priv fn lift_out_of_parent(mut soup: markitdown.html.Dom, node: u64) requires node < soup.nodes.len() {
     let .Some(parent) = soup.nodes[node].parent else { return }
     let before = soup.add(markitdown.html.Node { kind: .Element, name: soup.nodes[parent].name.clone(), attrs: soup.nodes[parent].attrs.clone() })
     for sibling in soup.children(parent) {

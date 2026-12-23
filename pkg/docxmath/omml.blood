@@ -42,7 +42,7 @@ pub fn latex(doc: markitdown.xmldom.Doc, id: u64) -> str fails { markitdown.core
 }
 
 /// `depth` is the frame of a `process_children_list` generator; the methods it calls sit above it.
-priv fn deep(depth: u64) fails { markitdown.core.Error } {
+priv fn deep(depth: u64) fails { markitdown.core.Error } ensures { _ => depth <= FRAME_LIMIT } {
     if depth > FRAME_LIMIT { fail markitdown.core.failed("RecursionError", "maximum recursion depth exceeded") }
 }
 
@@ -129,7 +129,7 @@ priv fn need_pr(items: Vec<Item>, name: str) -> Pr fails { markitdown.core.Error
 }
 
 /// `call_method`, then `process_unknow` when that answers `None`.
-priv fn convert(doc: markitdown.xmldom.Doc, id: u64, frame: u64) -> Option<Val> fails { markitdown.core.Error } {
+priv fn convert(doc: markitdown.xmldom.Doc, id: u64, frame: u64) -> Option<Val> fails { markitdown.core.Error } requires frame <= FRAME_LIMIT {
     let tag = doc.local(id).to_owned()
     // The frame of the next `process_children_list`: `call_method`, the method, then
     // `process_children` and its generator expression, or `process_children_dict`, or nothing
@@ -191,7 +191,7 @@ priv fn join_items(items: Vec<Item>, sep: str) -> str fails { markitdown.core.Er
 /// `Pr.__init__`.
 /// `process_unknow`, `Pr.__init__`, `process_children` and its generator expression put the
 /// generator five frames up; `call_method` and the method of a child add two more.
-priv fn read_pr(doc: markitdown.xmldom.Doc, id: u64, frame: u64) -> Pr fails { markitdown.core.Error } {
+priv fn read_pr(doc: markitdown.xmldom.Doc, id: u64, frame: u64) -> Pr fails { markitdown.core.Error } requires frame <= FRAME_LIMIT {
     let pr = Pr {}
     deep(frame + 5)?
     for c in doc.elements(id) {
