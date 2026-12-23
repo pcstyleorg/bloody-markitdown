@@ -35,7 +35,7 @@ const JSON_MAX_INT_DIGITS: u64 = 4300
 
 priv fn json_is_space(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' }
 
-priv fn json_skip_space(s: [u8], at: u64) -> u64 {
+priv fn json_skip_space(s: [u8], at: u64) -> u64 requires at <= s.len() {
     let i = at
     while i < s.len() && json_is_space(s[i]) { i += 1 }
     i
@@ -44,7 +44,7 @@ priv fn json_skip_space(s: [u8], at: u64) -> u64 {
 priv fn json_is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
 
 /// `JSONDecodeError(msg, doc, pos)`: positions count characters, not bytes.
-priv fn json_error(text: str, msg: str, at: u64) -> markitdown.core.Error {
+priv fn json_error(text: str, msg: str, at: u64) -> markitdown.core.Error requires at <= text.len() {
     let pos: u64 = 0
     let line: u64 = 1
     let last_newline: u64 = 0
@@ -70,7 +70,7 @@ priv fn json_hex(c: u8) -> Option<u32> {
 }
 
 /// Four hex digits at `at`, or the error Python raises for them at `err_at`.
-priv fn json_hex4(text: str, s: [u8], at: u64, err_at: u64) -> u32 fails { markitdown.core.Error } {
+priv fn json_hex4(text: str, s: [u8], at: u64, err_at: u64) -> u32 fails { markitdown.core.Error } requires at <= s.len() && s.len() - at >= 4 {
     let v: u32 = 0
     for k in 0..4u64 {
         let d = json_hex(s[at + k]) ?? (fail json_error(text, "Invalid \\uXXXX escape", err_at))
@@ -100,7 +100,7 @@ priv fn json_push_cp(mut w: std.bytes.Bytes, cp: u32) {
 
 /// `scanstring_unicode`: the string whose opening quote is just before `start`. Returns the
 /// position after its closing quote.
-priv fn json_string(text: str, s: [u8], start: u64, mut node: JsonNode) -> u64 fails { markitdown.core.Error } {
+priv fn json_string(text: str, s: [u8], start: u64, mut node: JsonNode) -> u64 fails { markitdown.core.Error } requires start >= 1 && start <= s.len() {
     let n = s.len()
     let begin = start - 1
     let w = std.bytes.Bytes.new()
@@ -178,7 +178,7 @@ priv fn json_string(text: str, s: [u8], start: u64, mut node: JsonNode) -> u64 f
 }
 
 /// `match_number_unicode`. Returns the position after the number.
-priv fn json_number(text: str, s: [u8], start: u64, mut node: JsonNode) -> u64 fails { markitdown.core.Error } {
+priv fn json_number(text: str, s: [u8], start: u64, mut node: JsonNode) -> u64 fails { markitdown.core.Error } requires start < s.len() {
     let n = s.len()
     let i = start
     if s[i] == '-' {
@@ -224,7 +224,7 @@ priv fn json_word(s: [u8], at: u64, word: str) -> bool {
 }
 
 /// A value that is not a container, at `at`. Returns the position after it.
-priv fn json_scalar(text: str, s: [u8], at: u64, mut node: JsonNode) -> u64 fails { markitdown.core.Error } {
+priv fn json_scalar(text: str, s: [u8], at: u64, mut node: JsonNode) -> u64 fails { markitdown.core.Error } requires at < s.len() {
     let c = s[at]
     if c == '"' {
         node.kind = .Str
@@ -335,7 +335,7 @@ priv fn json_type_name(k: JsonKind) -> str {
 }
 
 /// `d.get(key)` on a dict: the value of the last `key`, as Python keeps it.
-priv fn json_get(doc: JsonDoc, dict: u64, key: str) -> Option<u64> {
+priv fn json_get(doc: JsonDoc, dict: u64, key: str) -> Option<u64> requires dict < doc.nodes.len() {
     let found: Option<u64> = .None
     let k: u64 = 0
     let len = doc.nodes[dict].items.len()
@@ -349,7 +349,7 @@ priv fn json_get(doc: JsonDoc, dict: u64, key: str) -> Option<u64> {
 
 /// Iterating a dict: each distinct key once, where it first appears. Sorting, not a hash map,
 /// finds the repeats, so crafted keys cannot slow it down.
-priv fn json_keys(doc: JsonDoc, dict: u64) -> Vec<u64> {
+priv fn json_keys(doc: JsonDoc, dict: u64) -> Vec<u64> requires dict < doc.nodes.len() {
     let pairs: Vec<(Vec<u8>, u64)> = []
     let k: u64 = 0
     let len = doc.nodes[dict].items.len()

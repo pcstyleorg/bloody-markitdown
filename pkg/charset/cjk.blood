@@ -149,10 +149,13 @@ priv fn hex_digit(c: u8) -> u8 {
     if c >= 'a' { c - 'a' + 10 } else { c - '0' }
 }
 
-/// CPython's `_TRYMAP_DEC` over a table written by generate.py; 0 when the cell is empty.
-priv fn dbcs(lo: u8, hi: u8, index: str, data: str, c1: u8, c2: u8) -> u32 {
-    if c1 < lo || c1 > hi { return 0 }
-    let at = (c1 - lo).to_u64() * 8
+/// CPython's `_TRYMAP_DEC` over a table written by generate.py: the index has 8 characters for
+/// each lead byte from `lo` to `lo + span`. 0 when the cell is empty.
+priv fn dbcs(lo: u8, span: u8, index: str, data: str, c1: u8, c2: u8) -> u32 requires span.to_u64() < index.len() / 8 {
+    if c1 < lo { return 0 }
+    let row = c1 - lo
+    if row > span { return 0 }
+    let at = row.to_u64() * 8
     let bottom = hex_digit(index.byte(at)) * 16 + hex_digit(index.byte(at + 1))
     let top = hex_digit(index.byte(at + 2)) * 16 + hex_digit(index.byte(at + 3))
     if c2 < bottom || c2 > top { return 0 }
@@ -160,19 +163,19 @@ priv fn dbcs(lo: u8, hi: u8, index: str, data: str, c1: u8, c2: u8) -> u32 {
     fixed3(data, (offset + (c2 - bottom).to_u64()) * 3)
 }
 
-priv fn jis0208(a: u8, b: u8) -> u32 { dbcs(JIS0208_LO, JIS0208_HI, JIS0208_INDEX, JIS0208_DATA, a, b) }
-priv fn jis0212(a: u8, b: u8) -> u32 { dbcs(JIS0212_LO, JIS0212_HI, JIS0212_INDEX, JIS0212_DATA, a, b) }
-priv fn cp932ext(a: u8, b: u8) -> u32 { dbcs(CP932EXT_LO, CP932EXT_HI, CP932EXT_INDEX, CP932EXT_DATA, a, b) }
-priv fn jis0213a(a: u8, b: u8) -> u32 { dbcs(JIS0213A_LO, JIS0213A_HI, JIS0213A_INDEX, JIS0213A_DATA, a, b) }
-priv fn jis0213b(a: u8, b: u8) -> u32 { dbcs(JIS0213B_LO, JIS0213B_HI, JIS0213B_INDEX, JIS0213B_DATA, a, b) }
-priv fn gb2312(a: u8, b: u8) -> u32 { dbcs(GB2312_LO, GB2312_HI, GB2312_INDEX, GB2312_DATA, a, b) }
-priv fn gbkext(a: u8, b: u8) -> u32 { dbcs(GBKEXT_LO, GBKEXT_HI, GBKEXT_INDEX, GBKEXT_DATA, a, b) }
-priv fn gb18030ext(a: u8, b: u8) -> u32 { dbcs(GB18030EXT_LO, GB18030EXT_HI, GB18030EXT_INDEX, GB18030EXT_DATA, a, b) }
-priv fn big5(a: u8, b: u8) -> u32 { dbcs(BIG5_LO, BIG5_HI, BIG5_INDEX, BIG5_DATA, a, b) }
-priv fn cp950ext(a: u8, b: u8) -> u32 { dbcs(CP950EXT_LO, CP950EXT_HI, CP950EXT_INDEX, CP950EXT_DATA, a, b) }
-priv fn hkscs(a: u8, b: u8) -> u32 { dbcs(HKSCS_LO, HKSCS_HI, HKSCS_INDEX, HKSCS_DATA, a, b) }
-priv fn ksx1001(a: u8, b: u8) -> u32 { dbcs(KSX1001_LO, KSX1001_HI, KSX1001_INDEX, KSX1001_DATA, a, b) }
-priv fn cp949ext(a: u8, b: u8) -> u32 { dbcs(CP949EXT_LO, CP949EXT_HI, CP949EXT_INDEX, CP949EXT_DATA, a, b) }
+priv fn jis0208(a: u8, b: u8) -> u32 { dbcs(JIS0208_LO, JIS0208_HI - JIS0208_LO, JIS0208_INDEX, JIS0208_DATA, a, b) }
+priv fn jis0212(a: u8, b: u8) -> u32 { dbcs(JIS0212_LO, JIS0212_HI - JIS0212_LO, JIS0212_INDEX, JIS0212_DATA, a, b) }
+priv fn cp932ext(a: u8, b: u8) -> u32 { dbcs(CP932EXT_LO, CP932EXT_HI - CP932EXT_LO, CP932EXT_INDEX, CP932EXT_DATA, a, b) }
+priv fn jis0213a(a: u8, b: u8) -> u32 { dbcs(JIS0213A_LO, JIS0213A_HI - JIS0213A_LO, JIS0213A_INDEX, JIS0213A_DATA, a, b) }
+priv fn jis0213b(a: u8, b: u8) -> u32 { dbcs(JIS0213B_LO, JIS0213B_HI - JIS0213B_LO, JIS0213B_INDEX, JIS0213B_DATA, a, b) }
+priv fn gb2312(a: u8, b: u8) -> u32 { dbcs(GB2312_LO, GB2312_HI - GB2312_LO, GB2312_INDEX, GB2312_DATA, a, b) }
+priv fn gbkext(a: u8, b: u8) -> u32 { dbcs(GBKEXT_LO, GBKEXT_HI - GBKEXT_LO, GBKEXT_INDEX, GBKEXT_DATA, a, b) }
+priv fn gb18030ext(a: u8, b: u8) -> u32 { dbcs(GB18030EXT_LO, GB18030EXT_HI - GB18030EXT_LO, GB18030EXT_INDEX, GB18030EXT_DATA, a, b) }
+priv fn big5(a: u8, b: u8) -> u32 { dbcs(BIG5_LO, BIG5_HI - BIG5_LO, BIG5_INDEX, BIG5_DATA, a, b) }
+priv fn cp950ext(a: u8, b: u8) -> u32 { dbcs(CP950EXT_LO, CP950EXT_HI - CP950EXT_LO, CP950EXT_INDEX, CP950EXT_DATA, a, b) }
+priv fn hkscs(a: u8, b: u8) -> u32 { dbcs(HKSCS_LO, HKSCS_HI - HKSCS_LO, HKSCS_INDEX, HKSCS_DATA, a, b) }
+priv fn ksx1001(a: u8, b: u8) -> u32 { dbcs(KSX1001_LO, KSX1001_HI - KSX1001_LO, KSX1001_INDEX, KSX1001_DATA, a, b) }
+priv fn cp949ext(a: u8, b: u8) -> u32 { dbcs(CP949EXT_LO, CP949EXT_HI - CP949EXT_LO, CP949EXT_INDEX, CP949EXT_DATA, a, b) }
 
 /// Writes a table value: a code point, or one of `PAIRS`.
 priv fn put(mut d: Dec, v: u32) {
@@ -195,7 +198,7 @@ priv fn emit(mut d: Dec, v: u32, size: i64) -> i64 {
 // --- Japanese ----------------------------------------------------------------------------------
 
 /// A Shift_JIS two-byte sequence as a JIS X 0208 row and cell, or `.None` for a bad trail byte.
-priv fn sjis_cell(c: u8, c2: u8) -> Option<(u8, u8)> {
+priv fn sjis_cell(c: u8, c2: u8) -> Option<(u8, u8)> requires c >= 0x81 {
     if c2 < 0x40 || (c2 > 0x7E && c2 < 0x80) || c2 > 0xFC { return .None }
     let a = if c < 0xE0 { c - 0x81 } else { c - 0xC1 }
     let b = if c2 < 0x80 { c2 - 0x40 } else { c2 - 0x41 }
@@ -204,7 +207,7 @@ priv fn sjis_cell(c: u8, c2: u8) -> Option<(u8, u8)> {
     .Some((row, cell))
 }
 
-priv fn cp932(data: [u8], s: u64, mut d: Dec) -> i64 {
+priv fn cp932(data: [u8], s: u64, mut d: Dec) -> i64 requires s < data.len() {
     let c = data[s]
     if c <= 0x80 {
         push(mut d, c.to_u32())
@@ -237,7 +240,7 @@ priv fn cp932(data: [u8], s: u64, mut d: Dec) -> i64 {
     -1
 }
 
-priv fn shift_jis(data: [u8], s: u64, mut d: Dec) -> i64 {
+priv fn shift_jis(data: [u8], s: u64, mut d: Dec) -> i64 requires s < data.len() {
     let c = data[s]
     if c < 0x80 {
         push(mut d, c.to_u32())
@@ -259,7 +262,7 @@ priv fn shift_jis(data: [u8], s: u64, mut d: Dec) -> i64 {
     -1
 }
 
-priv fn euc_jp(data: [u8], s: u64, mut d: Dec) -> i64 {
+priv fn euc_jp(data: [u8], s: u64, mut d: Dec) -> i64 requires s < data.len() {
     let c = data[s]
     if c < 0x80 {
         push(mut d, c.to_u32())
@@ -304,7 +307,7 @@ priv fn jisx0201(c: u8) -> u32 {
     0
 }
 
-priv fn shift_jis_2004(data: [u8], s: u64, mut d: Dec, jis2000: bool) -> i64 {
+priv fn shift_jis_2004(data: [u8], s: u64, mut d: Dec, jis2000: bool) -> i64 requires s < data.len() {
     let c = data[s]
     let single = jisx0201(c)
     if single != 0 || c == 0 {
@@ -338,7 +341,7 @@ priv fn shift_jis_2004(data: [u8], s: u64, mut d: Dec, jis2000: bool) -> i64 {
     emit(mut d, jis0213b(row, cell), 2)
 }
 
-priv fn euc_jis_2004(data: [u8], s: u64, mut d: Dec, jis2000: bool) -> i64 {
+priv fn euc_jis_2004(data: [u8], s: u64, mut d: Dec, jis2000: bool) -> i64 requires s < data.len() {
     let c = data[s]
     if c < 0x80 {
         push(mut d, c.to_u32())
@@ -382,7 +385,7 @@ priv fn euc_jis_2004(data: [u8], s: u64, mut d: Dec, jis2000: bool) -> i64 {
 
 // --- Chinese -----------------------------------------------------------------------------------
 
-priv fn gb2312_step(data: [u8], s: u64, mut d: Dec) -> i64 {
+priv fn gb2312_step(data: [u8], s: u64, mut d: Dec) -> i64 requires s < data.len() {
     let c = data[s]
     if c < 0x80 {
         push(mut d, c.to_u32())
@@ -401,7 +404,7 @@ priv fn gbk_cell(c: u8, c2: u8) -> u32 {
     if v != 0 { v } else { gbkext(c, c2) }
 }
 
-priv fn gbk_step(data: [u8], s: u64, mut d: Dec) -> i64 {
+priv fn gbk_step(data: [u8], s: u64, mut d: Dec) -> i64 requires s < data.len() {
     let c = data[s]
     if c < 0x80 {
         push(mut d, c.to_u32())
@@ -411,7 +414,7 @@ priv fn gbk_step(data: [u8], s: u64, mut d: Dec) -> i64 {
     emit(mut d, gbk_cell(c, data[s + 1]), 2)
 }
 
-priv fn gb18030_step(data: [u8], s: u64, mut d: Dec) -> i64 {
+priv fn gb18030_step(data: [u8], s: u64, mut d: Dec) -> i64 requires s < data.len() {
     let c = data[s]
     if c < 0x80 {
         push(mut d, c.to_u32())
@@ -447,8 +450,8 @@ priv fn gb18030_step(data: [u8], s: u64, mut d: Dec) -> i64 {
     emit(mut d, if v != 0 { v } else { gb18030ext(c, c2) }, 2)
 }
 
-/// The BMP code point of four-byte GB18030 sequence number `lseq` (below 39420).
-priv fn gb18030_bmp(lseq: u32) -> u32 {
+/// The BMP code point of four-byte GB18030 sequence number `lseq`.
+priv fn gb18030_bmp(lseq: u32) -> u32 requires lseq < 39420 {
     let count = GB18030_RANGES.len() / 6
     let lo: u64 = 0
     let hi = count
@@ -460,7 +463,7 @@ priv fn gb18030_bmp(lseq: u32) -> u32 {
     fixed3(GB18030_RANGES, lo * 6 + 3) + lseq - fixed3(GB18030_RANGES, lo * 6)
 }
 
-priv fn hz(data: [u8], s: u64, mut d: Dec, mut st: MbState) -> i64 {
+priv fn hz(data: [u8], s: u64, mut d: Dec, mut st: MbState) -> i64 requires s < data.len() {
     let c = data[s]
     let left = data.len() - s
     if c == '~' {
@@ -488,7 +491,7 @@ priv fn hz(data: [u8], s: u64, mut d: Dec, mut st: MbState) -> i64 {
     emit(mut d, gb2312(c, data[s + 1]), 2)
 }
 
-priv fn big5_step(data: [u8], s: u64, mut d: Dec) -> i64 {
+priv fn big5_step(data: [u8], s: u64, mut d: Dec) -> i64 requires s < data.len() {
     let c = data[s]
     if c < 0x80 {
         push(mut d, c.to_u32())
@@ -498,7 +501,7 @@ priv fn big5_step(data: [u8], s: u64, mut d: Dec) -> i64 {
     emit(mut d, big5(c, data[s + 1]), 2)
 }
 
-priv fn cp950_step(data: [u8], s: u64, mut d: Dec) -> i64 {
+priv fn cp950_step(data: [u8], s: u64, mut d: Dec) -> i64 requires s < data.len() {
     let c = data[s]
     if c < 0x80 {
         push(mut d, c.to_u32())
@@ -510,7 +513,7 @@ priv fn cp950_step(data: [u8], s: u64, mut d: Dec) -> i64 {
     emit(mut d, if v != 0 { v } else { big5(c, c2) }, 2)
 }
 
-priv fn big5hkscs(data: [u8], s: u64, mut d: Dec) -> i64 {
+priv fn big5hkscs(data: [u8], s: u64, mut d: Dec) -> i64 requires s < data.len() {
     let c = data[s]
     if c < 0x80 {
         push(mut d, c.to_u32())
@@ -545,11 +548,11 @@ const JOHAB_JAMO_CHO: str = "fffd31323437383941424345464748494a4b4c4d4efffffffff
 const JOHAB_JAMO_JUNG: str = "fffffd4f50515253ffff545556575859ffff5a5b5c5d5e5fffff60616263ffff"
 const JOHAB_JAMO_JONG: str = "fffd31323334353637393a3b3c3d3e3f4041ff4244454647484a4b4c4d4effff"
 
-priv fn hex_at(table: str, i: u64) -> u8 {
+priv fn hex_at(table: str, i: u64) -> u8 requires i < table.len() / 2 {
     hex_digit(table.byte(2 * i)) * 16 + hex_digit(table.byte(2 * i + 1))
 }
 
-priv fn euc_kr(data: [u8], s: u64, mut d: Dec) -> i64 {
+priv fn euc_kr(data: [u8], s: u64, mut d: Dec) -> i64 requires s < data.len() {
     let c = data[s]
     if c < 0x80 {
         push(mut d, c.to_u32())
@@ -575,7 +578,7 @@ priv fn euc_kr(data: [u8], s: u64, mut d: Dec) -> i64 {
     emit(mut d, ksx1001(c ^ 0x80, c2 ^ 0x80), 2)
 }
 
-priv fn cp949_step(data: [u8], s: u64, mut d: Dec) -> i64 {
+priv fn cp949_step(data: [u8], s: u64, mut d: Dec) -> i64 requires s < data.len() {
     let c = data[s]
     if c < 0x80 {
         push(mut d, c.to_u32())
@@ -587,7 +590,7 @@ priv fn cp949_step(data: [u8], s: u64, mut d: Dec) -> i64 {
     emit(mut d, if v != 0 { v } else { cp949ext(c, c2) }, 2)
 }
 
-priv fn johab(data: [u8], s: u64, mut d: Dec) -> i64 {
+priv fn johab(data: [u8], s: u64, mut d: Dec) -> i64 requires s < data.len() {
     let c = data[s]
     if c < 0x80 {
         push(mut d, c.to_u32())
@@ -687,7 +690,7 @@ priv fn iso2022_config(name: str, mut st: MbState) -> bool {
 
 priv fn is_escend(c: u8) -> bool { (c >= 'A' && c <= 'Z') || c == '@' }
 
-priv fn iso2022(data: [u8], s: u64, mut d: Dec, mut st: MbState) -> i64 {
+priv fn iso2022(data: [u8], s: u64, mut d: Dec, mut st: MbState) -> i64 requires s < data.len() {
     let c = data[s]
     let left = data.len() - s
     if st.through {
@@ -762,7 +765,7 @@ priv fn iso2022(data: [u8], s: u64, mut d: Dec, mut st: MbState) -> i64 {
 }
 
 /// CPython's `iso2022processesc`: designates a charset, or answers the error.
-priv fn iso2022_escape(data: [u8], s: u64, mut st: MbState) -> i64 {
+priv fn iso2022_escape(data: [u8], s: u64, mut st: MbState) -> i64 requires s < data.len() {
     let left = data.len() - s
     let esclen: u64 = 0
     let i: u64 = 1

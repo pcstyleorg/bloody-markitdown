@@ -45,9 +45,9 @@ priv fn is_suspicious_pair(a: u8, b: u8) -> bool {
     !goes_with_any
 }
 
-/// Python's `round(x, places)` for `0 <= x < 1024`, where `10 ** places` is `odd << twos`: the
-/// exact value of `x` is rounded, and an exact half goes to the even digit.
-priv fn round_places(x: f64, odd: u64, twos: u64) -> f64 {
+/// Python's `round(x, places)` for `0 <= x < 1024` and `places <= 4`, where `10 ** places` is
+/// `odd << twos`: the exact value of `x` is rounded, and an exact half goes to the even digit.
+priv fn round_places(x: f64, odd: u64, twos: u64) -> f64 requires odd <= 625 && twos <= 4 {
     let bits = x.to_bits()
     let exponent = bits >> 52 & 0x7FF
     if exponent == 0 { return 0.0 }

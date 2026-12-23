@@ -81,7 +81,7 @@ priv struct SharedLetter { language_rank: u64, text_rank: u64 }
 
 /// `characters_popularity_compare`: how much the order of the letters of a text looks like that of
 /// a language, from 0 to 1. `letters` are the ones they share, by their rank in the text.
-priv fn compare_popularity(language: u64, letters: Vec<SharedLetter>, text_letters: u64) -> f64 {
+priv fn compare_popularity(language: u64, letters: Vec<SharedLetter>, text_letters: u64) -> f64 requires language < LANGUAGE_SIZES.len() {
     let size = LANGUAGE_SIZES[language].to_u64()
     let projection = per(size, text_letters)
     let approved: u64 = 0
@@ -106,7 +106,7 @@ priv fn compare_popularity(language: u64, letters: Vec<SharedLetter>, text_lette
 
 /// Whether at least 40% of the letters a language ranks before `letter`, or of the ones it ranks
 /// from there on, are on the same side of it in the text.
-priv fn keeps_order(letters: Vec<SharedLetter>, letter: SharedLetter, size: u64) -> bool {
+priv fn keeps_order(letters: Vec<SharedLetter>, letter: SharedLetter, size: u64) -> bool requires letter.language_rank < size {
     let rank = letter.language_rank
     let before: u64 = 0
     let after: u64 = 0
@@ -141,7 +141,8 @@ priv fn shared_letters(popular: Vec<u32>) -> Vec<Vec<SharedLetter>> {
 
 /// The languages to compare the letters of a text with: the ones its codec is for, or else
 /// (`alphabet_languages`) the ones that share enough letters with it, the most alike first.
-priv fn languages_to_compare(popular: Vec<u32>, shared: Vec<Vec<SharedLetter>>, languages: u64) -> Vec<u8> {
+priv fn languages_to_compare(popular: Vec<u32>, shared: Vec<Vec<SharedLetter>>, languages: u64) -> Vec<u8>
+    requires shared.len() == LANGUAGE_SIZES.len() {
     let named = languages & (LATIN_BASED - 1)
     let found: Vec<LanguageScore> = []
     let accented = false

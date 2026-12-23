@@ -43,12 +43,12 @@ priv fn notebook_error(message: str) -> markitdown.core.Error {
     markitdown.core.failed("FileConversionException", "Error converting .ipynb file: $message")
 }
 
-priv fn no_get(doc: JsonDoc, id: u64) -> markitdown.core.Error {
+priv fn no_get(doc: JsonDoc, id: u64) -> markitdown.core.Error requires id < doc.nodes.len() {
     notebook_error("'${json_type_name(doc.nodes[id].kind)}' object has no attribute 'get'")
 }
 
 /// `IpynbConverter._convert`.
-priv fn notebook_markdown(doc: JsonDoc) -> markitdown.core.Converted fails { markitdown.core.Error } {
+priv fn notebook_markdown(doc: JsonDoc) -> markitdown.core.Converted fails { markitdown.core.Error } requires doc.root < doc.nodes.len() {
     let root = doc.root
     if !(doc.nodes[root].kind is .Dict) { fail no_get(doc, root) }
     let parts: Vec<str> = []
