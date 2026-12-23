@@ -284,7 +284,7 @@ priv fn is_printable(c: u32) -> bool {
 }
 
 /// Appends `c` as `width` lowercase hex digits.
-pub fn push_hex(mut out: str, c: u32, width: u64) {
+pub fn push_hex(mut out: str, c: u32, width: u64) requires width <= 8 {
     let i = width
     while i > 0 {
         i -= 1

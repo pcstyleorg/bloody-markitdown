@@ -137,7 +137,7 @@ pub fn json_dumps_str(s: str) -> str {
     out
 }
 
-priv fn is_py_float_digits(s: str, from: u64, to: u64) -> bool {
+priv fn is_py_float_digits(s: str, from: u64, to: u64) -> bool requires to <= s.len() {
     if from >= to { return false }
     let prev_digit = false
     for i in from..to {

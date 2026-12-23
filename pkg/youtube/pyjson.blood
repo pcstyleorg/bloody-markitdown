@@ -168,7 +168,7 @@ priv fn int_repr(t: str) -> str {
     if t == "-0" { "0" } else { t.clone() }
 }
 
-priv fn push_repr(mut out: str, v: std.json.Value, depth: u64) {
+priv fn push_repr(mut out: str, v: std.json.Value, depth: u64) requires depth <= MAX_DEPTH + 1 {
     if depth > MAX_DEPTH {
         out.push("...")
         return
@@ -214,7 +214,7 @@ pub fn find_key(v: std.json.Value, key: str) -> Option<std.json.Value> {
     find_key_at(v, key, 0)
 }
 
-priv fn find_key_at(v: std.json.Value, key: str, depth: u64) -> Option<std.json.Value> {
+priv fn find_key_at(v: std.json.Value, key: str, depth: u64) -> Option<std.json.Value> requires depth <= MAX_DEPTH + 1 {
     if depth > MAX_DEPTH { return .None }
     match v {
         .List { items } => {

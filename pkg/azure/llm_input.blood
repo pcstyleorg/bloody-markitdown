@@ -204,7 +204,7 @@ priv fn format_ms(ms: i64) -> str {
     "${pad2(minutes)}:${pad2(seconds)}"
 }
 
-priv fn floor_div(a: i64, b: i64) -> i64 {
+priv fn floor_div(a: i64, b: i64) -> i64 requires b > 0 {
     let q = a / b
     if (a % b != 0) && ((a < 0) != (b < 0)) { q - 1 } else { q }
 }
@@ -236,7 +236,7 @@ priv fn format_pages(c: PyVal) -> PyVal {
     .Str("${py_str(s)}-${py_str(e)}")
 }
 
-priv fn compress_pages(nums: Vec<i64>) -> PyVal {
+priv fn compress_pages(nums: Vec<i64>) -> PyVal requires nums.len() > 0 {
     if nums.len() == 1 { return .Int("${nums[0]}") }
     let ranges: Vec<str> = []
     let start = nums[0]
@@ -410,7 +410,7 @@ priv fn markers_from_spans(markdown: str, pages: Vec<PyVal>) -> Option<str> {
 }
 
 /// The number of characters in `s[..byte_end]`.
-priv fn char_count(s: str, byte_end: u64) -> u64 {
+priv fn char_count(s: str, byte_end: u64) -> u64 requires byte_end <= s.len() {
     let n: u64 = 0
     for i in 0..byte_end {
         if s.byte(i) & 0xC0 != 0x80 { n += 1 }
