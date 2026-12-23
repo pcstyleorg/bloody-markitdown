@@ -366,12 +366,12 @@ priv fn extern_sheet_range(b: Book, ref_index: u64) -> i64 fails { markitdown.co
     sheet_between(b, first, last)
 }
 
-priv fn sheet_between(b: Book, first: u64, last: u64) -> i64 {
+priv fn sheet_between(b: Book, first: u64, last: u64) -> i64 requires first <= last && last < b.all_sheets.len() {
     let (x, y) = (b.all_sheets[first], b.all_sheets[last])
     if x < 0 || x > y { -3 } else { x }
 }
 
-priv fn i16_at(d: [u8], at: u64) -> i64 { (u16_at(d, at) ^ 0x8000).to_i64() - 0x8000 }
+priv fn i16_at(d: [u8], at: u64) -> i64 requires at < d.len() && d.len() - at >= 2 { (u16_at(d, at) ^ 0x8000).to_i64() - 0x8000 }
 
 /// `get_externsheet_local_range_b57`, for the 14 bytes at `pos` of a 3D reference before BIFF 8.
 priv fn extern_sheet_range_7(b: Book, data: [u8], pos: i64) -> i64 fails { markitdown.core.Error } {
@@ -385,7 +385,7 @@ priv fn extern_sheet_range_7(b: Book, data: [u8], pos: i64) -> i64 fails { marki
 }
 
 /// What a formula knows besides its stack: whether anything in it is an error.
-priv fn refer_to(mut b: Book, target: i64, level: u64, mut any_err: bool) -> Operand fails { markitdown.core.Error } {
+priv fn refer_to(mut b: Book, target: i64, level: u64, mut any_err: bool) -> Operand fails { markitdown.core.Error } requires level <= MAX_NAME_LEVEL {
     let t = name_index(b, target)?
     if !b.names[t].evaluated { evaluate_name(mut b, t, level + 1)? }
     let res = UNKNOWN.clone()
@@ -401,8 +401,9 @@ priv fn refer_to(mut b: Book, target: i64, level: u64, mut any_err: bool) -> Ope
     res
 }
 
-/// The value of `tFuncVar` for `IF` and `CHOOSE`, which pick one of their arguments.
-priv fn chosen(function: u64, args: [Operand]) -> Operand fails { markitdown.core.Error } {
+/// The value of `tFuncVar` for `IF` and `CHOOSE`, which pick one of their arguments and take at
+/// least two.
+priv fn chosen(function: u64, args: [Operand]) -> Operand fails { markitdown.core.Error } requires args.len() >= 2 {
     let condition = args[0]
     let pick: u64 = 0
     if function == 1 {
@@ -422,7 +423,7 @@ priv fn chosen(function: u64, args: [Operand]) -> Operand fails { markitdown.cor
 }
 
 /// `evaluate_name_formula`.
-priv fn evaluate_name(mut b: Book, index: u64, level: u64) fails { markitdown.core.Error } {
+priv fn evaluate_name(mut b: Book, index: u64, level: u64) fails { markitdown.core.Error } requires index < b.names.len() {
     if level > MAX_NAME_LEVEL { fail xlrd_error("Excessive indirect references in NAME formula") }
     let data = b.names[index].formula.clone()
     let end = b.names[index].formula_len
@@ -550,7 +551,7 @@ priv fn plain_token(mut b: Book, data: [u8], pos: i64, opcode: u8, fixed: i64, m
 }
 
 /// `tNameX`: a name through an EXTERNSHEET entry.
-priv fn extern_name(mut b: Book, data: [u8], pos: i64, index: u64, level: u64, mut any_err: bool) -> Operand fails { markitdown.core.Error } {
+priv fn extern_name(mut b: Book, data: [u8], pos: i64, index: u64, level: u64, mut any_err: bool) -> Operand fails { markitdown.core.Error } requires level <= MAX_NAME_LEVEL {
     let new = b.biff_version >= 80
     need(data, pos + 1, if new { 4 } else { 12 })?
     let at = (pos + 1).to_u64()

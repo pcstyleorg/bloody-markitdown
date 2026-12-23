@@ -47,11 +47,11 @@ priv fn compdoc_error(message: str) -> markitdown.core.Error { markitdown.core.f
 
 priv fn zero_division() -> markitdown.core.Error { markitdown.core.failed("ZeroDivisionError", "integer division or modulo by zero") }
 
-/// Python's `a // b` for `b != 0`.
-priv fn floordiv(a: i64, b: i64) -> i64 { std.i64.div_floor(a, b) }
+/// Python's `a // b`.
+priv fn floordiv(a: i64, b: i64) -> i64 requires b > 0 { std.i64.div_floor(a, b) }
 
-/// `unpack("<%di" % n, mem[at:at+size])`, appended to `out`.
-priv fn unpack_sids(mem: [u8], at: i64, size: i64, n: i64, mut out: Vec<i64>) fails { markitdown.core.Error } {
+/// `unpack("<%di" % n, mem[at:at+size])`, appended to `out`. Sectors hold at most 2^20 bytes.
+priv fn unpack_sids(mem: [u8], at: i64, size: i64, n: i64, mut out: Vec<i64>) fails { markitdown.core.Error } requires size >= 0 && size <= 0x100000 && n >= 0 && n <= 0x40000 {
     let s = span(mem.len(), at, at + size)
     let want = (n * 4).to_u64()
     if s.hi - s.lo != want { fail markitdown.core.failed("error", "unpack requires a buffer of $want bytes") }
@@ -201,7 +201,7 @@ priv fn dir_node(dent: [u8]) -> DirNode fails { markitdown.core.Error } {
 }
 
 /// `_build_family_tree`.
-priv fn build_family_tree(mut dirlist: Vec<DirNode>, parent: u64, child: i64, depth: u64) fails { markitdown.core.Error } {
+priv fn build_family_tree(mut dirlist: Vec<DirNode>, parent: u64, child: i64, depth: u64) fails { markitdown.core.Error } requires parent < dirlist.len() {
     if depth >= MAX_TREE_DEPTH { fail markitdown.core.failed("RecursionError", "maximum recursion depth exceeded") }
     if child < 0 { return }
     if child.to_u64() >= dirlist.len() { fail list_index() }
@@ -254,7 +254,7 @@ priv fn get_stream(mut cd: CompDoc, file: [u8], base: i64, short: bool, sec_size
 priv fn lower_for_match(s: str) -> str { std.text.lower(s).replace("\u{212A}", "k") }
 
 /// `CompDoc._dir_search` for a one-part path.
-priv fn dir_search(cd: CompDoc, name: str) -> Option<u64> fails { markitdown.core.Error } {
+priv fn dir_search(cd: CompDoc, name: str) -> Option<u64> fails { markitdown.core.Error } requires cd.dirlist.len() > 0 {
     let want = std.text.lower(name)
     for child in cd.dirlist[0].children {
         if lower_for_match(cd.dirlist[child].name) == want {
@@ -268,7 +268,7 @@ priv fn dir_search(cd: CompDoc, name: str) -> Option<u64> fails { markitdown.cor
 }
 
 /// `CompDoc.locate_named_stream`: `.None` when there is no such stream.
-priv fn locate_named_stream(mut cd: CompDoc, file: [u8], qname: str) -> Option<Located> fails { markitdown.core.Error } {
+priv fn locate_named_stream(mut cd: CompDoc, file: [u8], qname: str) -> Option<Located> fails { markitdown.core.Error } requires cd.dirlist.len() > 0 {
     let .Some(did) = dir_search(cd, qname)? else { return .None }
     let first_sid = cd.dirlist[did].first_sid
     let tot_size = cd.dirlist[did].tot_size
