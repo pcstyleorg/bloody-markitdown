@@ -46,7 +46,7 @@ priv fn convert_guessed(
                 markitdown.core.Error.Limit(message) => fail markitdown.core.Error.Limit(message),
                 e => {
                     attempts += 1
-                    report.push(attempt_line(c, if on_disk { as_file_error(e) } else { e }))
+                    report.push(attempt_line(c, if on_disk && reads_file(c) { as_file_error(e) } else { e }))
                     continue
                 },
             }
@@ -55,6 +55,15 @@ priv fn convert_guessed(
     }
     if attempts > 0 { fail markitdown.core.Error.AllFailed("File conversion failed after $attempts attempts:\n$report") }
     fail markitdown.core.Error.Unsupported(NO_CONVERTER)
+}
+
+/// Whether the original's converter seeks in the file it is given. The PDF converters copy it to
+/// memory first.
+priv fn reads_file(c: Converter) -> bool {
+    match c {
+        .Pdf | .Ocr(.Pdf) => false,
+        _ => true,
+    }
 }
 
 /// The converters report a seek before the start as Python's in-memory streams do. The original

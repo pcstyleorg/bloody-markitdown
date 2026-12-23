@@ -145,3 +145,11 @@ test "an archive cut at the start fails as its source does" {
         assert failure_report(md, whole[7..], on_disk).contains("threw OSError with message: [Errno 22] Invalid argument\n")
     }
 }
+
+test "a PDF on disk fails as one in memory" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("pkg/pdf/testdata/cases/negative_length.pdf")?
+        let on_disk = markitdown.core.StreamInfo { extension: .Some(".pdf"), local_path: .Some("a.pdf") }
+        assert failure_report(MarkItDown.new(), data, on_disk).contains("threw ValueError with message: negative seek value -635\n")
+    }
+}

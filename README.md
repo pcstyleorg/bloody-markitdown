@@ -55,7 +55,7 @@ Network:
 
 Documents:
 
-- pdfminer breaks some ties between text boxes by memory address, so the original's text can change from run to run on such pages. The port always gives one of those results.
+- pdfminer breaks some ties between text boxes by memory address, so the original's text can change from run to run on such pages. The port breaks those ties by the order in which the boxes were created, so its text never changes.
 - File extensions map to MIME types through Python's built-in table; `/etc/mime.types` is not read.
 - Damaged files give the original's output or its error message, as far as thousands of randomly damaged ones can show. The rest differ in the wording of an error. XML in an encoding Blood has no table for, such as VISCII or EUC-TW, counts as unsupported.
 
