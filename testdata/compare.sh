@@ -20,6 +20,9 @@ mkdir -p "$out"
 export EXIFTOOL_PATH=
 # The ZIP converter prints the path it was given, and the expected files hold bare names.
 cd "$root/testdata/files" || exit 2
+# macOS 26 and older have no `timeout`.
+limit="timeout 120"
+command -v timeout >/dev/null || limit=
 
 total=0
 different=0
@@ -29,7 +32,7 @@ compare() {
     want=$expected/$1$2
     got=$out/$1$2
     total=$((total + 1))
-    timeout 120 "$program" ${3:+"$3"} "$1" -o "$got.md" </dev/null >"$got.stdout" 2>"$got.stderr"
+    $limit "$program" ${3:+"$3"} "$1" -o "$got.md" </dev/null >"$got.stdout" 2>"$got.stderr"
     status=$?
     if [ -e "$want.error" ]; then
         # The exception's name and text, without the module that a traceback puts before the name.
