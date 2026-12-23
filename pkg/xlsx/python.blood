@@ -122,7 +122,7 @@ priv fn repr(s: str) -> str {
     out
 }
 
-priv fn hex_digit(n: u32) -> str {
+priv fn hex_digit(n: u32) -> str requires n < 16 {
     let i = n.to_u64()
     "0123456789abcdef"[i..i + 1].clone()
 }

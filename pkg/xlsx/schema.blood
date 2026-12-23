@@ -228,7 +228,7 @@ priv struct Keywords {
     extra: Vec<(str, Val)> = []
 }
 
-priv fn Keywords.set(mut k: Keywords, class: Class, name: str, move v: Val) {
+priv fn Keywords.set(mut k: Keywords, class: Class, name: str, move v: Val) requires k.values.len() == class.params.len() {
     for i in 0..class.params.len() {
         if class.params[i].name == name {
             k.values[i] = .Some(move v)
@@ -249,7 +249,7 @@ priv fn Keywords.set(mut k: Keywords, class: Class, name: str, move v: Val) {
     }
 }
 
-priv fn Keywords.get(k: Keywords, class: Class, name: str) -> Option<Val> {
+priv fn Keywords.get(k: Keywords, class: Class, name: str) -> Option<Val> requires k.values.len() == class.params.len() {
     for i in 0..class.params.len() {
         if class.params[i].name == name { return k.values[i].clone() }
     }
@@ -279,7 +279,7 @@ priv fn Schema.class(s: Schema, name: str) -> view Class { s.classes[s.index.get
 
 /// The attributes, in the order the original adds them: those with a namespace it knows move to
 /// the end, and so do those it renames.
-priv fn read_attributes(class: Class, d: markitdown.xmldom.Doc, id: u64, mut k: Keywords) {
+priv fn read_attributes(class: Class, d: markitdown.xmldom.Doc, id: u64, mut k: Keywords) requires k.values.len() == class.params.len() {
     let renamed: Vec<(str, Val)> = []
     for a in d.attributes(id) {
         if d.attr_uri(a) != "" || d.is_declaration(a) { continue }
@@ -298,7 +298,7 @@ priv fn read_attributes(class: Class, d: markitdown.xmldom.Doc, id: u64, mut k: 
     for r in renamed { k.set(class, r.0, r.1.clone()) }
 }
 
-priv fn Schema.read_children(s: Schema, class: Class, d: markitdown.xmldom.Doc, id: u64, reader: Reader, mut k: Keywords) fails { markitdown.core.Error } {
+priv fn Schema.read_children(s: Schema, class: Class, d: markitdown.xmldom.Doc, id: u64, reader: Reader, mut k: Keywords) fails { markitdown.core.Error } requires k.values.len() == class.params.len() {
     if class.path.ends_with(".DefinedName") {
         if node_text(d, id, reader) is .Some(text) { k.set(class, "attr_text", .Str(text)) }
     }
@@ -368,7 +368,7 @@ priv fn no_expected_type(kind: str) -> markitdown.core.Error {
 }
 
 /// `cls(**attrib)`.
-priv fn Schema.init(s: Schema, class: Class, name: str, k: Keywords) fails { markitdown.core.Error } {
+priv fn Schema.init(s: Schema, class: Class, name: str, k: Keywords) fails { markitdown.core.Error } requires k.values.len() == class.params.len() {
     if k.unknown is .Some(u) { fail type_error("${class.init}.__init__() got an unexpected keyword argument '$u'") }
     let missing: Vec<str> = []
     for i in 0..class.params.len() {
@@ -415,7 +415,7 @@ priv fn has_default(class: Class, name: str) -> bool {
 }
 
 /// `Type.__init__() missing 2 required positional arguments: 'a' and 'b'`.
-priv fn missing_message(init: str, names: Vec<str>) -> str {
+priv fn missing_message(init: str, names: Vec<str>) -> str requires names.len() > 0 {
     let n = names.len()
     let list = names[n - 1].clone()
     if n == 2 { list = "${names[0]} and ${names[1]}" }
@@ -424,7 +424,7 @@ priv fn missing_message(init: str, names: Vec<str>) -> str {
 }
 
 /// The branches of `Color.__init__` before the tint.
-priv fn init_color(class: Class, k: Keywords) fails { markitdown.core.Error } {
+priv fn init_color(class: Class, k: Keywords) fails { markitdown.core.Error } requires k.values.len() == class.params.len() {
     for name in ["index", "indexed", "theme", "auto", "rgb"] {
         let v = k.get(class, name) ?? .Nothing
         if v is .Nothing { continue }
@@ -436,7 +436,7 @@ priv fn init_color(class: Class, k: Keywords) fails { markitdown.core.Error } {
 }
 
 /// The descriptor's `__set__`.
-priv fn assign(class: Class, f: Field, v: Val, k: Keywords) fails { markitdown.core.Error } {
+priv fn assign(class: Class, f: Field, v: Val, k: Keywords) fails { markitdown.core.Error } requires k.values.len() == class.params.len() {
     if v is .Nothing && f.nullable && !(f.kind is .Sequence(_) | .NestedSequence(_) | .ValueSequence) { return }
     match f.kind {
         .Any | .AsText | .Bool => {},

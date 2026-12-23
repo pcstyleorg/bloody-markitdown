@@ -140,7 +140,7 @@ priv fn tree_error(e: markitdown.xmldom.Error) -> markitdown.core.Error {
 /// `data` with all elements read so far turned into spaces, except the start tags still open. The
 /// token expat refuses stays on its line and column with everything that bears on it, while a
 /// large part does not become a document of all its elements just to name the error.
-priv fn Stream.remainder(s: Stream, data: [u8]) -> Vec<u8> {
+priv fn Stream.remainder(s: Stream, data: [u8]) -> Vec<u8> requires s.input.skip <= data.len() {
     if !s.started { return data.to_vec() }
     let c = Copier { out: data[..s.input.skip].to_vec(), at: 0, source: s.input.skip }
     copy_to(mut c, s.input, data, s.root_end, true)
@@ -251,11 +251,11 @@ priv fn names_one_of(names: [str], name: str) -> bool {
     false
 }
 
-priv fn Stream.feed(mut s: Stream, data: [u8]) {
+priv fn Stream.feed(mut s: Stream, data: [u8]) requires s.input.skip <= data.len() {
     if s.input.text is .Some(text) { push_chunk(mut s.scan, mut s.fed, text) } else { push_chunk(mut s.scan, mut s.fed, data[s.input.skip..]) }
 }
 
-priv fn push_chunk(mut scan: xml.Scanner, mut fed: u64, text: [u8]) {
+priv fn push_chunk(mut scan: xml.Scanner, mut fed: u64, text: [u8]) requires fed <= text.len() {
     let to = std.num.min<u64>(fed + CHUNK, text.len())
     if fed < to { scan.push(text[fed..to]) }
     fed = to

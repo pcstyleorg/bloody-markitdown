@@ -23,7 +23,7 @@ priv fn column_index(name: str) -> u64 fails { markitdown.core.Error } {
 
 /// The column `coordinate_to_tuple` finds in a cell's `r`. Its row has to be a number, and is
 /// then ignored: the row element decides.
-priv fn coordinate_column(r: str) -> u64 fails { markitdown.core.Error } {
+priv fn coordinate_column(r: str) -> u64 fails { markitdown.core.Error } requires r.len() > 0 {
     let b: [u8] = r
     let i: u64 = 0
     while i < b.len() && !is_digit(b[i]) { i += 1 }
@@ -47,7 +47,7 @@ priv struct Corners {
 const HUGE_ROW: u64 = 1_000_000_000
 
 /// `[$]?([A-Za-z]{1,3})?[$]?(\d+)?` at `i`, moved past what matched.
-priv fn corner(b: [u8], mut i: u64, mut col: Option<str>, mut row: Option<u64>) {
+priv fn corner(b: [u8], mut i: u64, mut col: Option<str>, mut row: Option<u64>) requires i <= b.len() {
     if byte_at(b, i) == '$' { i += 1 }
     let from = i
     while i < from + 3 && is_letter(byte_at(b, i)) { i += 1 }

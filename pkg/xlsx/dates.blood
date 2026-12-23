@@ -18,7 +18,7 @@ const MAX_DURATION_DAYS: i64 = 106_751_990
 /// `from_excel`: what a number in a date cell means, or `.None` where the original finds it
 /// outside the limits for dates. Durations beyond `MAX_DURATION_DAYS` count as outside too, though
 /// Python can hold ten times as much.
-priv fn from_excel(value: Number, epoch: i64, duration: bool) -> Option<markitdown.sheet.Cell> {
+priv fn from_excel(value: Number, epoch: i64, duration: bool) -> Option<markitdown.sheet.Cell> requires WINDOWS_EPOCH <= epoch && epoch <= MAC_EPOCH {
     if duration { return .Some(.Delta(to_milliseconds(days_to_micros(value)?))) }
     let day: i64 = 0
     let fraction: f64 = 0.0
@@ -109,7 +109,7 @@ priv fn to_milliseconds(t: i64) -> i64 {
 }
 
 /// Days from 1970-01-01 to a date (Howard Hinnant's `days_from_civil`).
-priv fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+priv fn days_from_civil(year: i64, month: i64, day: i64) -> i64 requires 1 <= year && year <= 9999 && 1 <= month && month <= 12 && 1 <= day && day <= 31 {
     let y = if month <= 2 { year - 1 } else { year }
     let era = y / 400
     let yoe = y - era * 400
@@ -127,8 +127,8 @@ priv fn days_in_month(year: i64, month: i64) -> i64 {
 }
 
 /// The number written with exactly `n` digits at `i`.
-priv fn fixed_digits(b: [u8], i: u64, n: u64) -> Option<i64> {
-    if i + n > b.len() { return .None }
+priv fn fixed_digits(b: [u8], i: u64, n: u64) -> Option<i64> requires n <= 4 {
+    if n > b.len() || i > b.len() - n { return .None }
     let out: i64 = 0
     for k in i..i + n {
         if !is_digit(b[k]) { return .None }
@@ -174,7 +174,7 @@ priv fn checked_date(y: i64, m: i64, d: i64) -> i64 fails { markitdown.core.Erro
     days_from_civil(y, m, d)
 }
 
-priv fn iso_time(b: [u8], i: u64) -> Option<i64> fails { markitdown.core.Error } {
+priv fn iso_time(b: [u8], i: u64) -> Option<i64> fails { markitdown.core.Error } requires i <= b.len() {
     let .Some(h) = fixed_digits(b, i, 2) else { return .None }
     let .Some(m) = fixed_digits(b, i + 3, 2) else { return .None }
     if b[i + 2] != ':' { return .None }
@@ -193,7 +193,7 @@ priv fn iso_time(b: [u8], i: u64) -> Option<i64> fails { markitdown.core.Error }
 }
 
 /// Up to three decimals after a point at `i`, as the original turns them into microseconds.
-priv fn iso_fraction(b: [u8], i: u64) -> i64 {
+priv fn iso_fraction(b: [u8], i: u64) -> i64 requires i <= b.len() {
     if byte_at(b, i) != '.' || !is_digit(byte_at(b, i + 1)) { return 0 }
     let text = "0."
     let k = i + 1
@@ -299,7 +299,7 @@ priv fn strip_literals(fmt: str) -> str {
 }
 
 /// Where the text quoted from `i` ends, or 0. It does not run past a line.
-priv fn quoted_end(b: [u8], i: u64) -> u64 {
+priv fn quoted_end(b: [u8], i: u64) -> u64 requires i < b.len() ensures { r => r == 0 || (i < r && r <= b.len()) } {
     let k = i + 1
     while k < b.len() && b[k] != '\n' {
         if b[k] == '"' { return k + 1 }
@@ -308,7 +308,7 @@ priv fn quoted_end(b: [u8], i: u64) -> u64 {
     0
 }
 
-priv fn bracket_end(b: [u8], i: u64) -> u64 {
+priv fn bracket_end(b: [u8], i: u64) -> u64 requires i < b.len() ensures { r => r == 0 || (i < r && r <= b.len()) } {
     let k = i + 1
     while k < b.len() {
         if b[k] == ']' { return k + 1 }
@@ -318,7 +318,7 @@ priv fn bracket_end(b: [u8], i: u64) -> u64 {
 }
 
 /// Where a group such as `[h]` or `[ss]` starting at `i` ends, or 0.
-priv fn elapsed_end(b: [u8], i: u64, any_case: bool) -> u64 {
+priv fn elapsed_end(b: [u8], i: u64, any_case: bool) -> u64 requires i < b.len() ensures { r => r == 0 || (i < r && r <= b.len()) } {
     let c = byte_at(b, i + 1)
     let low = if any_case && c >= 'A' && c <= 'Z' { c + 32 } else { c }
     if low != 'h' && low != 'm' && low != 's' { return 0 }
