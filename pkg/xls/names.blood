@@ -263,7 +263,7 @@ priv fn binary(op: u8, mut stack: Vec<Operand>) fails { markitdown.core.Error } 
 
 /// `float(s)`. Digits from other scripts, which Python also reads, are refused here.
 priv fn python_float(s: str) -> f64 fails { markitdown.core.Error } {
-    let t = markitdown.core.strip(s).clone()
+    let t = markitdown.core.strip(s).to_owned()
     let bad = markitdown.core.failed("ValueError", "could not convert string to float: ${py_repr(s)}")
     let from: u64 = if t.starts_with("+") || t.starts_with("-") { 1 } else { 0 }
     let rest = std.text.lower(t[from..])

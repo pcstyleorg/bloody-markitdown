@@ -117,7 +117,7 @@ priv fn process_text(dom: markitdown.html.Dom, id: u64, parents: Parents, frame:
         text = text[text.skip_bytes(0, { b => is_ascii_blank(b) })..].clone()
     }
     if is_block_or_pre(dom, node.next) || (in_block && is_falsy(dom, node.next)) {
-        text = markitdown.core.rstrip(text).clone()
+        text = markitdown.core.rstrip(text).to_owned()
     }
     text
 }
@@ -279,7 +279,7 @@ priv struct Chomped { prefix: str, text: str, suffix: str }
 priv fn chomp(text: str) -> Chomped {
     Chomped {
         prefix: if text.starts_with(" ") { " " } else { "" }
-        text: markitdown.core.strip(text).clone()
+        text: markitdown.core.strip(text).to_owned()
         suffix: if text.ends_with(" ") { " " } else { "" }
     }
 }
@@ -468,7 +468,7 @@ priv fn colspan(dom: markitdown.html.Dom, id: u64) -> u64 fails { markitdown.cor
 }
 
 priv fn convert_cell(dom: markitdown.html.Dom, id: u64, text: str) -> str fails { markitdown.core.Error } {
-    let trimmed = markitdown.core.strip(text).clone()
+    let trimmed = markitdown.core.strip(text).to_owned()
     " ${trimmed.replace("\n", " ")}${std.text.repeat(" |", colspan(dom, id)?)}"
 }
 

@@ -83,14 +83,14 @@ priv fn replay(f: Fixture) -> str fails { markitdown.core.Error } {
                 if !markitdown.core.strip(content).is_empty() { chunks.append(content, mut budget)? }
             },
             .None => {
-                let text = markitdown.core.strip(page.text).clone()
+                let text = markitdown.core.strip(page.text).to_owned()
                 if !text.is_empty() { chunks.append(text, mut budget)? }
             },
         }
     }
     let markdown = if forms == 0 { f.miner.clone() } else {
         let joined = chunks.join(budget)?
-        markitdown.core.strip(joined).clone()
+        markitdown.core.strip(joined).to_owned()
     }
     if markdown.is_empty() { markdown = f.miner.clone() }
     merge_partial_numbering_lines(markdown)

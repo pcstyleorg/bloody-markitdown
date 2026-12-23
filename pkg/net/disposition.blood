@@ -34,8 +34,8 @@ priv fn get_params(value: str) -> Vec<(str, Param)> fails { Error } {
     let raw: Vec<(str, str)> = []
     for p in parse_param(value) {
         match find_at(p, "=", 0) {
-            .Some(eq) => raw.push((markitdown.core.strip(p[..eq].clone()).clone(), markitdown.core.strip(p[eq + 1..].clone()).clone())),
-            .None => raw.push((markitdown.core.strip(p).clone(), "")),
+            .Some(eq) => raw.push((markitdown.core.strip(p[..eq].clone()).to_owned(), markitdown.core.strip(p[eq + 1..].clone()).to_owned())),
+            .None => raw.push((markitdown.core.strip(p).to_owned(), "")),
         }
     }
     let decoded = decode_params(raw)?
@@ -78,13 +78,13 @@ priv fn parse_param(value: str) -> Vec<str> {
             .Some(i) => {
                 let key_part: str = s[start..i].clone()
                 let value_part: str = s[i + 1..stop].clone()
-                let key: str = markitdown.core.rstrip(key_part).clone()
-                let val: str = markitdown.core.lstrip(value_part).clone()
+                let key: str = markitdown.core.rstrip(key_part).to_owned()
+                let val: str = markitdown.core.lstrip(value_part).to_owned()
                 "${std.text.ascii_lower_str(key)}=$val"
             },
             .None => s[start..stop].clone(),
         }
-        out.push(markitdown.core.strip(f).clone())
+        out.push(markitdown.core.strip(f).to_owned())
         start = stop
     }
     out

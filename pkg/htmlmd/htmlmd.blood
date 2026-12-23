@@ -37,7 +37,7 @@ priv fn convert_page(data: [u8], charset: Option<str>, opts: markitdown.core.Opt
         _ => ?,
     }
     markitdown.core.Converted {
-        markdown: markitdown.core.strip(text).clone()
+        markdown: markitdown.core.strip(text).to_owned()
         title: if dom.find(markitdown.html.ROOT, "title") is .Some(title) { dom.string(title) } else { .None }
     }
 }

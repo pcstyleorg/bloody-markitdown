@@ -67,7 +67,7 @@ priv fn convert_open(r: markitdown.archive.Reader, opts: markitdown.core.Options
         let mimetype: Option<str> = if extension == ".html" { .Some("text/html") } else if extension == ".xhtml" { .Some("application/xhtml+xml") } else { .None }
         let chapter = markitdown.core.StreamInfo { mimetype, extension: .Some(extension), filename: .Some(filename) }
         let converted = markitdown.htmlmd.convert(bytes, chapter, opts)?
-        parts.push(markitdown.core.strip(converted.markdown).clone())
+        parts.push(markitdown.core.strip(converted.markdown).to_owned())
     }
 
     let lines: Vec<str> = []
@@ -117,7 +117,7 @@ pub fn elements_by_tag_name(doc: markitdown.xmldom.Doc, name: str) -> Vec<u64> {
 pub fn all_texts(doc: markitdown.xmldom.Doc, name: str) -> Vec<str> {
     let out: Vec<str> = []
     for n in elements_by_tag_name(doc, name) {
-        let text = markitdown.core.strip(doc.text(n)).clone()
+        let text = markitdown.core.strip(doc.text(n)).to_owned()
         if text != "" { out.push(text) }
     }
     out

@@ -180,7 +180,7 @@ priv fn push_children(doc: markitdown.xmldom.Doc, id: u64, mut stack: Vec<Step>)
 /// is plain text, inline XML is markup and anything else is base64. RFC 4287 sections 3.1 and
 /// 4.1.3.1.
 priv fn atom_content_kind(content_type: str, allow_media_types: bool) -> Kind {
-    let t = std.text.ascii_lower_str(markitdown.core.strip(content_type).clone())
+    let t = std.text.ascii_lower_str(markitdown.core.strip(content_type).to_owned())
     if t == "" || t == "text" { return .Text }
     if t == "html" { return .Html }
     if t == "xhtml" { return .Xhtml }
@@ -212,7 +212,7 @@ priv fn atom_content(doc: markitdown.xmldom.Doc, entry: u64, tag: str) -> (Optio
         }
         text = "${lines[0]}\n${dedent(rest)}"
     }
-    (.Some(markitdown.core.strip(text).clone()), false)
+    (.Some(markitdown.core.strip(text).to_owned()), false)
 }
 
 /// Python's `s.splitlines()`.

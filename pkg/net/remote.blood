@@ -245,12 +245,12 @@ pub fn response_stream_info(url: str, headers: http.ClientHeaders) -> markitdown
     let charset: Option<str> = .None
     if header_value(headers, "content-type") is .Some(ct) {
         let parts = ct.split(";")
-        mimetype = .Some(markitdown.core.strip(parts[0]).clone())
+        mimetype = .Some(markitdown.core.strip(parts[0]).to_owned())
         for i in 1..parts.len() {
             let part = parts[i]
             if markitdown.core.strip(part).starts_with("charset=") {
                 let pieces = part.split("=")
-                let cs: str = markitdown.core.strip(pieces[1]).clone()
+                let cs: str = markitdown.core.strip(pieces[1]).to_owned()
                 if cs.len() > 0 { charset = .Some(cs) }
             }
         }

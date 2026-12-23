@@ -85,7 +85,7 @@ pub fn fetch(uri: str, limits: markitdown.core.PdfLimits) -> Fetched needs { std
 /// `fetch` with the caller's `stream_info`, which the original merges into its first guess
 /// before the PDF limit is applied.
 pub fn fetch_hinted(uri: str, hints: markitdown.core.StreamInfo, limits: markitdown.core.PdfLimits) -> Fetched needs { std.sys.Fs, http.Client } fails { Error } {
-    let u: str = markitdown.core.strip(uri).clone()
+    let u: str = markitdown.core.strip(uri).to_owned()
     let scheme = py_urlparse(u)?.scheme
     if scheme == "file" {
         let fp = file_uri_to_path(u)?

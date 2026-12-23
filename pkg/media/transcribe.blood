@@ -28,7 +28,7 @@ pub fn transcribe_audio(data: [u8], audio_format: str, language: str) -> str nee
         fail markitdown.core.failed("ValueError", "Unsupported audio format: $audio_format")
     }
     let transcript = recognize_google(audio, language)?
-    let text = markitdown.core.strip(transcript).clone()
+    let text = markitdown.core.strip(transcript).to_owned()
     if text == "" { "[No speech detected]" } else { text }
 }
 

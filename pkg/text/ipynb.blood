@@ -125,7 +125,7 @@ priv fn heading_title(doc: JsonDoc, source: Option<u64>) -> Option<str> {
     }
     for line in lines {
         let t = doc.nodes[line].text
-        if t.starts_with("# ") { return .Some(markitdown.core.strip(t[2..]).clone()) }
+        if t.starts_with("# ") { return .Some(markitdown.core.strip(t[2..]).to_owned()) }
     }
     .None
 }

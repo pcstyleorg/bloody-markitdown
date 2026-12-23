@@ -53,7 +53,7 @@ pub fn convert_wikipedia(data: [u8], info: markitdown.core.StreamInfo, opts: mar
     if title_elm is .Some(t) { main_title = .Some(dom.get_text(t, "", false)) }
     if main_title is .Some(m) && !m.is_empty() {
         let stripped = markitdown.core.strip(m)
-        main_title = if stripped.is_empty() { .None } else { .Some(stripped.clone()) }
+        main_title = if stripped.is_empty() { .None } else { .Some(stripped.to_owned()) }
     }
     let markdown: str = match main_title {
         .Some(m) if !m.is_empty() => "# $m\n\n",

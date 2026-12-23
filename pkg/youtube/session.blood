@@ -286,7 +286,7 @@ pub fn requote_uri(uri: str) -> str {
 /// `PreparedRequest.prepare_url(url)` for the `http(s)` URLs this package sends. Hosts are
 /// lowercased but not IDNA-encoded.
 pub fn prepare_url(raw: str) -> str fails { markitdown.core.Error } {
-    let url = markitdown.core.strip(raw).clone()
+    let url = markitdown.core.strip(raw).to_owned()
     if url.contains(":") && !std.text.ascii_lower_str(url).starts_with("http") { return url }
     let scheme_end = find_opt(url, "://")
     let .Some(se) = scheme_end else {

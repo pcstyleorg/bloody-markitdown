@@ -19,7 +19,7 @@ priv fn run(argv: Vec<str>) -> u8 needs { http.Client, markitdown.core.Llm, std.
         if args.list_plugins { fail Exit { status: 0, out: PLUGIN_LIST } }
         let md = configure(args)?
         let text = convert(md, args, hint)?
-        write_result(args, text)?
+        write_result(args, move text)?
         Exit { status: 0 }
     } catch {
         e => e,
@@ -67,7 +67,7 @@ priv fn read_hint(args: Args) -> markitdown.core.StreamInfo fails { Exit } {
 /// The text without surrounding whitespace, or `.None` when nothing is left.
 priv fn stripped(text: Option<str>) -> Option<str> {
     let .Some(given) = text else { return .None }
-    let inner = markitdown.core.strip(given).clone()
+    let inner = markitdown.core.strip(given).to_owned()
     if inner == "" { .None } else { .Some(inner) }
 }
 
@@ -90,7 +90,7 @@ priv fn configure(args: Args) -> markitdown.MarkItDown fails { Exit } {
         if args.filename is .None { fail refused("Filename is required when using Document Intelligence.") }
         let service = markitdown.azure.DocIntel { endpoint: endpoint.clone() }
         if args.docintel_model_id is .Some(model) && model != "" { service.model_id = model.clone() }
-        if args.docintel_features is .Some(names) && std.text.lower(markitdown.core.strip(names).clone()) != "none" { service.features = split_list(names) }
+        if args.docintel_features is .Some(names) && std.text.lower(markitdown.core.strip(names).to_owned()) != "none" { service.features = split_list(names) }
         if args.docintel_query_fields is .Some(names) { service.query_fields = split_list(names) }
         md.docintel = .Some(service)
     } else if args.use_cu {
@@ -130,16 +130,17 @@ priv fn convert(md: markitdown.MarkItDown, args: Args, hint: markitdown.core.Str
         markitdown.net.Error.Io { errno, message } => fail uncaught(os_error_name(errno ?? 0), message),
         std.sys.IoError { kind, .. } => fail uncaught_io(kind, .None),
     }
-    converted.markdown.clone()
+    move converted.markdown
 }
 
 /// `_handle_output`.
-priv fn write_result(args: Args, text: str) needs { std.sys.Fs, std.sys.Stdio } fails { Exit } {
+priv fn write_result(args: Args, move text: str) needs { std.sys.Fs, std.sys.Stdio } fails { Exit } {
     if args.output is .Some(path) && path != "" {
         write_file(path, text) catch { e => fail uncaught_io(e.kind, .Some(path.clone())) }
         return
     }
-    std.sys.Stdio.write_out("$text\n") catch { e => fail uncaught_io(e.kind, .None) }
+    text.push("\n")
+    std.sys.Stdio.write_out(text) catch { e => fail uncaught_io(e.kind, .None) }
 }
 
 /// `open(path, "w")` and `write`. This writes in place, so a link or a device stays what it is.

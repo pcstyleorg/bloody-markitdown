@@ -265,4 +265,4 @@ priv fn utf8_ignore(d: [u8]) -> str {
 }
 
 /// Python's `str.strip()`, as an owned string.
-priv fn py_strip(s: str) -> str { markitdown.core.strip(s).clone() }
+priv fn py_strip(s: str) -> str { markitdown.core.strip(s).to_owned() }

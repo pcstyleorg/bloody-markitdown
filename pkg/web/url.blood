@@ -352,7 +352,7 @@ pub fn bing_redirect_target(href: str) -> Option<str> fails { markitdown.core.Er
     for _ in 0..2 {
         if at < u.len() { at += std.text.decode_char(u, at).len }
     }
-    let encoded = markitdown.core.strip(u[at..])
+    let encoded = markitdown.core.strip(u[at..]).to_owned()
     encoded.push("==")
     if !is_ascii(encoded) { fail value_error("string argument should contain only ASCII characters") }
     let .Some(bytes) = b64decode_urlsafe(encoded) else { return .None }

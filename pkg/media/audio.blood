@@ -48,5 +48,5 @@ pub fn convert_audio(data: [u8], info: markitdown.core.StreamInfo, opts: markitd
             md.push(transcript)
         }
     }
-    markitdown.core.Converted { markdown: markitdown.core.strip(md).clone() }
+    markitdown.core.Converted { markdown: markitdown.core.strip(md).to_owned() }
 }

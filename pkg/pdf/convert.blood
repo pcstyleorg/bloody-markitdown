@@ -51,14 +51,14 @@ priv fn plumber_markdown(data: [u8], mut budget: markitdown.core.Budget) -> Opti
             },
             .None => {
                 let raw = page.extract_text()
-                let text = markitdown.core.strip(raw).clone()
+                let text = markitdown.core.strip(raw).to_owned()
                 if !text.is_empty() { chunks.append(text, mut budget)? }
             },
         }
     }
     if forms == 0 { return .None }
     let joined = chunks.join(budget)?
-    .Some(markitdown.core.strip(joined).clone())
+    .Some(markitdown.core.strip(joined).to_owned())
 }
 
 /// An open document and its pages, as `converter_utils._pdf.open_pdf` gives them to pdfplumber.

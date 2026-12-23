@@ -19,7 +19,7 @@ pub fn convert(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.co
         md.push_str("\n\n")
     }
     let text = md.to_str() ?? ""
-    markitdown.core.Converted { markdown: markitdown.core.strip(text).clone() }
+    markitdown.core.Converted { markdown: markitdown.core.strip(text).to_owned() }
 }
 
 /// `pd.read_excel(data, sheet_name=None, engine="xlrd")` up to the frames: each sheet's name and

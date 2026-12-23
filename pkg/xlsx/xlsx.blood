@@ -15,7 +15,7 @@ pub fn convert(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.co
     let book = read_tables(data, info, mut budget)?
     let out = ""
     for t in book.tables { push_table(mut out, t, opts)? }
-    markitdown.core.Converted { markdown: markitdown.core.strip(out).clone() }
+    markitdown.core.Converted { markdown: markitdown.core.strip(out).to_owned() }
 }
 
 /// `convert` with `XlsxConverter._image_to_html` overridden: `image` answers the HTML fragment
@@ -39,7 +39,7 @@ pub fn convert_with_images<E>(
         }
         if section != "" { push_html(mut out, "<h3>Images in this sheet:</h3>$section", opts)? }
     }
-    markitdown.core.Converted { markdown: markitdown.core.strip(out).clone() }
+    markitdown.core.Converted { markdown: markitdown.core.strip(out).to_owned() }
 }
 
 /// A worksheet's name and its table as HTML.

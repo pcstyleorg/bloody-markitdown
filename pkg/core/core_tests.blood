@@ -35,6 +35,7 @@ test "output cleanup trims lines and collapses blank runs" {
     assert normalize_output("a \r\n\r\n \u{A0}\r\n\nb\t\nc") == "a\n\nb\nc"
     assert normalize_output("\n\n\n\na\n\n\n") == "\n\na\n\n"
     assert normalize_output("") == ""
+    assert normalize_output("a\n\nb\n\n") == "a\n\nb\n\n" && normalize_output("é\u{3000}\n\u{1680}") == "é\n"
 }
 
 test "a limit once hit fails every later check" {

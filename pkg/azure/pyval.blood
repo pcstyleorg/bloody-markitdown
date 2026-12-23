@@ -63,7 +63,7 @@ priv fn number_from_text(text: str) -> PyVal {
 
 /// Python's `float(text)` for the forms JSON and the SDK produce, with overflow to infinity.
 pub fn parse_float(text: str) -> Option<f64> {
-    let t: str = markitdown.core.strip(text).clone()
+    let t: str = markitdown.core.strip(text).to_owned()
     let low = std.text.ascii_lower_str(t)
     if low == "inf" || low == "+inf" || low == "infinity" || low == "+infinity" { return .Some(1.0 / 0.0) }
     if low == "-inf" || low == "-infinity" { return .Some(-1.0 / 0.0) }

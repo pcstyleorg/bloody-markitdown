@@ -64,7 +64,7 @@ priv fn is_alnum_pair(h: str) -> bool {
 /// `prepare_url` for an `http:` or `https:` URL, failing as the `requests` exception would.
 /// Hosts that are not ASCII are refused: `requests` encodes them with IDNA.
 pub fn prepare_url(raw: str) -> str fails { Error } {
-    let url: str = markitdown.core.lstrip(raw).clone()
+    let url: str = markitdown.core.lstrip(raw).to_owned()
     if url.contains(":") && !std.text.ascii_lower_str(url).starts_with("http") {
         fail Error.Request("No connection adapters were found for ${py_repr(url)}")
     }

@@ -88,7 +88,7 @@ priv fn pages_markdown(data: [u8], ocr_on: bool, prompt: str, limits: Limits, mu
         let plumb = markitdown.pdfplumb.page_at(page, pages.geometries[i], pages.doctops[i])
         let pictures: Vec<Picture> = if ocr_on { page_pictures(mut pages.doc, page, plumb, encrypted, limits, mut budget)? } else { [] }
         if pictures.is_empty() {
-            let text = markitdown.core.strip(plumb.extract_text()).clone()
+            let text = markitdown.core.strip(plumb.extract_text()).to_owned()
             if text != "" { parts.append(text, mut budget)? }
             continue
         }
@@ -112,7 +112,7 @@ priv fn pages_markdown(data: [u8], ocr_on: bool, prompt: str, limits: Limits, mu
             }
         }
     }
-    let markdown = markitdown.core.strip(parts.join(budget)?).clone()
+    let markdown = markitdown.core.strip(parts.join(budget)?).to_owned()
     if markdown != "" { return markdown }
     markitdown.pdf.extract_text(data, mut budget)?
 }
@@ -144,14 +144,14 @@ priv fn text_lines(plumb: markitdown.pdfplumb.Page) -> Vec<Placed> {
     for k in order {
         let c = plumb.chars[k]
         if std.f64.abs(c.top - current_y) > 2.0 {
-            let text = markitdown.core.strip(line.finish()).clone()
+            let text = markitdown.core.strip(line.finish()).to_owned()
             if text != "" { out.push(Placed { y_pos: current_y, text, is_image: false }) }
             line = std.text.Builder.new()
             current_y = c.top
         }
         line.push_str(c.text)
     }
-    let text = markitdown.core.strip(line.finish()).clone()
+    let text = markitdown.core.strip(line.finish()).to_owned()
     if text != "" { out.push(Placed { y_pos: current_y, text, is_image: false }) }
     out
 }
@@ -319,7 +319,7 @@ priv fn ocr_full_pages(data: [u8], prompt: str, limits: Limits, mut budget: mark
         match (try full_page(mut pages, i, encrypted, prompt, limits, mut budget)) {
             .Ok(result) => {
                 parts.check_addition(markitdown.core.char_len(result.text) + 24, mut budget)?
-                let text = markitdown.core.strip(result.text).clone()
+                let text = markitdown.core.strip(result.text).to_owned()
                 if text != "" {
                     parts.append("*[Image OCR]\n$text\n[End OCR]*", mut budget)?
                 } else {
@@ -333,7 +333,7 @@ priv fn ocr_full_pages(data: [u8], prompt: str, limits: Limits, mut budget: mark
             },
         }
     }
-    markitdown.core.strip(parts.join(budget)?).clone()
+    markitdown.core.strip(parts.join(budget)?).to_owned()
 }
 
 /// Python's `str(e)` for a failure.

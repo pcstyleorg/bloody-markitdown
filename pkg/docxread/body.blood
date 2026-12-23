@@ -81,7 +81,7 @@ priv fn read_comments(env: Env, name: str) -> Vec<Comment> fails { markitdown.co
 /// `element.attributes.get(name, "").strip() or None`.
 priv fn optional_attr(t: XTree, id: u64, name: str) -> Option<str> {
     let raw = x_attr(t, .Some(id), name) ?? ""
-    let v = markitdown.core.strip(raw).clone()
+    let v = markitdown.core.strip(raw).to_owned()
     if v == "" { .None } else { .Some(v) }
 }
 

@@ -34,11 +34,11 @@ pub fn convert_bing(data: [u8], info: markitdown.core.StreamInfo, opts: markitdo
             if bing_redirect_target(href)? is .Some(target) { dom.set_attr(a, "href", target) }
         }
         let converted = markitdown.htmlmd.convert_node(dom, result, opts)?
-        let md: str = markitdown.core.strip(converted).clone()
+        let md: str = markitdown.core.strip(converted).to_owned()
         let lines: Vec<str> = []
         for line in md.split("\n") {
             let l = markitdown.core.strip(line)
-            if !l.is_empty() { lines.push(l.clone()) }
+            if !l.is_empty() { lines.push(l.to_owned()) }
         }
         results.push(std.text.join(lines, "\n"))
     }

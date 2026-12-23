@@ -12,15 +12,13 @@ priv fn convert_zip(
     mut budget: markitdown.core.Budget,
 ) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error } {
     let archive = markitdown.archive.open(data, mut budget)?
-    let result = try convert_members(md, archive, opts, mut budget)
-    markitdown.archive.close(mut budget)
-    let members = match move result {
-        .Ok(text) => text,
-        .Err(e) => fail e,
-    }
     let source = set_or(set_or(info.url, info.local_path), info.filename)
     let path = set_or(source, .Some("(unknown)")) ?? ""
-    markitdown.core.Converted { markdown: markitdown.core.strip("Content from the zip file `$path`:\n\n$members").clone() }
+    let out = std.text.Builder.from_str("Content from the zip file `$path`:\n\n")
+    let result = try convert_members(md, archive, opts, mut budget, mut out)
+    markitdown.archive.close(mut budget)
+    result?
+    markitdown.core.Converted { markdown: markitdown.core.finish_stripped(move out) }
 }
 
 priv fn convert_members(
@@ -28,8 +26,8 @@ priv fn convert_members(
     archive: markitdown.archive.Reader,
     opts: markitdown.core.Options,
     mut budget: markitdown.core.Budget,
-) -> str needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error } {
-    let out = std.text.Builder.new()
+    mut out: std.text.Builder,
+) needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error } {
     for i in 0..archive.members.len() {
         budget.check()?
         let member = archive.members[i]
@@ -44,7 +42,8 @@ priv fn convert_members(
             markitdown.core.Error.Unsupported(_) | markitdown.core.Error.AllFailed(_) => continue,
             e => fail e,
         }
-        out.push_str("## File: ${member.name}\n\n${converted.markdown}\n\n")
+        out.push_str("## File: ${member.name}\n\n")
+        out.push_str(converted.markdown)
+        out.push_str("\n\n")
     }
-    out.finish()
 }

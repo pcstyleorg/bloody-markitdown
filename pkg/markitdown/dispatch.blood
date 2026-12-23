@@ -39,7 +39,7 @@ priv fn convert_guessed(
     if settled_by_extension(converters, md, data, hint) is .Some(settled) {
         let tried = try run_converter(settled.converter, md, data, settled.info, opts, mut budget)
         match move tried {
-            .Ok(found) => return normalized(found),
+            .Ok(found) => return normalized(move found),
             .Err(e) => early = .Some(e),
         }
     }
@@ -58,7 +58,7 @@ priv fn convert_guessed(
                 .None => try run_converter(c, md, data, info, opts, mut budget),
             }
             match move tried {
-                .Ok(found) => return normalized(found),
+                .Ok(found) => return normalized(move found),
                 .Err(markitdown.core.Error.Limit(message)) => fail markitdown.core.Error.Limit(message.clone()),
                 .Err(e) => {
                     attempts += 1
@@ -71,8 +71,8 @@ priv fn convert_guessed(
     fail markitdown.core.Error.Unsupported(NO_CONVERTER)
 }
 
-priv fn normalized(found: markitdown.core.Converted) -> markitdown.core.Converted {
-    markitdown.core.Converted { markdown: markitdown.core.normalize_output(found.markdown), title: found.title.clone() }
+priv fn normalized(move found: markitdown.core.Converted) -> markitdown.core.Converted {
+    markitdown.core.Converted { markdown: markitdown.core.normalize_output(move found.markdown), title: move found.title }
 }
 
 /// Whether the original's converter seeks in the file it is given. The PDF converters copy it to

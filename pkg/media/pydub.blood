@@ -293,7 +293,7 @@ priv fn extra_info(stderr: str) -> Vec<(u64, Vec<str>)> {
         let piece = ""
         for ch in content.chars() {
             if ch == ':' || ch == ',' {
-                if piece != "" { tokens.push(markitdown.core.strip(piece).clone()) }
+                if piece != "" { tokens.push(markitdown.core.strip(piece).to_owned()) }
                 piece = ""
             } else {
                 let b = std.text.Builder.new()
@@ -301,7 +301,7 @@ priv fn extra_info(stderr: str) -> Vec<(u64, Vec<str>)> {
                 piece.push(b.finish())
             }
         }
-        if piece != "" { tokens.push(markitdown.core.strip(piece).clone()) }
+        if piece != "" { tokens.push(markitdown.core.strip(piece).to_owned()) }
         out.push((id, tokens))
         i += if next_used { 2 } else { 1 }
     }

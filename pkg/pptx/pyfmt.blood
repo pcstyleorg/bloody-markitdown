@@ -60,7 +60,7 @@ priv fn strip_underscores(s: str) -> Option<str> {
 /// bigger integer. Non-ASCII digits, which Python also accepts, are refused.
 priv fn py_int(s: str) -> i64 fails { markitdown.core.Error } {
     let bad = markitdown.core.failed("ValueError", "invalid literal for int() with base 10: ${py_repr(s)}")
-    let t: str = markitdown.core.strip(s).clone()
+    let t: str = markitdown.core.strip(s).to_owned()
     let neg = false
     let body: str = t.clone()
     if t.starts_with("-") || t.starts_with("+") {
@@ -86,7 +86,7 @@ priv fn py_int(s: str) -> i64 fails { markitdown.core.Error } {
 /// Python's `float(s)`. Non-ASCII digits, which Python also accepts, are refused.
 priv fn py_float(s: str) -> f64 fails { markitdown.core.Error } {
     let bad = markitdown.core.failed("ValueError", "could not convert string to float: ${py_repr(s)}")
-    let t: str = markitdown.core.strip(s).clone()
+    let t: str = markitdown.core.strip(s).to_owned()
     let unsigned: str = if t.starts_with("-") || t.starts_with("+") { t[1..].clone() } else { t.clone() }
     let word = std.text.lower(unsigned)
     if word == "inf" || word == "infinity" || word == "nan" {
@@ -267,5 +267,5 @@ priv fn clean_alt(s: str) -> str {
         at += d.len
     }
     let done = out.finish()
-    markitdown.core.strip(done).clone()
+    markitdown.core.strip(done).to_owned()
 }

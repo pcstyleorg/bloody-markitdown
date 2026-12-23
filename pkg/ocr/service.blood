@@ -38,7 +38,7 @@ pub fn extract_text(picture: [u8], mimetype: Option<str>, prompt: str, limits: L
         markitdown.core.Error.AllFailed(m) => return Reading { text: "", error: .Some(m.clone()) },
     }
     let text = match answer {
-        .Some(t) => markitdown.core.strip(t).clone(),
+        .Some(t) => markitdown.core.strip(t).to_owned(),
         .None => "",
     }
     Reading { text }
@@ -66,7 +66,7 @@ pub fn image_fragment(picture: [u8], info: markitdown.core.StreamInfo, prompt: s
 
 /// The OCR text as an HTML paragraph, or `.None` when it is blank.
 priv fn wrap_html(text: str) -> Option<str> {
-    let t = markitdown.core.strip(text).clone()
+    let t = markitdown.core.strip(text).to_owned()
     if t == "" { return .None }
     let lines = t.replace("\r\n", "\n").replace("\r", "\n")
     let content = html_escape(lines).replace("\n", "<br>")

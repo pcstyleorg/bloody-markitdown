@@ -63,7 +63,7 @@ pub fn exiftool_metadata(data: [u8], path: Option<str>) -> Option<std.json.Value
     }
     let verify = markitdown.core.failed("RuntimeError", "Failed to verify ExifTool version.")
     if !(out.status is .Code { code: 0 }) { fail verify }
-    let version = markitdown.core.strip(out.stdout).clone()
+    let version = markitdown.core.strip(out.stdout).to_owned()
     let parts: Vec<i64> = []
     for piece in version.split(".") {
         let .Some(n) = py_int(piece) else { fail verify }

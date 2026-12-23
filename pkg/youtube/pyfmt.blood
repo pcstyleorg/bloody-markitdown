@@ -156,7 +156,7 @@ priv fn is_py_float_digits(s: str, from: u64, to: u64) -> bool {
 /// Python's `float(s)`: the value, or `ValueError` with Python's message. Digits from other
 /// scripts, which Python also reads, are refused here.
 pub fn py_float(s: str) -> f64 fails { markitdown.core.Error } {
-    let t: str = markitdown.core.strip(s).clone()
+    let t: str = markitdown.core.strip(s).to_owned()
     let bad = markitdown.core.failed("ValueError", "could not convert string to float: ${py_repr_str(s)}")
     let n = t.len()
     let at: u64 = 0

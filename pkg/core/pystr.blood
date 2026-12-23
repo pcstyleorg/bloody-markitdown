@@ -23,30 +23,39 @@ priv fn space_prefix(s: str) -> u64 {
     at
 }
 
-/// The byte offset after the last character that is not whitespace, or `from`.
-priv fn space_suffix(s: str, from: u64) -> u64 {
-    let end = s.len()
+/// The byte offset after the last character that is not whitespace, or `from`, in UTF-8 text.
+priv fn space_suffix(text: [u8], from: u64) -> u64 {
+    let end = text.len()
     while end > from {
         let start = end - 1
-        while start > from && s.byte(start) & 0xC0 == 0x80 { start -= 1 }
-        if !is_py_space(std.text.decode_char(s, start).c) { return end }
+        while start > from && text[start] & 0xC0 == 0x80 { start -= 1 }
+        if !is_py_space(scalar(text[start..end])) { return end }
         end = start
     }
     end
 }
 
+/// The character that `b` is the UTF-8 of.
+priv fn scalar(b: [u8]) -> u32 {
+    if b.len() == 1 { return b[0].to_u32() }
+    // The first byte starts with as many ones as there are bytes, and a zero.
+    let c = b[0].to_u32() & (0x7F >> b.len().to_u32())
+    for i in 1..b.len() { c = (c << 6) | (b[i] & 0x3F).to_u32() }
+    c
+}
+
 /// Python's `s.strip()`.
-pub fn strip(s: str) -> str {
+pub fn strip(s: str) -> view str {
     let from = space_prefix(s)
     let to = space_suffix(s, from)
     s[from..to]
 }
 
 /// Python's `s.lstrip()`.
-pub fn lstrip(s: str) -> str { s[space_prefix(s)..] }
+pub fn lstrip(s: str) -> view str { s[space_prefix(s)..] }
 
 /// Python's `s.rstrip()`.
-pub fn rstrip(s: str) -> str { s[..space_suffix(s, 0)] }
+pub fn rstrip(s: str) -> view str { s[..space_suffix(s, 0)] }
 
 /// Python's `len(s)`: characters, not bytes.
 pub fn char_len(s: str) -> u64 {
@@ -74,23 +83,53 @@ pub fn splitext(path: str) -> str {
     ""
 }
 
+/// Python's `strip()` for text that is complete now. It is copied only if whitespace goes from its
+/// start.
+pub fn finish_stripped(move out: std.text.Builder) -> str {
+    out.truncate(space_suffix(out.view_of(), 0))
+    let text = out.finish()
+    let from = space_prefix(text)
+    if from == 0 { return text }
+    let rest: view str = text[from..]
+    rest.to_owned()
+}
+
 /// The cleanup every finished conversion gets: trailing whitespace goes from each line, line
 /// endings become `\n`, and runs of three or more newlines become two.
-pub fn normalize_output(text: str) -> str {
+pub fn normalize_output(move text: str) -> str {
+    if is_normalized(text) { return text }
     let out = std.text.Builder.with_capacity(text.len())
     let newlines: u64 = 0
-    let first = true
-    for line in text.split("\n") {
-        if !first { newlines += 1 }
-        first = false
+    let from: u64 = 0
+    loop {
+        let to = std.text.find_byte_in(text, from, text.len(), '\n')
+        let line: view str = text[from..to]
         let end = space_suffix(line, 0)
-        if end == 0 { continue }
-        let gap = if newlines > 2 { 2 } else { newlines }
-        for _ in 0..gap { out.push_byte('\n') }
-        newlines = 0
-        out.push_str(line[..end])
+        if end > 0 {
+            for _ in 0..std.num.min<u64>(newlines, 2) { out.push_byte('\n') }
+            newlines = 0
+            out.push_str(line[..end])
+        }
+        if to == text.len() { break }
+        newlines += 1
+        from = to + 1
     }
-    let gap = if newlines > 2 { 2 } else { newlines }
-    for _ in 0..gap { out.push_byte('\n') }
+    for _ in 0..std.num.min<u64>(newlines, 2) { out.push_byte('\n') }
     out.finish()
+}
+
+priv fn is_normalized(text: str) -> bool {
+    let newlines: u64 = 0
+    let from: u64 = 0
+    loop {
+        let to = std.text.find_byte_in(text, from, text.len(), '\n')
+        if to > from {
+            newlines = 0
+            if space_suffix(text[from..to], 0) != to - from { return false }
+        }
+        if to == text.len() { return true }
+        newlines += 1
+        if newlines > 2 { return false }
+        from = to + 1
+    }
 }

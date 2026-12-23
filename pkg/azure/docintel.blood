@@ -290,7 +290,7 @@ pub fn as_py_int(v: PyVal) -> PyVal {
             if t == 0.0 { .Int("0") } else { .Int(float_int_text(t)) }
         },
         .Str(s) => {
-            let t: str = markitdown.core.strip(s).clone()
+            let t: str = markitdown.core.strip(s).to_owned()
             let body: view str = if t.starts_with("-") || t.starts_with("+") { t[1..] } else { t[..] }
             if body.is_empty() { return v.clone() }
             for i in 0..body.len() {

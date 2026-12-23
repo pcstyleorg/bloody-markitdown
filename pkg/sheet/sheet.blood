@@ -155,7 +155,7 @@ priv fn html_table(labels: Vec<str>, columns: Vec<Vec<str>>, height: u64) -> str
 priv fn push_cell(mut out: std.text.Builder, tag: str, text: str) {
     let escaped = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     out.push_str("      <$tag>")
-    let trimmed = markitdown.core.strip(escaped).clone()
+    let trimmed = markitdown.core.strip(escaped).to_owned()
     out.push_str(trimmed.replace("  ", "&nbsp;&nbsp;"))
     out.push_str("</$tag>\n")
 }

@@ -600,13 +600,13 @@ pub fn Dom.get_text(d: Dom, id: u64, separator: str, strip: bool) -> str {
         let kind = d.nodes[i].kind
         let shown = if wanted is .Some(k) { kind == k } else { kind is .Text || kind is .Cdata }
         if shown {
-            let text: view str = d.nodes[i].text
-            let stripped = if strip { markitdown.core.strip(text) } else { "" }
+            let whole: view str = d.nodes[i].text
+            let text: view str = if strip { markitdown.core.strip(whole) } else { whole }
             // Without `strip`, an empty string below a tag still gets its separator.
-            if if strip { stripped != "" } else { i != id || text != "" } {
+            if text != "" || (!strip && i != id) {
                 if !first { out.push_str(separator) }
                 first = false
-                if strip { out.push_str(stripped) } else { out.push_str(text) }
+                out.push_str(text)
             }
         }
         at = d.next_in(i, id)

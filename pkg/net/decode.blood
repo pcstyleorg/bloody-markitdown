@@ -21,7 +21,7 @@ priv fn codings(header: str) -> Vec<Coding> fails { Error } {
     let names: Vec<str> = []
     let any = false
     for part in ce.split(",") {
-        let n: str = markitdown.core.strip(part).clone()
+        let n: str = markitdown.core.strip(part).to_owned()
         if is_known(n) { any = true }
         names.push(n)
     }

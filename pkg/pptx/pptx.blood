@@ -26,12 +26,12 @@ pub fn convert_with_images<E>(
     for piece in pieces {
         match piece {
             .Text(t) => md.push(t),
-            .Strip => md = markitdown.core.strip(md).clone(),
+            .Strip => md = markitdown.core.strip(md).to_owned(),
             .Fail(e) => fail e.clone(),
             .Picture(p) => md.push(picture_markdown<E>(p, opts, image)?),
         }
     }
-    markitdown.core.Converted { markdown: markitdown.core.strip(md).clone() }
+    markitdown.core.Converted { markdown: markitdown.core.strip(md).to_owned() }
 }
 
 /// What a picture needs once the deck has been read: `_get_image_info` and the shape's names.
