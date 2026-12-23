@@ -1,0 +1,127 @@
+namespace markitdown.xlsb
+
+// `testdata/xlsb` holds workbooks that `generate.py` there encodes, and what the original prints for
+// the same workbooks as .xlsx.
+
+priv fn markdown_of(data: [u8]) -> str fails { markitdown.core.Error } {
+    let b = markitdown.core.Budget.new()
+    convert(data, mut b)?.markdown
+}
+
+priv fn outcome(data: [u8]) -> str {
+    let done = try markdown_of(data)
+    match done {
+        .Ok(text) => text.clone(),
+        .Err(.Failed { kind, message }) => "!$kind: $message",
+        .Err(.Limit(message)) => "!Limit: $message",
+        .Err(_) => "!other",
+    }
+}
+
+test "workbooks convert as the original converts them from .xlsx" {
+    provide { std.sys.Host } {
+        for name in ["cells", "dates", "dates1904", "nosheet"] {
+            let data = std.sys.Fs.read("testdata/xlsb/$name.xlsb")?
+            assert accepts(data)
+            assert outcome(data) == std.sys.Fs.read_text("testdata/xlsb/$name.md")?
+        }
+    }
+}
+
+test "only archives with a binary workbook are accepted" {
+    provide { std.sys.Host } {
+        for name in ["test.xlsx", "test.docx", "test.pptx", "test.xls", "test_files.zip"] {
+            assert !accepts(std.sys.Fs.read("testdata/files/$name")?)
+        }
+    }
+    assert !accepts(b"")
+    assert !accepts(b"PK\x03\x04")
+}
+
+test "encrypted workbooks say so" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("testdata/xlsb/nosheet.xlsb")?
+        // Sets the flag of every member in the directory.
+        for i in 0..data.len() - 9 {
+            if data[i] == 'P' && data[i + 1] == 'K' && data[i + 2] == 1 && data[i + 3] == 2 { data[i + 8] |= 1 }
+        }
+        assert accepts(data)
+        assert outcome(data).contains("is encrypted, password required for extraction")
+    }
+    let wrapped: Vec<u8> = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1"
+    assert outcome(wrapped) == "!BadZipFile: File is not a zip file"
+    wrapped.push_bytes(b"E\x00n\x00c\x00r\x00y\x00p\x00t\x00e\x00d\x00P\x00a\x00c\x00k\x00a\x00g\x00e\x00")
+    assert outcome(wrapped) == "!ValueError: Workbook is encrypted"
+}
+
+test "records are read within their part" {
+    // BrtCommentText from [MS-XLSB] 2.1.4: type 637, 200 bytes.
+    let part: Vec<u8> = b"\xFD\x04\xC8\x01"
+    part.resize_u8(204, 0)
+    assert next_record(part, 0)? == Record { kind: 637, at: 4, end: 204 }
+    assert next_record(part, 204)?.kind == NO_RECORD
+    for damaged in [[0xFDu8, 4, 0xC8, 1], [2, 0xFF, 0xFF, 0xFF], [0, 1, 0, 0xFD]] {
+        let at: u64 = 0
+        let failed = false
+        while at < 4 && !failed {
+            let read = try next_record(damaged, at)
+            match read {
+                .Ok(r) => at = r.end,
+                .Err(_) => failed = true,
+            }
+        }
+        assert failed
+    }
+}
+
+test "RK numbers" {
+    // The four kinds in [MS-XLSB] 2.5.123: a float, a float and an integer over 100, an integer.
+    assert rk_number(0x3FF0_0000) == 1.0
+    assert rk_number(0x405E_C001) == 1.23
+    assert rk_number(12345678 << 2 | 3) == 123456.78
+    assert rk_number(0xFFFF_FFFE) == -1.0
+}
+
+test "strings end inside their record" {
+    let part: Vec<u8> = b"\x02\x00\x00\x00a\x00b\x00\xFF\xFF\xFF\xFF\x02\x00\x00\x00\x00\xD8a"
+    assert shared_text(part, wide_span(part, 0, 8)?) == "ab"
+    assert wide_span(part, 8, 12)? == Span { start: 12, stop: 12 }
+    let long = try wide_span(part, 0, 7)
+    let huge = try wide_span(part, 4, 12)
+    let none = try wide_span(part, 9, 12)
+    assert long is .Err(_) && huge is .Err(_) && none is .Err(_)
+    // Half of a surrogate pair.
+    assert xml_text(part, Span { start: 16, stop: 18 }) == "_xD800_"
+}
+
+/// A sheet of the records given in hexadecimal, read with two shared strings.
+priv fn sheet_text(records: str) -> str fails { markitdown.core.Error } {
+    let c = Context { styles: [.Plain, .Dates], epoch: WINDOWS_EPOCH, texts: ["head", "x005F_"], shared: 2 }
+    let sheet = read_sheet(mut c, "S", std.enc.hex_decode_vec(records) ?? [])?
+    let out = std.text.Builder.new()
+    sheet.push_markdown(c.texts, mut out)?
+    out.finish()
+}
+
+priv fn sheet_failure(records: str) -> str {
+    if (try sheet_text(records)) is .Err(.Failed { kind, message }) { "$kind: $message" } else { "" }
+}
+
+test "cells that Excel would not write" {
+    let row = "000400000000"
+    let next = "000401000000"
+    let head = "070C000000000000000000000000"
+    assert sheet_text("$row$head")? == "| head |\n| --- |\n"
+    // A later cell in one place wins, and a row that comes again is dropped.
+    assert sheet_text("$row$head${next}04090000000000000000010409000000000000000000$row$head")? == "| head |\n| --- |\n| False |\n"
+    // A number that is not one, in a style that does not exist.
+    assert sheet_text("$row$head${next}051000000000FFFFFF00000000000000F87F")? == "| head |\n| --- |\n| NaN |\n"
+    // Cells before the first row have no place.
+    assert sheet_text("$head$row$head")? == "| head |\n| --- |\n"
+    assert sheet_failure("000400001000") == "ValueError: Row numbers must be between 1 and 1048576. Row number supplied was 1048577"
+    assert sheet_failure("${row}01080040000000000000") == "ValueError: Invalid column index 16385"
+    assert sheet_failure("${row}070C000000000000000002000000") == "IndexError: list index out of range"
+    assert sheet_failure("${row}020B0000000000000000000000") == "ValueError: Unable to read workbook: a record is cut off"
+    // A cell in the last corner would make the sheet too large.
+    assert sheet_failure("0004FFFF0F000409FF3F00000000000001") == "MemoryError: a sheet of 1048576 rows and 16384 columns"
+}

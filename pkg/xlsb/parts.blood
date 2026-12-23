@@ -1,0 +1,160 @@
+namespace markitdown.xlsb
+
+// The package around the workbook, and every part but the sheets.
+
+/// An archive with its members by name.
+priv struct Package {
+    zip: markitdown.archive.Reader
+    index: std.BTreeMap<str, u64>
+}
+
+priv fn index_package(move zip: markitdown.archive.Reader) -> Package {
+    let index: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    // When names repeat, the last one wins.
+    for i in 0..zip.members.len() { index.insert(zip.members[i].name.clone(), i) }
+    Package { zip, index }
+}
+
+priv fn has_part(p: Package, name: str) -> bool { p.index.contains(name) }
+
+priv fn read_part(p: Package, name: str, mut budget: markitdown.core.Budget) -> Vec<u8> fails { markitdown.core.Error } {
+    let .Some(i) = p.index.get_cloned(name) else { fail markitdown.core.failed("KeyError", "There is no item named '$name' in the archive") }
+    p.zip.read_at(i, mut budget)?
+}
+
+/// A `<Relationship>`, with its target as a member's name.
+@derive(Eq, Show)
+priv struct Link { id: str, kind: str, target: str }
+
+/// The relationships of the part at `path`, or of the whole package for `""`.
+priv fn read_links(data: [u8], path: str) -> Vec<Link> fails { markitdown.core.Error } {
+    let d = markitdown.xmldom.parse(data) catch { e => fail value_error("Unable to read workbook: ${e.message}") }
+    let folder = folder_of(path)
+    let out: Vec<Link> = []
+    for r in d.elements(d.root) {
+        if (d.attr(r, "TargetMode") ?? "") == "External" { continue }
+        let target = d.attr(r, "Target") ?? ""
+        if target == "" { continue }
+        target = if target.starts_with("/") { target[1..].clone() } else { std.path.normalize(if folder == "" { target.clone() } else { "$folder/$target" }) }
+        out.push(Link { id: d.attr(r, "Id") ?? "", kind: d.attr(r, "Type") ?? "", target })
+    }
+    out
+}
+
+priv fn folder_of(path: str) -> str {
+    let slash = std.text.rfind(path, "/") catch { NotFound { .. } => return "" }
+    path[..slash].clone()
+}
+
+/// Where the relationships of the part at `path` are.
+priv fn links_path(path: str) -> str {
+    let slash = std.text.rfind(path, "/") catch { NotFound { .. } => return "_rels/$path.rels" }
+    "${path[..slash]}/_rels/${path[slash + 1..]}.rels"
+}
+
+/// The target of the first relationship of a kind, such as `styles`.
+priv fn target_of(links: Vec<Link>, kind: str) -> Option<str> {
+    for l in links { if l.kind.ends_with("/$kind") { return .Some(l.target.clone()) } }
+    .None
+}
+
+priv fn is_binary_part(path: str) -> bool { std.text.lower(path).ends_with(".bin") }
+
+/// A sheet as the workbook lists it.
+@derive(Eq, Show)
+priv struct SheetEntry { name: str, link: str }
+
+priv struct Workbook {
+    sheets: Vec<SheetEntry> = []
+    /// Day zero of the workbook's dates, in days since 1970-01-01.
+    epoch: i64 = WINDOWS_EPOCH
+}
+
+const BRT_WB_PROP: u64 = 153
+const BRT_BUNDLE_SH: u64 = 156
+
+priv fn read_workbook(data: [u8]) -> Workbook fails { markitdown.core.Error } {
+    let out = Workbook {}
+    let at: u64 = 0
+    loop {
+        let r = next_record(data, at)?
+        at = r.end
+        match r.kind {
+            NO_RECORD => return out,
+            BRT_WB_PROP => {
+                if size_of(r) < 4 { fail cut_off() }
+                out.epoch = if (data[r.at] & 1) != 0 { MAC_EPOCH } else { WINDOWS_EPOCH }
+            },
+            BRT_BUNDLE_SH => {
+                // Before the texts: whether the sheet is hidden, and its number, which is never 0.
+                // Excel 2007 betas have four more bytes in front, as Apache POI found out.
+                if size_of(r) < 12 { fail cut_off() }
+                let link = wide_span(data, if u32_at(data, r.at + 4) == 0 { r.at + 12 } else { r.at + 8 }, r.end)?
+                let name = wide_span(data, link.stop, r.end)?
+                out.sheets.push(SheetEntry { name: xml_text(data, name), link: xml_text(data, link) })
+            },
+            _ => {},
+        }
+    }
+}
+
+const BRT_SST_ITEM: u64 = 19
+const BRT_END_SST: u64 = 160
+
+/// The shared strings. Of rich text only the text counts, and phonetic text does not, as in
+/// openpyxl.
+priv fn read_strings(data: [u8]) -> Vec<str> fails { markitdown.core.Error } {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    loop {
+        let r = next_record(data, at)?
+        at = r.end
+        match r.kind {
+            NO_RECORD | BRT_END_SST => return out,
+            BRT_SST_ITEM => {
+                if size_of(r) < 1 { fail cut_off() }
+                out.push(shared_text(data, wide_span(data, r.at + 1, r.end)?))
+            },
+            _ => {},
+        }
+    }
+}
+
+const BRT_FMT: u64 = 44
+const BRT_XF: u64 = 47
+const BRT_BEGIN_CELL_XFS: u64 = 617
+const BRT_END_CELL_XFS: u64 = 618
+
+/// Excel's own limit on the characters of a number format. Longer ones are not looked at.
+const MAX_FORMAT: u64 = 255
+
+/// What the numbers of each cell style are.
+priv fn read_styles(data: [u8]) -> Vec<Numbers> fails { markitdown.core.Error } {
+    let out: Vec<Numbers> = []
+    let custom: std.BTreeMap<u64, Numbers> = std.BTreeMap.new()
+    let formats: Vec<u64> = []
+    // The styles that cells name are one of two lists of the same records.
+    let in_cells = false
+    let at: u64 = 0
+    loop {
+        let r = next_record(data, at)?
+        at = r.end
+        match r.kind {
+            NO_RECORD => break,
+            BRT_FMT => {
+                if size_of(r) < 2 { fail cut_off() }
+                let s = wide_span(data, r.at + 2, r.end)?
+                custom.insert(u16_at(data, r.at), if (s.stop - s.start) / 2 > MAX_FORMAT { .Plain } else { numbers_of(xml_text(data, s)) })
+            },
+            BRT_BEGIN_CELL_XFS => in_cells = true,
+            BRT_END_CELL_XFS => in_cells = false,
+            BRT_XF if in_cells => {
+                if size_of(r) < 4 { fail cut_off() }
+                formats.push(u16_at(data, r.at + 2))
+            },
+            _ => {},
+        }
+    }
+    for id in formats { out.push(custom.get_cloned(id) ?? numbers_of(builtin_format(id))) }
+    out
+}

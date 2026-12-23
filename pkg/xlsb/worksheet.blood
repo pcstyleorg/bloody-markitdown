@@ -1,0 +1,188 @@
+namespace markitdown.xlsb
+
+// The cells of a sheet, and the rows pandas makes of them, as `markitdown.xlsx` builds them.
+
+const MAX_ROWS: u64 = 1_048_576
+const MAX_COLUMNS: u64 = 16_384
+
+/// The most cells one sheet may span, and all sheets together. pandas would need far more memory
+/// than this for as many.
+const MAX_SHEET_CELLS: u64 = 20_000_000
+const MAX_BOOK_CELLS: u64 = 50_000_000
+
+/// What the cells of a workbook are read with, and what they took so far.
+priv struct Context {
+    styles: Vec<Numbers>
+    epoch: i64
+    /// The shared strings, then the texts that the sheet being read holds itself.
+    texts: Vec<str>
+    shared: u64
+    /// The bytes of shared strings in the cells so far.
+    used: u64 = 0
+    /// The cells that the sheets so far span.
+    spanned: u64 = 0
+}
+
+/// The rows read so far.
+priv struct Rows {
+    sheet: markitdown.sheet.Sheet
+    /// The row being read, up to its last cell that holds something.
+    row: Vec<markitdown.sheet.Cell> = []
+    /// Its number, from 1. Zero before the first row, and in a row that goes backwards, whose
+    /// cells are dropped.
+    current: u64 = 0
+    /// The column after the last cell, where a cell without a column goes.
+    column: u64 = 0
+    /// The rows in `sheet`, and the empty ones since.
+    done: u64 = 0
+}
+
+// The records of cells. The short ones have no column. [MS-XLSB] does not list them, but Excel
+// reads them (sheetjs.github.io/notes/xlsb_short_records).
+const BRT_ROW_HDR: u64 = 0
+const BRT_CELL_BLANK: u64 = 1
+const BRT_CELL_RK: u64 = 2
+const BRT_CELL_ERROR: u64 = 3
+const BRT_CELL_BOOL: u64 = 4
+const BRT_CELL_REAL: u64 = 5
+const BRT_CELL_ST: u64 = 6
+const BRT_CELL_ISST: u64 = 7
+const BRT_FMLA_STRING: u64 = 8
+const BRT_FMLA_NUM: u64 = 9
+const BRT_FMLA_BOOL: u64 = 10
+const BRT_FMLA_ERROR: u64 = 11
+const BRT_SHORT_BLANK: u64 = 12
+const BRT_SHORT_RK: u64 = 13
+const BRT_SHORT_ERROR: u64 = 14
+const BRT_SHORT_BOOL: u64 = 15
+const BRT_SHORT_REAL: u64 = 16
+const BRT_SHORT_ST: u64 = 17
+const BRT_SHORT_ISST: u64 = 18
+const BRT_CELL_R_STRING: u64 = 62
+const BRT_END_SHEET_DATA: u64 = 146
+
+priv fn read_sheet(mut c: Context, name: str, data: [u8]) -> markitdown.sheet.Sheet fails { markitdown.core.Error }
+    requires c.shared <= c.texts.len() && c.spanned <= MAX_BOOK_CELLS
+{
+    c.texts.truncate(c.shared)
+    let out = Rows { sheet: markitdown.sheet.Sheet.new(name, false) }
+    let at: u64 = 0
+    loop {
+        let r = next_record(data, at)?
+        at = r.end
+        if r.kind == BRT_ROW_HDR {
+            end_row(mut out)?
+            if size_of(r) < 4 { fail cut_off() }
+            let row = u32_at(data, r.at).to_u64()
+            if row >= MAX_ROWS { fail value_error("Row numbers must be between 1 and $MAX_ROWS. Row number supplied was ${row + 1}") }
+            out.current = if row >= out.done { row + 1 } else { 0 }
+            out.column = 0
+        } else if r.kind <= BRT_SHORT_ISST || r.kind == BRT_CELL_R_STRING {
+            if out.current > 0 { read_cell(mut c, mut out, data, r)? }
+        } else if r.kind == NO_RECORD || r.kind == BRT_END_SHEET_DATA {
+            break
+        }
+    }
+    end_row(mut out)?
+    let cells = out.sheet.height() * out.sheet.width
+    if cells > MAX_BOOK_CELLS - c.spanned { fail markitdown.core.failed("MemoryError", "more than $MAX_BOOK_CELLS cells in the workbook") }
+    c.spanned += cells
+    move out.sheet
+}
+
+/// Puts a cell into the row being read. One that repeats replaces the earlier one.
+priv fn read_cell(mut c: Context, mut out: Rows, data: [u8], r: Record) fails { markitdown.core.Error }
+    requires r.at <= r.end && r.end <= data.len() && out.current > 0
+{
+    let at = r.at
+    let column = out.column
+    if r.kind < BRT_SHORT_BLANK || r.kind == BRT_CELL_R_STRING {
+        if r.end - at < 4 { fail cut_off() }
+        column = u32_at(data, at).to_u64()
+        at += 4
+    }
+    if r.end - at < 4 { fail cut_off() }
+    // The style has 24 bits; the byte above is about phonetic text.
+    let style = (u32_at(data, at) & 0xFF_FFFF).to_u64()
+    at += 4
+    if column >= MAX_COLUMNS { fail value_error("Invalid column index ${column + 1}") }
+    out.column = column + 1
+    let cell = cell_value(mut c, data, r.kind, at, r.end, style)?
+    if column < out.row.len() {
+        out.row[column] = cell
+    } else if !(cell is .Empty) {
+        while out.row.len() < column { out.row.push(.Empty) }
+        out.row.push(cell)
+    }
+}
+
+/// The value at `data[at..end]`, after what all cells begin with.
+priv fn cell_value(mut c: Context, data: [u8], kind: u64, at: u64, end: u64, style: u64) -> markitdown.sheet.Cell fails { markitdown.core.Error }
+    requires at <= end && end <= data.len() && c.shared <= c.texts.len()
+{
+    let size = end - at
+    match kind {
+        BRT_CELL_RK | BRT_SHORT_RK => {
+            if size < 4 { fail cut_off() }
+            number_cell(c, rk_number(u32_at(data, at)), style)
+        },
+        BRT_CELL_REAL | BRT_SHORT_REAL | BRT_FMLA_NUM => {
+            if size < 8 { fail cut_off() }
+            number_cell(c, f64_at(data, at), style)
+        },
+        BRT_CELL_ISST | BRT_SHORT_ISST => {
+            if size < 4 { fail cut_off() }
+            let i = u32_at(data, at)
+            if i >= c.shared { fail markitdown.core.failed("IndexError", "list index out of range") }
+            // An empty string and no value come to the same.
+            if c.texts[i.to_u64()].is_empty() { return .Empty }
+            markitdown.sheet.count_shared(c.texts[i.to_u64()], mut c.used)?
+            .Text(i)
+        },
+        BRT_CELL_BOOL | BRT_SHORT_BOOL | BRT_FMLA_BOOL => {
+            if size < 1 { fail cut_off() }
+            .Bool(data[at] != 0)
+        },
+        BRT_CELL_ERROR | BRT_SHORT_ERROR | BRT_FMLA_ERROR => .Error,
+        BRT_CELL_ST | BRT_SHORT_ST => text_cell(mut c, shared_text(data, wide_span(data, at, end)?)),
+        BRT_CELL_R_STRING => {
+            // One byte of flags comes first.
+            if size < 1 { fail cut_off() }
+            text_cell(mut c, shared_text(data, wide_span(data, at + 1, end)?))
+        },
+        BRT_FMLA_STRING => text_cell(mut c, xml_text(data, wide_span(data, at, end)?)),
+        _ => .Empty,
+    }
+}
+
+priv fn text_cell(mut c: Context, move text: str) -> markitdown.sheet.Cell {
+    if text.is_empty() { return .Empty }
+    c.texts.push(move text)
+    .Text((c.texts.len() - 1).to_u32())
+}
+
+/// A date where the style asks for one. Excel writes no infinities and `NaN`s; they count as errors.
+priv fn number_cell(c: Context, x: f64, style: u64) -> markitdown.sheet.Cell {
+    if !x.is_finite() { return .Error }
+    let numbers = if style < c.styles.len() { c.styles[style] } else { Numbers.Plain }
+    if numbers is .Plain { return .Float(x) }
+    from_excel(x, c.epoch, numbers is .Durations) ?? markitdown.sheet.Cell.Error
+}
+
+/// Writes the row being read, unless it holds nothing. Empty rows only count once more data follows.
+priv fn end_row(mut out: Rows) fails { markitdown.core.Error } {
+    let width = out.row.len()
+    while width > 0 && out.row[width - 1] is .Empty { width -= 1 }
+    if width > 0 {
+        let height = out.current
+        let widest = std.num.max<u64>(width, out.sheet.width)
+        if height > MAX_SHEET_CELLS / widest { fail markitdown.core.failed("MemoryError", "a sheet of $height rows and $widest columns") }
+        while out.sheet.height() + 1 < height { out.sheet.end_row() }
+        for i in 0..width {
+            if !(out.row[i] is .Empty) { out.sheet.add(i, out.row[i]) }
+        }
+        out.sheet.end_row()
+    }
+    out.row.clear()
+    if out.current > 0 { out.done = out.current }
+}

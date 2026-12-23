@@ -1,0 +1,133 @@
+namespace markitdown.xlsb
+
+// The records that every binary part is made of ([MS-XLSB] 2.1.4), and the fields in them.
+
+/// What a part is made of: a type, and a body at `data[at..end]`. The next record starts at `end`.
+@derive(Copy, Eq, Show)
+priv struct Record { kind: u64, at: u64, end: u64 }
+
+/// The `kind` after the last record. Real types have 14 bits.
+const NO_RECORD: u64 = 0xFFFF
+
+priv fn size_of(r: Record) -> u64 requires r.at <= r.end { r.end - r.at }
+
+priv fn value_error(message: str) -> markitdown.core.Error { markitdown.core.failed("ValueError", message) }
+
+priv fn cut_off() -> markitdown.core.Error { value_error("Unable to read workbook: a record is cut off") }
+
+/// The record at `from`.
+priv fn next_record(data: [u8], from: u64) -> Record fails { markitdown.core.Error }
+    requires from <= data.len()
+    ensures { r => from <= r.at && r.at <= r.end && r.end <= data.len() }
+{
+    if from >= data.len() { return Record { kind: NO_RECORD, at: from, end: from } }
+    let kind = data[from].to_u64()
+    let at = from + 1
+    if kind >= 128 {
+        if at >= data.len() { fail cut_off() }
+        kind = (kind & 127) | ((data[at].to_u64() & 127) << 7)
+        at += 1
+    }
+    // The length has seven bits in each of up to four bytes.
+    let size: u64 = 0
+    for i in 0..4 {
+        if at >= data.len() { fail cut_off() }
+        let b = data[at].to_u64()
+        at += 1
+        size |= (b & 127) << (i * 7)
+        if b < 128 { break }
+    }
+    if size > data.len() - at { fail cut_off() }
+    Record { kind, at, end: at + size }
+}
+
+priv fn u16_at(d: [u8], at: u64) -> u64 requires at <= d.len() && d.len() - at >= 2 {
+    d[at].to_u64() | (d[at + 1].to_u64() << 8)
+}
+
+priv fn u32_at(d: [u8], at: u64) -> u32 requires at <= d.len() && d.len() - at >= 4 { std.bytes.load_u32_le(d, at) }
+
+priv fn f64_at(d: [u8], at: u64) -> f64 requires at <= d.len() && d.len() - at >= 8 {
+    std.f64.from_bits(u32_at(d, at).to_u64() | (u32_at(d, at + 4).to_u64() << 32))
+}
+
+/// `RkNumber`: 30 bits of an integer or of a float's top half, perhaps to be divided by 100.
+priv fn rk_number(rk: u32) -> f64 {
+    let x = if (rk & 2) != 0 { (rk.to_i32() >> 2).to_f64() } else { std.f64.from_bits((rk & 0xFFFF_FFFC).to_u64() << 32) }
+    if (rk & 1) != 0 { x / 100.0 } else { x }
+}
+
+/// The bytes of the `XLWideString` at `from`, which has to end by `end`: `start..stop`.
+@derive(Copy, Eq, Show)
+priv struct Span { start: u64, stop: u64 }
+
+priv fn wide_span(d: [u8], from: u64, end: u64) -> Span fails { markitdown.core.Error }
+    requires from <= end && end <= d.len()
+    ensures { s => from <= s.start && s.start <= s.stop && s.stop <= end }
+{
+    if end - from < 4 { fail cut_off() }
+    let chars = u32_at(d, from).to_u64()
+    let start = from + 4
+    // An `XLNullableWideString` says so when it has no text.
+    if chars == 0xFFFF_FFFF { return Span { start, stop: start } }
+    if chars > (end - start) / 2 { fail cut_off() }
+    Span { start, stop: start + chars * 2 }
+}
+
+/// Text as Excel writes it into the XML of an `.xlsx`, which the original does not undo: characters
+/// that XML cannot hold become `_x000D_`, and text that looks like that gets `_x005F` in front.
+priv fn xml_text(d: [u8], s: Span) -> str requires s.start <= s.stop && s.stop <= d.len() {
+    let out = ""
+    let at = s.start
+    while at < s.stop && s.stop - at >= 2 {
+        let u = u16_at(d, at).to_u32()
+        at += 2
+        if u >= ' ' && u < 128 {
+            if u == '_' && is_escape(d, at, s.stop) { out.push("_x005F") }
+            out.push_byte(u.to_u8() & 127)
+        } else if (u < ' ' && u != '\n' && u != '\t') || u >= 0xFFFE {
+            push_escape(mut out, u)
+        } else if u < 0xD800 || u > 0xDFFF {
+            out.push_scalar(u)
+        } else {
+            let low = if u < 0xDC00 && s.stop - at >= 2 { u16_at(d, at).to_u32() } else { 0 }
+            if low >= 0xDC00 && low <= 0xDFFF {
+                out.push_scalar(0x10000 + ((u - 0xD800) << 10) + (low - 0xDC00))
+                at += 2
+            } else {
+                push_escape(mut out, u)
+            }
+        }
+    }
+    out
+}
+
+/// A string cell's text. openpyxl drops `x005F_` from the table of shared strings, where Excel puts
+/// every one of them.
+priv fn shared_text(d: [u8], s: Span) -> str requires s.start <= s.stop && s.stop <= d.len() {
+    let text = xml_text(d, s)
+    if text.contains("x005F_") { text.replace("x005F_", "") } else { text }
+}
+
+/// Whether `x`, four hexadecimal digits and `_` stand at `at`.
+priv fn is_escape(d: [u8], at: u64, stop: u64) -> bool requires at <= stop && stop <= d.len() {
+    if stop - at < 12 { return false }
+    if u16_at(d, at) != 'x' || u16_at(d, at + 10) != '_' { return false }
+    for i in 1..5 {
+        match u16_at(d, at + i * 2) {
+            '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => {},
+            'a' | 'b' | 'c' | 'd' | 'e' | 'f' | 'A' | 'B' | 'C' | 'D' | 'E' | 'F' => {},
+            _ => return false,
+        }
+    }
+    true
+}
+
+priv fn push_escape(mut out: str, u: u32) requires u <= 0xFFFF {
+    out.push("_x")
+    for shift in [12u32, 8, 4, 0] {
+        let digit = ((u >> shift) & 15).to_u64()
+        out.push("0123456789ABCDEF"[digit..digit + 1])
+    }
+    out.push("_")
+}
