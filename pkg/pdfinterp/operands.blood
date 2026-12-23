@@ -1,7 +1,7 @@
 namespace markitdown.pdfinterp
 
 /// Removes the operands from `from` on and answers them.
-priv fn split_off(mut args: Vec<markitdown.pdfdoc.Obj>, from: u64) -> Vec<markitdown.pdfdoc.Obj> {
+priv fn split_off(mut args: Vec<markitdown.pdfdoc.Obj>, from: u64) -> Vec<markitdown.pdfdoc.Obj> requires from <= args.len() {
     if from == 0 { return std.mem.take(mut args) }
     let out: Vec<markitdown.pdfdoc.Obj> = Vec.with_capacity(args.len() - from)
     while args.len() > from {
@@ -16,8 +16,8 @@ priv fn safe_float(o: markitdown.pdfdoc.Obj) -> Option<f64> {
     if o is .Str(s) { markitdown.pdfdoc.float_text(s) } else { markitdown.pdfdoc.number_of(o) }
 }
 
-/// `safe_float` of up to six operands, or `.None` if any of them is not a number.
-priv fn safe_floats(args: [markitdown.pdfdoc.Obj]) -> Option<[f64; 6]> {
+/// `safe_float` of each operand, or `.None` if any of them is not a number.
+priv fn safe_floats(args: [markitdown.pdfdoc.Obj]) -> Option<[f64; 6]> requires args.len() <= 6 {
     let out: [f64; 6] = [0.0; 6]
     for i in 0..args.len() { out[i] = safe_float(args[i])? }
     .Some(out)

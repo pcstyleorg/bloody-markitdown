@@ -71,7 +71,7 @@ pub fn Font.decode(f: Font, bytes: [u8]) -> Vec<Glyph> { f.decode_up_to(bytes, s
 
 /// The first `limit` glyphs of a shown string. A glyph takes far more memory than the byte it comes
 /// from, so a caller with a limit on characters should not decode past it.
-pub fn Font.decode_up_to(f: Font, bytes: [u8], limit: u64) -> Vec<Glyph> {
+pub fn Font.decode_up_to(f: Font, bytes: [u8], limit: u64) -> Vec<Glyph> ensures { r => r.len() <= limit } {
     match f.codes {
         .Simple(glyphs) => {
             let out: Vec<Glyph> = []
@@ -256,7 +256,9 @@ priv fn simple_widths(mut doc: markitdown.pdfdoc.Document, spec: markitdown.pdfd
 }
 
 /// The 256 glyphs of a simple font. `ToUnicode` goes before the encoding.
-priv fn simple_glyphs(texts: Vec<Option<str>>, to_unicode: Option<UnicodeMap>, width: (u64, Option<str>) -> f64 from { width }) -> Codes {
+priv fn simple_glyphs(texts: Vec<Option<str>>, to_unicode: Option<UnicodeMap>, width: (u64, Option<str>) -> f64 from { width }) -> Codes
+    requires texts.len() == 256
+{
     let glyphs: Vec<Glyph> = []
     for cid in 0..256 {
         let text: Option<str> = .None

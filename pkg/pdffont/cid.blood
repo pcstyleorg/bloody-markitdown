@@ -269,14 +269,16 @@ priv fn not_an_index() -> markitdown.core.Error {
 }
 
 /// `first + i` when a string can show that id.
-priv fn usable(first: i64, i: u64) -> Option<u64> {
+priv fn usable(first: i64, i: u64) -> Option<u64> ensures { r => match r { .Some(cid) => cid < CID_LIMIT, .None => true } } {
     if first < -1_000_000_000_000_000 || first >= CID_LIMIT.to_i64() { return .None }
     let cid = first + i.to_i64()
     if cid < 0 || cid >= CID_LIMIT.to_i64() { .None } else { .Some(cid.to_u64()) }
 }
 
 /// The ids of `first..=last` that a string can show, as `from..to`, counted against the limit.
-priv fn usable_range(first: i64, last: i64, mut writes: u64) -> (u64, u64) fails { markitdown.core.Error } {
+priv fn usable_range(first: i64, last: i64, mut writes: u64) -> (u64, u64) fails { markitdown.core.Error }
+    ensures { r => r.0 <= r.1 && r.1 <= CID_LIMIT }
+{
     let limit = CID_LIMIT.to_i64()
     if last < first || last < 0 || first >= limit { return (0, 0) }
     let from = std.num.max(first, 0).to_u64()

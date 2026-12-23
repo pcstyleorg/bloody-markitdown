@@ -61,7 +61,7 @@ priv fn standard_width(face: Face, text: str) -> Option<f64> {
     }
 }
 
-priv fn listed_width(chars: [u16], widths: [u16], c: u32) -> Option<f64> {
+priv fn listed_width(chars: [u16], widths: [u16], c: u32) -> Option<f64> requires chars.len() == widths.len() {
     if place_of(chars, c) is .Some(i) { .Some(widths[i].to_f64()) } else { .None }
 }
 

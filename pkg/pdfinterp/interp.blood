@@ -120,7 +120,9 @@ priv fn new_frame(move content: markitdown.pdfdoc.ContentParser, move ids: Vec<u
 }
 
 /// `do_Do` for a form: opens its figure and answers the frame that draws into it.
-priv fn open_form(call: Call, frames: Vec<Frame>, mut dev: Device, mut doc: markitdown.pdfdoc.Document, mut cache: Cache) -> Frame fails { markitdown.core.Error } {
+priv fn open_form(call: Call, frames: Vec<Frame>, mut dev: Device, mut doc: markitdown.pdfdoc.Document, mut cache: Cache) -> Frame fails { markitdown.core.Error }
+    requires frames.len() > 0
+{
     if frames.len() > MAX_FORM_DEPTH { fail markitdown.core.failed("RecursionError", "maximum recursion depth exceeded") }
     let caller = frames[frames.len() - 1]
     let form = cache.forms.get(call.form) catch { NotFound { .. } => fail markitdown.core.failed("KeyError", call.name) }
@@ -213,7 +215,9 @@ priv fn Frame.run(
     mut cache: Cache,
     mut drawn: u64,
     mut budget: markitdown.core.Budget,
-) -> Option<Call> fails { markitdown.core.Error } {
+) -> Option<Call> fails { markitdown.core.Error }
+    requires f.resources < cache.resources.len()
+{
     loop {
         let .Some(step) = f.content.next(mut doc)? else { return .None }
         match move step {
@@ -245,7 +249,9 @@ priv fn Frame.run(
 }
 
 /// `do_Do`: draws an image, or answers the form to draw.
-priv fn Frame.do_object(mut f: Frame, arg: markitdown.pdfdoc.Obj, mut dev: Device, mut doc: markitdown.pdfdoc.Document, mut cache: Cache) -> Option<Call> fails { markitdown.core.Error } {
+priv fn Frame.do_object(mut f: Frame, arg: markitdown.pdfdoc.Obj, mut dev: Device, mut doc: markitdown.pdfdoc.Document, mut cache: Cache) -> Option<Call> fails { markitdown.core.Error }
+    requires f.resources < cache.resources.len()
+{
     let name = arg.literal_name()
     let .Some(entry) = cache.resources[f.resources].xobjects.lookup(name) else { return .None }
     let .Ref { num, .. } = entry else { return .None }
@@ -294,7 +300,9 @@ priv fn Frame.do_text(
     mut doc: markitdown.pdfdoc.Document,
     mut cache: Cache,
     mut budget: markitdown.core.Budget,
-) fails { markitdown.core.Error } {
+) fails { markitdown.core.Error }
+    requires args.len() > 0 && f.resources < cache.resources.len()
+{
     if op == "Tf" {
         let font = match cache.resources[f.resources].fonts.lookup(args[0].literal_name()) {
             .Some(i) => i,
@@ -338,7 +346,10 @@ priv fn next_line(mut t: TextState) {
 }
 
 /// The operators that change the state or paint a path.
-priv fn Frame.do_state(mut f: Frame, op: str, args: Vec<markitdown.pdfdoc.Obj>, r: Resources, mut dev: Device) fails { markitdown.core.Error } {
+priv fn Frame.do_state(mut f: Frame, op: str, args: Vec<markitdown.pdfdoc.Obj>, r: Resources, mut dev: Device) fails { markitdown.core.Error }
+    requires args.len() <= 6
+{
+    let n = args.len()
     match op {
         "q" => f.saved.push(Saved { ctm: f.ctm, text: f.text.clone(), graphics: f.graphics.clone() }),
         "Q" => {
@@ -389,14 +400,14 @@ priv fn Frame.do_state(mut f: Frame, op: str, args: Vec<markitdown.pdfdoc.Obj>, 
         "cs" => f.graphics.ncs = named_space(r, args[0].literal_name()) ?? f.graphics.ncs.clone(),
         "G" | "RG" | "K" => {
             if safe_floats(args) is .Some(v) {
-                f.graphics.scolor = Color { parts: v[..args.len()].to_vec() }
-                f.graphics.scs = device_space(r, args.len())
+                f.graphics.scolor = Color { parts: v[..n].to_vec() }
+                f.graphics.scs = device_space(r, n)
             }
         },
         "g" | "rg" | "k" => {
             if safe_floats(args) is .Some(v) {
-                f.graphics.ncolor = Color { parts: v[..args.len()].to_vec() }
-                f.graphics.ncs = device_space(r, args.len())
+                f.graphics.ncolor = Color { parts: v[..n].to_vec() }
+                f.graphics.ncs = device_space(r, n)
             }
         },
         "SCN" | "SC" => {
@@ -468,7 +479,7 @@ priv fn Frame.do_state(mut f: Frame, op: str, args: Vec<markitdown.pdfdoc.Obj>, 
 }
 
 /// `safe_matrix`.
-priv fn matrix_operands(args: Vec<markitdown.pdfdoc.Obj>) -> Option<Matrix> {
+priv fn matrix_operands(args: Vec<markitdown.pdfdoc.Obj>) -> Option<Matrix> requires args.len() == 6 {
     let v = safe_floats(args)?
     .Some(Matrix { a: v[0], b: v[1], c: v[2], d: v[3], e: v[4], f: v[5] })
 }
@@ -481,8 +492,9 @@ priv fn square(x: f64) -> f64 fails { markitdown.core.Error } {
 }
 
 /// Adds a segment that ends at the last two operands.
-priv fn Frame.add_point(mut f: Frame, op: u8, args: Vec<markitdown.pdfdoc.Obj>) {
-    if safe_floats(args) is .Some(v) { f.path.push(Segment { op, x: v[args.len() - 2], y: v[args.len() - 1] }) }
+priv fn Frame.add_point(mut f: Frame, op: u8, args: Vec<markitdown.pdfdoc.Obj>) requires args.len() >= 2 && args.len() <= 6 {
+    let n = args.len()
+    if safe_floats(args) is .Some(v) { f.path.push(Segment { op, x: v[n - 2], y: v[n - 1] }) }
 }
 
 priv fn Frame.paint(mut f: Frame, mut dev: Device, close: bool, stroke: bool, fill: bool, evenodd: bool) {

@@ -104,7 +104,7 @@ priv fn paint_path(mut dev: Device, g: Graphics, stroke: bool, fill: bool, eveno
 }
 
 /// The item for one subpath, which starts with its only `m`.
-priv fn subpath(ctm: Matrix, style: Path, path: [Segment]) -> Item {
+priv fn subpath(ctm: Matrix, style: Path, path: [Segment]) -> Item requires path.len() > 0 {
     let shape = std.bytes.Bytes.new()
     let pts: Vec<(f64, f64)> = []
     for s in path {
@@ -136,8 +136,8 @@ priv fn subpath(ctm: Matrix, style: Path, path: [Segment]) -> Item {
 
 priv fn same_point(a: (f64, f64), b: (f64, f64)) -> bool { a.0 == b.0 && a.1 == b.1 }
 
-/// Whether five points go around a rectangle with sides along the axes.
-priv fn is_rect(p: Vec<(f64, f64)>) -> bool {
+/// Whether the points go around a rectangle with sides along the axes.
+priv fn is_rect(p: Vec<(f64, f64)>) -> bool requires p.len() == 5 {
     same_point(p[0], p[4])
         && ((p[0].0 == p[1].0 && p[1].1 == p[2].1 && p[2].0 == p[3].0 && p[3].1 == p[0].1)
             || (p[0].1 == p[1].1 && p[1].0 == p[2].0 && p[2].1 == p[3].1 && p[3].0 == p[0].0))
