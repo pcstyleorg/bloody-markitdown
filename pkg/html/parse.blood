@@ -374,7 +374,7 @@ priv fn Tokenizer.advance(mut t: Tokenizer, b: [u8], at: u64, last: bool) -> u64
     let i = at
     while i < n {
         let j = match t.mode {
-            .Normal => if b[i] == '<' { i } else { std.bytes.find_byte2(b, i, n, '<', '&') },
+            .Normal => text_end(b, i),
             .Plain => n,
             .Raw | .Escapable => t.find_raw_end(b, i),
         }
@@ -421,6 +421,17 @@ priv fn Tokenizer.advance(mut t: Tokenizer, b: [u8], at: u64, last: bool) -> u64
         i = n
     }
     i
+}
+
+/// Where the text from `at` ends: at markup or a reference.
+priv fn text_end(b: [u8], at: u64) -> u64 requires at < b.len() ensures { r => r >= at && r <= b.len() } {
+    if b[at] == '<' { return at }
+    if b.len() - at >= 32 {
+        let v = std.simd.u8x32.load(b, at)
+        let ends = ((v == '<') | (v == '&')).bitmask()
+        if ends != 0 { return std.num.min(at + ends.trailing_zeros().to_u64(), b.len()) }
+    }
+    std.bytes.find_byte2(b, at, b.len(), '<', '&')
 }
 
 /// Where the raw text from `at` ends: at the element's end tag, or at `&` when references count.

@@ -52,6 +52,12 @@ pub fn Page.text(p: Page, id: u32) -> [u8] requires id < p.nodes.len() {
     if n.pooled { p.pool.view_of()[n.from..n.to] } else { p.source[n.from..n.to] }
 }
 
+/// `Page.text` as a part of what it is stored in, which can be read past its end.
+pub fn Page.text_in(p: Page, id: u32) -> ([u8], u64, u64) requires id < p.nodes.len() {
+    let n = p.nodes[id]
+    (if n.pooled { p.pool.view_of() } else { p.source }, n.from.to_u64(), n.to.to_u64())
+}
+
 /// The lowercased name of an element.
 pub fn Page.name(p: Page, id: u32) -> str requires id < p.nodes.len() {
     let tag = p.text(id)
