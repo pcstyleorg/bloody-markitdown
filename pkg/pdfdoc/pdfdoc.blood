@@ -412,9 +412,8 @@ priv fn decipher_all(s: Security, num: i64, generation: i64, move o: Obj) -> Obj
 
 priv fn overflow_error() -> markitdown.core.Error { py_error("OverflowError", "Python int too large to convert to C ssize_t") }
 
-/// `seek` on Python's file object, which refuses a negative position and one past 64 bits.
+/// `seek` on Python's file object, which refuses a negative position.
 priv fn seek_to(mut d: Document, pos: i64) fails { markitdown.core.Error } {
-    if pos == std.i64.MAX || pos == -std.i64.MAX { fail overflow_error() }
     if pos < 0 { fail py_error("ValueError", "negative seek value $pos") }
     d.parser.seek(pos.to_u64())
 }
@@ -441,6 +440,8 @@ priv fn token_is(t: Token, num: i64) -> bool {
 /// `_getobj_parse`: the object at `pos`, which has to start with its number. When another token is
 /// there, pdfminer reads on to the next `obj` and compares the generation before it.
 priv fn Document.parse_at(mut d: Document, pos: i64, num: i64) -> Obj fails { markitdown.core.Error } {
+    // An xref holds a position past 64 bits at the limit.
+    if pos == std.i64.MAX || pos == -std.i64.MAX { fail overflow_error() }
     seek_to(mut d, pos)?
     let first = read_token(mut d)?
     let _ = read_token(mut d)?
@@ -511,13 +512,13 @@ priv fn Document.read_stream(mut d: Document) fails { markitdown.core.Error } {
     let popped = d.parser.pop(1)
     let .Some(item) = popped.try_pop() else { fail syntax_error("Invalid stream dictionary: []") }
     let dict = d.dict_value(into_obj(move item.val))?
-    let length: i64 = 0
-    if !d.fallback && dict.has("Length") { length = d.int_value(dict.get("Length"))? }
+    let declared: Option<i64> = .Some(0)
+    if !d.fallback && dict.has("Length") { declared = ssize(d.try_resolve(dict.get("Length"))?) }
     d.parser.seek(pos)
     let .Some(line) = d.parser.lex.next_line(d.data) else { return }
     let size = d.data.len()
     let from = std.num.min<u64>(line.1, size)
-    if length == std.i64.MAX || length == -std.i64.MAX { fail py_error("OverflowError", "cannot fit 'int' into an index-sized integer") }
+    let .Some(length) = declared else { fail py_error("OverflowError", "cannot fit 'int' into an index-sized integer") }
     if length > std.i64.MAX - from.to_i64() { fail overflow_error() }
     // Python reads everything for a negative length, but still goes back by it.
     let rest = (size - from).to_i64()
@@ -593,6 +594,14 @@ pub fn whole(o: Obj) -> Option<i64> {
 
 /// The largest or smallest number that stands for a `Big`.
 priv fn big_limit(s: str) -> i64 { if s.starts_with("-") { -std.i64.MAX } else { std.i64.MAX } }
+
+/// `int_value` as the `ssize_t` that Python's file objects take, or `.None` when it does not fit.
+priv fn ssize(o: Obj) -> Option<i64> {
+    match o {
+        .Big(s) => if s == "-9223372036854775808" { .Some(std.i64.MIN) } else { .None },
+        _ => .Some(whole(o) ?? 0),
+    }
+}
 
 /// `int_value`: 0 for anything that is not an integer.
 pub fn Document.int_value(mut d: Document, o: Obj) -> i64 fails { markitdown.core.Error } {
