@@ -2,63 +2,85 @@ namespace markitdown.xlsx
 
 // How expat, as Python drives it, finds out which characters a part's bytes stand for.
 
-/// What the scanner should read instead of `data`: the same text in UTF-8, or `.None` when
-/// `data` is UTF-8 already. Where the input stops being readable, the text ends in a byte that
-/// is not UTF-8, so that reading fails there and not before. Fails for a bad XML declaration.
-priv fn as_utf8(data: [u8]) -> Option<Vec<u8>> fails { markitdown.core.Error } {
-    let wide: Option<Vec<u8>> = .None
-    let little = false
-    if data.len() >= 2 {
-        let a = data[0]
-        let b = data[1]
-        if a == 0xFE && b == 0xFF {
-            wide = .Some(from_utf16(data[2..], false))
-        } else if a == 0xFF && b == 0xFE {
-            little = true
-            wide = .Some(from_utf16(data[2..], true))
-        } else if a == 0 {
-            wide = .Some(from_utf16(data, false))
-        } else if b == 0 {
-            little = true
-            wide = .Some(from_utf16(data, true))
+/// A part as the scanner reads it.
+priv struct Input {
+    /// The text in UTF-8, or `.None` when the part is UTF-8 already. Where the part stops being
+    /// readable, the text ends in a byte that is not UTF-8, so that reading fails there and not
+    /// before.
+    text: Option<Vec<u8>>
+    /// The length of the byte order mark, which is not in `text`.
+    skip: u64
+    /// A space in the part's own encoding.
+    space: Vec<u8>
+}
+
+/// Finds a part's encoding and reads its text. Fails for a bad XML declaration.
+priv fn as_utf8(data: [u8]) -> Input fails { Refused } {
+    let a = byte_at(data, 0)
+    let b = byte_at(data, 1)
+    let little = a == 0xFF && b == 0xFE
+    let marked = little || (a == 0xFE && b == 0xFF)
+    // Without a mark, a NUL gives UTF-16 away: text starts with an ASCII character.
+    if data.len() >= 2 && (marked || a == 0 || b == 0) {
+        if !marked { little = a != 0 }
+        let skip: u64 = if marked { 2 } else { 0 }
+        let text = from_utf16(data[skip..], little)
+        if encoding_name(text)? is .Some(name) {
+            let l = std.text.ascii_lower_str(name)
+            if l != "utf-16" && l != (if little { "utf-16le" } else { "utf-16be" }) { fail Refused {} }
+        }
+        return Input { text: .Some(text), skip, space: if little { [' ', 0] } else { [0, ' '] } }
+    }
+    let skip: u64 = if std.bytes.starts_with(data, b"\xEF\xBB\xBF") { 3 } else { 0 }
+    let text: Option<Vec<u8>> = .None
+    if encoding_name(data[skip..])? is .Some(name) {
+        match std.text.ascii_lower_str(name) {
+            "utf-8" => {},
+            "utf-16" | "utf-16le" | "utf-16be" => fail Refused {},
+            _ => text = .Some(from_table(data[skip..], byte_table(name)?)),
         }
     }
-    if wide is .Some(text) {
-        let .Some(name) = declared_encoding(text)? else { return .Some(text) }
-        let fits = match std.text.ascii_lower_str(name) {
-            "utf-16" => true,
-            "utf-16le" => little,
-            "utf-16be" => !little,
-            "utf-8" | "iso-8859-1" | "us-ascii" => false,
-            _ => {
-                // expat goes on with one byte to a character, and trips over the first NUL.
-                let _ = byte_table(name)?
-                fail not_well_formed()
-            },
+    Input { text, skip, space: [' '] }
+}
+
+priv fn encoding_name(text: [u8]) -> Option<str> fails { Refused } {
+    declared_encoding(text) catch { _ => fail Refused {} }
+}
+
+/// Copies a part from its start, or leaves gaps in it.
+priv struct Copier {
+    out: Vec<u8>
+    /// How far the copy has come in the text, and in the part itself.
+    at: u64
+    source: u64
+}
+
+/// Goes on to `to`, a place in the text, if that lies ahead. Without `keep`, every character but
+/// a line end becomes a space, so what follows keeps its line and column.
+priv fn copy_to(mut c: Copier, input: Input, data: [u8], to: u64, keep: bool) {
+    while c.at < to {
+        let lead = if input.text is .Some(text) { text[c.at] } else { data[c.source] }
+        let length: u64 = if lead < 0x80 { 1 } else if lead < 0xE0 { 2 } else if lead < 0xF0 { 3 } else { 4 }
+        let width = if input.text is .None { length } else if input.space.len() == 1 { 1 } else if length == 4 { 4 } else { 2 }
+        if keep || lead == '\n' || lead == '\r' {
+            c.out.push_bytes(data[c.source..c.source + width])
+        } else {
+            c.out.push_bytes(input.space)
         }
-        if !fits { fail wrong_encoding() }
-        return .Some(text)
-    }
-    let from: u64 = if data.len() >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF { 3 } else { 0 }
-    let .Some(name) = declared_encoding(data[from..])? else { return .None }
-    match std.text.ascii_lower_str(name) {
-        "utf-8" => .None,
-        "utf-16" | "utf-16le" | "utf-16be" => fail wrong_encoding(),
-        _ => .Some(from_table(data[from..], byte_table(name)?)),
+        c.at += length
+        c.source += width
     }
 }
 
-priv fn wrong_encoding() -> markitdown.core.Error { parse_error("encoding specified in XML declaration is incorrect") }
-
 /// The character for each byte in a one-byte encoding, `.None` where there is none. Python
 /// fills the table by decoding every byte at once, which rules out longer encodings.
-priv fn byte_table(name: str) -> Vec<Option<u32>> fails { markitdown.core.Error } {
-    let .Some(codec) = markitdown.charset.lookup(name) else { fail markitdown.core.failed("LookupError", "unknown encoding: $name") }
+priv fn byte_table(name: str) -> Vec<Option<u32>> fails { Refused } {
+    let .Some(codec) = markitdown.charset.lookup(name) else { fail Refused {} }
     let all: Vec<u8> = []
     for i in 0..256 { all.push(i.to_u8()) }
     let table: Vec<Option<u32>> = []
     for c in markitdown.charset.decode_lossy(all, codec).chars() { table.push(if c == 0xFFFD { .None } else { .Some(c) }) }
-    if table.len() != 256 { fail value_error("multi-byte encodings are not supported") }
+    if table.len() != 256 { fail Refused {} }
     table
 }
 
@@ -107,7 +129,7 @@ priv fn declared_encoding(text: [u8]) -> Option<str> fails { markitdown.core.Err
     let end: u64 = 5
     while byte_at(text, end) != '?' || byte_at(text, end + 1) != '>' {
         end += 1
-        if end >= text.len() { fail parse_error("unclosed token") }
+        if end >= text.len() { fail bad_declaration() }
     }
     let i: u64 = 5
     let encoding: Option<str> = .None
@@ -128,7 +150,7 @@ priv fn declared_encoding(text: [u8]) -> Option<str> fails { markitdown.core.Err
     encoding
 }
 
-priv fn bad_declaration() -> markitdown.core.Error { parse_error("XML declaration not well-formed") }
+priv fn bad_declaration() -> markitdown.core.Error { markitdown.core.failed("ParseError", "XML declaration not well-formed") }
 
 priv fn is_xml_space(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' }
 

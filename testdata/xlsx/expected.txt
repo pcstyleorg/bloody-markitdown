@@ -77,9 +77,9 @@
 == cutbook images
 !XMLSyntaxError
 == declaration_bad tables
-!ParseError
+!ParseError: XML declaration not well-formed: line 1, column 37
 == declaration_bad images
-!ParseError
+!ParseError: XML declaration not well-formed: line 1, column 37
 == encoding_latin1 tables
 ## Sheet
 | h |
@@ -337,7 +337,7 @@
 | 1 |
 | --- |
 == pictures_entity images
-!EntitiesForbidden
+!EntitiesForbidden: EntitiesForbidden(name='label', system_id=None, public_id=None)
 == pictures_group tables
 ## Second
 | Header\_one | Unnamed: 1 |
@@ -762,6 +762,32 @@ Please see the exception for more details.
 !ValueError: Sheet name is an empty list
 == wb_nosheets images
 !ValueError: Sheet name is an empty list
+== xml_badcell tables
+!ValueError: invalid literal for int() with base 10: 'bad'
+== xml_badcell images
+!ValueError: invalid literal for int() with base 10: 'bad'
+== xml_doctype tables
+## Sheet
+| 1 |
+| --- |
+| 2 |
+== xml_doctype images
+## Sheet
+| 1 |
+| --- |
+| 2 |
+== xml_position tables
+!ParseError: not well-formed (invalid token): line 1716, column 188
+== xml_position images
+!ParseError: not well-formed (invalid token): line 1716, column 188
+== xml_strings tables
+!ParseError: junk after document element: line 3, column 33
+== xml_strings images
+!ParseError: junk after document element: line 3, column 33
+== xml_utf16 tables
+!ParseError: mismatched tag: line 3, column 108
+== xml_utf16 images
+!ParseError: mismatched tag: line 3, column 108
 == zeroes_two tables
 ## Hidden
 | h |
