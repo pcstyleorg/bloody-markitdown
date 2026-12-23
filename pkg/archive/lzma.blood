@@ -1,0 +1,206 @@
+namespace markitdown.archive
+
+// The LZMA1 decoder of liblzma 5.8, for the stream a ZIP member holds after its header. It takes
+// input at the same points as liblzma, so a stream cut short gives the same bytes.
+
+/// Why `unlzma` gave no end marker.
+@derive(Copy, Eq, Show)
+priv enum Unlzma {
+    Stopped(Halt)
+    BadProperties
+}
+
+/// `rc`: the range decoder. `range` and `code` are 32-bit numbers.
+priv struct RangeDecoder {
+    data: [u8]
+    pos: u64
+    range: u64
+    code: u64
+}
+
+/// `rc_normalize`.
+priv fn RangeDecoder.normalize(mut r: RangeDecoder) fails { Halt } {
+    if r.range < 0x100_0000 {
+        if r.pos >= r.data.len() { fail .Dry }
+        r.range = r.range << 8
+        r.code = ((r.code << 8) & 0xFFFF_FFFF) | r.data[r.pos].to_u64()
+        r.pos += 1
+    }
+}
+
+/// Decodes a bit with the probability at `at`, and adapts it.
+priv fn RangeDecoder.bit(mut r: RangeDecoder, mut probs: Vec<u16>, at: u64) -> u64 fails { Halt } {
+    r.normalize()?
+    let p = probs[at].to_u64()
+    let bound = (r.range >> 11) * p
+    if r.code < bound {
+        r.range = bound
+        probs[at] = (p + ((2048 - p) >> 5)).to_u16()
+        return 0
+    }
+    r.range -= bound
+    r.code -= bound
+    probs[at] = (p - (p >> 5)).to_u16()
+    1
+}
+
+/// `rc_direct`: a bit without a probability.
+priv fn RangeDecoder.direct(mut r: RangeDecoder) -> u64 fails { Halt } {
+    r.normalize()?
+    r.range = r.range >> 1
+    let rest = (r.code + 0x1_0000_0000 - r.range) & 0xFFFF_FFFF
+    if (rest >> 31) == 1 { return 0 }
+    r.code = rest
+    1
+}
+
+/// `rc_bittree`: `bits` bits, the highest first.
+priv fn RangeDecoder.tree(mut r: RangeDecoder, mut probs: Vec<u16>, at: u64, bits: u64) -> u64 fails { Halt } {
+    let sym: u64 = 1
+    for _ in 0..bits { sym = sym * 2 + r.bit(mut probs, at + sym)? }
+    sym - (1 << bits)
+}
+
+/// The same, the lowest bit first. `at` is the place before the tree's first probability.
+priv fn RangeDecoder.reverse_tree(mut r: RangeDecoder, mut probs: Vec<u16>, at: u64, bits: u64) -> u64 fails { Halt } {
+    let sym: u64 = 1
+    let value: u64 = 0
+    for i in 0..bits {
+        let bit = r.bit(mut probs, at + sym)?
+        sym = sym * 2 + bit
+        value = value | (bit << i)
+    }
+    value
+}
+
+// Where each group of probabilities starts. A length decoder holds two choices, then a tree of 8
+// for each position state twice, then a tree of 256.
+priv const IS_MATCH: u64 = 0
+priv const IS_REP: u64 = 192
+priv const IS_REP0: u64 = 204
+priv const IS_REP1: u64 = 216
+priv const IS_REP2: u64 = 228
+priv const IS_REP0_LONG: u64 = 240
+priv const DIST_SLOT: u64 = 432
+priv const DIST_SPECIAL: u64 = 688
+priv const DIST_ALIGN: u64 = 816
+priv const MATCH_LEN: u64 = 832
+priv const REP_LEN: u64 = 1_346
+priv const LITERAL: u64 = 1_860
+
+/// `len_decode`: a length from 2 to 273.
+priv fn RangeDecoder.length(mut r: RangeDecoder, mut probs: Vec<u16>, at: u64, pos_state: u64) -> u64 fails { Halt } {
+    if r.bit(mut probs, at)? == 0 { return 2 + r.tree(mut probs, at + 2 + pos_state * 8, 3)? }
+    if r.bit(mut probs, at + 1)? == 0 { return 10 + r.tree(mut probs, at + 130 + pos_state * 8, 3)? }
+    18 + r.tree(mut probs, at + 258, 8)?
+}
+
+/// The distance of a match of `len` bytes, less one.
+priv fn RangeDecoder.distance(mut r: RangeDecoder, mut probs: Vec<u16>, len: u64) -> u64 fails { Halt } {
+    let slot = r.tree(mut probs, DIST_SLOT + std.num.min<u64>(len - 2, 3) * 64, 6)?
+    if slot < 4 { return slot }
+    let low = (slot >> 1) - 1
+    let high = 2 | (slot & 1)
+    if slot < 14 {
+        let base = high << low
+        return base + r.reverse_tree(mut probs, DIST_SPECIAL + base - slot, low)?
+    }
+    for _ in 0..low - 4 { high = high * 2 + r.direct()? }
+    high * 16 + r.reverse_tree(mut probs, DIST_ALIGN, 4)?
+}
+
+/// Decodes the stream after `props`, the five bytes of properties, onto the end of `out`. It
+/// answers `true` at the end marker.
+priv fn lzma1(data: [u8], props: [u8], mut out: Vec<u8>) -> bool fails { Unlzma } {
+    if props.len() != 5 || props[0] > 224 { fail .BadProperties }
+    let packed = props[0].to_u64()
+    let (pb, lp, lc) = (packed / 45, packed / 9 % 5, packed % 9)
+    if lc + lp > 4 { fail .BadProperties }
+    let size = props[1].to_u64() | (props[2].to_u64() << 8) | (props[3].to_u64() << 16) | (props[4].to_u64() << 24)
+    // liblzma rounds the dictionary up, and refuses only what reaches further back than that.
+    let dict = (std.num.max<u64>(size, 4_096) + 15) / 16 * 16
+    lzma1_body(data, lc, lp, pb, dict, mut out) catch { e => fail .Stopped(e) }
+}
+
+/// `lzma_decode`.
+priv fn lzma1_body(data: [u8], lc: u64, lp: u64, pb: u64, dict: u64, mut out: Vec<u8>) -> bool fails { Halt } {
+    let r = RangeDecoder { data, pos: 0, range: 0xFFFF_FFFF, code: 0 }
+    for i in 0..5 {
+        if r.pos >= data.len() { fail .Dry }
+        if i == 0 && data[0] != 0 { fail .Damaged }
+        r.code = (r.code << 8) | data[r.pos].to_u64()
+        r.pos += 1
+    }
+    let probs: Vec<u16> = []
+    for _ in 0..LITERAL + (0x300 << (lc + lp)) { probs.push(1024) }
+    let state: u64 = 0
+    let reps: [u64; 4] = [0; 4]
+    let pos_mask: u64 = (1 << pb) - 1
+    let literal_mask: u64 = (1 << lp) - 1
+    loop {
+        if out.len() > MAX_STEP { fail .TooLong }
+        let pos_state = out.len() & pos_mask
+        if r.bit(mut probs, IS_MATCH + state * 16 + pos_state)? == 0 {
+            let before: u64 = if out.is_empty() { 0 } else { out[out.len() - 1].to_u64() }
+            let at = LITERAL + 0x300 * (((out.len() & literal_mask) << lc) + (before >> (8 - lc)))
+            let sym: u64 = 1
+            if state >= 7 {
+                // After a match, the byte the last distance leads to guides the first bits.
+                let guide = out[out.len() - 1 - reps[0]].to_u64()
+                while sym < 0x100 {
+                    let hint = (guide >> 7) & 1
+                    guide = guide << 1
+                    let bit = r.bit(mut probs, at + ((1 + hint) << 8) + sym)?
+                    sym = sym * 2 + bit
+                    if bit != hint { break }
+                }
+            }
+            while sym < 0x100 { sym = sym * 2 + r.bit(mut probs, at + sym)? }
+            out.push((sym & 0xFF).to_u8())
+            state = if state < 4 { 0 } else if state < 10 { state - 3 } else { state - 6 }
+            continue
+        }
+        let len: u64 = 1
+        if r.bit(mut probs, IS_REP + state)? == 0 {
+            len = r.length(mut probs, MATCH_LEN, pos_state)?
+            let distance = r.distance(mut probs, len)?
+            if distance == 0xFFFF_FFFF {
+                r.normalize()?
+                if r.code != 0 { fail .Damaged }
+                return true
+            }
+            if distance >= std.num.min<u64>(out.len(), dict) { fail .Damaged }
+            reps = [distance, reps[0], reps[1], reps[2]]
+            state = if state < 7 { 7 } else { 10 }
+        } else {
+            if out.is_empty() { fail .Damaged }
+            let short = false
+            if r.bit(mut probs, IS_REP0 + state)? == 0 {
+                short = r.bit(mut probs, IS_REP0_LONG + state * 16 + pos_state)? == 0
+            } else if r.bit(mut probs, IS_REP1 + state)? == 0 {
+                reps = [reps[1], reps[0], reps[2], reps[3]]
+            } else if r.bit(mut probs, IS_REP2 + state)? == 0 {
+                reps = [reps[2], reps[0], reps[1], reps[3]]
+            } else {
+                reps = [reps[3], reps[0], reps[1], reps[2]]
+            }
+            if short {
+                state = if state < 7 { 9 } else { 11 }
+            } else {
+                len = r.length(mut probs, REP_LEN, pos_state)?
+                state = if state < 7 { 8 } else { 11 }
+            }
+        }
+        let from = out.len() - 1 - reps[0]
+        for i in 0..len { out.push(out[from + i]) }
+    }
+}
+
+/// `zipfile.LZMADecompressor().decompress(data)`: two bytes of version, the length of the
+/// properties, the properties, then the stream.
+priv fn unlzma(data: [u8], mut out: Vec<u8>) -> bool fails { Unlzma } {
+    if data.len() <= 4 { fail .Stopped(.Dry) }
+    let body = 4 + le16(data, 2).to_u64()
+    if data.len() <= body { fail .Stopped(.Dry) }
+    lzma1(data[body..], data[4..body], mut out)?
+}

@@ -34,7 +34,7 @@ pub struct Options {
     pub skip_unsupported_compression: bool = false
 }
 
-/// An open archive. Only stored and deflated members can be read.
+/// An open archive.
 pub struct Reader {
     pub members: Vec<Member>
     /// The archive comment.
@@ -446,9 +446,9 @@ priv struct Ext {
     ended: bool
 }
 
-/// `ZipFile.open(read_info)` with `read_info.file_size` one more than `info.size`, as
-/// `_chunks` opens it.
-priv fn open_member(data: [u8], info: Member) -> Ext fails { markitdown.core.Error } {
+/// The checks `ZipFile.open` makes on a member's own header, and where its data starts. `shown` is
+/// how its message for an encrypted member writes what the caller asked for.
+priv fn member_start(data: [u8], info: Member, shown: str) -> u64 fails { markitdown.core.Error } {
     if info.header_offset < 0 { fail markitdown.core.failed("ValueError", "negative seek value ${info.header_offset}") }
     let h = info.header_offset.to_u64()
     let n = data.len()
@@ -469,10 +469,14 @@ priv fn open_member(data: [u8], info: Member) -> Ext fails { markitdown.core.Err
         let reach_past = end < 0 || info.compressed_size > 0x4000_0000_0000_0000 || pos.to_i64() + info.compressed_size.to_i64() > end
         if reach_past && end != info.header_offset { fail bad_zip("Overlapped entries: ${py_repr(orig)} (possible zip bomb)") }
     }
-    if (info.flags & 1) != 0 {
-        let shown = Member { size: info.size.saturating_add(1), ..info.clone() }
-        fail markitdown.core.failed("RuntimeError", "File ${info_repr(shown)} is encrypted, password required for extraction")
-    }
+    if (info.flags & 1) != 0 { fail markitdown.core.failed("RuntimeError", "File $shown is encrypted, password required for extraction") }
+    pos
+}
+
+/// `ZipFile.open(read_info)` with `read_info.file_size` one more than `info.size`, as
+/// `_chunks` opens it.
+priv fn open_member(data: [u8], info: Member) -> Ext fails { markitdown.core.Error } {
+    let pos = member_start(data, info, info_repr(Member { size: info.size.saturating_add(1), ..info.clone() }))?
     Ext {
         method: info.method
         name: info.name.clone()

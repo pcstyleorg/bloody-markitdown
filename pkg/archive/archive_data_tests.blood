@@ -94,3 +94,26 @@ test "archives open and read as zipfile does" {
         assert wrong == []
     }
 }
+
+// Each line of testdata/plain.txt is what `ZipFile.read` in Python 3.12 gives for the one member of
+// an archive, a tab, and the archive in hex. The members are stored, deflated, bzip2 or LZMA, and
+// many are damaged, cut short, encrypted or of another size than the directory says.
+test "plain reads give what ZipFile.read gives" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("pkg/archive/testdata/plain.txt")?
+        let checked: u64 = 0
+        for line in text.lines() {
+            let parts = line.split("\t")
+            let b = markitdown.core.Budget.new()
+            let got = try open_plain(std.text.from_hex(parts[1])?)?.read_plain(0, 1_000_000, mut b)
+            let shown = match got {
+                .Ok(v) => "ok ${v.len()} ${std.hash.crc32(v)}",
+                .Err(markitdown.core.Error.Failed { kind, message }) => "$kind: $message",
+                .Err(e) => cmp_err(e),
+            }
+            std.test.assert_eq("line ${checked + 1}", shown, parts[0].clone())
+            checked += 1
+        }
+        assert checked == 60
+    }
+}

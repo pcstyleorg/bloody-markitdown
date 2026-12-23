@@ -1,4 +1,5 @@
-/// `markitdown.archive`: ZIP reading that charges every member to the conversion's budget.
+/// `markitdown.archive`: ZIP reading, both as MarkItDown does it, charging every member to the
+/// conversion's budget, and as Python's `zipfile` does it.
 Package {
     name: "markitdown.archive"
     src: "."

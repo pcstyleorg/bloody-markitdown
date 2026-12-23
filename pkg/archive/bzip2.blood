@@ -1,0 +1,284 @@
+namespace markitdown.archive
+
+// The decoder of libbzip2 1.0.8, which makes the same checks in the same order. A block with the
+// "randomised" bit set, which only bzip2 before 0.9.5 wrote, counts as damaged.
+
+priv const BZ_GROUP_SIZE: u64 = 50
+priv const BZ_MAX_SELECTORS: u64 = 18_002
+priv const BZ_MAX_CODE: u64 = 20
+
+/// Reads bits from the top of each byte down.
+priv struct BitReader {
+    data: [u8]
+    pos: u64
+    hold: u64
+    held: u64
+}
+
+/// The next `n` bits, at most 32.
+priv fn BitReader.take(mut b: BitReader, n: u64) -> u64 fails { Halt } {
+    while b.held < n {
+        if b.pos >= b.data.len() { fail .Dry }
+        b.hold = ((b.hold & 0xFF_FFFF_FFFF) << 8) | b.data[b.pos].to_u64()
+        b.pos += 1
+        b.held += 8
+    }
+    b.held -= n
+    (b.hold >> b.held) & ((1 << n) - 1)
+}
+
+/// Fails unless the next bytes are `want`, each as soon as it is read.
+priv fn BitReader.expect(mut b: BitReader, want: [u8]) fails { Halt } {
+    for w in want {
+        if b.take(8)? != w.to_u64() { fail .Damaged }
+    }
+}
+
+/// One Huffman table, as `BZ2_hbCreateDecodeTables` lays it out.
+priv struct BzTable {
+    shortest: u64
+    limit: [i64; 24]
+    base: [i64; 24]
+    perm: Vec<u64>
+}
+
+priv fn bz_table(lens: [u64]) -> BzTable {
+    let shortest: u64 = 32
+    let longest: u64 = 0
+    let base: [i64; 24] = [0; 24]
+    for l in lens {
+        shortest = std.num.min<u64>(shortest, l)
+        longest = std.num.max<u64>(longest, l)
+        base[l + 1] += 1
+    }
+    for i in 1..24 { base[i] += base[i - 1] }
+    let perm: Vec<u64> = Vec.with_capacity(lens.len())
+    let limit: [i64; 24] = [0; 24]
+    let next: i64 = 0
+    for l in shortest..=longest {
+        for sym in 0..lens.len() {
+            if lens[sym] == l { perm.push(sym) }
+        }
+        next += base[l + 1] - base[l]
+        limit[l] = next - 1
+        next = next * 2
+    }
+    for l in shortest + 1..=longest { base[l] = (limit[l - 1] + 1) * 2 - base[l] }
+    BzTable { shortest, limit, base, perm }
+}
+
+priv fn BzTable.symbol(t: BzTable, mut b: BitReader) -> u64 fails { Halt } {
+    let n = t.shortest
+    let code = b.take(n)?.to_i64()
+    loop {
+        if n > BZ_MAX_CODE { fail .Damaged }
+        if code <= t.limit[n] { break }
+        n += 1
+        code = code * 2 + b.take(1)?.to_i64()
+    }
+    let at = code - t.base[n]
+    if at < 0 || at >= t.perm.len().to_i64() { fail .Damaged }
+    t.perm[at.to_u64()]
+}
+
+/// The Huffman codes of a block, which change table every 50 symbols.
+priv struct BzCodes {
+    tables: Vec<BzTable>
+    selectors: Vec<u64>
+    group: u64
+    left: u64
+}
+
+priv fn BzCodes.next(mut c: BzCodes, mut b: BitReader) -> u64 fails { Halt } {
+    if c.left == 0 {
+        if c.group >= c.selectors.len() { fail .Damaged }
+        c.group += 1
+        c.left = BZ_GROUP_SIZE
+    }
+    c.left -= 1
+    c.tables[c.selectors[c.group - 1]].symbol(mut b)?
+}
+
+/// The selectors and coding tables of a block over `alphabet` symbols.
+priv fn read_codes(mut b: BitReader, alphabet: u64) -> BzCodes fails { Halt } {
+    let groups = b.take(3)?
+    if groups < 2 || groups > 6 { fail .Damaged }
+    let count = b.take(15)?
+    if count < 1 { fail .Damaged }
+    let order: [u64; 6] = [0, 1, 2, 3, 4, 5]
+    let selectors: Vec<u64> = []
+    for i in 0..count {
+        let j: u64 = 0
+        while b.take(1)? == 1 {
+            j += 1
+            if j >= groups { fail .Damaged }
+        }
+        // libbzip2 reads the ones past the most a block can use, and ignores them.
+        if i >= BZ_MAX_SELECTORS { continue }
+        let chosen = order[j]
+        while j > 0 {
+            order[j] = order[j - 1]
+            j -= 1
+        }
+        order[0] = chosen
+        selectors.push(chosen)
+    }
+    let tables: Vec<BzTable> = []
+    for _ in 0..groups {
+        let lens: Vec<u64> = Vec.with_capacity(alphabet)
+        let len = b.take(5)?
+        for _ in 0..alphabet {
+            loop {
+                if len < 1 || len > BZ_MAX_CODE { fail .Damaged }
+                if b.take(1)? == 0 { break }
+                if b.take(1)? == 0 { len += 1 } else { len -= 1 }
+            }
+            lens.push(len)
+        }
+        tables.push(bz_table(lens))
+    }
+    BzCodes { tables, selectors, group: 0, left: 0 }
+}
+
+priv fn bz_crc_table() -> [u32; 256] {
+    let table: [u32; 256] = [0; 256]
+    for i in 0..256 {
+        let c = i.to_u32() << 24
+        for _ in 0..8 { c = if (c >> 31) == 1 { (c << 1) ^ 0x04C1_1DB7 } else { c << 1 } }
+        table[i] = c
+    }
+    table
+}
+
+/// What a stream has given so far. Only the first `keep` bytes are stored.
+priv struct BzOut {
+    keep: u64
+    total: u64
+    crc: u32
+    table: [u32; 256]
+}
+
+priv fn BzOut.put(mut o: BzOut, c: u8, times: u64, mut out: Vec<u8>) {
+    for _ in 0..times {
+        o.crc = (o.crc << 8) ^ o.table[((o.crc >> 24) ^ c.to_u32()).to_u64()]
+        if out.len() < o.keep { out.push(c) }
+    }
+    o.total += times
+}
+
+/// Decodes one block after its magic number, of at most `max` bytes before the run lengths are
+/// undone, and answers its checksum.
+priv fn read_block(mut b: BitReader, max: u64, mut o: BzOut, mut out: Vec<u8>) -> u32 fails { Halt } {
+    let stored = b.take(32)?.to_u32()
+    let randomised = b.take(1)? == 1
+    let origin = b.take(24)?
+    if origin > max + 10 { fail .Damaged }
+    let rows = b.take(16)?
+    let bytes: Vec<u32> = []
+    for i in 0..16 {
+        if (rows >> (15 - i)) & 1 == 0 { continue }
+        let row = b.take(16)?
+        for j in 0..16 {
+            if (row >> (15 - j)) & 1 == 1 { bytes.push((i * 16 + j).to_u32()) }
+        }
+    }
+    if bytes.is_empty() { fail .Damaged }
+    let end = bytes.len() + 1
+    let codes = read_codes(mut b, end + 1)?
+
+    let block: Vec<u32> = []
+    let counts: [u64; 256] = [0; 256]
+    let sym = codes.next(mut b)?
+    while sym != end {
+        if sym > 1 {
+            if block.len() >= max { fail .Damaged }
+            let at = sym - 1
+            let c = bytes[at]
+            while at > 0 {
+                bytes[at] = bytes[at - 1]
+                at -= 1
+            }
+            bytes[0] = c
+            counts[c.to_u64()] += 1
+            block.push(c)
+            sym = codes.next(mut b)?
+            continue
+        }
+        // A run length in bijective base 2: symbol 0 is the digit 1, symbol 1 the digit 2.
+        let run: u64 = 0
+        let unit: u64 = 1
+        while sym <= 1 {
+            if unit >= 2_097_152 { fail .Damaged }
+            run += (sym + 1) * unit
+            unit = unit * 2
+            sym = codes.next(mut b)?
+        }
+        if block.len() + run > max { fail .Damaged }
+        counts[bytes[0].to_u64()] += run
+        for _ in 0..run { block.push(bytes[0]) }
+    }
+    if origin >= block.len() || randomised { fail .Damaged }
+
+    // Undoes the Burrows-Wheeler transform: the high 24 bits of an entry lead to the next one.
+    let first: u64 = 0
+    for c in 0..256 {
+        let n = counts[c]
+        counts[c] = first
+        first += n
+    }
+    for i in 0..block.len() {
+        let c = (block[i] & 0xFF).to_u64()
+        let at = counts[c]
+        block[at] = block[at] | (i.to_u32() << 8)
+        counts[c] += 1
+    }
+    o.crc = 0xFFFF_FFFF
+    let at = (block[origin] >> 8).to_u64()
+    let run: u64 = 0
+    let last: u8 = 0
+    for _ in 0..block.len() {
+        let e = block[at]
+        let c = (e & 0xFF).to_u8()
+        at = (e >> 8).to_u64()
+        if run == 4 {
+            // Four equal bytes are followed by how many more there are.
+            o.put(last, c.to_u64(), mut out)
+            run = 0
+            continue
+        }
+        run = if run > 0 && c == last { run + 1 } else { 1 }
+        last = c
+        o.put(c, 1, mut out)
+    }
+    if run == 4 { fail .Damaged }
+    let crc = o.crc ^ 0xFFFF_FFFF
+    if crc != stored { fail .Damaged }
+    crc
+}
+
+/// `BZ2Decompressor().decompress(data)`: keeps the first `keep` bytes in `out`. It answers `true`
+/// at the end of the stream, and fails with `Dry` when the input stops before it. Python loses
+/// output past its 32 KiB buffer when only the ten bytes after the last block are missing; this
+/// keeps all of it.
+priv fn bunzip2(data: [u8], keep: u64, mut out: Vec<u8>) -> bool fails { Halt } {
+    let b = BitReader { data, pos: 0, hold: 0, held: 0 }
+    b.expect(b"BZh")?
+    let level = b.take(8)?
+    if level < 0x31 || level > 0x39 { fail .Damaged }
+    let max = (level - 0x30) * 100_000
+    let o = BzOut { keep, total: 0, crc: 0, table: bz_crc_table() }
+    let combined: u32 = 0
+    loop {
+        let magic = b.take(8)?
+        if magic == 0x17 {
+            b.expect(b"\x72\x45\x38\x50\x90")?
+            if b.take(32)?.to_u32() != combined { fail .Damaged }
+            return true
+        }
+        if magic != 0x31 { fail .Damaged }
+        b.expect(b"\x41\x59\x26\x53\x59")?
+        let crc = read_block(mut b, max, mut o, mut out)?
+        combined = ((combined << 1) | (combined >> 31)) ^ crc
+        if o.total > MAX_STEP { fail .TooLong }
+    }
+}

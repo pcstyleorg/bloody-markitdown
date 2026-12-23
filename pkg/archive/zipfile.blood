@@ -1,0 +1,91 @@
+namespace markitdown.archive
+
+// `ZipFile.read` as python-pptx and openpyxl call it, without the limits of MarkItDown's
+// `_archive.py`. Python reads a member of up to 1 GiB in one step, so the decoders here take a
+// member whole, unlike the ones `Reader.read_member` drives.
+
+/// `ZipExtFile.MAX_N`: as much as Python decompresses in one step, and the most any decoder here
+/// writes.
+priv const MAX_STEP: u64 = 1_073_741_824
+
+/// Why a decoder stopped before the end of its stream: the input ran out, the data is damaged, or
+/// the output passed `MAX_STEP`.
+@derive(Copy, Eq, Show)
+priv enum Halt {
+    Dry
+    Damaged
+    TooLong
+}
+
+/// `ZipFile(stream)`. Read its members with `Reader.read_plain`; there is nothing to close.
+pub fn open_plain(data: [u8]) -> Reader fails { markitdown.core.Error } {
+    let comment: Vec<u8> = []
+    let members = read_directory(data, mut comment)?
+    let copy: Vec<u8> = Vec.with_capacity(data.len())
+    push_slice(mut copy, data)
+    Reader { members, comment, data: copy }
+}
+
+/// `ZipFile.read(name)` for the member at `i`. Python has no limit here. A member that says it
+/// unpacks to more than `max_bytes`, or that does unpack to more than 1 GiB, fails as a limit.
+pub fn Reader.read_plain(r: Reader, i: u64, max_bytes: u64, mut budget: markitdown.core.Budget) -> Vec<u8> fails { markitdown.core.Error } {
+    let .Some(info) = r.members.get_view(i) else { fail markitdown.core.failed("IndexError", "list index out of range") }
+    let start = member_start(r.data, info, py_repr(info.name))?
+    if info.method != 0 && info.method != 8 && info.method != 12 && info.method != 14 {
+        fail markitdown.core.failed("NotImplementedError", "That compression method is not supported")
+    }
+    let too_long = "Archive member size limit exceeded: ${py_repr(info.name)}"
+    if info.size > std.num.min<u64>(max_bytes, MAX_STEP) { fail budget.exceeded(too_long) }
+    let from = std.num.min<u64>(start, r.data.len())
+    let got = std.num.min<u64>(info.compressed_size, r.data.len() - from)
+    if got == 0 && info.compressed_size > 0 { fail markitdown.core.failed("EOFError", "") }
+    let packed = r.data.view_of()[from..from + got]
+    let out: Vec<u8> = []
+    let ended = match info.method {
+        0 => {
+            push_slice(mut out, packed[..std.num.min<u64>(got, info.size)])
+            false
+        },
+        8 => inflate_whole(packed, info.size, mut out)?,
+        12 => bunzip2(packed, info.size, mut out) catch {
+            Halt.Dry => false,
+            Halt.Damaged => fail markitdown.core.failed("OSError", "Invalid data stream"),
+            Halt.TooLong => fail budget.exceeded(too_long),
+        },
+        _ => unlzma(packed, mut out) catch {
+            Unlzma.Stopped(.Dry) => false,
+            Unlzma.Stopped(.Damaged) => fail markitdown.core.failed("LZMAError", "Corrupt input data"),
+            Unlzma.Stopped(.TooLong) => fail budget.exceeded(too_long),
+            Unlzma.BadProperties => fail markitdown.core.failed("LZMAError", "Invalid or unsupported options"),
+        },
+    }
+    out.truncate(std.num.min<u64>(info.size, out.len()))
+    if !ended && got < info.compressed_size && out.len() < info.size { fail markitdown.core.failed("EOFError", "") }
+    if std.hash.crc32(out) != info.crc { fail bad_zip("Bad CRC-32 for file ${py_repr(info.name)}") }
+    out
+}
+
+/// `zlib.decompressobj(-15).decompress(packed, MAX_STEP)`: keeps the first `keep` bytes in `out`,
+/// and answers whether the stream ended. Damage after them still counts.
+priv fn inflate_whole(packed: [u8], keep: u64, mut out: Vec<u8>) -> bool fails { markitdown.core.Error } {
+    let z = inflater_new()
+    let window: Vec<u8> = []
+    let produced: u64 = 0
+    loop {
+        let before = window.len()
+        let stop = z_run(mut z, packed, packed.len(), CHUNK_SIZE, mut window) catch {
+            ZError { message } => fail markitdown.core.failed("error", "Error -3 while decompressing data: $message"),
+        }
+        let fresh = window.len() - before
+        produced += fresh
+        push_slice(mut out, window.view_of()[before..before + std.num.min<u64>(fresh, keep - out.len())])
+        if stop is .End { return true }
+        if stop is .NeedInput || produced >= MAX_STEP { return false }
+        if window.len() > WINDOW_TRIM {
+            let tail: Vec<u8> = []
+            push_slice(mut tail, window.view_of()[window.len() - 32_768..])
+            z.base += window.len() - 32_768
+            window = tail
+        }
+    }
+}

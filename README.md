@@ -50,12 +50,13 @@ Network:
 
 - HTTPS works with TLS 1.3 only. Blood's TLS is pre-alpha and unaudited, so do not send secrets through it.
 - Proxies, cookies and host names outside ASCII are not supported, and requests carry `User-Agent: blood`.
-- Downloads and files other than PDF are limited to 256 MiB.
+- Downloads and files other than PDF are limited to 256 MiB. A part of a workbook, or all parts of a presentation, may unpack to at most 1 GiB.
 - Azure Document Intelligence and Content Understanding were tested against recorded requests, never against the live services. Signing in with a certificate, a username or some kinds of managed identity is not ported.
 
 Documents:
 
 - pdfminer breaks some ties between text boxes by memory address, so the original's text can change from run to run on such pages. The port breaks those ties by the order in which the boxes were created, so its text never changes.
+- PDF arrays and dictionaries are read 500 levels deep. The original follows deeper ones until Python's recursion limit stops it with an error, or ignores them.
 - File extensions map to MIME types through Python's built-in table; `/etc/mime.types` is not read.
 - Damaged files give the original's output or its error message, as far as thousands of randomly damaged ones can show. The rest differ in the wording of an error. XML in an encoding Blood has no table for, such as VISCII or EUC-TW, counts as unsupported.
 

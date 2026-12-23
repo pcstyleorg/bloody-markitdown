@@ -18,6 +18,9 @@ priv const RT_BASE: str = "http://schemas.openxmlformats.org/officeDocument/2006
 priv const CT_PRS_MAIN: str = "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"
 priv const CT_PRS_MACRO: str = "application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml"
 
+/// The most all parts of a presentation may hold.
+priv const MAX_DECK_BYTES: u64 = 1_073_741_824
+
 /// One relationship. `target` indexes `Package.parts` and means nothing for an external one.
 priv struct Rel {
     id: str
@@ -165,16 +168,20 @@ priv fn parse_xml(data: [u8]) -> markitdown.xmldom.Doc fails { markitdown.core.E
 }
 
 /// `_ZipPkgReader._blobs`: every member of the archive by partname, read in archive order, the
-/// last of duplicate names standing for all of them.
+/// last of duplicate names standing for all of them. python-pptx reads them without a limit, so
+/// `MAX_DECK_BYTES` only keeps a hostile file from filling memory.
 priv fn read_blobs(reader: markitdown.archive.Reader, mut budget: markitdown.core.Budget) -> Map<str, Vec<u8>> fails { markitdown.core.Error } {
     let last: Map<str, u64> = Map.new()
     for i in 0..reader.members.len() { last.insert(reader.members[i].name.clone(), i) }
     let blobs: Map<str, Vec<u8>> = Map.new()
+    let left = MAX_DECK_BYTES
     for m in reader.members {
         let name = "/${m.name}"
         if blobs.contains(name) { continue }
         let .Some(i) = last.lookup(m.name) else { continue }
-        blobs.insert(name, reader.read_at(i, mut budget)?)
+        let blob = reader.read_plain(i, left, mut budget)?
+        left -= blob.len()
+        blobs.insert(name, blob)
     }
     blobs
 }

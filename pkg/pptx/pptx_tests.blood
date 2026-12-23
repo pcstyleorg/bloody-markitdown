@@ -2,7 +2,8 @@ namespace markitdown.pptx
 
 // Expected output comes from running the original (`PptxConverter().convert`) on each deck.
 // The decks under `pkg/pptx/testdata` were made with python-pptx 1.0.2, some with their XML
-// edited to reach the paths a real deck rarely takes.
+// edited to reach the paths a real deck rarely takes. `packing` is `notes` with bzip2 and LZMA
+// members and a blank picture that MarkItDown's own archive limits would refuse.
 
 priv fn pptx_info() -> markitdown.core.StreamInfo { markitdown.core.StreamInfo { extension: .Some(".pptx") } }
 
@@ -39,7 +40,7 @@ test "the original's fixtures convert as the original converts them" {
 
 test "generated decks match the original, with and without data URIs" {
     provide { std.sys.SystemFs } {
-        let names: [str; 14] = ["tables", "groups", "placeholder_positions", "images", "pic_placeholders", "layouts", "notes", "charts_categories", "image_kinds", "plot_combo_ok", "plot_bar3d", "value_bad", "group_inner_ph", "pt_idx_forms"]
+        let names: [str; 15] = ["tables", "groups", "placeholder_positions", "images", "pic_placeholders", "layouts", "notes", "charts_categories", "image_kinds", "plot_combo_ok", "plot_bar3d", "value_bad", "group_inner_ph", "pt_idx_forms", "packing"]
         for name in names {
             let base = "pkg/pptx/testdata/$name"
             let data = std.sys.Fs.read("$base.pptx")?
