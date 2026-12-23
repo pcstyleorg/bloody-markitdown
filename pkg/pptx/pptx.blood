@@ -21,8 +21,7 @@ pub fn convert_with_images<E>(
     image: ([u8], markitdown.core.StreamInfo) -> Option<str> fails E,
 ) -> markitdown.core.Converted needs { markitdown.core.Llm } fails { markitdown.core.Error, E } {
     budget.check()?
-    let _ = info.extension
-    let pieces = read_deck(data, opts, mut budget)?
+    let pieces = read_deck(data, info, opts, mut budget)?
     let md = ""
     for piece in pieces {
         match piece {
@@ -56,9 +55,9 @@ priv enum Piece {
 
 /// Reads the whole deck. A Python exception stops it with a `Fail` piece, so that pictures
 /// before it still reach the hook as they do in the original; a resource limit fails at once.
-priv fn read_deck(data: [u8], opts: markitdown.core.Options, mut budget: markitdown.core.Budget) -> Vec<Piece> fails { markitdown.core.Error } {
+priv fn read_deck(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options, mut budget: markitdown.core.Budget) -> Vec<Piece> fails { markitdown.core.Error } {
     let pieces: Vec<Piece> = []
-    let r = try walk_deck(data, opts, mut budget, mut pieces)
+    let r = try walk_deck(data, info, opts, mut budget, mut pieces)
     if r is .Err(e) {
         if e is .Limit(_) { fail e.clone() }
         pieces.push(.Fail(e.clone()))
@@ -67,15 +66,16 @@ priv fn read_deck(data: [u8], opts: markitdown.core.Options, mut budget: markitd
 }
 
 /// `Presentation(file_stream)` and the slide loop of `PptxConverter.convert`. The error for a
-/// main part that is not a presentation names the stream `<_io.BytesIO object>`, without the
+/// main part that is not a presentation names the open file, or `<_io.BytesIO object>` without the
 /// address Python prints.
-priv fn walk_deck(data: [u8], opts: markitdown.core.Options, mut budget: markitdown.core.Budget, mut pieces: Vec<Piece>) fails { markitdown.core.Error } {
+priv fn walk_deck(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options, mut budget: markitdown.core.Budget, mut pieces: Vec<Piece>) fails { markitdown.core.Error } {
     let reader = markitdown.archive.open_plain(data)?
     let pkg = open_package(reader, mut budget)?
     let prs = related_by(pkg.rels, "officeDocument")?
     let ct = pkg.parts[prs].content_type.clone()
     if ct != CT_PRS_MAIN && ct != CT_PRS_MACRO {
-        fail py("ValueError", "file '<_io.BytesIO object>' is not a PowerPoint file, content type is '$ct'")
+        let stream = if info.local_path is .Some(path) { "<_io.BufferedReader name=${py_repr(path)}>" } else { "<_io.BytesIO object>" }
+        fail py("ValueError", "file '$stream' is not a PowerPoint file, content type is '$ct'")
     }
     let pd = pkg.docs[doc_of(pkg, prs)]
     require_root(pd, NS_P, "presentation", "get_or_add_sldIdLst")?

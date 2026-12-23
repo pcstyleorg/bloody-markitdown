@@ -144,6 +144,16 @@ test "damaged input fails the way Python fails" {
     assert run_native(b"", false) == "ERROR BadZipFile: File is not a zip file"
 }
 
+test "a document that is not a presentation is refused by the name it was opened with" {
+    provide { std.sys.SystemFs, markitdown.core.Llm.None } {
+        let data = std.sys.Fs.read("testdata/files/test.docx")?
+        let info = markitdown.core.StreamInfo { extension: .Some(".pptx"), local_path: .Some("d/it's.docx") }
+        let budget = markitdown.core.Budget.new()
+        let got = shown(try convert(data, info, markitdown.core.Options {}, mut budget))
+        assert got == "ERROR ValueError: file '<_io.BufferedReader name=\"d/it's.docx\">' is not a PowerPoint file, content type is 'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml'"
+    }
+}
+
 test "floats print as Python's repr" {
     assert float_repr(1.0) == "1.0"
     assert float_repr(1e16) == "1e+16"
