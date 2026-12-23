@@ -791,7 +791,7 @@ priv fn handle_sheethdr(mut b: Book, data: [u8]) fails { markitdown.core.Error }
 }
 
 /// `Book.get_sheet`.
-priv fn get_sheet(mut b: Book, n: u64, update_pos: bool) fails { markitdown.core.Error } {
+priv fn get_sheet(mut b: Book, n: u64, update_pos: bool) fails { markitdown.core.Error } requires n < b.sheet_names.len() && n < b.sh_abs_posn.len() {
     if update_pos { b.pos = b.sh_abs_posn[n] }
     let _ = getbof(mut b, XL_WORKSHEET)?
     let sh = XSheet {

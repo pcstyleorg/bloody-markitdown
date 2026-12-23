@@ -7,13 +7,16 @@ namespace markitdown.xls
 @derive(Copy)
 priv struct Span { lo: u64, hi: u64 }
 
-priv fn clamp_index(n: u64, i: i64) -> u64 {
+/// A buffer is shorter than 2^48 bytes, so its length is also an `i64`.
+priv const MAX_LEN: u64 = 0xFFFF_FFFF_FFFF
+
+priv fn clamp_index(n: u64, i: i64) -> u64 requires n <= MAX_LEN {
     let len = n.to_i64()
     let j = if i < 0 { i + len } else { i }
     if j < 0 { 0 } else if j > len { n } else { j.to_u64() }
 }
 
-priv fn span(n: u64, a: i64, b: i64) -> Span {
+priv fn span(n: u64, a: i64, b: i64) -> Span requires n <= MAX_LEN {
     let lo = clamp_index(n, a)
     let hi = clamp_index(n, b)
     if hi < lo { Span { lo, hi: lo } } else { Span { lo, hi } }
@@ -63,19 +66,19 @@ priv fn unpack_i32(d: [u8], at: i64) -> i32 fails { markitdown.core.Error } {
 }
 
 /// The length prefix `unpack("<B")` or `unpack("<H")` reads at `at`.
-priv fn unpack_len(d: [u8], at: i64, lenlen: u64) -> i64 fails { markitdown.core.Error } {
+priv fn unpack_len(d: [u8], at: i64, lenlen: u64) -> i64 fails { markitdown.core.Error } requires lenlen == 1 || lenlen == 2 {
     need(d, at, lenlen)?
     let lo = span(d.len(), at, at + lenlen.to_i64()).lo
     if lenlen == 1 { d[lo].to_i64() } else { u16_at(d, lo).to_i64() }
 }
 
-// Little-endian reads; the caller has checked the bounds with `need`.
-priv fn u8_at(d: [u8], at: u64) -> u8 { d[at] }
-priv fn u16_at(d: [u8], at: u64) -> u16 { d[at].to_u16() | (d[at + 1].to_u16() << 8) }
-priv fn u32_at(d: [u8], at: u64) -> u32 { u16_at(d, at).to_u32() | (u16_at(d, at + 2).to_u32() << 16) }
-priv fn i32_at(d: [u8], at: u64) -> i32 { u32_at(d, at).to_i32() }
-priv fn u64_at(d: [u8], at: u64) -> u64 { u32_at(d, at).to_u64() | (u32_at(d, at + 4).to_u64() << 32) }
-priv fn f64_at(d: [u8], at: u64) -> f64 { std.f64.from_bits(u64_at(d, at)) }
+// Little-endian reads of bytes the caller has checked with `need`.
+priv fn u8_at(d: [u8], at: u64) -> u8 requires at < d.len() { d[at] }
+priv fn u16_at(d: [u8], at: u64) -> u16 requires at < d.len() && d.len() - at >= 2 { d[at].to_u16() | (d[at + 1].to_u16() << 8) }
+priv fn u32_at(d: [u8], at: u64) -> u32 requires at < d.len() && d.len() - at >= 4 { u16_at(d, at).to_u32() | (u16_at(d, at + 2).to_u32() << 16) }
+priv fn i32_at(d: [u8], at: u64) -> i32 requires at < d.len() && d.len() - at >= 4 { u32_at(d, at).to_i32() }
+priv fn u64_at(d: [u8], at: u64) -> u64 requires at < d.len() && d.len() - at >= 8 { u32_at(d, at).to_u64() | (u32_at(d, at + 4).to_u64() << 32) }
+priv fn f64_at(d: [u8], at: u64) -> f64 requires at < d.len() && d.len() - at >= 8 { std.f64.from_bits(u64_at(d, at)) }
 
 /// Python's `repr(bytes)`.
 priv fn bytes_repr(d: [u8]) -> str {
@@ -171,7 +174,7 @@ priv fn hex(v: u64, width: u64) -> str {
 priv fn hex_upper4(v: u64) -> str { std.text.upper(hex(v, 4)).replace("0X", "0x") }
 
 /// Appends the code point `c` to `out` as UTF-8.
-priv fn push_char(mut out: std.bytes.Bytes, c: u32) {
+priv fn push_char(mut out: std.bytes.Bytes, c: u32) requires c <= 0x10FFFF {
     if c < 0x80 {
         out.push_byte(c.to_u8())
     } else if c < 0x800 {
@@ -196,7 +199,7 @@ priv fn latin1(d: [u8]) -> str {
     out.to_str() ?? ""
 }
 
-priv fn utf16_error(d: [u8], start: u64, end: u64, reason: str) -> markitdown.core.Error {
+priv fn utf16_error(d: [u8], start: u64, end: u64, reason: str) -> markitdown.core.Error requires start < end && end <= d.len() {
     let where = if end - start == 1 {
         "byte ${hex(d[start].to_u64(), 2)} in position $start"
     } else {
