@@ -4,6 +4,16 @@
 
 It reads PDF, Word, PowerPoint, Excel (`.xlsx` and `.xls`), Outlook messages, EPUB, HTML, Wikipedia, Bing and YouTube pages, RSS and Atom, CSV, Jupyter notebooks, images, audio, ZIP files and plain text.
 
+It also reads formats that the original refuses:
+
+- OpenDocument text, spreadsheets and presentations (`.odt`, `.ods`, `.odp`)
+- Word and PowerPoint files from before 2007 (`.doc`, `.ppt`)
+- binary Excel workbooks (`.xlsb`)
+- `.tar` archives, and anything compressed with gzip, bzip2 or xz
+- GIF, WebP, TIFF, BMP, HEIC and AVIF pictures, and FLAC, Ogg, AAC, AIFF and WMA audio
+
+Those are tried only when all of the original's converters have declined or failed, so they change nothing about the files it can read. For the same reason they are off inside ZIP files, where the original skips them.
+
 ## Download
 
 The [latest release](https://github.com/pcstyleorg/bloody-markitdown/releases/latest) has both programs, `markitdown` and `markitdown-mcp`, for four systems:
@@ -82,6 +92,13 @@ The median peak memory was 164 MB for the original and 7.6 MB for the port. A Wo
 
 ## Differences from the original
 
+Added formats:
+
+- `.doc`: text boxes, comments, headers and footers are left out, and equations appear as pictures. Encrypted files and files from Word 95 or older fail with an error.
+- `.ppt`: charts and other embedded documents are left out. Encrypted files and files from PowerPoint 95 or older are not read.
+- OpenDocument: formulas appear as their preview pictures. Encrypted files fail with an error.
+- `.tar`: links, devices and sparse files are skipped, as is a compressed file that is damaged.
+
 Plugins:
 
 - Python plugins cannot be loaded. The original's OCR and RTF plugins are compiled in, and `--use-plugins` turns them on.
@@ -113,7 +130,9 @@ testdata/compare.sh
 
 `compare.sh` converts every file in `testdata/files` with the built program and compares the result with what the original printed. `testdata/generate.py` writes those expected files.
 
-The tests named `*_props_tests.blood` and `damaged_tests.blood` use Blood's `verify` package. They check rules over drawn input, for example that a changed byte in a ZIP file never gives wrong contents and that no damaged file traps the program. Blood's compiler also proves bounds and arithmetic checks as it builds, and leaves the ones it cannot prove in the program. `blood profile pkg/archive --prove` lists both kinds.
+The original cannot read the added formats. They were checked against what it prints for the same documents saved in a format that it reads.
+
+The tests named `*_props_tests.blood` and `damaged_tests.blood` use Blood's `verify` package. They check rules over drawn input, for example that a changed byte in a ZIP file never gives wrong contents and that no damaged file traps the program. Functions also state what they need and promise in contracts (`requires` and `ensures`). The program checks them as it runs, and Blood's compiler uses them to prove bounds and arithmetic checks as it builds: 78% of those are proved, and the rest stay in the program. `blood profile markitdown.archive --prove` lists both kinds.
 
 Every push runs all of this on Linux and macOS, and `compare.sh` on Windows and with the Intel Mac program.
 

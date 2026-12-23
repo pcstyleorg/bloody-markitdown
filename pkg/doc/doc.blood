@@ -8,6 +8,8 @@ namespace markitdown.doc
 pub fn accepts(data: [u8]) -> bool {
     if !markitdown.cfb.is_cfb(data) { return false }
     let .Some(file) = (try markitdown.cfb.open(data)).ok() else { return false }
+    // A .docx with a password is a compound file too. It can hold a Word 97 document that only says so.
+    if file.find("EncryptedPackage") is .Some(_) { return false }
     match file.find("WordDocument") {
         .Some(entry) => entry.is_stream,
         .None => false,
