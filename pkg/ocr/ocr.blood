@@ -33,7 +33,7 @@ pub fn accepts(format: Format, data: [u8], info: markitdown.core.StreamInfo) -> 
 /// `limits` before it asks for a caption; the port checks it when `markitdown.pptx` hands it over,
 /// which it does only when the caption is blank, so a picture over the limits whose caption is
 /// not blank fails the original and passes here.
-pub fn convert(format: Format, data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options, limits: Limits, mut budget: markitdown.core.Budget) -> markitdown.core.Converted needs { markitdown.core.Llm } fails { markitdown.core.Error } {
+pub fn convert(format: Format, data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options, limits: Limits, mut budget: markitdown.core.Budget) -> markitdown.core.Converted needs { markitdown.core.Llm, std.tasks.Tasks } fails { markitdown.core.Error } {
     budget.check()?
     if format is .Pdf { return convert_pdf(data, info, opts, limits, mut budget)? }
     let on = markitdown.core.Llm.configured()
@@ -50,10 +50,20 @@ pub fn convert(format: Format, data: [u8], info: markitdown.core.StreamInfo, opt
                 if on { image_fragment(picture, pinfo, prompt, limits, mut cache)? } else { .None }
             }?
         },
-        _ => try {
-            markitdown.xlsx.convert_with_images<markitdown.core.Error>(data, info, opts, mut budget) { picture, pinfo =>
-                if on { image_fragment(picture, pinfo, prompt, limits, mut cache)? } else { .None }
-            }?
+        _ => {
+            // The first failure stops the pictures, and is raised once the converter returns.
+            let failure: Option<markitdown.core.Error> = .None
+            let read: Result<markitdown.core.Converted, markitdown.core.Error> = try markitdown.xlsx.convert_with_images(data, info, opts, mut budget) { picture, pinfo =>
+                if !on || failure.is_some() { return .None }
+                image_fragment(picture, pinfo, prompt, limits, mut cache) catch {
+                    e => {
+                        failure = .Some(e)
+                        .None
+                    },
+                }
+            }
+            if failure is .Some(e) { read = .Err(e.clone()) }
+            move read
         },
     }
     match result {

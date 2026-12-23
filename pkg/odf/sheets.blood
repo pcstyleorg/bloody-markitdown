@@ -23,7 +23,7 @@ priv struct Column { end: u64, elapsed: bool }
 priv struct Placed { column: u64, cell: markitdown.sheet.Cell }
 
 /// A heading and a table for every sheet, hidden ones included.
-priv fn spreadsheet_markdown(p: Package, t: Tree, body: u64, mut budget: markitdown.core.Budget) -> str fails { markitdown.core.Error } requires body < t.doc.len() {
+priv fn spreadsheet_markdown(p: Package, t: Tree, body: u64, mut budget: markitdown.core.Budget) -> str needs { std.tasks.Tasks } fails { markitdown.core.Error } requires body < t.doc.len() {
     let book = Book { elapsed: std.BTreeMap.new(), epoch: USUAL_EPOCH }
     if has_member(p, "styles.xml") {
         let common = read_tree(p, "styles.xml", mut budget)?

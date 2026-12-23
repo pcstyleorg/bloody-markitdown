@@ -2,13 +2,13 @@
 Package {
     name: "markitdown.xlsb"
     src: "."
-    caps: []
-    test_caps: [.Fs]
+    caps: [.Scheduler]
+    test_caps: [.Fs, .Scheduler]
     test_deps: [Dep { name: "verify", source: .Blood }, Dep { name: "zip", source: .Blood }]
     deps: [
         Dep { name: "markitdown.core" }
         Dep { name: "markitdown.archive" }
         Dep { name: "markitdown.xmldom" }
-        Dep { name: "markitdown.sheet" }
+        Dep { name: "markitdown.sheet", caps: [.Scheduler] }
     ]
 }

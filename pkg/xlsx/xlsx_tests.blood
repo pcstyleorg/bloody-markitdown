@@ -5,15 +5,15 @@ namespace markitdown.xlsx
 
 priv fn workbook_info() -> markitdown.core.StreamInfo { markitdown.core.StreamInfo { extension: .Some(".xlsx") } }
 
-priv fn tables_of(data: [u8]) -> str fails { markitdown.core.Error } {
+priv fn tables_of(data: [u8]) -> str needs { std.tasks.Tasks } fails { markitdown.core.Error } {
     let b = markitdown.core.Budget.new()
     convert(data, workbook_info(), markitdown.core.Options.default(), mut b)?.markdown
 }
 
-priv fn with_pictures<E>(data: [u8], limits: markitdown.core.ArchiveLimits, image: ([u8], markitdown.core.StreamInfo) -> Option<str> fails E) -> str fails { markitdown.core.Error, E } {
+priv fn with_pictures(data: [u8], limits: markitdown.core.ArchiveLimits, image: ([u8], markitdown.core.StreamInfo) -> Option<str>) -> str needs { std.tasks.Tasks } fails { markitdown.core.Error } {
     let b = markitdown.core.Budget.new()
     b.archive = limits.clone()
-    convert_with_images<E>(data, workbook_info(), markitdown.core.Options.default(), mut b, image)?.markdown
+    convert_with_images(data, workbook_info(), markitdown.core.Options.default(), mut b, image)?.markdown
 }
 
 /// The line `Described` in `generate.py` answers for a picture.
@@ -33,7 +33,7 @@ priv fn outcome(result: Result<str, markitdown.core.Error>) -> str {
 }
 
 test "workbooks convert as the original converts them" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let seen: u64 = 0
         for block in "\n${std.sys.Fs.read_text("testdata/xlsx/expected.txt")?}".split("\n== ") {
             if block == "" { continue }
@@ -42,7 +42,7 @@ test "workbooks convert as the original converts them" {
             let head = title.split(" ")
             let data = std.sys.Fs.read("testdata/xlsx/${head[0]}.xlsx")?
             let got = if head[1] == "images" {
-                outcome(try with_pictures<markitdown.core.Error>(data, markitdown.core.ArchiveLimits {}, { d, i => described(d, i) }))
+                outcome(try with_pictures(data, markitdown.core.ArchiveLimits {}, { d, i => described(d, i) }))
             } else {
                 outcome(try tables_of(data))
             }
@@ -56,11 +56,11 @@ test "workbooks convert as the original converts them" {
 }
 
 test "the original's fixture converts, with or without a picture hook" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("testdata/files/test.xlsx")?
         let want = std.sys.Fs.read_text("testdata/expected/test.xlsx.md")?
         assert markitdown.core.normalize_output(tables_of(data)?) == want
-        let none = with_pictures<markitdown.core.Error>(data, markitdown.core.ArchiveLimits {}, { _, _ => Option<str>.None })?
+        let none = with_pictures(data, markitdown.core.ArchiveLimits {}, { _, _ => Option<str>.None })?
         assert markitdown.core.normalize_output(none) == want
     }
 }
@@ -69,21 +69,22 @@ priv fn entries(n: u64) -> markitdown.core.ArchiveLimits { markitdown.core.Archi
 priv fn total(n: u64) -> markitdown.core.ArchiveLimits { markitdown.core.ArchiveLimits { max_total_bytes: n } }
 priv fn member(n: u64) -> markitdown.core.ArchiveLimits { markitdown.core.ArchiveLimits { max_member_bytes: n } }
 
-/// Converts with a hook that fails as soon as it is given a picture.
-priv fn run(data: [u8], limits: markitdown.core.ArchiveLimits) -> str {
-    outcome(try with_pictures<markitdown.core.Error>(data, limits, { _, _ => fail markitdown.core.failed("Shown", "") }))
+/// Converts, and answers whether pictures were shown.
+priv fn run(data: [u8], limits: markitdown.core.ArchiveLimits) -> str needs { std.tasks.Tasks } {
+    let out = outcome(try with_pictures(data, limits, { _, _ => .Some("picture") }))
+    if out.contains("### Images in this sheet:\n\npicture") { "shown" } else { out }
 }
 
 test "the repair and the pictures share one budget, and stop before any picture is shown" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let plain = std.sys.Fs.read("testdata/xlsx/pictures.xlsx")?
         // The same workbook with `showZeroes`: 21 parts of 23,961 bytes.
         let broken = std.sys.Fs.read("testdata/xlsx/pictures_zeroes.xlsx")?
         assert run(plain, entries(20)) == "!Limit: Archive entry count limit exceeded"
-        assert run(plain, entries(21)) == "!Shown: "
+        assert run(plain, entries(21)) == "shown"
         assert run(broken, entries(41)) == "!Limit: Archive entry count limit exceeded"
-        assert run(broken, entries(42)) == "!Shown: "
-        assert run(plain, total(23_947)) == "!Shown: "
+        assert run(broken, entries(42)) == "shown"
+        assert run(plain, total(23_947)) == "shown"
         assert run(broken, total(23_962)) == "!Limit: Archive total expansion limit exceeded"
         assert run(plain, member(60)) == "!Limit: Archive member size limit exceeded: '_rels/.rels'"
         assert run(plain, member(700)) == "!Limit: Archive member size limit exceeded: 'xl/workbook.xml'"
@@ -92,15 +93,15 @@ test "the repair and the pictures share one budget, and stop before any picture 
 }
 
 /// What stands under the heading for the three pictures of the sheet `Second`.
-priv fn section(data: [u8], fragment: str) -> str {
-    let out = outcome(try with_pictures<markitdown.core.Error>(data, markitdown.core.ArchiveLimits {}, { _, _ => .Some(fragment.clone()) }))
+priv fn section(data: [u8], fragment: str) -> str needs { std.tasks.Tasks } {
+    let out = outcome(try with_pictures(data, markitdown.core.ArchiveLimits {}, { _, _ => .Some(fragment.clone()) }))
     let heading = "### Images in this sheet:\n\n"
     let from = out.find(heading) catch { NotFound { .. } => return out }
     out[from + heading.len()..out.find("\n\n## First") ?? out.len()].clone()
 }
 
 test "each picture is a block of its own, and a whole document is refused" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("testdata/xlsx/pictures.xlsx")?
         assert section(data, "<strong>a</strong>") == "**a**\n\n**a**\n\n**a**"
         assert section(data, "a<br>b") == "a  \nb\n\na  \nb\n\na  \nb"
@@ -113,7 +114,7 @@ test "each picture is a block of its own, and a whole document is refused" {
 }
 
 test "a workbook that cannot be read names its file as the caller did" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("testdata/xlsx/unreadable.xlsx")?
         let b = markitdown.core.Budget.new()
         let info = markitdown.core.StreamInfo { local_path: .Some("a b.xlsx") }

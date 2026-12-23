@@ -10,7 +10,7 @@ namespace markitdown.odf
 priv fn markdown_of(name: str) -> str needs { std.sys.Fs } fails { markitdown.core.Error, std.sys.IoError } {
     let budget = markitdown.core.Budget.new()
     let data = std.sys.Fs.read("testdata/odf/$name")?
-    convert(data, markitdown.core.Options.default(), mut budget)?.markdown
+    provide { std.tasks.Tasks.Deterministic } { convert(data, markitdown.core.Options.default(), mut budget)?.markdown }
 }
 
 test "documents read as their Office twins do" {
@@ -39,7 +39,7 @@ test "other archives are not accepted" {
 }
 
 test "an encrypted document says so, and leaves the archive it opened" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let budget = markitdown.core.Budget.new()
         let data = std.sys.Fs.read("testdata/odf/encrypted.odt")?
         assert accepts(data)
@@ -49,7 +49,7 @@ test "an encrypted document says so, and leaves the archive it opened" {
 }
 
 test "pictures are written in full on request" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         for name in ["text.odt", "slides.odp"] {
             let budget = markitdown.core.Budget.new()
             let opts = markitdown.core.Options { keep_data_uris: true }

@@ -48,7 +48,7 @@ priv fn kind_of(mimetype: str) -> Option<Kind> {
 /// So a text whose style is bold is not shown bold, only one that is bold by itself, and text set in
 /// a hidden font is shown. Tracked deletions, comments, and hidden fields, paragraphs and sections
 /// are left out. A formula is written as its preview picture, which is a known gap.
-pub fn convert(data: [u8], opts: markitdown.core.Options, mut budget: markitdown.core.Budget) -> markitdown.core.Converted fails { markitdown.core.Error } {
+pub fn convert(data: [u8], opts: markitdown.core.Options, mut budget: markitdown.core.Budget) -> markitdown.core.Converted needs { std.tasks.Tasks } fails { markitdown.core.Error } {
     let zip = markitdown.archive.open(data, mut budget)?
     let result = try convert_open(move zip, opts, mut budget)
     markitdown.archive.close(mut budget)
@@ -58,7 +58,7 @@ pub fn convert(data: [u8], opts: markitdown.core.Options, mut budget: markitdown
     }
 }
 
-priv fn convert_open(move zip: markitdown.archive.Reader, opts: markitdown.core.Options, mut budget: markitdown.core.Budget) -> str fails { markitdown.core.Error } {
+priv fn convert_open(move zip: markitdown.archive.Reader, opts: markitdown.core.Options, mut budget: markitdown.core.Budget) -> str needs { std.tasks.Tasks } fails { markitdown.core.Error } {
     let p = open_package(move zip, opts, mut budget)?
     let t = read_tree(p, "content.xml", mut budget)?
     if child(t, t.doc.root, "office:body") is .Some(body) {

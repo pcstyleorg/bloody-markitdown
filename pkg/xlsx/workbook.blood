@@ -5,7 +5,8 @@ namespace markitdown.xlsx
 /// A sheet of the workbook that can be read.
 @derive(Eq, Show)
 priv enum Part {
-    Worksheet { name: str, path: str }
+    /// `data` is the part itself, or empty where keeping it would take too much.
+    Worksheet { name: str, path: str, data: Vec<u8> }
     Chartsheet
 }
 
@@ -13,13 +14,12 @@ priv enum Part {
 priv struct Workbook {
     package: Package
     context: Context
-    strings: Vec<str>
     sheets: Vec<Part>
 }
 
 /// `load_workbook(data, read_only=True, data_only=True, keep_links=False)`. `filename` is what a
 /// message calls the file.
-priv fn open_workbook(data: [u8], filename: str, mut budget: markitdown.core.Budget) -> Workbook fails { markitdown.core.Error } {
+priv fn open_workbook(data: [u8], filename: str, mut budget: markitdown.core.Budget) -> Workbook needs { std.tasks.Tasks } fails { markitdown.core.Error } {
     let p = open_package(data)?
     let action = "read manifest"
     try { load(move p, mut action, mut budget)? } catch {
@@ -37,7 +37,7 @@ priv fn open_workbook(data: [u8], filename: str, mut budget: markitdown.core.Bud
 }
 
 /// `ExcelReader.read`. `action` names the step it is at.
-priv fn load(move p: Package, mut action: str, mut budget: markitdown.core.Budget) -> Workbook fails { markitdown.core.Error } {
+priv fn load(move p: Package, mut action: str, mut budget: markitdown.core.Budget) -> Workbook needs { std.tasks.Tasks } fails { markitdown.core.Error } {
     let s = load_schema()
     let manifest = parse_part(read_part(p, "[Content_Types].xml", mut budget)?)?
     let _ = check_element(s, "Manifest", manifest, manifest.root, .Lxml)?
@@ -75,7 +75,7 @@ priv fn load(move p: Package, mut action: str, mut budget: markitdown.core.Budge
     action = "assign names"
     check_defined_names(book, sheets)?
     let epoch = if mac { MAC_EPOCH } else { WINDOWS_EPOCH }
-    Workbook { package: move p, context: Context { schema: move s, styles: move styles, epoch }, strings: move strings, sheets: move sheets }
+    Workbook { package: move p, context: Context { schema: move s, strings: move strings, styles: move styles, epoch }, sheets: move sheets }
 }
 
 /// `Bool`: three spellings are false, and every other text is true.
@@ -162,8 +162,12 @@ priv fn none_error(class: str, field: str, expected: str) -> markitdown.core.Err
 }
 
 /// `find_sheets` and `read_worksheets`.
+/// How many bytes of worksheets stay in memory between checking them and reading their rows.
+const MAX_KEPT: u64 = 67_108_864
+
 priv fn read_sheets(p: Package, s: Schema, book: markitdown.xmldom.Doc, book_path: str, mut budget: markitdown.core.Budget) -> Vec<Part> fails { markitdown.core.Error } {
     let out: Vec<Part> = []
+    let kept: u64 = 0
     let rels: Option<Vec<Relation>> = .None
     let .Some(list) = last_child(book, book.root, "sheets") else { return out }
     for e in book.elements(list) {
@@ -181,8 +185,10 @@ priv fn read_sheets(p: Package, s: Schema, book: markitdown.xmldom.Doc, book_pat
             continue
         }
         if has_part(p, rels_path(path)) { let _ = read_relations(p, s, rels_path(path), mut budget)? }
-        check_dimension(s, read_part(p, path, mut budget)?)?
-        out.push(.Worksheet { name, path })
+        let data = read_part(p, path, mut budget)?
+        check_dimension(s, data)?
+        kept += data.len()
+        out.push(.Worksheet { name, path, data: if kept > MAX_KEPT { [] } else { move data } })
     }
     out
 }

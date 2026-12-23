@@ -8,7 +8,7 @@ pub fn accepts(data: [u8], info: markitdown.core.StreamInfo) -> bool {
 
 /// `XlsConverter.convert`: `pd.read_excel(data, sheet_name=None, engine="xlrd")`, and a heading and a
 /// table for each frame.
-pub fn convert(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options) -> markitdown.core.Converted fails { markitdown.core.Error } {
+pub fn convert(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options) -> markitdown.core.Converted needs { std.tasks.Tasks } fails { markitdown.core.Error } {
     let _ = (info.url.is_some(), opts.strict)
     let b = open_workbook(data)?
     let out = std.text.Builder.new()

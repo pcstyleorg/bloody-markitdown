@@ -33,7 +33,7 @@ priv fn book_path(p: Package, links: Vec<Link>) -> Option<str> {
 /// Every part counts towards the conversion's limits. A sheet that spans more than 20,000,000 cells,
 /// a workbook that spans more than 50,000,000, or cells that repeat shared strings to more than
 /// 512 MiB, fail with `MemoryError`.
-pub fn convert(data: [u8], mut budget: markitdown.core.Budget) -> markitdown.core.Converted fails { markitdown.core.Error } {
+pub fn convert(data: [u8], mut budget: markitdown.core.Budget) -> markitdown.core.Converted needs { std.tasks.Tasks } fails { markitdown.core.Error } {
     if is_encrypted(data) { fail value_error("Workbook is encrypted") }
     let zip = markitdown.archive.open(data, mut budget)?
     let out = try convert_package(index_package(move zip), mut budget)
@@ -48,7 +48,7 @@ priv fn is_encrypted(data: [u8]) -> bool {
     std.bytes.find(data, 0, data.len(), name) < data.len()
 }
 
-priv fn convert_package(p: Package, mut budget: markitdown.core.Budget) -> str fails { markitdown.core.Error } {
+priv fn convert_package(p: Package, mut budget: markitdown.core.Budget) -> str needs { std.tasks.Tasks } fails { markitdown.core.Error } {
     let links = read_links(read_part(p, "_rels/.rels", mut budget)?, "")?
     let .Some(path) = book_path(p, links) else { fail markitdown.core.failed("OSError", "File contains no valid workbook part") }
     let book = read_workbook(read_part(p, path, mut budget)?)?

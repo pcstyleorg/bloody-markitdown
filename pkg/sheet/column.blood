@@ -66,13 +66,20 @@ priv struct Column {
 }
 
 /// How each column prints: type inference.
-priv fn column_styles(s: Sheet, texts: Vec<str>) -> Vec<Style> fails { markitdown.core.Error } requires s.ends.len() > 0 {
+priv fn column_styles(s: Sheet, texts: Vec<str>, threads: u64) -> Vec<Style> needs { std.tasks.Tasks } fails { markitdown.core.Error } requires s.ends.len() > 0 && threads > 0 {
     let rows = s.ends.len() - 1
-    let columns: Vec<Column> = [Column {} for _ in 0..s.width]
-    for r in 1..s.ends.len() {
-        for i in s.ends[r - 1]..s.ends[r] {
-            let c = s.columns[i].to_u64()
-            columns[c].see(s.cells[i], r == 1, texts)
+    let columns: Vec<Column> = []
+    if threads == 1 {
+        columns = see_rows(s, texts, 1, s.ends.len())
+    } else {
+        let step = rows / threads + 1
+        let parts = std.tasks.run_workers(threads) { k =>
+            let from = std.num.min<u64>(1 + k * step, s.ends.len())
+            see_rows(s, texts, from, std.num.min<u64>(from + step, s.ends.len()))
+        }
+        columns = [Column {} for _ in 0..s.width]
+        for part in parts {
+            for c in 0..s.width { columns[c].join(part[c]) }
         }
     }
     let out: Vec<Style> = Vec.with_capacity(s.width)
@@ -85,7 +92,46 @@ priv fn column_styles(s: Sheet, texts: Vec<str>) -> Vec<Style> fails { markitdow
     out
 }
 
-priv fn Column.see(mut k: Column, cell: Cell, first: bool, texts: Vec<str>) {
+/// What the rows from `from` up to `to` show of each column.
+priv fn see_rows(s: Sheet, texts: Vec<str>, from: u64, to: u64) -> Vec<Column> requires 0 < from && to <= s.ends.len() ensures { r => r.len() == s.width } {
+    let columns: Vec<Column> = [Column {} for _ in 0..s.width]
+    for r in from..to {
+        for i in s.ends[r - 1]..s.ends[r] {
+            let c = s.columns[i].to_u64()
+            columns[c].see(s.cells[i], r == 1, texts, s.own)
+        }
+    }
+    columns
+}
+
+/// Adds what the rows below show of the same column.
+priv fn Column.join(mut k: Column, more: Column) {
+    k.cells += more.cells
+    k.first_int = k.first_int || more.first_int
+    k.first_bool = k.first_bool || more.first_bool
+    // Once a value is refused, pandas looks at no more numbers.
+    k.too_large = k.too_large || (more.too_large && !k.refused)
+    k.refused = k.refused || more.refused
+    k.seen_null = k.seen_null || more.seen_null
+    k.seen_float = k.seen_float || more.seen_float
+    k.seen_int = k.seen_int || more.seen_int
+    k.seen_negative = k.seen_negative || more.seen_negative
+    k.seen_unsigned = k.seen_unsigned || more.seen_unsigned
+    k.seen_overflow = k.seen_overflow || more.seen_overflow
+    k.zeros = std.num.min<u64>(k.zeros, more.zeros)
+    k.longest = std.num.max<u64>(k.longest, more.longest)
+    k.longest_other = std.num.max<u64>(k.longest_other, more.longest_other)
+    k.large = k.large || more.large
+    k.small = k.small || more.small
+    k.nulls += more.nulls
+    k.bools += more.bools
+    k.dates += more.dates
+    k.deltas += more.deltas
+    k.whole_days = k.whole_days && more.whole_days
+    k.digits = std.num.max<u64>(k.digits, more.digits)
+}
+
+priv fn Column.see(mut k: Column, cell: Cell, first: bool, texts: Vec<str>, own: Vec<str>) {
     if first {
         k.first_bool = cell is .Bool(_)
         // Python's `bool` is an `int` too.
@@ -97,7 +143,7 @@ priv fn Column.see(mut k: Column, cell: Cell, first: bool, texts: Vec<str>) {
             return
         },
         .Text(t) => {
-            let text: view str = texts[t.to_u64()]
+            let text: view str = text_at(texts, own, t)
             if is_na(text) {
                 k.see_null(1)
                 return
@@ -107,7 +153,7 @@ priv fn Column.see(mut k: Column, cell: Cell, first: bool, texts: Vec<str>) {
         },
         .Int(n) => k.see_int(n),
         .BigInt(_) | .BigFloat(_) => {
-            if !k.refused { k.see_big(digits(cell, texts)) }
+            if !k.refused { k.see_big(digits(cell, texts, own)) }
         },
         .Float(x) => k.see_float(x),
         .Bool(_) => {
@@ -280,10 +326,10 @@ priv fn missing_text(style: Style) -> str {
 }
 
 /// One cell as `to_html` prints it.
-priv fn push_value(mut out: std.text.Builder, style: Style, cell: Cell, texts: Vec<str>) {
+priv fn push_value(mut out: std.text.Builder, style: Style, cell: Cell, texts: Vec<str>, own: Vec<str>) {
     match style {
         .Fixed { cut } => {
-            let x = as_float(cell, texts)
+            let x = as_float(cell, texts, own)
             if x.is_nan() {
                 out.push_str("NaN")
             } else {
@@ -292,14 +338,14 @@ priv fn push_value(mut out: std.text.Builder, style: Style, cell: Cell, texts: V
             }
         },
         .Scientific => {
-            let x = as_float(cell, texts)
+            let x = as_float(cell, texts, own)
             out.push_str(if x.is_nan() { "NaN" } else { sci6(x) })
         },
-        .Ints | .IntObjects => push_int(mut out, cell, style is .IntObjects, texts),
+        .Ints | .IntObjects => push_int(mut out, cell, style is .IntObjects, texts, own),
         .Bools => {
             let value: Option<bool> = match cell {
                 .Bool(b) => .Some(b),
-                .Text(t) => bool_word(texts[t.to_u64()]),
+                .Text(t) => bool_word(text_at(texts, own, t)),
                 _ => .None,
             }
             out.push_str(if value is .Some(b) { if b { "True" } else { "False" } } else { "NaN" })
@@ -315,19 +361,19 @@ priv fn push_value(mut out: std.text.Builder, style: Style, cell: Cell, texts: V
                 out.push_str("NaT")
             }
         },
-        .Objects { missing } => push_object(mut out, cell, missing, texts),
+        .Objects { missing } => push_object(mut out, cell, missing, texts, own),
     }
 }
 
 /// The float that `maybe_convert_numeric` makes of a number, or `NaN`.
-priv fn as_float(cell: Cell, texts: Vec<str>) -> f64 {
+priv fn as_float(cell: Cell, texts: Vec<str>, own: Vec<str>) -> f64 {
     match cell {
         .Int(n) => n.to_f64(),
         .Float(x) | .BigFloat(x) => x,
         .Bool(b) => if b { 1.0 } else { 0.0 },
-        .BigInt(t) => std.num.parse_f64(texts[t.to_u64()]) ?? 0.0,
+        .BigInt(t) => std.num.parse_f64(text_at(texts, own, t)) ?? 0.0,
         .Text(t) => {
-            let text: view str = texts[t.to_u64()]
+            let text: view str = text_at(texts, own, t)
             if is_na(text) { return std.f64.NAN }
             if parse_number(text) is .Some(number) { number.value } else { std.f64.NAN }
         },
@@ -335,13 +381,13 @@ priv fn as_float(cell: Cell, texts: Vec<str>) -> f64 {
     }
 }
 
-priv fn push_int(mut out: std.text.Builder, cell: Cell, objects: bool, texts: Vec<str>) {
+priv fn push_int(mut out: std.text.Builder, cell: Cell, objects: bool, texts: Vec<str>, own: Vec<str>) {
     match cell {
         .Int(n) => out.push_i64(n),
-        .BigInt(_) | .BigFloat(_) => out.push_str(digits(cell, texts)),
+        .BigInt(_) | .BigFloat(_) => out.push_str(digits(cell, texts, own)),
         .Bool(b) => out.push_str(if objects { "None" } else if b { "1" } else { "0" }),
         .Text(t) => {
-            match parse_int(texts[t.to_u64()]) {
+            match parse_int(text_at(texts, own, t)) {
                 .Some(.Small(n)) => out.push_i64(n),
                 .Some(.Big(digits)) => out.push_str(digits),
                 .None => {},
@@ -352,12 +398,12 @@ priv fn push_int(mut out: std.text.Builder, cell: Cell, objects: bool, texts: Ve
 }
 
 /// `_GenericArrayFormatter` for one value.
-priv fn push_object(mut out: std.text.Builder, cell: Cell, missing: bool, texts: Vec<str>) {
+priv fn push_object(mut out: std.text.Builder, cell: Cell, missing: bool, texts: Vec<str>, own: Vec<str>) {
     match cell {
         .Empty => out.push_str(if missing { "NaN" } else { "" }),
         .Error => out.push_str("NaN"),
         .Text(t) => {
-            let text: view str = texts[t.to_u64()]
+            let text: view str = text_at(texts, own, t)
             if missing && is_na(text) {
                 out.push_str("NaN")
             } else if text.contains("\t") || text.contains("\r") || text.contains("\n") {
@@ -366,7 +412,7 @@ priv fn push_object(mut out: std.text.Builder, cell: Cell, missing: bool, texts:
                 push_text(mut out, text)
             }
         },
-        .Int(_) | .BigInt(_) | .BigFloat(_) => push_int(mut out, cell, true, texts),
+        .Int(_) | .BigInt(_) | .BigFloat(_) => push_int(mut out, cell, true, texts, own),
         .Float(x) => {
             let text = fixed6(x)
             let end = text.len()

@@ -1,0 +1,688 @@
+namespace markitdown.xlsx
+
+// Reads rows and shared strings straight from the bytes of a part, as spreadsheet programs write
+// them. A workbook is nearly all of these, and an XML parser takes many times as long. It knows
+// little: whatever else stands among the rows makes it give up, and the part is read by `Stream`.
+// What stands around the rows always goes through `Stream`.
+//
+// A `<` in XML only ever starts a tag, so a part can be cut before any `<row` and the pieces read
+// at the same time. Inside a comment or a CDATA section that would be wrong, but the piece before
+// the cut has met its `<!` by then, and given up.
+
+/// Rows or strings in the bytes of a part.
+@derive(Copy)
+priv struct Span { from: u64, to: u64 }
+
+/// The text is not what this file knows.
+@derive(Copy)
+priv struct Unusual {}
+
+/// How many bytes one piece has, and how many make another thread worth its start.
+const PIECE_BYTES: u64 = 262_144
+const THREAD_BYTES: u64 = 524_288
+
+/// How many threads read one part.
+const MAX_THREADS: u64 = 8
+
+/// How many threads to read `size` bytes on, when `most` are free.
+priv fn threads_for(size: u64, most: u64) -> u64 requires most > 0 ensures { r => r > 0 } {
+    std.num.min<u64>(std.num.min<u64>(1 + size / THREAD_BYTES, MAX_THREADS), most)
+}
+
+/// Whether the bytes of a part are its text in UTF-8.
+priv fn is_plain(data: [u8]) -> bool {
+    let input = as_utf8(data) catch { Refused { .. } => return false }
+    input.text is .None
+}
+
+/// Cuts `all` before tags that start with `tag`, about every `size` bytes.
+priv fn cut(data: [u8], all: Span, tag: [u8], size: u64) -> Vec<Span>
+    requires all.from <= all.to && all.to <= data.len() && 0 < size && size <= PIECE_BYTES
+    ensures { r => r.len() > 0 && r[0].from == all.from && r[r.len() - 1].to == all.to }
+{
+    let out: Vec<Span> = []
+    let from = all.from
+    while all.to - from > size * 3 / 2 {
+        let to = std.bytes.find(data, from + size, all.to, tag)
+        out.push(Span { from, to })
+        from = to
+    }
+    out.push(Span { from, to: all.to })
+    out
+}
+
+// --- Tags ---
+
+/// Past white space, which is all that may stand between the elements here.
+priv fn skip_space(b: [u8], at: u64) -> u64 requires at <= b.len() ensures { r => at <= r && r <= b.len() } {
+    let i = at
+    while i < b.len() && is_xml_space(b[i]) { i += 1 }
+    i
+}
+
+/// An attribute: its name and its value, without the quotes.
+@derive(Copy)
+priv struct Written { name: Span, value: Span }
+
+/// The next attribute of a tag, or `.None` at its `>` or `/>`, where `at` then stands.
+priv fn next_written(b: [u8], mut at: u64) -> Option<Written> fails { Unusual } requires at <= b.len() ensures { _ => at <= b.len() } {
+    let start = skip_space(b, at)
+    let i = start
+    while i < b.len() && is_name_byte(b[i]) { i += 1 }
+    if i == start {
+        at = start
+        if byte_at(b, i) == '>' || byte_at(b, i) == '/' { return .None }
+        fail Unusual {}
+    }
+    // White space has to stand before an attribute.
+    if start == at || byte_at(b, i) != '=' { fail Unusual {} }
+    let name = Span { from: start, to: i }
+    let quote = byte_at(b, i + 1)
+    if quote != '"' && quote != '\'' { fail Unusual {} }
+    let from = i + 2
+    let to = from
+    while to < b.len() && b[to] != quote {
+        if b[to] == '<' || b[to] == '&' || b[to] < 0x20 { fail Unusual {} }
+        to += 1
+    }
+    if to >= b.len() { fail Unusual {} }
+    at = to + 1
+    .Some(Written { name, value: Span { from, to } })
+}
+
+/// Bytes of the names attributes have here. A namespace declaration is refused by `end_tag`'s
+/// callers, which know every name that starts with `x`.
+priv fn is_name_byte(b: u8) -> bool { is_letter(b) || is_digit(b) || b == ':' || b == '_' || b == '-' || b == '.' }
+
+/// Past the `>` or `/>` at `at`. Answers whether the element is empty.
+priv fn end_tag(b: [u8], mut at: u64) -> bool fails { Unusual } requires at <= b.len() ensures { _ => at <= b.len() } {
+    if byte_at(b, at) == '>' {
+        at += 1
+        return false
+    }
+    if byte_at(b, at) != '/' || byte_at(b, at + 1) != '>' { fail Unusual {} }
+    at += 2
+    true
+}
+
+/// Past `text`, which has to stand at `at`.
+priv fn expect(b: [u8], mut at: u64, text: [u8]) fails { Unusual } requires at <= b.len() ensures { _ => at <= b.len() } {
+    if !std.bytes.starts_with(b[at..], text) { fail Unusual {} }
+    at += text.len()
+}
+
+/// Past character data, up to the next `<`. Answers whether it holds a reference or a carriage
+/// return, which have to be replaced.
+priv fn skip_text(b: [u8], mut at: u64) -> bool fails { Unusual } requires at <= b.len() ensures { _ => at <= b.len() } {
+    let odd = false
+    while at < b.len() && b[at] != '<' {
+        if b[at] == '&' || b[at] == '\r' { odd = true } else if b[at] < 0x20 && b[at] != '\n' && b[at] != '\t' { fail Unusual {} }
+        at += 1
+    }
+    odd
+}
+
+/// Character data as text.
+priv fn text_of(b: [u8], s: Span, odd: bool) -> str fails { Unusual } requires s.from <= s.to && s.to <= b.len() {
+    let raw = b[s.from..s.to]
+    if odd { return decode_text(raw) catch { Refused { .. } => fail Unusual {} } }
+    std.text.from_utf8_slice(raw) catch { _ => fail Unusual {} }
+}
+
+/// The attributes of a `t` or `v` can only say that its spaces count, and they always do here.
+priv fn open_text(b: [u8], mut at: u64) -> bool fails { Unusual } requires at <= b.len() ensures { _ => at <= b.len() } {
+    if byte_at(b, at) == ' ' { expect(b, mut at, b" xml:space=\"preserve\"")? }
+    end_tag(b, mut at)?
+}
+
+// --- Rows ---
+
+/// The rows of one piece.
+priv struct Piece {
+    rows: Rows
+    /// The number of the first row, or 0 for a piece without rows.
+    first: i64 = 0
+    /// Whether the first row says its number.
+    numbered: bool = false
+    /// The empty rows before the first with data. They stay out of `rows.sheet`, because how
+    /// many there are depends on the pieces before.
+    lead: u64 = 0
+}
+
+/// The rows of a worksheet, if nothing in front of them can hide what they are.
+priv fn rows_span(data: [u8]) -> Option<Bounds> ensures { r => match r { .Some(p) => p.all.from <= p.all.to && p.all.to <= data.len(), .None => true } } {
+    let n = data.len()
+    let name = std.bytes.find(data, 0, n, b"sheetData>")
+    if name == n { return .None }
+    let prefix = prefix_at(data, name)?
+    let from = name + 10
+    if std.bytes.find(data, 0, name, b"<!") < name { return .None }
+    let end = b"</".to_vec()
+    end.push_bytes(prefix)
+    end.push_bytes(b"sheetData>")
+    let to = std.bytes.rfind(data, end) ?? 0
+    if to < from { return .None }
+    .Some(Bounds { all: Span { from, to }, prefix })
+}
+
+/// The content of an element, and what stands before the names of its tags: nothing, or a
+/// namespace's prefix and a colon.
+priv struct Bounds { all: Span, prefix: Vec<u8> }
+
+/// The prefix that a tag's name at `name` has. `.None` where no tag starts there.
+priv fn prefix_at(data: [u8], name: u64) -> Option<Vec<u8>> requires name <= data.len() {
+    let i = name
+    while i > 0 && name - i < 16 && data[i - 1] != '<' {
+        i -= 1
+        if !is_letter(data[i]) && !is_digit(data[i]) && data[i] != ':' { return .None }
+    }
+    if i == 0 || data[i - 1] != '<' { return .None }
+    if i < name && (data[name - 1] != ':' || std.bytes.find_byte(data, i, name, ':') != name - 1) { return .None }
+    .Some(data[i..name].to_vec())
+}
+
+/// The content without the prefix, which every tag in it has to have.
+priv fn without_prefix(data: [u8], b: Bounds) -> Vec<u8> fails { Unusual } requires b.all.from <= b.all.to && b.all.to <= data.len() {
+    let out: Vec<u8> = Vec.with_capacity(b.all.to - b.all.from)
+    let at = b.all.from
+    while at < b.all.to {
+        let tag = std.bytes.find_byte(data, at, b.all.to, '<')
+        if tag == b.all.to { break }
+        let name = if byte_at(data, tag + 1) == '/' { tag + 2 } else { tag + 1 }
+        if name > b.all.to || !std.bytes.starts_with(data[name..], b.prefix) { fail Unusual {} }
+        out.push_bytes(data[at..name])
+        at = name + b.prefix.len()
+    }
+    if at < b.all.to { out.push_bytes(data[at..b.all.to]) }
+    out
+}
+
+/// A worksheet without its rows, and without the merged cells whose ranges are in order.
+priv fn without_rows(data: [u8], rows: Span) -> Vec<u8> requires rows.from <= rows.to && rows.to <= data.len() {
+    let out = data[..rows.from].to_vec()
+    let at = rows.to
+    let merged = std.bytes.find(data, at, data.len(), b"<mergeCells")
+    if merged < data.len() {
+        let from = std.bytes.find_byte(data, merged, data.len(), '>')
+        if from < data.len() && data[from - 1] != '/' {
+            from += 1
+            out.push_bytes(data[at..from])
+            at = from
+            while merged_end(data, at) is .Some(end) { at = end }
+        }
+    }
+    out.push_bytes(data[at..])
+    out
+}
+
+/// Where `<mergeCell ref="A1:B2"/>` at `at` ends, if that is all it is.
+priv fn merged_end(b: [u8], at: u64) -> Option<u64> requires at <= b.len() ensures { r => match r { .Some(end) => at < end && end <= b.len(), .None => true } } {
+    if !std.bytes.starts_with(b[at..], b"<mergeCell ref=\"") { return .None }
+    let i = at + 16
+    let (col_a, row_a) = plain_place(b, mut i)?
+    if byte_at(b, i) != ':' { return .None }
+    i += 1
+    let (col_b, row_b) = plain_place(b, mut i)?
+    if col_a > col_b || row_a > row_b || row_b > 1_048_576 { return .None }
+    if byte_at(b, i) != '"' || byte_at(b, i + 1) != '/' || byte_at(b, i + 2) != '>' { return .None }
+    .Some(i + 3)
+}
+
+/// The column and row of a place such as `AB12`, and past it.
+priv fn plain_place(b: [u8], mut at: u64) -> Option<(u64, u64)> requires at <= b.len() ensures { r => at <= b.len() && match r { .Some(p) => p.0 > 0 && p.1 > 0, .None => true } } {
+    let column: u64 = 0
+    let from = at
+    while at < b.len() && at < from + 4 && b[at] >= 'A' && b[at] <= 'Z' {
+        column = column * 26 + (b[at] - 'A').to_u64() + 1
+        at += 1
+    }
+    if at == from || at == from + 4 { return .None }
+    let digits = at
+    let row: u64 = 0
+    while at < b.len() && at < digits + 8 && is_digit(b[at]) {
+        row = row * 10 + (b[at] - '0').to_u64()
+        at += 1
+    }
+    if at == digits || at == digits + 8 || row == 0 { return .None }
+    .Some((column, row))
+}
+
+/// The rows of a worksheet, on at most `most` threads, or `.None` where they have to be read by
+/// `Stream`. `used` is what their shared strings take.
+priv fn read_direct(c: Context, name: str, data: [u8], most: u64, mut used: u64) -> Option<markitdown.sheet.Sheet> needs { std.tasks.Tasks } requires most > 0 {
+    if !is_plain(data) { return .None }
+    let bounds = rows_span(data)?
+    let all = bounds.all
+    // What is around the rows says whether they are rows at all, and may stop the conversion.
+    // `Stream` then says why.
+    let frame = Rows { sheet: markitdown.sheet.Sheet.new("", false) }
+    let framed = (try read_stream(c, without_rows(data, all), mut frame)).ok()?
+    if !framed || frame.current > 0 { return .None }
+    let bare: Vec<u8> = []
+    if !bounds.prefix.is_empty() { bare = without_prefix(data, bounds) catch { Unusual { .. } => return .None } }
+    let text: [u8] = if bounds.prefix.is_empty() { data[all.from..all.to] } else { bare.view_of() }
+    let threads = threads_for(text.len(), most)
+    let out = read_pieces(c, name, text, cut(text, Span { from: 0, to: text.len() }, b"<row", PIECE_BYTES), threads) catch { Unusual { .. } => return .None }
+    used = out.used
+    .Some(move out.sheet)
+}
+
+/// The rows of all pieces of `text`, which `threads` threads share.
+priv fn read_pieces(c: Context, name: str, text: [u8], pieces: Vec<Span>, threads: u64) -> Rows needs { std.tasks.Tasks } fails { Unusual } requires threads > 0 {
+    let out = Rows { sheet: markitdown.sheet.Sheet.new(name, false) }
+    if threads == 1 || pieces.len() == 1 {
+        for p in pieces {
+            let piece = read_piece(c, name, text[p.from..p.to], out.current)?
+            join_rows(mut out, move piece, c.strings.len())?
+        }
+    } else {
+        let next = std.sync.Atomic.new(0u64)
+        let failed = std.sync.Atomic.new(false)
+        let done = std.tasks.run_workers(std.num.min<u64>(threads, pieces.len())) { _ =>
+            let mine: Vec<(u64, Piece)> = []
+            loop {
+                let k = next.fetch_add(1, .Relaxed)
+                if k >= pieces.len() || failed.load(.Relaxed) { break }
+                let piece = try read_piece(c, name, text[pieces[k].from..pieces[k].to], 0)
+                match move piece {
+                    .Ok(p) if k == 0 || p.numbered || p.first == 0 => mine.push((k, move p)),
+                    _ => failed.store(true, .Relaxed),
+                }
+            }
+            mine
+        }
+        if failed.load(.Relaxed) { fail Unusual {} }
+        let slots: Vec<Option<Piece>> = [.None for _ in pieces]
+        for mine in move done {
+            for (k, p) in move mine { slots[k] = .Some(move p) }
+        }
+        for slot in move slots {
+            let .Some(piece) = move slot else { fail Unusual {} }
+            join_rows(mut out, move piece, c.strings.len())?
+        }
+    }
+    out
+}
+
+/// Adds the rows of the next piece. Gives up where rows go backwards or there are too many.
+priv fn join_rows(mut out: Rows, move p: Piece, shared: u64) fails { Unusual } {
+    if p.first == 0 { return }
+    if p.first < out.next { fail Unusual {} }
+    let gap = (p.first - out.next).to_u64()
+    out.next = p.rows.next
+    out.current = p.rows.current
+    if p.rows.sheet.height() == 0 {
+        out.blanks += gap + p.rows.blanks
+        return
+    }
+    let blanks = out.blanks + gap + p.lead
+    out.blanks = p.rows.blanks
+    out.used += p.rows.used
+    if out.used > markitdown.sheet.MAX_SHARED_TEXT { fail Unusual {} }
+    check_size(std.num.max<u64>(out.sheet.width, p.rows.sheet.width), out.sheet.height() + blanks + p.rows.sheet.height())?
+    for _ in 0..blanks { out.sheet.end_row() }
+    out.sheet.append(std.mem.replace(mut p.rows.sheet, markitdown.sheet.Sheet.new("", false)), shared)
+}
+
+priv fn check_size(width: u64, height: u64) fails { Unusual } {
+    if width > 0 && height > MAX_SHEET_CELLS / width { fail Unusual {} }
+}
+
+/// Reads rows, the first of which follows the row numbered `before` if it does not say.
+priv fn read_piece(c: Context, name: str, b: [u8], before: i64) -> Piece fails { Unusual } {
+    if !std.bytes.is_valid_utf8(b) { fail Unusual {} }
+    let out = Piece { rows: Rows { sheet: markitdown.sheet.Sheet.new(name, false), current: before } }
+    let at = skip_space(b, 0)
+    while at < b.len() {
+        expect(b, mut at, b"<row")?
+        let number: i64 = 0
+        while next_written(b, mut at)? is .Some(a) {
+            if a.name.to - a.name.from == 1 && b[a.name.from] == 'r' {
+                if number > 0 { fail Unusual {} }
+                number = row_of(b, a.value)?
+            } else if is_declaration(b, a.name) {
+                fail Unusual {}
+            }
+        }
+        let empty = end_tag(b, mut at)?
+        if out.first == 0 { out.numbered = number > 0 }
+        if number == 0 { number = out.rows.current + 1 }
+        if out.first == 0 {
+            out.first = number
+            out.rows.next = number
+        }
+        // Rows that go backwards are dropped, which `Stream` does.
+        if number < out.rows.next { fail Unusual {} }
+        out.rows.blanks += (number - out.rows.next).to_u64()
+        out.rows.current = number
+        out.rows.next = number + 1
+        let any = if empty { false } else { read_cells(c, b, mut at, mut out)? }
+        if any { out.rows.sheet.end_row() } else { out.rows.blanks += 1 }
+        check_size(out.rows.sheet.width, out.rows.sheet.height())?
+        at = skip_space(b, at)
+    }
+    out
+}
+
+/// Whether an attribute declares a namespace.
+priv fn is_declaration(b: [u8], name: Span) -> bool requires name.from <= name.to && name.to <= b.len() { std.bytes.starts_with(b[name.from..name.to], b"xmlns") }
+
+/// A row's number. It has at most nine digits, so that no sum of them is too large.
+priv fn row_of(b: [u8], s: Span) -> i64 fails { Unusual } requires s.from <= s.to && s.to <= b.len() ensures { r => r > 0 } {
+    let n = small_number(b, s)?
+    if n == 0 { fail Unusual {} }
+    n
+}
+
+/// A number of one to nine digits.
+priv fn small_number(b: [u8], s: Span) -> i64 fails { Unusual } requires s.from <= s.to && s.to <= b.len() ensures { r => 0 <= r && r < 1_000_000_000 } {
+    if s.from == s.to || s.to - s.from > 9 { fail Unusual {} }
+    let n: i64 = 0
+    for d in b[s.from..s.to] {
+        if !is_digit(d) { fail Unusual {} }
+        n = n * 10 + (d - '0').to_i64()
+    }
+    n
+}
+
+/// Reads the cells of a row and past its end tag. Answers whether one holds something. The empty
+/// rows so far go in front of the first that does.
+priv fn read_cells(c: Context, b: [u8], mut at: u64, mut out: Piece) -> bool fails { Unusual } requires at <= b.len() ensures { _ => at <= b.len() } {
+    let column: u64 = 0
+    let any = false
+    loop {
+        at = skip_space(b, at)
+        if byte_at(b, at + 1) == '/' {
+            expect(b, mut at, b"</row>")?
+            return any
+        }
+        expect(b, mut at, b"<c")?
+        let kind = 'n'
+        let style: i64 = 0
+        let place: u64 = 0
+        while next_written(b, mut at)? is .Some(a) {
+            if a.name.to - a.name.from != 1 {
+                if is_declaration(b, a.name) { fail Unusual {} }
+                continue
+            }
+            match b[a.name.from] {
+                'r' => {
+                    let i = a.value.from
+                    let .Some(p) = plain_place(b, mut i) else { fail Unusual {} }
+                    if i != a.value.to { fail Unusual {} }
+                    place = p.0
+                },
+                's' => style = small_number(b, a.value)?,
+                't' => kind = kind_of(b[a.value.from..a.value.to])?,
+                _ => {},
+            }
+        }
+        if place == 0 { place = column + 1 }
+        // A cell that repeats replaces the earlier one, which `Stream` does.
+        if place <= column { fail Unusual {} }
+        column = place
+        if end_tag(b, mut at)? { continue }
+        let cell = read_value(c, b, mut at, kind, style, mut out.rows)?
+        if cell is .Empty { continue }
+        if !any {
+            any = true
+            if out.rows.sheet.height() == 0 {
+                out.lead = out.rows.blanks
+            } else {
+                check_size(std.num.max<u64>(out.rows.sheet.width, column), out.rows.sheet.height() + out.rows.blanks)?
+                for _ in 0..out.rows.blanks { out.rows.sheet.end_row() }
+            }
+            out.rows.blanks = 0
+        }
+        out.rows.sheet.add(column - 1, cell)
+    }
+}
+
+/// A cell's `t`, by one letter: `i` is `inlineStr`, and `f` the text of a formula.
+priv fn kind_of(t: [u8]) -> u8 fails { Unusual } {
+    if t.len() == 1 && (t[0] == 'n' || t[0] == 's' || t[0] == 'b' || t[0] == 'e' || t[0] == 'd') { return t[0] }
+    if std.bytes.eq(t, b"str") { return 'f' }
+    if std.bytes.eq(t, b"inlineStr") { return 'i' }
+    fail Unusual {}
+}
+
+/// The value of a cell from the end of its start tag, and past its end tag. The formula is passed
+/// over.
+priv fn read_value(c: Context, b: [u8], mut at: u64, kind: u8, style: i64, mut out: Rows) -> markitdown.sheet.Cell fails { Unusual } requires at <= b.len() ensures { _ => at <= b.len() } {
+    let cell = markitdown.sheet.Cell.Empty
+    let seen = false
+    loop {
+        at = skip_space(b, at)
+        match byte_at(b, at + 1) {
+            '/' => {
+                expect(b, mut at, b"</c>")?
+                return cell
+            },
+            'v' => {
+                at += 2
+                if seen || kind == 'i' { fail Unusual {} }
+                seen = true
+                if open_text(b, mut at)? { continue }
+                let from = at
+                let odd = skip_text(b, mut at)?
+                if at > from { cell = value_cell(c, b, Span { from, to: at }, odd, kind, style, mut out)? }
+                expect(b, mut at, b"</v>")?
+            },
+            'f' => {
+                at += 2
+                while next_written(b, mut at)? is .Some(a) { if is_declaration(b, a.name) { fail Unusual {} } }
+                if end_tag(b, mut at)? { continue }
+                let _ = skip_text(b, mut at)?
+                expect(b, mut at, b"</f>")?
+            },
+            'i' => {
+                if seen || kind != 'i' { fail Unusual {} }
+                seen = true
+                expect(b, mut at, b"<is>")?
+                let text = read_rich(c.schema, b, mut at, b"</is>")?
+                if text != "" { cell = .Text(out.sheet.keep_text(c.strings.len(), text)) }
+            },
+            _ => fail Unusual {},
+        }
+    }
+}
+
+/// The value in a `v`, which is not empty.
+priv fn value_cell(c: Context, b: [u8], s: Span, odd: bool, kind: u8, style: i64, mut out: Rows) -> markitdown.sheet.Cell fails { Unusual }
+    requires s.from < s.to && s.to <= b.len()
+{
+    match kind {
+        's' => {
+            let i = small_number(b, s)?.to_u64()
+            if i >= c.strings.len() { fail Unusual {} }
+            if c.strings[i].is_empty() { return .Empty }
+            markitdown.sheet.count_shared(c.strings[i], mut out.used) catch { _ => fail Unusual {} }
+            return .Text(i.to_u32())
+        },
+        'n' => {
+            if plain_number(b[s.from..s.to]) is .Some(n) { return typed_number(c, n, .Small(style), mut out) catch { _ => fail Unusual {} } }
+        },
+        _ => {},
+    }
+    let text = text_of(b, s, odd)?
+    try {
+        match kind {
+            'n' => number_cell(c, text, .Small(style), mut out)?,
+            'b' => bool_cell(text)?,
+            'd' => from_iso8601(text)?,
+            'e' => .Error,
+            _ => .Text(out.sheet.keep_text(c.strings.len(), text)),
+        }
+    } catch { _ => fail Unusual {} }
+}
+
+/// Powers of ten that a float holds exactly.
+const TENS: [f64; 19] = [1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18]
+
+/// A number of at most 18 digits, with or without a point. Those of a float have to fit in it
+/// exactly, and then one division gives the nearest float.
+priv fn plain_number(b: [u8]) -> Option<Number> {
+    let negative = byte_at(b, 0) == '-'
+    let i: u64 = if negative { 1 } else { 0 }
+    let n: i64 = 0
+    let digits: u64 = 0
+    let point: Option<u64> = .None
+    while i < b.len() {
+        if is_digit(b[i]) {
+            if digits == 18 { return .None }
+            n = n * 10 + (b[i] - '0').to_i64()
+            digits += 1
+        } else if b[i] == '.' && point is .None && digits > 0 {
+            point = .Some(digits)
+        } else {
+            return .None
+        }
+        i += 1
+    }
+    if digits == 0 { return .None }
+    let .Some(before) = point else { return .Some(.Int(.Small(if negative { -n } else { n }))) }
+    if before == digits || n > 9_007_199_254_740_992 { return .None }
+    let x = n.to_f64() / TENS[digits - before]
+    .Some(.Float(if negative { -x } else { x }))
+}
+
+// --- Shared strings ---
+
+/// Text with formats, from after its start tag to past `end`: one `t`, or runs. The formats of a
+/// run are passed over. Anything else, such as phonetic text, is read by `Stream`.
+priv fn read_rich(s: Schema, b: [u8], mut at: u64, end: [u8]) -> str fails { Unusual } requires at <= b.len() ensures { _ => at <= b.len() } {
+    let from = at
+    if read_runs(b, mut at, end) is .Some(text) { return text }
+    at = from
+    let to = std.bytes.find(b, at, b.len(), end)
+    if to == b.len() { fail Unusual {} }
+    let part = b"<sst xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><si>".to_vec()
+    part.push_bytes(b[at..to])
+    part.push_bytes(b"</si></sst>")
+    let found = stream_strings(s, part) catch { _ => fail Unusual {} }
+    if found.len() != 1 { fail Unusual {} }
+    at = to + end.len()
+    std.mem.take(mut found[0])
+}
+
+/// `read_rich` for text it knows.
+priv fn read_runs(b: [u8], mut at: u64, end: [u8]) -> Option<str> requires at <= b.len() ensures { _ => at <= b.len() } {
+    let out = ""
+    let first = true
+    loop {
+        at = skip_space(b, at)
+        if std.bytes.starts_with(b[at..], end) {
+            at += end.len()
+            return .Some(out)
+        }
+        let run = !std.bytes.starts_with(b[at..], b"<t")
+        if run {
+            if (try expect(b, mut at, b"<r>")) is .Err(_) { return .None }
+            at = skip_space(b, at)
+            if std.bytes.starts_with(b[at..], b"<rPr>") {
+                at = std.bytes.find(b, at, b.len(), b"</rPr>")
+                if at == b.len() { return .None }
+                at = skip_space(b, at + 6)
+            }
+        } else if !first {
+            return .None
+        }
+        first = false
+        let text = try read_t(b, mut at)
+        let .Ok(t) = move text else { return .None }
+        if out.is_empty() { out = t } else { out.push(t) }
+        if run {
+            at = skip_space(b, at)
+            if (try expect(b, mut at, b"</r>")) is .Err(_) { return .None }
+        }
+    }
+}
+
+/// The text of a `t`, and past its end tag.
+priv fn read_t(b: [u8], mut at: u64) -> str fails { Unusual } requires at <= b.len() ensures { _ => at <= b.len() } {
+    expect(b, mut at, b"<t")?
+    if open_text(b, mut at)? { return "" }
+    let from = at
+    let odd = skip_text(b, mut at)?
+    let text = text_of(b, Span { from, to: at }, odd)?
+    expect(b, mut at, b"</t>")?
+    text
+}
+
+/// The shared strings, on at most `most` threads, or `.None` where `Stream` has to read them.
+priv fn direct_strings(s: Schema, data: [u8], most: u64) -> Option<Vec<str>> needs { std.tasks.Tasks } requires most > 0 {
+    if !is_plain(data) { return .None }
+    let n = data.len()
+    let name = std.bytes.find(data, 0, n, b"si>")
+    if name == n { return .None }
+    let prefix = prefix_at(data, name)?
+    let from = name - prefix.len() - 1
+    let end = b"</".to_vec()
+    end.push_bytes(prefix)
+    end.push_bytes(b"si>")
+    let to = std.bytes.rfind(data, end)? + end.len()
+    if to < from { return .None }
+    // Only the declaration and one tag may stand in front, so the strings are its children.
+    let root = std.bytes.find(data, 0, from, b"sst ")
+    if root == from || std.bytes.find_byte(data, root, from, '<') < from { return .None }
+    if prefix_at(data, root)? != prefix { return .None }
+    let declared = std.bytes.find_byte(data, 0, root, '<')
+    if std.bytes.find_byte(data, declared + 1, root, '<') < root && !std.bytes.starts_with(data[declared..], b"<?xml") { return .None }
+    let frame = data[..from].to_vec()
+    // One string shows whether the names have the right namespace.
+    frame.push_byte('<')
+    frame.push_bytes(prefix)
+    frame.push_bytes(b"si/>")
+    frame.push_bytes(data[to..])
+    let framed = (try stream_strings(s, frame)).ok()?
+    if framed.len() != 1 { return .None }
+    let bounds = Bounds { all: Span { from, to }, prefix }
+    let bare: Vec<u8> = []
+    if !bounds.prefix.is_empty() { bare = without_prefix(data, bounds) catch { Unusual { .. } => return .None } }
+    let text: [u8] = if bounds.prefix.is_empty() { data[from..to] } else { bare.view_of() }
+    let pieces = cut(text, Span { from: 0, to: text.len() }, b"<si>", PIECE_BYTES)
+    let threads = std.num.min<u64>(threads_for(text.len(), most), pieces.len())
+    let next = std.sync.Atomic.new(0u64)
+    let failed = std.sync.Atomic.new(false)
+    if threads == 1 {
+        let out: Vec<str> = []
+        for p in pieces { if (try read_items(s, text[p.from..p.to], mut out)) is .Err(_) { return .None } }
+        return .Some(out)
+    }
+    let done = std.tasks.run_workers(threads) { _ =>
+        let mine: Vec<(u64, Vec<str>)> = []
+        loop {
+            let k = next.fetch_add(1, .Relaxed)
+            if k >= pieces.len() || failed.load(.Relaxed) { break }
+            let found: Vec<str> = []
+            let read = try read_items(s, text[pieces[k].from..pieces[k].to], mut found)
+            if read is .Err(_) { failed.store(true, .Relaxed) }
+            mine.push((k, found))
+        }
+        mine
+    }
+    if failed.load(.Relaxed) { return .None }
+    let slots: Vec<Vec<str>> = [[] for _ in pieces]
+    for mine in move done {
+        for (k, found) in move mine { slots[k] = move found }
+    }
+    let out: Vec<str> = []
+    for found in move slots { out.append_move(move found) }
+    .Some(out)
+}
+
+/// The strings of one piece.
+priv fn read_items(s: Schema, b: [u8], mut out: Vec<str>) fails { Unusual } {
+    let at = skip_space(b, 0)
+    while at < b.len() {
+        if std.bytes.starts_with(b[at..], b"<si/>") {
+            at += 5
+            out.push("")
+        } else {
+            expect(b, mut at, b"<si>")?
+            let text = read_rich(s, b, mut at, b"</si>")?
+            out.push(if text.contains("x005F_") { text.replace("x005F_", "") } else { text })
+        }
+        at = skip_space(b, at)
+    }
+}

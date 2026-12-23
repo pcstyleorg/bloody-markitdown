@@ -8,7 +8,7 @@ Package {
         Dep { name: "markitdown.core" }
         Dep { name: "markitdown.docx" }
         Dep { name: "markitdown.pptx" }
-        Dep { name: "markitdown.xlsx" }
+        Dep { name: "markitdown.xlsx", caps: [.Scheduler] }
         Dep { name: "markitdown.pdf", caps: [.Scheduler] }
         Dep { name: "markitdown.pdfdoc" }
         Dep { name: "markitdown.pdfinterp" }

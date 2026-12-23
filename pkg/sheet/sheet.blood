@@ -1,7 +1,8 @@
 namespace markitdown.sheet
 
 /// One cell's value, as openpyxl or xlrd hands it to pandas. Text is an index into the texts of
-/// the workbook, which cells share as Python's cells share strings.
+/// the workbook, which cells share as Python's cells share strings. Past those it counts on in the
+/// texts that the sheet holds itself: see `Sheet.keep_text`.
 @derive(Copy, Eq, Show)
 pub enum Cell {
     Empty
@@ -38,6 +39,8 @@ pub struct Sheet {
     priv columns: Vec<u32> = []
     /// Where the cells of each row end.
     priv ends: Vec<u64> = []
+    /// Texts of this sheet alone.
+    priv own: Vec<str> = []
 }
 
 /// A sheet without rows.
@@ -53,6 +56,38 @@ pub fn Sheet.add(mut s: Sheet, column: u64, cell: Cell) {
 
 /// Ends the row being read.
 pub fn Sheet.end_row(mut s: Sheet) { s.ends.push(s.cells.len()) }
+
+/// Keeps a text that only this sheet has, and answers the index a cell names it by. `shared` is how
+/// many texts the workbook has, which has to stay the same.
+pub fn Sheet.keep_text(mut s: Sheet, shared: u64, move text: str) -> u32 {
+    s.own.push(move text)
+    (shared + s.own.len() - 1).to_u32()
+}
+
+/// The text that `.Text(t)` names in this sheet, whose workbook has `texts`.
+pub fn Sheet.text(s: Sheet, texts: Vec<str>, t: u32) -> view str from { s, texts } { text_at(texts, s.own, t) }
+
+/// Puts the rows of `more`, which was read with as many texts in the workbook, below those of `s`.
+pub fn Sheet.append(mut s: Sheet, move more: Sheet, shared: u64)
+    requires s.cells.len() == s.columns.len() && more.cells.len() == more.columns.len()
+{
+    let cells = s.cells.len()
+    let texts = s.own.len().to_u32()
+    s.width = std.num.max<u64>(s.width, more.width)
+    if texts > 0 && !more.own.is_empty() {
+        for cell in mut more.cells {
+            cell = match cell {
+                .Text(t) if t.to_u64() >= shared => .Text(t + texts),
+                .BigInt(t) if t.to_u64() >= shared => .BigInt(t + texts),
+                _ => cell,
+            }
+        }
+    }
+    for end in more.ends { s.ends.push(cells + end) }
+    s.cells.append_copy(more.cells)
+    s.columns.append_copy(more.columns)
+    s.own.append_move(move more.own)
+}
 
 /// How many rows have been read.
 pub fn Sheet.height(s: Sheet) -> u64 { s.ends.len() }
@@ -70,7 +105,7 @@ const MAX_CELLS: u64 = 20_000_000
 
 /// The most text a workbook's cells may take from its table of shared strings. A string counts for
 /// every cell that names it, because each of them writes it out.
-const MAX_SHARED_TEXT: u64 = 536_870_912
+pub const MAX_SHARED_TEXT: u64 = 536_870_912
 
 /// Counts a shared string for one more cell. `used` is the bytes the workbook's cells took so far.
 pub fn count_shared(text: str, mut used: u64) fails { markitdown.core.Error } requires used <= MAX_SHARED_TEXT {
@@ -78,14 +113,28 @@ pub fn count_shared(text: str, mut used: u64) fails { markitdown.core.Error } re
     used += text.len()
 }
 
+/// How many cells make another thread worth its start.
+const THREAD_CELLS: u64 = 20_000
+
+/// How many threads work on one sheet.
+const MAX_THREADS: u64 = 8
+
 /// The table that `HtmlConverter.convert_string` makes of `pd.read_excel(...)[name].to_html(index=False)`:
 /// the first row is the header, column types are inferred, and the cells print as pandas prints
-/// them. Written without the HTML in between, which holds nothing else.
+/// them. Written without the HTML in between, which holds nothing else. Large sheets are shared
+/// among threads, a run of rows at a time.
 ///
 /// Fails as pandas does: for a header that starts with a byte order mark and an unclosed quote,
 /// header integers that stop being distinct as floats, an integer too large for a float in a
 /// numeric column, or a frame too large for memory.
-pub fn Sheet.push_markdown(s: Sheet, texts: Vec<str>, mut out: std.text.Builder) fails { markitdown.core.Error } {
+pub fn Sheet.push_markdown(s: Sheet, texts: Vec<str>, mut out: std.text.Builder) needs { std.tasks.Tasks } fails { markitdown.core.Error } {
+    let threads = std.num.min<u64>(1 + s.cells.len() / THREAD_CELLS, MAX_THREADS)
+    if threads > 1 { threads = std.num.min<u64>(threads, std.tasks.Tasks.width()) }
+    push_table(s, texts, threads, mut out)?
+}
+
+/// `Sheet.push_markdown` on `threads` threads.
+priv fn push_table(s: Sheet, texts: Vec<str>, threads: u64, mut out: std.text.Builder) needs { std.tasks.Tasks } fails { markitdown.core.Error } requires threads > 0 {
     let height = s.height()
     let width = s.width
     if height == 0 || width == 0 {
@@ -95,7 +144,7 @@ pub fn Sheet.push_markdown(s: Sheet, texts: Vec<str>, mut out: std.text.Builder)
     }
     if width > MAX_CELLS / height { fail markitdown.core.failed("MemoryError", "a sheet of $height rows and $width columns") }
     let labels = header_labels(s.header(texts), height - 1, s.name)?
-    let styles = column_styles(s, texts)?
+    let styles = column_styles(s, texts, threads)?
     out.push_byte('|')
     for label in labels {
         out.push_byte(' ')
@@ -105,26 +154,92 @@ pub fn Sheet.push_markdown(s: Sheet, texts: Vec<str>, mut out: std.text.Builder)
     out.push_str("\n|")
     for _ in 0..width { out.push_str(" --- |") }
     out.push_byte('\n')
-    let missing: Vec<str> = [" ${missing_text(style)} |" for style in styles]
-    for r in 1..height {
+    let lines = Lines.new(styles)
+    if threads == 1 {
+        lines.push_rows(s, texts, 1, height, mut out)
+        return
+    }
+    let parts = row_parts(height, threads)
+    let next = std.sync.Atomic.new(0u64)
+    let done = std.tasks.run_workers(threads) { _ =>
+        let mine: Vec<(u64, str)> = []
+        loop {
+            let k = next.fetch_add(1, .Relaxed)
+            if k + 1 >= parts.len() { break }
+            let text = std.text.Builder.new()
+            lines.push_rows(s, texts, parts[k], parts[k + 1], mut text)
+            mine.push((k, text.finish()))
+        }
+        mine
+    }
+    let written: Vec<str> = ["" for _ in 1..parts.len()]
+    let size: u64 = 0
+    for mine in move done {
+        for (k, text) in move mine {
+            size += text.len()
+            written[k] = move text
+        }
+    }
+    out.reserve(size)
+    for text in written { out.push_str(text) }
+}
+
+/// Splits the rows below the header into runs, more than there are threads, because rows differ.
+/// Answers where each begins, and the end of the last.
+priv fn row_parts(height: u64, threads: u64) -> Vec<u64>
+    requires height > 0 && threads > 0
+    ensures { r => r.len() > 0 && r[0] == 1 && r[r.len() - 1] == height }
+{
+    let step = (height - 1) / (threads * 4) + 1
+    let out: Vec<u64> = []
+    let at: u64 = 1
+    while at < height {
+        out.push(at)
+        at += step
+    }
+    out.push(height)
+    out
+}
+
+/// What rows are written with.
+priv struct Lines {
+    styles: Vec<Style>
+    /// A row without cells, from its first column to its line end, and where each column starts in
+    /// it. The gaps between cells are copied from it whole.
+    blank: str
+    starts: Vec<u64>
+}
+
+priv fn Lines.new(styles: Vec<Style>) -> Lines ensures { r => r.starts.len() == styles.len() + 1 } {
+    let blank = std.text.Builder.new()
+    let starts: Vec<u64> = Vec.with_capacity(styles.len() + 1)
+    for style in styles {
+        starts.push(blank.len())
+        blank.push_byte(' ')
+        blank.push_str(missing_text(style))
+        blank.push_str(" |")
+    }
+    starts.push(blank.len())
+    blank.push_byte('\n')
+    Lines { styles: styles.clone(), blank: blank.finish(), starts }
+}
+
+/// Writes the rows from `from` up to `to`.
+priv fn Lines.push_rows(l: Lines, s: Sheet, texts: Vec<str>, from: u64, to: u64, mut out: std.text.Builder)
+    requires 0 < from && to <= s.ends.len() && l.styles.len() == s.width
+{
+    for r in from..to {
         out.push_byte('|')
         let c: u64 = 0
         for i in s.ends[r - 1]..s.ends[r] {
             let column = s.columns[i].to_u64()
-            while c < column {
-                out.push_str(missing[c])
-                c += 1
-            }
+            if c < column { out.push_str(l.blank[l.starts[c]..l.starts[column]]) }
             out.push_byte(' ')
-            push_value(mut out, styles[c], s.cells[i], texts)
+            push_value(mut out, l.styles[column], s.cells[i], texts, s.own)
             out.push_str(" |")
-            c += 1
+            c = column + 1
         }
-        while c < width {
-            out.push_str(missing[c])
-            c += 1
-        }
-        out.push_byte('\n')
+        out.push_str(l.blank[l.starts[c]..])
     }
 }
 
@@ -135,9 +250,9 @@ priv fn Sheet.header(s: Sheet, texts: Vec<str>) -> Vec<Val> requires s.ends.len(
         while row.len() < s.columns[i].to_u64() { row.push(.Str("")) }
         row.push(match s.cells[i] {
             .Empty => .Str(""),
-            .Text(t) => .Str(texts[t.to_u64()].clone()),
+            .Text(t) => .Str(text_at(texts, s.own, t).to_owned()),
             .Int(n) => .Int(n),
-            .BigInt(_) | .BigFloat(_) => .Big(digits(s.cells[i], texts)),
+            .BigInt(_) | .BigFloat(_) => .Big(digits(s.cells[i], texts, s.own)),
             .Float(x) => .Float(x),
             .Bool(b) => .Bool(b),
             .DateTime(t) => .DateTime(t),
@@ -151,10 +266,16 @@ priv fn Sheet.header(s: Sheet, texts: Vec<str>) -> Vec<Val> requires s.ends.len(
     row
 }
 
+/// The text a cell names: one of the workbook's, or past those one of the sheet's own.
+priv fn text_at(texts: Vec<str>, own: Vec<str>, t: u32) -> view str from { texts, own } requires t.to_u64() < texts.len() + own.len() {
+    let i = t.to_u64()
+    if i < texts.len() { texts[i] } else { own[i - texts.len()] }
+}
+
 /// The decimal digits of an integer outside `i64`.
-priv fn digits(cell: Cell, texts: Vec<str>) -> str {
+priv fn digits(cell: Cell, texts: Vec<str>, own: Vec<str>) -> str {
     match cell {
-        .BigInt(t) => texts[t.to_u64()].clone(),
+        .BigInt(t) => text_at(texts, own, t).to_owned(),
         .BigFloat(x) => std.text.fmt_f64_fixed(x, 0),
         _ => "",
     }

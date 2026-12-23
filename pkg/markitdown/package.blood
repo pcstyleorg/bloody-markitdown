@@ -19,7 +19,7 @@ Package {
         Dep { name: "markitdown.msg" }
         Dep { name: "markitdown.net", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "markitdown.ocr", caps: [.Scheduler] }
-        Dep { name: "markitdown.odf" }
+        Dep { name: "markitdown.odf", caps: [.Scheduler] }
         Dep { name: "markitdown.pdf", caps: [.Scheduler] }
         Dep { name: "markitdown.ppt" }
         Dep { name: "markitdown.pptx" }
@@ -27,9 +27,9 @@ Package {
         Dep { name: "markitdown.sniff" }
         Dep { name: "markitdown.text" }
         Dep { name: "markitdown.web" }
-        Dep { name: "markitdown.xls" }
-        Dep { name: "markitdown.xlsb" }
-        Dep { name: "markitdown.xlsx" }
+        Dep { name: "markitdown.xls", caps: [.Scheduler] }
+        Dep { name: "markitdown.xlsb", caps: [.Scheduler] }
+        Dep { name: "markitdown.xlsx", caps: [.Scheduler] }
         Dep { name: "markitdown.youtube", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]

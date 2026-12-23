@@ -3,7 +3,7 @@ namespace markitdown.xls
 /// The Markdown `convert` gives, or `ERR <kind>: <message>` as `testdata/xls/generate.py` writes
 /// a failure.
 priv fn converted_or_error(data: [u8]) -> str {
-    let r = try convert(data, markitdown.core.StreamInfo { extension: .Some(".xls") }, markitdown.core.Options {})
+    let r = provide { std.tasks.Tasks.Deterministic } { try convert(data, markitdown.core.StreamInfo { extension: .Some(".xls") }, markitdown.core.Options {}) }
     match r {
         .Ok(c) => c.markdown.clone(),
         .Err(e) => match e {

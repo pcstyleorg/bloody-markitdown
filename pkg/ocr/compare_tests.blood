@@ -31,7 +31,7 @@ priv fn format_of(name: str) -> Format {
     if name.ends_with(".pdf") { .Pdf } else if name.ends_with(".docx") { .Docx } else if name.ends_with(".pptx") { .Pptx } else { .Xlsx }
 }
 
-priv fn converted(name: str, data: [u8]) -> str needs { markitdown.core.Llm } {
+priv fn converted(name: str, data: [u8]) -> str needs { markitdown.core.Llm, std.tasks.Tasks } {
     let format = format_of(name)
     let ext = name[name.len() - (if format is .Pdf { 4 } else { 5 })..]
     let info = markitdown.core.StreamInfo { extension: .Some(ext.clone()), filename: .Some(name.clone()) }
@@ -129,7 +129,7 @@ layer markitdown.core.Llm.OcrLong: markitdown.core.Llm {
     }
 }
 
-priv fn pdf_with_limits(pdf: markitdown.core.PdfLimits) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn pdf_with_limits(pdf: markitdown.core.PdfLimits) -> str needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
     let data = std.sys.Fs.read("pkg/ocr/testdata/ocr/pdf_image_start.pdf")?
     let budget = markitdown.core.Budget { archive: markitdown.core.ArchiveLimits {}, pdf: pdf.clone() }
     let info = markitdown.core.StreamInfo { extension: .Some(".pdf") }

@@ -5,7 +5,7 @@ namespace markitdown.xlsb
 
 priv fn markdown_of(data: [u8]) -> str fails { markitdown.core.Error } {
     let b = markitdown.core.Budget.new()
-    convert(data, mut b)?.markdown
+    provide { std.tasks.Tasks.Deterministic } { convert(data, mut b)?.markdown }
 }
 
 priv fn outcome(data: [u8]) -> str {
@@ -99,7 +99,7 @@ priv fn sheet_text(records: str) -> str fails { markitdown.core.Error } {
     let c = Context { styles: [.Plain, .Dates], epoch: WINDOWS_EPOCH, texts: ["head", "x005F_"], shared: 2 }
     let sheet = read_sheet(mut c, "S", std.enc.hex_decode_vec(records) ?? [])?
     let out = std.text.Builder.new()
-    sheet.push_markdown(c.texts, mut out)?
+    provide { std.tasks.Tasks.Deterministic } { sheet.push_markdown(c.texts, mut out)? }
     out.finish()
 }
 

@@ -2,8 +2,8 @@
 Package {
     name: "markitdown.odf"
     src: "."
-    caps: []
-    test_caps: [.Fs]
+    caps: [.Scheduler]
+    test_caps: [.Fs, .Scheduler]
     test_deps: [
         Dep { name: "verify", source: .Blood }
         Dep { name: "zip", source: .Blood }
@@ -12,7 +12,7 @@ Package {
         Dep { name: "markitdown.core" }
         Dep { name: "markitdown.archive" }
         Dep { name: "markitdown.xmldom" }
-        Dep { name: "markitdown.sheet" }
+        Dep { name: "markitdown.sheet", caps: [.Scheduler] }
         Dep { name: "markitdown.docxread" }
         Dep { name: "markitdown.docxhtml" }
         Dep { name: "markitdown.htmlmd" }

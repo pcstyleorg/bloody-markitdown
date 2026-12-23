@@ -2,11 +2,11 @@
 Package {
     name: "markitdown.xls"
     src: "."
-    caps: []
-    test_caps: [.Fs]
+    caps: [.Scheduler]
+    test_caps: [.Fs, .Scheduler]
     deps: [
         Dep { name: "markitdown.core" }
         Dep { name: "markitdown.charset" }
-        Dep { name: "markitdown.sheet" }
+        Dep { name: "markitdown.sheet", caps: [.Scheduler] }
     ]
 }

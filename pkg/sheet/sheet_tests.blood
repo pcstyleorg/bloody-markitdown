@@ -29,7 +29,7 @@ priv fn markdown(rows: Vec<Vec<Val>>, from_xlrd: bool) -> str fails { markitdown
         s.end_row()
     }
     let out = std.text.Builder.new()
-    s.push_markdown(texts, mut out)?
+    provide { std.tasks.Tasks.Deterministic } { s.push_markdown(texts, mut out)? }
     out.finish()
 }
 
@@ -208,4 +208,33 @@ test "a whole float from xlrd stays a float" {
 
 test "a header pandas cannot read fails" {
     assert (try markdown([[.Str("\u{FEFF}\"a")]], false)) is .Err(_)
+}
+
+/// The table of a sheet whose columns each settle on another type, on `threads` threads. The cells
+/// that decide the types are far down.
+priv fn long_table(threads: u64) -> str fails { markitdown.core.Error } requires threads > 0 {
+    let s = Sheet.new("S", false)
+    let texts: Vec<str> = ["name", "x", "NaN", "true"]
+    for c in 0..8 { s.add(c, .Text(0)) }
+    s.end_row()
+    for r in 1..100 {
+        s.add(0, .Int(r.to_i64()))
+        if r % 7 != 0 { s.add(1, .Float(r.to_f64() / 8.0)) }
+        s.add(2, if r == 80 { .Text(1) } else { .Int(5) })
+        s.add(3, if r == 90 { .Float(1e-9) } else { .Int(1) })
+        s.add(4, if r % 2 == 0 { .Bool(true) } else { .Text(3) })
+        s.add(5, .DateTime(if r == 70 { 1_000 } else { 86_400_000_000 }))
+        if r > 60 { s.add(6, if r == 61 { .BigInt(s.keep_text(texts.len(), "98765432109876543210")) } else { .Int(-1) }) }
+        s.add(7, if r == 99 { .Text(2) } else { .Int(r.to_i64()) })
+        s.end_row()
+    }
+    let out = std.text.Builder.new()
+    provide { std.tasks.Tasks.Deterministic } { push_table(s, texts, threads, mut out)? }
+    out.finish()
+}
+
+test "threads that share a sheet write what one writes" {
+    let one = long_table(1)?
+    assert one.contains("| 80 | 10.000 | x |")
+    for threads in [2u64, 3, 8] { assert long_table(threads)? == one }
 }
