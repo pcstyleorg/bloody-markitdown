@@ -16,9 +16,10 @@ A port of [microsoft/markitdown](https://github.com/microsoft/markitdown) 0.1.10
 - An ordinary Python exception becomes `fail markitdown.core.failed("<Python exception name>", "<its message>")`. A resource limit becomes `fail budget.exceeded(...)`, which stops the whole conversion.
 - Input is untrusted. No input may trap the program: check bounds, sizes and arithmetic before using them, and bound recursion.
 - Tests assert output that the original produced. Get it by running the original, not by reasoning about it.
+- A parser of untrusted bytes also gets a `verify.property` test in `*_props_tests.blood`, with a right answer that does not come from the parser. Plant a bug in the parser to see the test fail. Do not use `requires` or `ensures` on what input can reach: a broken one traps.
 
 ## Commands
 
-- `blood test pkg/<name>` while working; `blood check` and `blood lint pkg/<name>` before committing.
+- `blood pkg fetch` once in a new clone. `blood test pkg/<name>` while working; `blood check` and `blood lint` before committing. CI refuses lint warnings, not advice.
 - `blood build markitdown.cli.main -o build/markitdown` builds the command. `./release.sh` builds both programs with a profile, in about a minute.
 - `blood guide <topic>` explains the language.

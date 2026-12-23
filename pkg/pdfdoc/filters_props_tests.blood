@@ -1,0 +1,110 @@
+/// Properties of the stream filters over drawn data. Each `encode` here is written from the format's
+/// definition, so what comes back is known without asking the filter.
+namespace markitdown.pdfdoc
+
+/// Up to 40 runs of a drawn byte or drawn text, so that compression finds matches of every kind.
+priv fn drawn_data(mut t: std.Tape) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..t.pick(41) {
+        match t.pick(3) {
+            0 => {
+                let byte = t.draw<u8>()
+                for _ in 0..t.pick(400) { out.push(byte) }
+            },
+            1 => out.push_bytes(t.bytes(40)),
+            _ => {
+                // Something that came before, as a match would copy it.
+                if !out.is_empty() {
+                    let from = t.pick(out.len())
+                    let size = t.pick(std.num.min<u64>(out.len() - from, 300) + 1)
+                    let copy = out[from..from + size].to_vec()
+                    out.push_bytes(copy)
+                }
+            },
+        }
+    }
+    // Enough for several blocks: one that is stored holds up to 65,535 bytes.
+    if t.pick(8) == 0 && !out.is_empty() {
+        let piece = out.clone()
+        while out.len() < 150_000 { out.push_bytes(piece) }
+    }
+    out
+}
+
+test "a Flate stream comes back whole, and one that is cut keeps a prefix of it" {
+    verify.property(.{ name: "flate", seed: 1, trials: 300 }) { mut t =>
+        let plain = drawn_data(mut t)
+        let stream = std.compress.deflate.deflate_zlib_level(plain, t.pick(10).to_u8())
+        let whole = flate_decode(stream) ?? []
+        // The reader for damaged streams has to agree with the library on a good one.
+        let tolerant = inflate_damaged(stream) ?? []
+        let cut = flate_decode(stream[..t.pick(stream.len() + 1)]) ?? []
+        whole == plain && tolerant == plain && cut.len() <= plain.len() && cut == plain[..cut.len()].to_vec()
+    }
+}
+
+priv fn hex_encode(data: [u8]) -> Vec<u8> {
+    let digits = b"0123456789abcdef"
+    let out: Vec<u8> = []
+    for b in data {
+        out.push(digits[(b >> 4).to_u64()])
+        out.push(digits[(b & 15).to_u64()])
+    }
+    out.push('>')
+    out
+}
+
+/// Four bytes become five digits of base 85, `z` stands for four zero bytes, and a last group of
+/// `n` bytes keeps `n + 1` digits.
+priv fn ascii85_encode(data: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at < data.len() {
+        let size = std.num.min<u64>(data.len() - at, 4)
+        let word: u64 = 0
+        for i in 0..4 { word = word * 256 + (if i < size { data[at + i].to_u64() } else { 0 }) }
+        if word == 0 && size == 4 {
+            out.push('z')
+        } else {
+            let digits: [u8; 5] = [0; 5]
+            for i in 0..5 {
+                digits[4 - i] = (word % 85).to_u8() + '!'
+                word = word / 85
+            }
+            for i in 0..size + 1 { out.push(digits[i]) }
+        }
+        at += size
+    }
+    out.push_bytes(b"~>")
+    out
+}
+
+/// Runs of 2 to 128 as `257 - size` and the byte, anything else as `size - 1` and the bytes.
+priv fn runlength_encode(data: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at < data.len() {
+        let size: u64 = 1
+        while size < 128 && at + size < data.len() && data[at + size] == data[at] { size += 1 }
+        if size > 1 {
+            out.push((257 - size).to_u8())
+            out.push(data[at])
+        } else {
+            while size < 128 && at + size < data.len() && data[at + size] != data[at + size - 1] { size += 1 }
+            out.push((size - 1).to_u8())
+            out.push_bytes(data[at..at + size])
+        }
+        at += size
+    }
+    out.push(128)
+    out
+}
+
+test "ASCIIHex, ASCII85 and RunLength streams come back whole" {
+    verify.property(.{ name: "text filters", seed: 2, trials: 300 }) { mut t =>
+        let plain = drawn_data(mut t)
+        (asciihex_decode(hex_encode(plain)) ?? []) == plain
+            && (ascii85_decode(ascii85_encode(plain)) ?? []) == plain
+            && (runlength_decode(runlength_encode(plain)) ?? []) == plain
+    }
+}

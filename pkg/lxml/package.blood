@@ -3,6 +3,7 @@ Package {
     name: "markitdown.lxml"
     src: "."
     caps: []
+    test_deps: [Dep { name: "verify", source: .Blood }]
     deps: [
         Dep { name: "markitdown.charset" }
         Dep { name: "markitdown.xmldom" }

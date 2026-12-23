@@ -1,0 +1,66 @@
+/// Damaged versions of the original's fixtures. No input may trap the program, and a trap here
+/// fails the test: every conversion has to end with Markdown or with an error.
+namespace markitdown
+
+/// Changes 1 to 4 places: a byte, a bit, a missing or repeated stretch, or a cut end.
+priv fn damage(mut t: std.Tape, data: [u8]) -> Vec<u8> {
+    let out = data.to_vec()
+    for _ in 0..t.pick(4) + 1 {
+        if out.is_empty() { break }
+        let at = t.pick(out.len())
+        let size = std.num.min<u64>(t.pick(64) + 1, out.len() - at)
+        match t.pick(6) {
+            0 => out[at] = t.draw<u8>(),
+            1 => out[at] ^= 1u8 << t.pick(8).to_u8(),
+            2 => {
+                let rest = out[at + size..].to_vec()
+                out.truncate(at)
+                out.push_bytes(rest)
+            },
+            3 => {
+                let rest = out[at..].to_vec()
+                out.truncate(at + size)
+                out.push_bytes(rest)
+            },
+            // The numbers that sizes, offsets and counts go wrong with.
+            4 => for i in at..at + std.num.min<u64>(size, 4) { out[i] = 0xFF },
+            _ => if t.pick(4) == 0 { out.truncate(at) },
+        }
+    }
+    out
+}
+
+/// Damages one member of a ZIP file and writes the file again. Damage to the file itself nearly
+/// always ends at a checksum, before any of the format's own code runs.
+priv fn damage_member(mut t: std.Tape, data: [u8]) -> Vec<u8> fails { zip.Error } {
+    let z = zip.Archive.from_bytes(data)?
+    let chosen = t.pick(z.entries().len())
+    let out = zip.Archive.new()
+    for i in 0..z.entries().len() {
+        let plain = z.bytes_at(i, zip.Options.default())?
+        out.put(z.entries()[i].path, if i == chosen { damage(mut t, plain) } else { plain }, .Stored)?
+    }
+    out.to_bytes()
+}
+
+priv fn convert_damaged(name: str, trials: u64) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let whole = std.sys.Fs.read("testdata/files/$name")?
+    let hint = markitdown.core.StreamInfo { extension: .Some(markitdown.core.splitext(name)), filename: .Some(name.clone()) }
+    let md = MarkItDown.new()
+    let converted: u64 = 0
+    verify.property(.{ name: name.clone(), seed: 7, trials }) { mut t =>
+        let data = damage_member(mut t, whole) ?? damage(mut t, whole)
+        if (try convert_alone(md, data, hint)) is .Ok(_) { converted += 1 }
+        true
+    }
+    // Damage that every converter refuses at once would test nothing.
+    std.test.assert_eq("$name converted at least once", converted > 0, true)
+}
+
+test "damaged files convert or fail" {
+    provide { std.sys.Host } {
+        for name in ["test.docx", "equations.docx", "test.pptx", "test.xlsx", "test.epub", "test.xls", "test_outlook_msg.msg", "test.pdf", "masterformat_partial_numbering.pdf", "test_rss.xml", "test_blog.html", "test_notebook.ipynb", "test_mskanji.csv"] {
+            convert_damaged(name, 15)?
+        }
+    }
+}

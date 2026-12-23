@@ -1,0 +1,48 @@
+/// Properties of ZIP reading over drawn archives, which the `zip` package writes.
+namespace markitdown.archive
+
+/// What reading every member gave, `.None` for one that failed. Empty when the archive did not open.
+/// `plain` reads as `zipfile` does, and otherwise the archive is read as MarkItDown reads it.
+priv fn read_all(data: [u8], plain: bool) -> Vec<Option<Vec<u8>>> {
+    let budget = markitdown.core.Budget.new()
+    let got: Vec<Option<Vec<u8>>> = []
+    let opened = if plain { try open_plain(data) } else { try open(data, mut budget) }
+    if opened is .Ok(r) {
+        for i in 0..r.members.len() {
+            let one = if plain { try r.read_plain(i, 1 << 20, mut budget) } else { try r.read_at(i, mut budget) }
+            got.push(if one is .Ok(bytes) { .Some(bytes.clone()) } else { .None })
+        }
+    }
+    got
+}
+
+test "drawn archives read back, and a changed byte never gives other contents" {
+    verify.property(.{ name: "zip", seed: 3, trials: 300 }) { mut t =>
+        let plain: Vec<Vec<u8>> = []
+        let z = zip.Archive.new()
+        let written = true
+        for i in 0..t.pick(5) + 1 {
+            let piece = t.bytes(60)
+            let data: Vec<u8> = []
+            for _ in 0..t.pick(20) { data.push_bytes(piece) }
+            let method: zip.Method = if t.bool() { .Deflated } else { .Stored }
+            if (try z.put("m$i.txt", data, method)) is .Err(_) { written = false }
+            plain.push(data)
+        }
+        let file = z.to_bytes()
+        let ok = written
+        for way in [true, false] {
+            let same = read_all(file, way)
+            ok = ok && same.len() == plain.len()
+            for i in 0..same.len() { ok = ok && same[i] == .Some(plain[i].clone()) }
+        }
+        // The CRC-32 of a member finds any one changed byte.
+        file[t.pick(file.len())] ^= t.pick(255).to_u8() + 1
+        for way in [true, false] {
+            for one in read_all(file, way) {
+                if one is .Some(data) && !plain.contains(data) { ok = false }
+            }
+        }
+        ok
+    }
+}

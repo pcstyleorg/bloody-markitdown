@@ -1,0 +1,73 @@
+/// Properties of the two XML parsers over drawn documents. Each document is written along with what
+/// is in it, so neither parser is the judge of the other.
+namespace markitdown.lxml
+
+/// Text of characters that XML treats in its own way and characters of every UTF-8 length.
+priv fn drawn_text(mut t: std.Tape) -> str {
+    let pool = ["a", "Z9", " ", "\n", "\t", "<", ">", "&", "\"", "'", "]]>", "é", "中", "😀", "&amp;"]
+    let out = ""
+    for _ in 0..t.pick(8) { out.push(pool[t.pick(pool.len())]) }
+    out
+}
+
+/// `text` as XML source. Line feeds and tabs are written as references in an attribute, where a
+/// parser would turn them into spaces.
+priv fn escape(text: str, attribute: bool) -> str {
+    let s = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+    if attribute { s.replace("\n", "&#10;").replace("\t", "&#x9;") } else { s }
+}
+
+/// Writes an element to `xml` and the same element, as `dump` shows it, to `want`.
+priv fn drawn_element(mut t: std.Tape, depth: u64, mut xml: str, mut want: str) {
+    let name = ["a", "b-1", "x:c", "été"][t.pick(4)]
+    xml.push("<$name")
+    want.push("<$name")
+    for i in 0..t.pick(3) {
+        let value = drawn_text(mut t)
+        xml.push(" k$i=\"${escape(value, true)}\"")
+        want.push(" k$i=[$value]")
+    }
+    xml.push(">")
+    want.push(">")
+    for _ in 0..t.pick(4) {
+        // Text on both sides of every element, so that no two pieces of text join.
+        let text = drawn_text(mut t)
+        xml.push(escape(text, false))
+        if !text.is_empty() { want.push("[$text]") }
+        if depth == 0 { break }
+        drawn_element(mut t, depth - 1, mut xml, mut want)
+    }
+    xml.push("</$name>")
+    want.push("</>")
+}
+
+priv fn dump(d: markitdown.xmldom.Doc, id: u64, mut out: str) {
+    if d.kind(id) != .Element {
+        out.push("[${d.value(id)}]")
+        return
+    }
+    out.push("<${d.qname(id)}")
+    for a in d.attributes(id) {
+        if !d.is_declaration(a) { out.push(" ${d.attr_qname(a)}=[${d.attr_value(a)}]") }
+    }
+    out.push(">")
+    for child in d.children(id) { dump(d, child, mut out) }
+    out.push("</>")
+}
+
+test "both XML parsers read back drawn documents" {
+    verify.property(.{ name: "xml", seed: 6, trials: 400 }) { mut t =>
+        let xml = "<?xml version=\"1.0\"?><root xmlns:x=\"urn:x\">"
+        let want = "<root>"
+        drawn_element(mut t, 4, mut xml, mut want)
+        xml.push("</root>")
+        want.push("</>")
+        let data = std.bytes.of_str(xml)
+        let by_expat = ""
+        if (try markitdown.xmldom.parse(data)) is .Ok(d) { dump(d, d.root, mut by_expat) }
+        let by_lxml = ""
+        if (try parse(data, false)) is .Ok(d) { dump(d.tree, d.tree.root, mut by_lxml) }
+        t.show("xml", xml)
+        by_expat == want && by_lxml == want
+    }
+}

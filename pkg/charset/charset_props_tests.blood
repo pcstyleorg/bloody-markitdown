@@ -1,0 +1,38 @@
+/// Properties of the codecs over drawn bytes.
+namespace markitdown.charset
+
+test "bytes that decode strictly decode the same with errors replaced or ignored" {
+    let names = supported()
+    let strict_ok: u64 = 0
+    verify.property(.{ name: "codecs", seed: 4, trials: 3000 }) { mut t =>
+        let name = names[t.pick(names.len())].clone()
+        // Short and mostly ASCII, so that many of them are valid in a multibyte codec.
+        let data = if t.bool() { t.bytes(6) } else { std.bytes.of_str(t.ascii(30)) }
+        if (try decode(data, name)) is .Ok(strict) {
+            strict_ok += 1
+            decode_lossy(data, name) == strict && (decode_ignore(data, name) ?? "?") == strict
+        } else { true }
+    }
+    // The property says nothing about bytes that are refused.
+    assert strict_ok > 1500
+}
+
+test "Unicode text comes back from each encoding form" {
+    verify.property(.{ name: "utf", seed: 5, trials: 300 }) { mut t =>
+        let text = t.utf8(60)
+        let le16: Vec<u8> = []
+        let be32: Vec<u8> = []
+        for c in text.chars() {
+            let n: u32 = c
+            for shift in [24u32, 16, 8, 0] { be32.push((n >> shift & 255).to_u8()) }
+            let units: Vec<u32> = if n < 0x1_0000 { [n] } else { [0xD800 + (n - 0x1_0000 >> 10), 0xDC00 + (n - 0x1_0000 & 0x3FF)] }
+            for u in units {
+                le16.push((u & 255).to_u8())
+                le16.push((u >> 8).to_u8())
+            }
+        }
+        (decode(std.bytes.of_str(text), "utf-8") ?? "?") == text
+            && (decode(le16, "utf-16-le") ?? "?") == text
+            && (decode(be32, "utf-32-be") ?? "?") == text
+    }
+}
