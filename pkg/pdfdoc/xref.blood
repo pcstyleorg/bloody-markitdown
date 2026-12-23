@@ -400,7 +400,7 @@ priv fn read_xref_from(mut d: Document, start: i64, depth: u64) fails { markitdo
     }
     d.xrefs.push(move x)
     for o in next {
-        let at = d.int_value(o)?
+        let .Some(at) = ssize(d.try_resolve(o)?) else { fail overflow_error() }
         read_xref_from(mut d, at, depth + 1)?
     }
 }
