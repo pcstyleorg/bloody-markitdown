@@ -132,7 +132,8 @@ priv fn Builder.end_text(mut b: Builder, kind: Kind) {
     if b.preserving == 0 {
         let blank = true
         let newline = false
-        for c in std.bytes.of_str(text[..]) {
+        let bytes: [u8] = text
+        for c in bytes {
             if !is_space(c) {
                 blank = false
                 break

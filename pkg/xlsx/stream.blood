@@ -199,7 +199,8 @@ priv fn read_event(mut s: Stream, data: [u8]) -> Event fails { Refused } {
             .EndTag => {
                 if s.open.is_empty() { fail Refused {} }
                 let last = s.open.len() - 1
-                if token.qualified(buf) != std.bytes.of_str(s.open[last].name) { fail Refused {} }
+                let name: [u8] = s.open[last].name
+                if !std.bytes.eq(token.qualified(buf), name) { fail Refused {} }
                 s.scopes.truncate(s.open[last].scopes)
                 s.open.truncate(last)
                 if last == 0 { s.root_close = s.at }
@@ -286,7 +287,8 @@ priv fn resolve(scopes: Vec<Scope>, prefix: [u8], element: bool) -> str fails { 
     let i = scopes.len()
     while i > 0 {
         i -= 1
-        if std.bytes.eq(std.bytes.of_str(scopes[i].prefix), prefix) {
+        let known: [u8] = scopes[i].prefix
+        if std.bytes.eq(known, prefix) {
             if element && scopes[i].uri == MAIN_NS { return "" }
             return if scopes[i].uri == "" { "?" } else { scopes[i].uri.clone() }
         }

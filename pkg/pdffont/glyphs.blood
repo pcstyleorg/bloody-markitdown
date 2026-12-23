@@ -8,8 +8,8 @@ priv enum NameFault {
 
 /// The text the Adobe Glyph List gives `name`.
 priv fn glyph_text(name: str) -> Option<str> {
-    let list: [u8] = std.bytes.of_str(GLYPH_LIST)
-    let want: [u8] = std.bytes.of_str(name)
+    let list: [u8] = GLYPH_LIST
+    let want: [u8] = name
     // Entries start at `lo` and end before `hi`.
     let lo: u64 = 0
     let hi = list.len()

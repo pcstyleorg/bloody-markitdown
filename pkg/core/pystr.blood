@@ -60,7 +60,8 @@ pub fn rstrip(s: str) -> view str { s[..space_suffix(s, 0)] }
 /// Python's `len(s)`: characters, not bytes.
 pub fn char_len(s: str) -> u64 {
     let n: u64 = 0
-    for b in std.bytes.of_str(s) {
+    let bytes: [u8] = s
+    for b in bytes {
         if b & 0xC0 != 0x80 { n += 1 }
     }
     n

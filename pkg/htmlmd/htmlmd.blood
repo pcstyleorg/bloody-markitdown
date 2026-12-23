@@ -20,16 +20,17 @@ pub fn accepts(data: [u8], info: markitdown.core.StreamInfo) -> bool {
 
 /// `HtmlConverter.convert`.
 pub fn convert(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options) -> markitdown.core.Converted fails { markitdown.core.Error } {
-    convert_page(data, info.charset, opts, DIRECT_FRAMES)?
+    convert_page(markitdown.html.try_parse_bytes(data, .Some(info.charset.clone() ?? "utf-8"))?, opts, DIRECT_FRAMES)?
 }
 
 /// `HtmlConverter.convert_string`: for converters that make HTML on the way to Markdown.
 pub fn convert_string(source: str, opts: markitdown.core.Options) -> markitdown.core.Converted fails { markitdown.core.Error } {
-    convert_page(std.bytes.of_str(source), .None, opts, NESTED_FRAMES)?
+    // The original encodes and decodes the text, which drops a byte order mark.
+    let text: view str = if source.starts_with("\u{FEFF}") { source[3..] } else { source }
+    convert_page(markitdown.html.try_parse(text)?, opts, NESTED_FRAMES)?
 }
 
-priv fn convert_page(data: [u8], charset: Option<str>, opts: markitdown.core.Options, frames: u64) -> markitdown.core.Converted fails { markitdown.core.Error } {
-    let dom = markitdown.html.try_parse_bytes(data, .Some(charset.clone() ?? "utf-8"))?
+priv fn convert_page(move dom: markitdown.html.Dom, opts: markitdown.core.Options, frames: u64) -> markitdown.core.Converted fails { markitdown.core.Error } {
     for id in dom.find_all(markitdown.html.ROOT, ["script", "style"]) { dom.extract(id) }
     let target = dom.find(markitdown.html.ROOT, "body") ?? markitdown.html.ROOT
     let text = render(dom, target, opts, frames) catch {
