@@ -10,8 +10,8 @@ Package {
         Dep { name: "markitdown.cfb" }
         Dep { name: "markitdown.azure", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "markitdown.charset" }
-        Dep { name: "markitdown.doc" }
-        Dep { name: "markitdown.docx" }
+        Dep { name: "markitdown.doc", caps: [.Scheduler] }
+        Dep { name: "markitdown.docx", caps: [.Scheduler] }
         Dep { name: "markitdown.epub" }
         Dep { name: "markitdown.feed" }
         Dep { name: "markitdown.html" }

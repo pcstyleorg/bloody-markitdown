@@ -6,7 +6,7 @@ Package {
     test_caps: [.Fs, .Scheduler]
     deps: [
         Dep { name: "markitdown.core" }
-        Dep { name: "markitdown.docx" }
+        Dep { name: "markitdown.docx", caps: [.Scheduler] }
         Dep { name: "markitdown.pptx", caps: [.Scheduler] }
         Dep { name: "markitdown.xlsx", caps: [.Scheduler] }
         Dep { name: "markitdown.pdf", caps: [.Scheduler] }

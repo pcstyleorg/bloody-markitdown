@@ -31,7 +31,7 @@ priv const MAX_BODY_COST: u64 = 976
 priv struct RR { elements: Vec<Element> = [], extra: Vec<Element> = [] }
 
 /// Reads the part `name` and its relationships, if there is such a part.
-priv fn part_xml(pkg: Pkg, name: str, mut budget: markitdown.core.Budget) -> Option<Px> fails { markitdown.core.Error } {
+priv fn part_xml(pkg: Pkg, name: str, mut budget: markitdown.core.Budget) -> Option<Px> needs { std.tasks.Tasks } fails { markitdown.core.Error } {
     let .Some(tree) = pkg_xml(pkg, name, mut budget)? else { return .None }
     .Some(Px { tree, rels: pkg_rels(pkg, rels_path_for(name), mut budget)? })
 }
@@ -85,15 +85,99 @@ priv fn optional_attr(t: Tree, id: u64, name: Name) -> Option<str> {
 
 /// `read_child_elements`.
 priv fn read_all(env: Env, px: Px, mut s: State, id: u64) -> RR fails { markitdown.core.Error } {
-    let out = RR {}
+    let out = room_for(px.tree, id)
     read_into(env, px, mut s, id, mut out)?
     out
 }
 
+/// Room for one element from each child that is not a list of properties. Most hold a single one, and
+/// a list that grows by itself starts with room for several.
+priv fn room_for(t: Tree, id: u64) -> RR requires id < t.nodes.len() {
+    let wanted: u64 = 0
+    let at = id + 1
+    while at < t.nodes[id].end {
+        if !(t.nodes[at].name is .WRPr | .WPPr | .WTblPr | .WTrPr | .WTcPr) { wanted += 1 }
+        at = t.nodes[at].end.to_u64()
+    }
+    RR { elements: Vec.with_capacity(wanted) }
+}
+
+/// How many elements of a part make another thread worth its start, and how many one piece of work
+/// has.
+priv const THREAD_NODES: u64 = 8192
+priv const PIECE_NODES: u64 = 2048
+
+/// The most threads that read one document.
+priv const MAX_THREADS: u64 = 8
+
+/// How many threads to share `wanted` pieces of work among. The pool is asked only when it is more
+/// than one, because its first answer takes as long as a small document.
+priv fn threads_for(wanted: u64) -> u64 needs { std.tasks.Tasks } ensures { r => r > 0 && r <= MAX_THREADS } {
+    let most = std.num.min<u64>(wanted, MAX_THREADS)
+    if most <= 1 { 1 } else { std.num.max<u64>(std.num.min<u64>(most, std.tasks.Tasks.width()), 1) }
+}
+
+/// What the body of the document makes. Its children only share the fields and deleted paragraphs
+/// that are open between them, so several threads read them as if there were none, up to the first
+/// child after which there are some, or that fails. The rest is read in order. `cut` is how many
+/// elements a piece has where the size of the document does not say.
+priv fn read_body(env: Env, px: Px, id: u64, cut: Option<u64>) -> Vec<Element> needs { std.tasks.Tasks } fails { markitdown.core.Error } requires id < px.tree.nodes.len() {
+    let t = px.tree
+    let end = t.nodes[id].end.to_u64()
+    let threads = if cut.is_some() { 2 } else { threads_for(1 + (end - id) / THREAD_NODES) }
+    if threads == 1 {
+        let s = State {}
+        return read_all(env, px, mut s, id)?.elements
+    }
+    // Where each piece starts, and the end of the last.
+    let cuts: Vec<u64> = [id + 1]
+    let at = id + 1
+    while at < end {
+        at = t.nodes[at].end.to_u64()
+        if at == end || at - cuts[cuts.len() - 1] >= (cut ?? PIECE_NODES) { cuts.push(at) }
+    }
+    let next = std.sync.Atomic.new(0u64)
+    let done = std.tasks.run_workers(threads) { _ =>
+        let mine: Vec<(u64, Vec<Element>)> = []
+        loop {
+            let k = next.fetch_add(1, .Relaxed)
+            if k + 1 >= cuts.len() { break }
+            let s = State {}
+            let out = RR {}
+            if (try read_between(env, px, mut s, cuts[k], cuts[k + 1], mut out)) is .Err(_) || !s.fields.is_empty() || !s.deleted.is_empty() { break }
+            mine.push((k, move out.elements))
+        }
+        mine
+    }
+    let pieces: Vec<Option<Vec<Element>>> = [.None for _ in cuts]
+    for mine in move done {
+        for (k, elements) in move mine { pieces[k] = .Some(move elements) }
+    }
+    let out = RR {}
+    let from = end
+    let k: u64 = 0
+    for piece in move pieces {
+        let .Some(elements) = move piece else {
+            from = cuts[k]
+            break
+        }
+        out.elements.append_move(move elements)
+        k += 1
+    }
+    let s = State {}
+    read_between(env, px, mut s, from, end, mut out)?
+    move out.elements
+}
+
 /// Adds what the children of an element make to `out`.
 priv fn read_into(env: Env, px: Px, mut s: State, id: u64, mut out: RR) fails { markitdown.core.Error } {
-    let at = id + 1
-    while at < px.tree.nodes[id].end {
+    read_between(env, px, mut s, id + 1, px.tree.nodes[id].end.to_u64(), mut out)?
+}
+
+/// `read_into` for the elements next to each other from `from` to `end`.
+priv fn read_between(env: Env, px: Px, mut s: State, from: u64, end: u64, mut out: RR) fails { markitdown.core.Error } requires from <= end {
+    let at = from
+    while at < end {
         read_node(env, px, mut s, at, mut out)?
         at = px.tree.nodes[at].end.to_u64()
     }
@@ -273,7 +357,7 @@ priv fn read_paragraph(env: Env, px: Px, mut s: State, id: u64, mut out: RR) fai
     }
     let alignment = attr(t, child(t, props, .WJc), .WVal)
     let (style_id, style_name) = read_style(t, props, .WPStyle, env.styles.paragraph)
-    let kids = RR {}
+    let kids = room_for(t, id)
     for deleted in std.mem.take(mut s.deleted) { read_into(env, px, mut s, deleted, mut kids)? }
     read_into(env, px, mut s, id, mut kids)?
     let numbering = read_numbering_properties(env, t, style_id, child(t, props, .WNumPr))?

@@ -4,10 +4,19 @@ namespace markitdown.docxread
 /// what `pre_process_docx` makes of a file. The fixtures in
 /// `testdata/docxread/docx` come from `testdata/docxread/gen.py` run with `SLIM=1`.
 priv fn dump_text(package: [u8]) -> str fails { markitdown.core.Error } {
+    provide { std.tasks.Tasks.Deterministic } {
+        let whole = dump_tree(package, .None)?
+        // In pieces it reads the same.
+        assert dump_tree(package, .Some(1))? == whole
+        whole
+    }
+}
+
+priv fn dump_tree(package: [u8], cut: Option<u64>) -> str needs { std.tasks.Tasks } fails { markitdown.core.Error } {
     let budget = markitdown.core.Budget.new()
     let reader = markitdown.archive.open(package, mut budget)?
     let out = ""
-    let doc = read(reader, mut budget) catch {
+    let doc = read_cut(reader, mut budget, cut) catch {
         markitdown.core.Error.Failed { kind, message } => return "ERROR $kind ${q(.Some(message))}\n",
         e => return "ERROR ${show(e)}\n",
     }

@@ -70,7 +70,19 @@ priv struct Scan {
     equations: Vec<(u64, u64)> = []
     /// It has XML too deep for mammoth, which would not get over that whatever else there is.
     too_deep: bool = false
+    /// How many bytes the whole part has.
+    size: u64 = 0
+    /// It started in the middle of the part, inside elements it does not know.
+    inside: bool = false
+    /// The end tags of those elements.
+    closed: Vec<Closed> = []
+    deepest: u64 = 0
 }
+
+/// An end tag whose element started in an earlier piece: where its name is, and how many nodes there
+/// were by then.
+@derive(Copy)
+priv struct Closed { at: u32, len: u32, nodes: u32 }
 
 priv const LEFT_OUT: u32 = std.u32.MAX
 
@@ -96,9 +108,15 @@ priv fn byte_classes() -> [u8; 256] {
 priv fn class_at(b: [u8], at: u64) -> u8 { if at < b.len() { CLASS[b[at].to_u64()] } else { 0 } }
 
 /// Reads a part. Its equations become runs of text, as in `pre_process_docx`.
-priv fn scan(move data: Vec<u8>) -> Result<Tree, Vec<u8>> fails { markitdown.core.Error } {
-    let s = Scan {}
-    let read = try s.part(data)
+priv fn scan(move data: Vec<u8>) -> Result<Tree, Vec<u8>> needs { std.tasks.Tasks } fails { markitdown.core.Error } {
+    let threads = threads_for(1 + data.len() / THREAD_BYTES)
+    scan_with(move data, threads, HEAD_BYTES, PIECE_BYTES)?
+}
+
+/// `scan` on `threads` threads, with pieces of about `piece` bytes after a first one of `head`.
+priv fn scan_with(move data: Vec<u8>, threads: u64, head: u64, piece: u64) -> Result<Tree, Vec<u8>> needs { std.tasks.Tasks } fails { markitdown.core.Error } requires threads > 0 && head > 0 && piece > 0 {
+    let s = Scan { size: data.len() }
+    let read = try s.part(data, threads, head, piece)
     if s.too_deep { fail recursion_error() }
     if read is .Err(_) { return .Err(data) }
     data.append_copy(s.added)
@@ -120,27 +138,56 @@ priv fn is_plain(b: [u8]) -> bool {
     std.bytes.find(b, 0, n, b"]]>") == n
 }
 
-priv fn Scan.part(mut s: Scan, b: [u8]) fails { Unusual } {
-    if b.len() > 1 << 30 || !is_plain(b) { fail Unusual {} }
+/// How many bytes one piece has, and how many make another thread worth its start.
+priv const PIECE_BYTES: u64 = 262_144
+priv const THREAD_BYTES: u64 = 524_288
+
+/// The first piece is short, because the others wait for what it declares.
+priv const HEAD_BYTES: u64 = 8192
+
+priv fn Scan.part(mut s: Scan, b: [u8], threads: u64, head: u64, piece: u64) needs { std.tasks.Tasks } fails { Unusual } requires threads > 0 && head > 0 && piece > 0 {
+    if b.len() > 1 << 30 { fail Unusual {} }
+    if threads == 1 {
+        if !is_plain(b) { fail Unusual {} }
+        s.finish(b, root_start(b)?)?
+    } else {
+        s.shared(b, cuts_of(b, head, piece), threads)?
+    }
+}
+
+/// Reads up to the document element, and answers where that starts.
+priv fn root_start(b: [u8]) -> u64 fails { Unusual } ensures { r => r < b.len() } {
     let at = prolog(b)?
     if byte_at(b, at) != '<' || byte_at(b, at + 1) == '/' { fail Unusual {} }
-    loop {
+    at
+}
+
+/// Reads from the tag at `from` to the end of the part.
+priv fn Scan.finish(mut s: Scan, b: [u8], from: u64) fails { Unusual } requires from <= b.len() {
+    let at = s.tags_from(b, from)?
+    if !s.open.is_empty() || misc(b, at)? < b.len() || s.out.nodes.is_empty() { fail Unusual {} }
+}
+
+/// Reads the tags and text from the `<` at `from` to the end of `b`, or of the document element.
+priv fn Scan.tags_from(mut s: Scan, b: [u8], from: u64) -> u64 fails { Unusual } requires from <= b.len() ensures { r => r <= b.len() } {
+    let at = from
+    while at < b.len() {
         // A `<` is at `at`.
         match byte_at(b, at + 1) {
-            '/' => at = s.end_tag(b, at)?,
+            '/' => at = if s.open.is_empty() { s.end_outside(b, at)? } else { s.end_tag(b, at)? },
             '!' => {
                 if s.text is .Some(_) { fail Unusual {} }
                 at = comment_end(b, at)?
             },
             _ => at = s.start_tag(b, at)?,
         }
-        if s.open.is_empty() { break }
+        if s.open.is_empty() && !s.inside { break }
         if s.open.len() > MAX_XML_DEPTH && !std.bytes.starts_with(b[at..], b"</") {
             // An equation is gone before mammoth sees the part.
-            s.too_deep = s.math == 0
+            s.too_deep = s.math == 0 && !s.inside
             fail Unusual {}
         }
-        let from = at
+        let text = at
         let raw = false
         while at < b.len() && b[at] != '<' {
             if b[at] == '&' {
@@ -152,14 +199,118 @@ priv fn Scan.part(mut s: Scan, b: [u8]) fails { Unusual } {
                 at += 1
             }
         }
-        if at == b.len() { fail Unusual {} }
-        if s.text is .Some(id) && at > from {
-            s.out.nodes[id].at = from.to_u32()
-            s.out.nodes[id].len = (at - from).to_u32()
+        if s.text is .Some(id) && at > text {
+            s.out.nodes[id].at = text.to_u32()
+            s.out.nodes[id].len = (at - text).to_u32()
             s.out.nodes[id].raw = raw
         }
     }
-    if misc(b, at)? < b.len() || s.out.nodes.is_empty() { fail Unusual {} }
+    at
+}
+
+/// Where to cut a part: before start tags, after about `head` bytes and then every `piece`. What
+/// comes first has the start of the document element, and what follows the last cut has its end.
+///
+/// A `<` only ever starts a tag here, as `Scan` gives up on CDATA sections and on comments that do
+/// not end in the same piece. Before a start tag no text is open, because `w:t` holds no elements.
+priv fn cuts_of(b: [u8], head: u64, piece: u64) -> Vec<u64> requires head > 0 && piece > 0 ensures { r => r.len() > 0 && r[r.len() - 1] <= b.len() } {
+    let last = b.len()
+    while last > 0 && !starts_element(b, last) { last -= 1 }
+    let out: Vec<u64> = []
+    // The document element starts here, so the first piece has at least its tag.
+    let from: u64 = 0
+    while from < last && !starts_element(b, from) { from += 1 }
+    let size = head
+    while from + size < last {
+        let at = from + size
+        while !starts_element(b, at) { at += 1 }
+        out.push(at)
+        from = at
+        size = piece
+    }
+    if from < last || out.is_empty() { out.push(last) }
+    out
+}
+
+@inline
+priv fn starts_element(b: [u8], at: u64) -> bool { byte_at(b, at) == '<' && starts_name(byte_at(b, at + 1)) }
+
+/// Reads a part that is cut at `cuts` on several threads.
+priv fn Scan.shared(mut s: Scan, b: [u8], cuts: Vec<u64>, threads: u64) needs { std.tasks.Tasks } fails { Unusual } requires threads > 0 && cuts.len() > 0 && cuts[cuts.len() - 1] <= b.len() {
+    let last = cuts.len() - 1
+    if !is_plain(b[..cuts[0]]) || !is_plain(b[cuts[last]..]) { fail Unusual {} }
+    let head = b[..cuts[0]]
+    let from = root_start(head)?
+    if s.tags_from(head, from)? < cuts[0] || s.open.is_empty() { fail Unusual {} }
+    let bindings = s.bindings
+    let scopes = s.scopes.clone()
+    let next = std.sync.Atomic.new(0u64)
+    let odd = std.sync.Atomic.new(false)
+    let done = std.tasks.run_workers(std.num.max<u64>(std.num.min<u64>(threads, last), 1)) { _ =>
+        let mine: Vec<(u64, Scan)> = []
+        loop {
+            let k = next.fetch_add(1, .Relaxed)
+            if k >= last || odd.load(.Relaxed) { break }
+            if !is_plain(b[cuts[k]..cuts[k + 1]]) {
+                odd.store(true, .Relaxed)
+                break
+            }
+            let piece = Scan { size: b.len(), inside: true, scopes: scopes.clone() }
+            if (try piece.tags_from(b[..cuts[k + 1]], cuts[k])) is .Ok(_) { mine.push((k, move piece)) }
+        }
+        mine
+    }
+    if odd.load(.Relaxed) { fail Unusual {} }
+    let pieces: Vec<Option<Scan>> = [.None for _ in 0..last]
+    for mine in move done {
+        for (k, piece) in move mine { pieces[k] = .Some(move piece) }
+    }
+    let k: u64 = 0
+    for slot in move pieces {
+        let joined = if move slot is .Some(piece) { s.join(b, piece, scopes.len(), bindings)? } else { false }
+        // The piece is in something that matters to what is in it.
+        if !joined && s.tags_from(b[..cuts[k + 1]], cuts[k])? < cuts[k + 1] { fail Unusual {} }
+        k += 1
+    }
+    s.finish(b, cuts[last])?
+}
+
+/// Adds what the next piece has, if that is the same as when it is read in order. The piece knew the
+/// `scopes` prefixes that `bindings` stands for, and nothing of the elements around it.
+priv fn Scan.join(mut s: Scan, b: [u8], piece: Scan, scopes: u64, bindings: u32) -> bool fails { Unusual } {
+    let open = s.open.len()
+    let closed = piece.closed.len()
+    if closed >= open || s.bindings != bindings || s.math > 0 || s.out.choices > 0 || s.text.is_some() || s.open[open - 1].node == LEFT_OUT { return false }
+    if piece.math > 0 || piece.out.choices > 0 || piece.text.is_some() || piece.scopes.len() != scopes || open + piece.deepest > MAX_XML_DEPTH { return false }
+    for k in 0..closed {
+        let e = s.open[open - 1 - k]
+        let w = s.names[e.written.to_u64()]
+        let c = piece.closed[k]
+        if e.bindings != bindings || !std.bytes.eq(b[w.at.to_u64()..(w.at + w.len).to_u64()], b[c.at.to_u64()..(c.at + c.len).to_u64()]) { return false }
+    }
+    let nodes = s.out.nodes.len().to_u32()
+    let attrs = s.out.attrs.len().to_u32()
+    let added = s.added.len().to_u32()
+    for k in 0..closed { s.out.nodes[s.open[open - 1 - k].node.to_u64()].end = nodes + piece.closed[k].nodes }
+    s.open.truncate(open - closed)
+    for n in piece.out.nodes {
+        let moved = n
+        moved.end += nodes
+        if !holds_text(n.name) {
+            moved.at += attrs
+        } else if n.at >= s.size {
+            moved.at += added
+        }
+        s.out.nodes.push(moved)
+    }
+    s.out.attrs.append_copy(piece.out.attrs)
+    s.added.append_copy(piece.added)
+    for e in piece.open {
+        let at = e.from.to_u64() + 1
+        let written = s.name(b, mut at)?.to_u32()
+        s.open.push(Open { written, node: if e.node == LEFT_OUT { LEFT_OUT } else { e.node + nodes }, scopes: scopes.to_u32(), bindings, ..e })
+    }
+    true
 }
 
 /// Where the document element starts.
@@ -374,7 +525,7 @@ priv fn Scan.start_tag(mut s: Scan, b: [u8], from: u64) -> u64 fails { Unusual }
     at += 1
     let name = s.known(b, written)?.tag
     let outside = s.open.len() > 0 && s.open[s.open.len() - 1].node == LEFT_OUT
-    let left_out = outside || (name is .Other | .Math | .MathPara && !s.open.is_empty())
+    let left_out = outside || (name is .Other | .Math | .MathPara && (s.inside || !s.open.is_empty()))
     let first = s.out.attrs.len()
     for k in 0..s.raw.len() {
         let a = s.raw[k]
@@ -390,6 +541,7 @@ priv fn Scan.start_tag(mut s: Scan, b: [u8], from: u64) -> u64 fails { Unusual }
     }
     let node = if left_out { LEFT_OUT } else { open_node(mut s.out, name, first).to_u32() }
     s.open.push(Open { written: written.to_u32(), name, node, from: from.to_u32(), scopes, bindings })
+    s.deepest = std.num.max<u64>(s.deepest, s.open.len())
     if empty { s.close(b, at)? } else if !left_out && holds_text(name) { s.text = .Some(node.to_u64()) }
     at
 }
@@ -405,6 +557,18 @@ priv fn Scan.end_tag(mut s: Scan, b: [u8], from: u64) -> u64 fails { Unusual } r
     if byte_at(b, at) != '>' { fail Unusual {} }
     s.text = .None
     s.close(b, at + 1)?
+    at + 1
+}
+
+/// Reads the end tag at `from`, whose element started in an earlier piece, and past it.
+priv fn Scan.end_outside(mut s: Scan, b: [u8], from: u64) -> u64 fails { Unusual } requires from < b.len() ensures { r => r <= b.len() } {
+    let at = from + 2
+    let name = at
+    while class_at(b, at) == 1 { at += 1 }
+    let end = at
+    while class_at(b, at) == 2 { at += 1 }
+    if !s.inside || byte_at(b, at) != '>' { fail Unusual {} }
+    s.closed.push(Closed { at: name.to_u32(), len: (end - name).to_u32(), nodes: s.out.nodes.len().to_u32() })
     at + 1
 }
 
@@ -437,7 +601,7 @@ priv fn Scan.add_equations(mut s: Scan, b: [u8], block: bool) fails { Unusual } 
         s.added.push_bytes(dollars)
         s.added.push_bytes(latex)
         s.added.push_bytes(dollars)
-        s.out.nodes[text].at = (b.len() + start).to_u32()
+        s.out.nodes[text].at = (s.size + start).to_u32()
         s.out.nodes[text].len = (s.added.len() - start).to_u32()
         close_node(mut s.out, text)
         close_node(mut s.out, run)

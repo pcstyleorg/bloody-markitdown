@@ -26,7 +26,18 @@ priv fn shown(t: Tree) -> str {
 
 /// How `scan` does on a part: `same` as `parse_whole`, `gave up`, or what it got wrong.
 priv fn compared(part: [u8]) -> str {
-    let scanned = try scan(part.to_vec())
+    let found = compared_on(part, 1, 1)
+    // In pieces of any size it has to find the same, but it may give up on a comment that is cut.
+    let comments = std.text.from_utf8_lossy(part).contains("<!--")
+    for piece in [1u64, 7, 60, 400] {
+        let cut = compared_on(part, 4, piece)
+        if cut != found && !(comments && cut == "gave up") { return "in pieces of $piece: $cut\nat once: $found\n${std.text.from_utf8_lossy(part[OPENING.len()..])}" }
+    }
+    found
+}
+
+priv fn compared_on(part: [u8], threads: u64, piece: u64) -> str {
+    let scanned = provide { std.tasks.Tasks.Deterministic } { try scan_with(part.to_vec(), threads, piece, piece) }
     let read = try parse_whole("word/document.xml", part)
     let whole = match read {
         .Ok(t) => shown(t),
@@ -119,6 +130,13 @@ test "a damaged part scans to what the original reads, or not at all" {
         true
     }
     assert differs == ""
+}
+
+test "a prefix means what the elements around it say, wherever the part is cut" {
+    let around = "<w:p xmlns:r=\"urn:other\"><w:hyperlink r:id=\"1\"/><w:hyperlink r:id=\"2\"/></w:p><w:hyperlink r:id=\"3\"/>"
+    let part = std.bytes.of_str("$OPENING$around</w:document>")
+    assert compared(part) == "same"
+    for piece in 1..part.len() { assert compared_on(part, 4, piece) == "same" }
 }
 
 test "what the scanner does not know is left to the slow way" {

@@ -2,14 +2,14 @@
 Package {
     name: "markitdown.doc"
     src: "."
-    caps: []
-    test_caps: [.Fs]
+    caps: [.Scheduler]
+    test_caps: [.Fs, .Scheduler]
     test_deps: [Dep { name: "verify", source: .Blood }]
     deps: [
         Dep { name: "markitdown.core" }
         Dep { name: "markitdown.cfb" }
-        Dep { name: "markitdown.docxread" }
-        Dep { name: "markitdown.docxhtml" }
+        Dep { name: "markitdown.docxread", caps: [.Scheduler] }
+        Dep { name: "markitdown.docxhtml", caps: [.Scheduler] }
         Dep { name: "markitdown.htmlmd" }
     ]
 }

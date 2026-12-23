@@ -44,7 +44,10 @@ priv const REL_BASE: str = "http://schemas.openxmlformats.org/officeDocument/200
 /// markitdown calls mammoth. mammoth's paragraph indents and run font sizes are not kept, since
 /// nothing renders them. A style without an id is passed over, and one without a type is a
 /// paragraph's, in every package.
-pub fn read(reader: markitdown.archive.Reader, mut budget: markitdown.core.Budget) -> Document fails { markitdown.core.Error } {
+pub fn read(reader: markitdown.archive.Reader, mut budget: markitdown.core.Budget) -> Document needs { std.tasks.Tasks } fails { markitdown.core.Error } { read_cut(reader, mut budget, .None)? }
+
+/// `read`, where `cut` is for `read_body`.
+priv fn read_cut(reader: markitdown.archive.Reader, mut budget: markitdown.core.Budget, cut: Option<u64>) -> Document needs { std.tasks.Tasks } fails { markitdown.core.Error } {
     let pkg = pkg_new(reader)
     let package_rels = pkg_rels(pkg, "_rels/.rels", mut budget)?
     let doc_path = find_part_path(pkg, package_rels, "${REL_BASE}officeDocument", "", "word/document.xml")
@@ -79,8 +82,7 @@ pub fn read(reader: markitdown.archive.Reader, mut budget: markitdown.core.Budge
     let .Some(body) = child(px.tree, .Some(0), .WBody) else {
         fail markitdown.core.failed("ValueError", "Could not find the body element: are you sure this is a docx file?")
     }
-    let s = State {}
-    let children = read_all(env, px, mut s, body)?.elements
+    let children = read_body(env, px, body, cut)?
     Document { children, notes, comments }
 }
 
@@ -107,13 +109,13 @@ priv fn pkg_new(reader: view markitdown.archive.Reader) -> Pkg {
 priv fn pkg_exists(p: Pkg, name: str) -> bool { p.index.contains(name) }
 
 /// Reads and parses a part, if there is one by that name.
-priv fn pkg_xml(p: Pkg, name: str, mut budget: markitdown.core.Budget) -> Option<Tree> fails { markitdown.core.Error } {
+priv fn pkg_xml(p: Pkg, name: str, mut budget: markitdown.core.Budget) -> Option<Tree> needs { std.tasks.Tasks } fails { markitdown.core.Error } {
     let .Some(i) = p.index.lookup(name) else { return .None }
     .Some(parse_part(name, p.reader.read_at(i, mut budget)?)?)
 }
 
 /// Parses a part, after what `pre_process_docx` does to it.
-priv fn parse_part(name: str, move data: Vec<u8>) -> Tree fails { markitdown.core.Error } {
+priv fn parse_part(name: str, move data: Vec<u8>) -> Tree needs { std.tasks.Tasks } fails { markitdown.core.Error } {
     match move scan(move data)? {
         .Ok(tree) => tree,
         .Err(unusual) => parse_whole(name, unusual)?,
@@ -136,7 +138,7 @@ priv fn parse_whole(name: str, data: [u8]) -> Tree fails { markitdown.core.Error
 }
 
 /// `_read_relationships`: the relationships part `name`, or none when it is missing.
-priv fn pkg_rels(p: Pkg, name: str, mut budget: markitdown.core.Budget) -> Rels fails { markitdown.core.Error } {
+priv fn pkg_rels(p: Pkg, name: str, mut budget: markitdown.core.Budget) -> Rels needs { std.tasks.Tasks } fails { markitdown.core.Error } {
     let r = Rels {}
     let .Some(t) = pkg_xml(p, name, mut budget)? else { return r }
     for id in children(t, 0, .RelRelationship) {
