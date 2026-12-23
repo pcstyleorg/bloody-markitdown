@@ -57,3 +57,18 @@ test "brackets that do not match" {
     assert run([b"5 ] >> Q"]) == "5 | op Q"
     assert run([b"<< /A 1 /B >> Q"]) == "failed PSSyntaxError: Invalid dictionary construct: [/'A', 1, /'B']"
 }
+
+test "arrays nested too deep lose only what is inside" {
+    let open_all: Vec<u8> = []
+    let close_all: Vec<u8> = []
+    for _ in 0..500 {
+        open_all.push('[')
+        close_all.push(']')
+    }
+    let nested: Vec<u8> = []
+    for part in [b"[1 ".to_vec(), open_all, b"2".to_vec(), close_all, b" 3] Q".to_vec()] {
+        for c in part { nested.push(c) }
+    }
+    let got = run([nested])
+    assert got.starts_with("[1, [[[") && got.ends_with("]]], 3] | op Q")
+}

@@ -17,9 +17,9 @@ priv enum Kind { Array, Dict, Proc, Inline }
 /// An array, dictionary, procedure or inline image that is still open. Its values are
 /// `items[base..]`.
 @derive(Copy, Show)
-priv struct Frame { kind: Kind, pos: u64, base: u64, depth: u64 = 0 }
+priv struct Frame { kind: Kind, pos: u64, base: u64 }
 
-/// Containers nested deeper than this become `Null`, so that recursion over an object is bounded.
+/// A container inside this many others becomes `Null`, so that recursion over an object is bounded.
 priv const MAX_NESTING: u64 = 500
 
 /// `PSStackParser`: builds arrays and dictionaries from tokens and hands every other keyword to
@@ -143,15 +143,8 @@ priv fn end_group(mut p: StackParser, kind: Kind) -> Option<(Frame, Vec<Item>)> 
 
 /// Pushes a finished container onto the one around it.
 priv fn StackParser.push_nested(mut p: StackParser, f: Frame, move o: Obj) {
-    if f.depth >= MAX_NESTING {
-        p.items.push(Item { pos: f.pos, val: .Obj(.Null) })
-        return
-    }
-    if !p.frames.is_empty() {
-        let i = p.frames.len() - 1
-        p.frames[i].depth = std.num.max<u64>(p.frames[i].depth, f.depth + 1)
-    }
-    p.items.push(Item { pos: f.pos, val: .Obj(move o) })
+    let kept: Obj = if p.frames.len() >= MAX_NESTING { .Null } else { o }
+    p.items.push(Item { pos: f.pos, val: .Obj(move kept) })
 }
 
 priv fn StackParser.close_list(mut p: StackParser, kind: Kind) {
