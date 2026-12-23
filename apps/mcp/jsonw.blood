@@ -46,7 +46,7 @@ priv fn put_ascii(mut out: std.bytes.Bytes, b: u8) {
     }
 }
 
-priv fn put_u_escape(mut out: std.bytes.Bytes, c: u32) {
+priv fn put_u_escape(mut out: std.bytes.Bytes, c: u32) requires c <= 0xFFFF {
     out.push_str("\\u")
     let shift: u32 = 12
     loop {

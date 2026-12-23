@@ -79,7 +79,7 @@ priv fn is_http_token(s: [u8]) -> bool {
 }
 
 /// Where `\r\n\r\n` starts in `data`, or `data.len`.
-priv fn head_end(data: [u8]) -> u64 {
+priv fn head_end(data: [u8]) -> u64 ensures { r => r <= data.len && (r == data.len || data.len - r >= 4) } {
     let n = data.len
     if n < 4 { return n }
     for i in 0..(n - 3) {
@@ -226,7 +226,10 @@ priv enum ChunkHead {
 }
 
 /// Reads the chunk-size line at `pos`. A size past [[MAX_BODY]] stops growing there.
-priv fn chunk_head(data: [u8], pos: u64) -> ChunkHead {
+priv fn chunk_head(data: [u8], pos: u64) -> ChunkHead
+    requires pos <= data.len
+    ensures { r => match r { .Size { data: d, .. } => pos < d && d <= data.len, _ => true } }
+{
     let stop = pos
     while stop < data.len && data[stop] != '\n' { stop += 1 }
     if stop == data.len { return ChunkHead.Partial }
@@ -244,7 +247,10 @@ priv fn chunk_head(data: [u8], pos: u64) -> ChunkHead {
 }
 
 /// Where the trailer lines and the blank line that start at `pos` end, once all have arrived.
-priv fn trailers_end(data: [u8], pos: u64) -> Option<u64> {
+priv fn trailers_end(data: [u8], pos: u64) -> Option<u64>
+    requires pos <= data.len
+    ensures { r => match r { .Some(e) => pos < e && e <= data.len, .None => true } }
+{
     let at = pos
     loop {
         let e = at
@@ -257,7 +263,7 @@ priv fn trailers_end(data: [u8], pos: u64) -> Option<u64> {
 }
 
 /// Reads a chunked body that starts at `at`.
-priv fn read_chunked(move r: Request, data: [u8], at: u64) -> Parsed {
+priv fn read_chunked(move r: Request, data: [u8], at: u64) -> Parsed requires at <= data.len {
     let pos = at
     loop {
         let (size, start) = match chunk_head(data, pos) {

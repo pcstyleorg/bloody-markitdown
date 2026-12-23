@@ -111,7 +111,7 @@ priv fn set_or(a: Option<str>, b: Option<str>) -> Option<str> {
 priv fn normalize_charset(name: str) -> str { markitdown.charset.lookup(name) ?? name.clone() }
 
 /// `_read_charset_sample`: the first 64 KiB, plus the rest of a UTF-8 character split at the end.
-priv fn charset_sample(data: [u8]) -> [u8] {
+priv fn charset_sample(data: [u8]) -> [u8] ensures { r => r.len() <= data.len() && r.len() <= CHARSET_SAMPLE + 3 } {
     if data.len() <= CHARSET_SAMPLE { return data }
     for extra in 0..4 {
         let end = CHARSET_SAMPLE + extra

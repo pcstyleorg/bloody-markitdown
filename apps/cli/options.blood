@@ -170,7 +170,7 @@ priv fn read_option(specs: Vec<Spec>, arg: str) -> Vec<Reading> {
 
 priv fn find_spec(specs: Vec<Spec>, name: str) -> Option<u64> { specs.find_index { s => s.names.contains(name) } }
 
-priv fn first_char_len(text: str) -> u64 { if text.is_empty() { 0 } else { std.text.decode_char(text, 0).len } }
+priv fn first_char_len(text: str) -> u64 ensures { r => r <= text.len() } { if text.is_empty() { 0 } else { std.text.decode_char(text, 0).len } }
 
 /// `^-\d+$|^-\d*\.\d+$`.
 priv fn is_negative_number(arg: str) -> bool {
@@ -182,8 +182,11 @@ priv fn is_negative_number(arg: str) -> bool {
 }
 
 /// `consume_positionals`: gives the file name the arguments from `at` on, and answers where they
-/// end.
-priv fn take_positional(mut p: Parser, at: u64) -> u64 {
+/// end. Each argument has one slot.
+priv fn take_positional(mut p: Parser, at: u64) -> u64
+    requires at <= p.slots.len() && p.argv.len() == p.slots.len()
+    ensures { r => at <= r && r <= p.slots.len() }
+{
     if p.positional_done { return at }
     p.positional_done = true
     let end = at
@@ -196,8 +199,12 @@ priv fn take_positional(mut p: Parser, at: u64) -> u64 {
     end
 }
 
-/// `consume_optional`: applies the option at `at` with its value, and answers where they end.
-priv fn take_option(mut p: Parser, at: u64) -> u64 fails { Exit } {
+/// `consume_optional`: applies the option at `at`, which has a reading, with its value, and
+/// answers where they end.
+priv fn take_option(mut p: Parser, at: u64) -> u64 fails { Exit }
+    requires at < p.slots.len() && p.argv.len() == p.slots.len() && p.readings.len() == p.slots.len()
+    ensures { r => at < r && r <= p.slots.len() }
+{
     let readings = p.readings[at].clone()
     if readings.len() > 1 {
         let names = [r.name.clone() for r in readings]
@@ -251,7 +258,7 @@ priv fn take_option(mut p: Parser, at: u64) -> u64 fails { Exit } {
 }
 
 /// `take_action`.
-priv fn apply(mut p: Parser, id: u64, value: str) fails { Exit } {
+priv fn apply(mut p: Parser, id: u64, value: str) fails { Exit } requires id < p.specs.len() {
     let given: Option<str> = .Some(value.clone())
     match p.specs[id].flag {
         .Help => fail Exit { status: 0, out: help_text(p.specs, p.width) },
