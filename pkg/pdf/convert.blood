@@ -73,7 +73,7 @@ pub struct Pages {
 /// `open_pdf` and `pdf.pages`: opens the document and builds every page, as pdfplumber does
 /// before it runs the first, so a page whose boxes pdfplumber refuses fails the whole document.
 /// Nothing is interpreted yet.
-pub fn open_pdf(data: [u8]) -> Pages fails { markitdown.core.Error } {
+pub fn open_pdf(data: [u8]) -> Pages fails { markitdown.core.Error } ensures { r => r.geometries.len() == r.refs.len() && r.doctops.len() == r.refs.len() } {
     let doc = markitdown.pdfdoc.open(data)?
     let refs = doc.pages()?
     let geometries: Vec<markitdown.pdfplumb.Geometry> = []
@@ -89,7 +89,7 @@ pub fn open_pdf(data: [u8]) -> Pages fails { markitdown.core.Error } {
 }
 
 /// Page `i` (from 0) as pdfplumber sees it, interpreted with the character budget.
-pub fn Pages.page(mut pages: Pages, i: u64, mut budget: markitdown.core.Budget) -> markitdown.pdfplumb.Page fails { markitdown.core.Error } {
+pub fn Pages.page(mut pages: Pages, i: u64, mut budget: markitdown.core.Budget) -> markitdown.pdfplumb.Page fails { markitdown.core.Error } requires i < pages.refs.len() && pages.geometries.len() == pages.refs.len() && pages.doctops.len() == pages.refs.len() {
     let p = markitdown.pdfinterp.run_page(mut pages.doc, pages.refs[i], i + 1, mut budget)?
     markitdown.pdfplumb.page_at(p, pages.geometries[i], pages.doctops[i])
 }
