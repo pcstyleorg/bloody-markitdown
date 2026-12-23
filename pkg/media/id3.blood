@@ -1,0 +1,338 @@
+namespace markitdown.media
+
+// MP3 sound: ID3 tags at both ends of the file, and the first frame between them.
+
+/// The numbered genres of ID3v1, which later versions refer to.
+const GENRES: [str; 192] = [
+    "Blues", "Classic Rock", "Country", "Dance", "Disco", "Funk", "Grunge", "Hip-Hop",
+    "Jazz", "Metal", "New Age", "Oldies", "Other", "Pop", "R&B", "Rap",
+    "Reggae", "Rock", "Techno", "Industrial", "Alternative", "Ska", "Death Metal", "Pranks",
+    "Soundtrack", "Euro-Techno", "Ambient", "Trip-Hop", "Vocal", "Jazz+Funk", "Fusion", "Trance",
+    "Classical", "Instrumental", "Acid", "House", "Game", "Sound Clip", "Gospel", "Noise",
+    "Alt. Rock", "Bass", "Soul", "Punk", "Space", "Meditative", "Instrumental Pop", "Instrumental Rock",
+    "Ethnic", "Gothic", "Darkwave", "Techno-Industrial", "Electronic", "Pop-Folk", "Eurodance", "Dream",
+    "Southern Rock", "Comedy", "Cult", "Gangsta Rap", "Top 40", "Christian Rap", "Pop/Funk", "Jungle",
+    "Native American", "Cabaret", "New Wave", "Psychedelic", "Rave", "Showtunes", "Trailer", "Lo-Fi",
+    "Tribal", "Acid Punk", "Acid Jazz", "Polka", "Retro", "Musical", "Rock & Roll", "Hard Rock",
+    "Folk", "Folk-Rock", "National Folk", "Swing", "Fast-Fusion", "Bebop", "Latin", "Revival",
+    "Celtic", "Bluegrass", "Avantgarde", "Gothic Rock", "Progressive Rock", "Psychedelic Rock", "Symphonic Rock", "Slow Rock",
+    "Big Band", "Chorus", "Easy Listening", "Acoustic", "Humour", "Speech", "Chanson", "Opera",
+    "Chamber Music", "Sonata", "Symphony", "Booty Bass", "Primus", "Porn Groove", "Satire", "Slow Jam",
+    "Club", "Tango", "Samba", "Folklore", "Ballad", "Power Ballad", "Rhythmic Soul", "Freestyle",
+    "Duet", "Punk Rock", "Drum Solo", "A Cappella", "Euro-House", "Dance Hall", "Goa", "Drum & Bass",
+    "Club-House", "Hardcore", "Terror", "Indie", "BritPop", "Afro-Punk", "Polsk Punk", "Beat",
+    "Christian Gangsta Rap", "Heavy Metal", "Black Metal", "Crossover", "Contemporary Christian", "Christian Rock", "Merengue", "Salsa",
+    "Thrash Metal", "Anime", "JPop", "Synthpop", "Abstract", "Art Rock", "Baroque", "Bhangra",
+    "Big Beat", "Breakbeat", "Chillout", "Downtempo", "Dub", "EBM", "Eclectic", "Electro",
+    "Electroclash", "Emo", "Experimental", "Garage", "Global", "IDM", "Illbient", "Industro-Goth",
+    "Jam Band", "Krautrock", "Leftfield", "Lounge", "Math Rock", "New Romantic", "Nu-Breakz", "Post-Punk",
+    "Post-Rock", "Psytrance", "Shoegaze", "Space Rock", "Trop Rock", "World Music", "Neoclassical", "Audiobook",
+    "Audio Theatre", "Neue Deutsche Welle", "Podcast", "Indie Rock", "G-Funk", "Dubstep", "Garage Rock", "Psybient",
+]
+
+priv fn genre_name(n: u64) -> str { if n < 192 { GENRES[n].clone() } else if n == 255 { "None" } else { "Unknown ($n)" } }
+
+/// The genre whose number is written as `digits`. exiftool knows none that starts with a zero.
+priv fn numbered_genre(digits: str) -> str {
+    let n = std.num.parse_u64(digits) ?? 1000
+    if n < 256 && !(digits.len() > 1 && digits.starts_with("0")) { genre_name(n) } else { "Unknown ($digits)" }
+}
+
+/// Reads sound that starts with an ID3 tag, or with an MP3 frame, or ends with a tag.
+priv fn read_mp3(mut tags: Tags, d: [u8]) {
+    let first = id3v2_size(d)
+    let n = d.len()
+    let has_v1 = n >= 128 && has_at(d, n - 128, b"TAG")
+    let has_v2 = has_at(d, 0, b"ID3")
+    let enhanced = has_v1 && n >= 355 && has_at(d, n - 355, b"TAG")
+    let end = read_lyrics3(mut tags, d[..if enhanced { n - 355 } else if has_v1 { n - 128 } else { n }])
+    let sound = d[first..]
+    if has_at(sound, 0, b"fLaC") {
+        read_flac(mut tags, sound)
+    } else if has_at(sound, 0, b"OggS") {
+        read_ogg(mut tags, sound)
+    } else if has_at(sound, 0, b"MAC ") || has_at(sound, 0, b"MP+") || has_at(sound, 0, b"MPCK") || has_at(sound, 0, b"APETAGEX") {
+        tags.unsure = true
+    } else if read_mpeg_frame(mut tags, part(sound, 0, 256)) {
+        // exiftool overlooks an APE tag when an ID3 tag starts the file.
+        if !has_v2 { read_ape(mut tags, d[..end]) }
+    } else if !has_v2 {
+        // Not a kind of file that is known here, though it may end with a tag.
+        tags.unsure = true
+    }
+    if has_v2 { read_id3v2(mut tags, d) }
+    if has_v1 { read_id3v1(mut tags, d[n - 128..]) }
+    if enhanced { tags.add_weak("Genre", latin_text(d[n - 355 + 185..n - 355 + 215])) }
+}
+
+/// The length of the ID3v2 tag that `d` starts with, or 0 when there is none that is whole.
+priv fn id3v2_size(d: [u8]) -> u64 ensures { r => r <= d.len() } {
+    let end = id3_end(d)
+    if end == 0 || d[3] > 4 || end > d.len() { 0 } else { end }
+}
+
+/// `ParseMPEGAudio`: the sampling rate, from the first MP3 frame that starts in `d`. Returns
+/// whether there is one.
+priv fn read_mpeg_frame(mut tags: Tags, d: [u8]) -> bool {
+    let video = std.bytes.find(d, 0, d.len(), b"\x00\x00\x01")
+    if has(d, video, 4) && (d[video + 3] == 0xB3 || d[video + 3] == 0xC0) {
+        tags.unsure = true
+        return false
+    }
+    let at: u64 = 0
+    loop {
+        at = std.bytes.find_byte(d, std.num.min(at, d.len()), d.len(), 0xFF)
+        if !has(d, at, 4) { return false }
+        if d[at + 1] >= 0xE0 { break }
+        at += 2
+    }
+    let version = (d[at + 1] >> 3) & 3
+    let layer = (d[at + 1] >> 1) & 3
+    let bitrate = d[at + 2] >> 4
+    let rate = (d[at + 2] >> 2) & 3
+    if version == 1 || layer != 1 || bitrate == 0 || bitrate == 15 || rate == 3 || d[at + 3] & 3 == 2 { return false }
+    let base: u64 = if rate == 0 { 44100 } else if rate == 1 { 48000 } else { 32000 }
+    let divided = if version == 3 { base } else if version == 2 { base / 2 } else { base / 4 }
+    tags.add("SampleRate", "$divided")
+    true
+}
+
+priv fn read_id3v1(mut tags: Tags, d: [u8]) requires d.len() == 128 {
+    tags.add_weak("Title", latin_text(d[3..33]))
+    tags.add_weak("Artist", latin_text(d[33..63]))
+    tags.add_weak("Album", latin_text(d[63..93]))
+    tags.add_weak("ID3:Year", utf8_text(before_nul(d[93..97])))
+    // A track number is the last byte of the comment, after a NUL.
+    if d[125] == 0 && d[126] != 0 { tags.add_weak("Track", "${d[126]}") } else if d[125] != 0 { tags.add_weak("Track", "${d[125]} ${d[126]}") }
+    tags.add_weak("Genre", genre_name(d[127].to_u64()))
+}
+
+/// Reads the ID3v2 tag at the start of `d`.
+priv fn read_id3v2(mut tags: Tags, d: [u8]) {
+    let end = id3v2_size(d)
+    if end < 10 { return }
+    let version = d[3]
+    let flags = d[5]
+    let size = if flags & 0x10 != 0 { end - 20 } else { end - 10 }
+    let body = d[10..10 + size].to_vec()
+    if flags & 0x80 != 0 && version < 4 { body = synchronized(body) }
+    let from: u64 = 0
+    if flags & 0x40 != 0 {
+        if body.len() < 4 { return }
+        // An extended header.
+        from = unsynchronized_size(be32(body, 0)) ?? body.len()
+        if from >= body.len() { return }
+    }
+    let outer = tags.enter("ID3v2")
+    read_frames(mut tags, body.view_of()[from..], version)
+    tags.directory = outer
+}
+
+/// `b` without the NULs that keep players from taking tags for sound.
+priv fn synchronized(b: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(b.len())
+    let at: u64 = 0
+    while at < b.len() {
+        out.push(b[at])
+        at += if b[at] == 0xFF && has_at(b, at + 1, b"\x00") { 2 } else { 1 }
+    }
+    out
+}
+
+/// A size written with seven bits in each byte.
+priv fn unsynchronized_size(n: u64) -> Option<u64> requires n <= 0xFFFFFFFF ensures { r => (r ?? 0) <= 0x0FFFFFFF } {
+    if n & 0x80808080 != 0 { return .None }
+    .Some((n & 0x7F) | ((n >> 1) & 0x3F80) | ((n >> 2) & 0x1FC000) | ((n >> 3) & 0xFE00000))
+}
+
+priv fn read_frames(mut tags: Tags, d: [u8], version: u8) {
+    let at: u64 = 0
+    loop {
+        let size: u64 = 0
+        let flags: u64 = 0
+        let id: [u8] = b""
+        if version < 3 {
+            if !has(d, at, 6) || d[at] == 0 { return }
+            id = d[at..at + 3]
+            size = (d[at + 3].to_u64() << 16) | be16(d, at + 4)
+            at += 6
+        } else {
+            if !has(d, at, 10) || d[at] == 0 { return }
+            id = d[at..at + 4]
+            size = be32(d, at + 4)
+            flags = be16(d, at + 8)
+            at += 10
+            if version == 4 { size = unsynchronized_size(size) ?? size }
+        }
+        if !has(d, at, size) { return }
+        let body = d[at..at + size]
+        at += size
+        if version == 4 {
+            // Compressed or encrypted.
+            if flags & 0x0C != 0 {
+                tags.unsure = true
+                continue
+            }
+            let skip: u64 = (if flags & 0x40 != 0 { 1 } else { 0 }) + (if flags & 1 != 0 { 4 } else { 0 })
+            if skip > size { continue }
+            if flags & 2 != 0 { read_frame(mut tags, id, part(synchronized(body), skip, size)) } else { read_frame(mut tags, id, body[skip..]) }
+        } else {
+            if flags & 0xC0 != 0 {
+                tags.unsure = true
+                continue
+            }
+            let skip: u64 = if flags & 0x20 != 0 { 1 } else { 0 }
+            if skip > size { continue }
+            read_frame(mut tags, id, body[skip..])
+        }
+    }
+}
+
+/// The tags of the text frames, by their names in version 2.2 and in later ones.
+const TEXT_FRAMES: [(str, str, str); 10] = [
+    ("TT2", "TIT2", "Title"),
+    ("TP1", "TPE1", "Artist"),
+    ("TP2", "TPE2", "Band"),
+    ("TAL", "TALB", "Album"),
+    ("TCO", "TCON", "Genre"),
+    ("TRK", "TRCK", "Track"),
+    ("TYE", "TYER", "ID3:Year"),
+    ("TDA", "TDAT", "ID3:Date"),
+    ("TIM", "TIME", "ID3:Time"),
+    ("", "TDRC", "ID3:RecordingTime"),
+]
+
+priv fn read_frame(mut tags: Tags, id: [u8], body: [u8]) {
+    if id == b"TXX"[..] || id == b"TXXX"[..] {
+        // A tag named by its writer.
+        let texts = id3_texts(body)
+        if texts.len() == 0 { return }
+        let name = capitalized(only_name_characters(texts[0]))
+        let value: str = if texts.len() > 1 { texts[1].clone() } else { "" }
+        tags.add(if name == "Year" || name == "Date" || name == "Time" || name == "RecordingTime" { "ID3:$name" } else { name }, move value)
+        return
+    }
+    if id == b"PRIV"[..] && has_at(body, 0, b"XMP\x00") {
+        read_xmp(mut tags, body[4..])
+        return
+    }
+    if id == b"XOLY"[..] { tags.unsure = true }
+    if id.len() == 0 || id[0] != 'T' { return }
+    for (old, new, name) in TEXT_FRAMES {
+        if id != std.bytes.of_str(old).view_of() && id != std.bytes.of_str(new).view_of() { continue }
+        let text = std.text.join(id3_texts(body), "/")
+        let value = if name == "Genre" { genre_text(text) } else if name == "ID3:RecordingTime" { xmp_date(text, true) } else { text }
+        tags.add(name, move value)
+    }
+}
+
+/// `MakeTagName`, without its rule for names that no tag of ours has.
+priv fn only_name_characters(text: str) -> str {
+    let out: Vec<u8> = []
+    for b in std.bytes.of_str(text) {
+        if std.text.is_ascii_alnum(b) || b == '-' || b == '_' { out.push(b) }
+    }
+    utf8_text(out)
+}
+
+/// `DecodeString`: the texts of a frame, whose first byte says how they are written.
+priv fn id3_texts(body: [u8]) -> Vec<str> {
+    if body.len() == 0 { return [] }
+    let kind = body[0]
+    let out: Vec<str> = []
+    if kind == 1 || kind == 2 {
+        let big = true
+        let at: u64 = 1
+        while has(body, at, 2) {
+            let end = at
+            while has(body, end, 2) && (body[end] != 0 || body[end + 1] != 0) { end += 2 }
+            let from = at
+            if has_at(body, from, b"\xfe\xff") || has_at(body, from, b"\xff\xfe") {
+                big = body[from] == 0xFE
+                from += 2
+            }
+            out.push(if from < end { utf16_text(body[from..end], big) } else { "" })
+            at = end + 2
+        }
+        return out
+    }
+    let text = without_final_nuls(body[1..])
+    if kind != 0 && kind != 3 { return ["<Unknown encoding $kind> ${utf8_text(text)}"] }
+    let at: u64 = 0
+    while at < text.len() {
+        let end = std.bytes.find_byte(text, at, text.len(), 0)
+        out.push(if kind == 0 { latin_text(text[at..end]) } else { utf8_text(text[at..end]) })
+        at = end + 1
+    }
+    out
+}
+
+/// `PrintGenre`: `(17)`, `17` and `(17)Rock` are all `Rock`.
+priv fn genre_text(text: str) -> str {
+    let named = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let open = std.bytes.find_byte(text, at, text.len(), '(')
+        named.push(text[at..open])
+        if open == text.len() { break }
+        let whole = digits_from(text, open + 1)
+        let close = open + 1 + whole
+        if whole > 0 && has_at(text, close, b")") {
+            named.push("(${numbered_genre(text[open + 1..close])})")
+            at = close + 1
+        } else {
+            named.push("(")
+            at = open + 1
+        }
+    }
+    let parts: Vec<str> = []
+    for word in named.split("/") {
+        let whole = digits_from(word, 0)
+        parts.push(if whole > 0 && whole == word.len() { numbered_genre(word) } else { word.clone() })
+    }
+    let out = std.text.join(parts, "/")
+    // A number and the name it stands for say the same thing twice.
+    let close = out.find(")") ?? 0
+    if out.starts_with("(") && close > 1 {
+        let name: view str = out[1..close]
+        let rest: view str = out[close + 1..]
+        if rest == "" || rest == name { return name.to_owned() }
+    }
+    out
+}
+
+/// A Lyrics3 block at the end of `d`, whose only field of ours is the author. Returns where the
+/// block starts, or the length of `d`.
+priv fn read_lyrics3(mut tags: Tags, d: [u8]) -> u64 ensures { r => r <= d.len() } {
+    let n = d.len()
+    if n < 15 || !has_at(d, n - 9, b"LYRICS200") || !digits_at(d, n - 15, 6) { return n }
+    let size = std.num.parse_u64(utf8_text(d[n - 15..n - 9])) ?? 0
+    let start = std.bytes.find(d, if size + 15 < n { n - 15 - size } else { 0 }, n, b"LYRICSBEGIN")
+    if start == n { return n }
+    let at = start + 11
+    while has(d, at, 8) && digits_at(d, at + 3, 5) {
+        let length = std.num.parse_u64(utf8_text(d[at + 3..at + 8])) ?? 0
+        if !has(d, at + 8, length) { break }
+        if has_at(d, at, b"AUT") { tags.add("Author", latin_text(d[at + 8..at + 8 + length])) }
+        at += 8 + length
+    }
+    start
+}
+
+/// An APE tag at the end of `d`.
+priv fn read_ape(mut tags: Tags, d: [u8]) {
+    let n = d.len()
+    if n < 32 || !has_at(d, n - 32, b"APETAGEX") { return }
+    let size = le32_at(d, n - 20)
+    if size < 32 || size > n { return }
+    let at = n - size
+    let end = n - 32
+    while at < end && end - at >= 8 {
+        let length = le32_at(d, at)
+        let name_end = std.bytes.find_byte(d, at + 8, end, 0)
+        if name_end == end || length > end - name_end - 1 { return }
+        // Years are not dates here, and text is the only kind of value that is a field.
+        if le32_at(d, at + 4) & 6 != 2 { tags.add(made_name(d[at + 8..name_end]), utf8_text(d[name_end + 1..name_end + 1 + length])) }
+        at = name_end + 1 + length
+    }
+}

@@ -1,0 +1,319 @@
+/// Properties of the readers over drawn files, which the test writes itself, so that it knows the
+/// fields without asking a reader.
+namespace markitdown.media
+
+/// What a drawn file says about itself.
+priv struct Drawn {
+    title: str
+    artist: str
+    date: str
+    /// Degrees, minutes and hundredths of seconds, north and west.
+    latitude: (u64, u64, u64)
+    longitude: (u64, u64, u64)
+    width: u64
+    height: u64
+}
+
+const WORDS: [str; 6] = ["Köln", "a & b", "日本語", "<x>", "Привет", "x-1"]
+
+priv fn drawn_text(mut t: std.Tape, first: str) -> str {
+    let out = first.clone()
+    for _ in 0..t.pick(4) + 1 { out.push(" ${WORDS[t.pick(6)]}") }
+    out
+}
+
+priv fn drawn(mut t: std.Tape) -> Drawn {
+    Drawn {
+        title: drawn_text(mut t, "Title")
+        artist: drawn_text(mut t, "Artist")
+        date: "20${two_digits(t.pick(100))}:${two_digits(t.pick(12) + 1)}:${two_digits(t.pick(28) + 1)} ${two_digits(t.pick(24))}:${two_digits(t.pick(60))}:${two_digits(t.pick(60))}"
+        latitude: (t.pick(90), t.pick(60), t.pick(6000))
+        // No degrees at all would lie neither east nor west.
+        longitude: (t.pick(180) + 1, t.pick(60), t.pick(6000))
+        width: t.pick(9000) + 1
+        height: t.pick(9000) + 1
+    }
+}
+
+priv fn angle_text(a: (u64, u64, u64), letter: str) -> str { "${a.0} deg ${a.1}' ${a.2 / 100}.${two_digits(a.2 % 100)}\" $letter" }
+
+priv fn picture_lines(d: Drawn) -> str {
+    "ImageSize: ${d.width}x${d.height}\nTitle: ${d.title}\nKeywords: ['${d.title}', '${d.date}']\nArtist: ${d.artist}\nDateTimeOriginal: ${d.date}\nGPSPosition: ${angle_text(d.latitude, "N")}, ${angle_text(d.longitude, "W")}\n"
+}
+
+/// Numbers and bytes in the order of a file.
+priv struct Writer {
+    out: std.bytes.Bytes = std.bytes.Bytes.new()
+    big: bool = true
+}
+
+priv fn Writer.short(mut w: Writer, n: u64) { if w.big { w.out.push_u16_be(n.to_u16()) } else { w.out.push_u16_le(n.to_u16()) } }
+
+priv fn Writer.long(mut w: Writer, n: u64) { if w.big { w.out.push_u32_be(n.to_u32()) } else { w.out.push_u32_le(n.to_u32()) } }
+
+priv fn Writer.entry(mut w: Writer, id: u64, format: u64, count: u64, value: u64) {
+    w.short(id)
+    w.short(format)
+    w.long(count)
+    w.long(value)
+}
+
+/// The size, the artist, the date and the position as EXIF, in directories that follow each other.
+priv fn written_exif(d: Drawn, big: bool) -> Vec<u8> {
+    let w = Writer { big }
+    w.out.push_str(if big { "MM" } else { "II" })
+    w.short(42)
+    w.long(8)
+    w.short(5)
+    w.entry(0x100, 4, 1, d.width)
+    w.entry(0x101, 4, 1, d.height)
+    w.entry(0x13B, 2, d.artist.len() + 1, 214)
+    w.entry(0x8769, 4, 1, 74)
+    w.entry(0x8825, 4, 1, 92)
+    w.long(0)
+    w.short(1)
+    w.entry(0x9003, 2, 20, 194)
+    w.long(0)
+    w.short(4)
+    for (id, text, at) in [(1u64, "N", 146u64), (3u64, "W", 170u64)] {
+        w.short(id)
+        w.short(2)
+        w.long(2)
+        w.out.push_str(text)
+        w.out.push_bytes(b"\x00\x00\x00")
+        w.entry(id + 1, 5, 3, at)
+    }
+    w.long(0)
+    for a in [d.latitude, d.longitude] {
+        for n in [a.0, 1, a.1, 1, a.2, 100] { w.long(n) }
+    }
+    w.out.push_str("${d.date}\0${d.artist}\0")
+    std.bytes.Bytes.into_vec(move w.out)
+}
+
+priv fn written_xmp(d: Drawn) -> Vec<u8> {
+    let title = d.title.replace("&", "&amp;").replace("<", "&lt;")
+    std.bytes.of_str("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:a=\"http://ns.acdsee.com/iptc/1.0/\"><dc:title><rdf:Alt><rdf:li xml:lang=\"de\">Nein</rdf:li><rdf:li xml:lang=\"x-default\">$title</rdf:li></rdf:Alt></dc:title><a:keywords><rdf:Bag><rdf:li>$title</rdf:li><rdf:li>${d.date}</rdf:li></rdf:Bag></a:keywords></rdf:Description></rdf:RDF></x:xmpmeta>")
+}
+
+/// `name`, or its length and `name`, before `body`.
+priv fn chunk(name: [u8], body: [u8], big: bool, size_first: bool, extra: u64) -> Vec<u8> {
+    let w = Writer { big }
+    if size_first { w.long(body.len() + extra) }
+    w.out.push_bytes(name)
+    if !size_first { w.long(body.len() + extra) }
+    w.out.push_bytes(body)
+    std.bytes.Bytes.into_vec(move w.out)
+}
+
+priv fn atom(name: [u8], parts: Vec<Vec<u8>>) -> Vec<u8> { chunk(name, joined(parts), true, true, 8) }
+
+priv fn joined(parts: Vec<Vec<u8>>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for p in parts { out.push_bytes(p) }
+    out
+}
+
+priv fn jpeg_segment(marker: u8, head: [u8], body: [u8]) -> Vec<u8> {
+    let w = Writer {}
+    w.out.push_byte(0xFF)
+    w.out.push_byte(marker)
+    w.short(head.len() + body.len() + 2)
+    w.out.push_bytes(head)
+    w.out.push_bytes(body)
+    std.bytes.Bytes.into_vec(move w.out)
+}
+
+priv fn written_jpeg(d: Drawn, big: bool) -> Vec<u8> {
+    let frame = Writer {}
+    frame.out.push_byte(8)
+    frame.short(d.height)
+    frame.short(d.width)
+    frame.out.push_bytes(b"\x01\x01\x11\x00")
+    joined([b"\xff\xd8", jpeg_segment(0xE1, b"Exif\x00\x00", written_exif(d, big)), jpeg_segment(0xE1, XMP_HEADER, written_xmp(d)), jpeg_segment(0xC0, b"", frame.out), b"\xff\xda\x00\x02\x00\xff\xd9"])
+}
+
+priv fn written_png(d: Drawn, big: bool) -> Vec<u8> {
+    let head = Writer {}
+    head.long(d.width)
+    head.long(d.height)
+    head.out.push_bytes(b"\x08\x02\x00\x00\x00")
+    let sum: Vec<u8> = b"\x00\x00\x00\x00"
+    let xmp = joined([b"XML:com.adobe.xmp\x00\x00\x00\x00\x00", written_xmp(d)])
+    joined([b"\x89PNG\r\n\x1a\n", chunk(b"IHDR", head.out, true, true, 0), sum.clone(), chunk(b"eXIf", written_exif(d, big), true, true, 0), sum.clone(), chunk(b"iTXt", xmp, true, true, 0), sum])
+}
+
+priv fn written_webp(d: Drawn, big: bool) -> Vec<u8> {
+    let w = Writer { big: false }
+    w.long(0)
+    w.out.push_u24_le((d.width - 1).to_u32())
+    w.out.push_u24_le((d.height - 1).to_u32())
+    let exif = written_exif(d, big)
+    if exif.len() % 2 == 1 { exif.push(0) }
+    chunk(b"RIFF", joined([b"WEBP", chunk(b"VP8X", w.out, false, false, 0), chunk(b"EXIF", exif, false, false, 0), chunk(b"XMP ", written_xmp(d), false, false, 0)]), false, false, 0)
+}
+
+/// An AVIF picture whose EXIF and XMP are items that lie behind the list of items.
+priv fn written_avif(d: Drawn, big: bool) -> Vec<u8> {
+    let exif = joined([b"\x00\x00\x00\x00", written_exif(d, big)])
+    let xmp = written_xmp(d)
+    let size = Writer {}
+    size.long(0)
+    size.long(d.width)
+    size.long(d.height)
+    let info = atom(b"iinf", [b"\x00\x00\x00\x00\x00\x02", atom(b"infe", [b"\x02\x00\x00\x00\x00\x02\x00\x00Exif\x00"]), atom(b"infe", [b"\x02\x00\x00\x00\x00\x03\x00\x00mime\x00application/rdf+xml\x00"])])
+    let properties = atom(b"iprp", [atom(b"ipco", [atom(b"ispe", [std.bytes.Bytes.into_vec(move size.out)])]), atom(b"ipma", [b"\x00\x00\x00\x00\x00\x00\x00\x01\x00\x01\x01\x81"])])
+    let start = atom(b"ftyp", [b"avif\x00\x00\x00\x00mif1"])
+    let places = Writer {}
+    places.out.push_bytes(b"\x00\x00\x00\x00\x44\x00\x00\x02")
+    // The `iloc` atom has 44 bytes, and the `pitm` atom 14.
+    let at = start.len() + 12 + 14 + info.len() + properties.len() + 44 + 8
+    for (id, from, n) in [(2u64, at, exif.len()), (3u64, at + exif.len(), xmp.len())] {
+        places.short(id)
+        places.short(0)
+        places.short(1)
+        places.long(from)
+        places.long(n)
+    }
+    let meta = atom(b"meta", [b"\x00\x00\x00\x00", atom(b"pitm", [b"\x00\x00\x00\x00\x00\x01"]), info, properties, atom(b"iloc", [std.bytes.Bytes.into_vec(move places.out)])])
+    joined([start, meta, atom(b"mdat", [exif, xmp])])
+}
+
+priv fn sound_lines(d: Drawn, rest: str) -> str { "Title: ${d.title}\nArtist: ${d.artist}\n$rest" }
+
+/// An ID3v2.4 tag. Its frames are too short for their sizes to need the other way to write them.
+priv fn written_id3(d: Drawn) -> Vec<u8> {
+    let title = Writer {}
+    title.out.push_bytes(b"\x01\xfe\xff")
+    for unit in std.utf16.utf8_to_utf16(d.title) { title.short(unit.to_u64()) }
+    let artist = joined([b"\x03", std.bytes.of_str(d.artist)])
+    let frames: Vec<u8> = []
+    for (id, body) in [("TIT2", std.bytes.Bytes.into_vec(move title.out)), ("TPE1", artist)] {
+        frames.push_bytes(std.bytes.of_str(id))
+        frames.push_bytes([0, 0, 0, body.len().to_u8(), 0, 0])
+        frames.push_bytes(body)
+    }
+    joined([b"ID3\x04\x00\x00\x00\x00", [(frames.len() >> 7).to_u8(), (frames.len() & 127).to_u8()], frames])
+}
+
+priv fn written_comments(d: Drawn) -> Vec<u8> {
+    let w = Writer { big: false }
+    w.long(1)
+    w.out.push_str("v")
+    w.long(2)
+    for text in ["TITLE=${d.title}", "artist=${d.artist}"] {
+        w.long(text.len())
+        w.out.push_str(text)
+    }
+    std.bytes.Bytes.into_vec(move w.out)
+}
+
+priv fn written_flac(d: Drawn) -> Vec<u8> {
+    let info: Vec<u8> = b"\x10\x00\x10\x00\x00\x00\x00\x00\x00\x00\x0a\xc4\x42\xf0\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+    let comments = written_comments(d)
+    joined([b"fLaC\x00\x00\x00\x22", info, b"\x84\x00", [(comments.len() >> 8).to_u8(), comments.len().to_u8()], comments])
+}
+
+priv fn ogg_page(flags: u8, number: u8, body: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = joined([b"OggS\x00", [flags], b"\x00\x00\x00\x00\x00\x00\x00\x00\x07\x00\x00\x00", [number], b"\x00\x00\x00\x00\x00\x00\x00", [(body.len() / 255 + 1).to_u8()]])
+    for _ in 0..body.len() / 255 { out.push(255) }
+    out.push((body.len() % 255).to_u8())
+    out.push_bytes(body)
+    out
+}
+
+priv fn written_ogg(d: Drawn) -> Vec<u8> {
+    let comments = joined([b"\x03vorbis", written_comments(d)])
+    // The packet with the comments goes on in the next page.
+    let half = comments.len() / 2
+    joined([ogg_page(2, 0, b"\x01vorbis\x00\x00\x00\x00\x01\x44\xac\x00\x00"), ogg_page(0, 1, comments[..half].to_vec()), ogg_page(1, 2, comments[half..].to_vec()), ogg_page(4, 3, b"sound")])
+}
+
+priv fn written_wav(d: Drawn) -> Vec<u8> {
+    let format: [u8; 16] = b"\x01\x00\x02\x00\x44\xac\x00\x00\x10\xb1\x02\x00\x04\x00\x10\x00"
+    let tag = written_id3(d)
+    if tag.len() % 2 == 1 { tag.push(0) }
+    chunk(b"RIFF", joined([b"WAVE", chunk(b"fmt ", format, false, false, 0), chunk(b"data", b"\x00\x00\x00\x00", false, false, 0), chunk(b"id3 ", tag, false, false, 0)]), false, false, 0)
+}
+
+priv fn written_m4a(d: Drawn) -> Vec<u8> {
+    let head: Vec<u8> = b"\x00\x00\x00\x01\x00\x00\x00\x00"
+    let list = atom(b"ilst", [atom(b"\xa9nam", [atom(b"data", [head.clone(), std.bytes.of_str(d.title)])]), atom(b"\xa9ART", [atom(b"data", [head, std.bytes.of_str(d.artist)])])])
+    let handler = atom(b"hdlr", [b"\x00\x00\x00\x00\x00\x00\x00\x00mdirappl\x00\x00\x00\x00\x00\x00\x00\x00\x00"])
+    joined([atom(b"ftyp", [b"M4A \x00\x00\x00\x00"]), atom(b"mdat", [b"sound"]), atom(b"moov", [atom(b"mvhd", [b"\x00\x00\x00\x00\x7c\x27\x02\x00\x00\x00\x00\x00"]), atom(b"udta", [atom(b"meta", [b"\x00\x00\x00\x00", handler, list])])])])
+}
+
+/// File `kind` of the kinds above, the lines it stands for, and whether it is a picture.
+priv fn written(kind: u64, d: Drawn, big: bool) -> (Vec<u8>, str, bool) {
+    match kind {
+        0 => (written_jpeg(d, big), picture_lines(d), true),
+        1 => (written_png(d, big), picture_lines(d), true),
+        2 => (written_webp(d, big), picture_lines(d), true),
+        3 => (written_avif(d, big), picture_lines(d), true),
+        4 => (written_exif(d, big), picture_lines(d).replace("Title: ${d.title}\nKeywords: ['${d.title}', '${d.date}']\n", ""), true),
+        5 => (joined([written_id3(d), b"\xff\xfb\x90\x00\x00\x00\x00\x00"]), sound_lines(d, "SampleRate: 44100\n"), false),
+        6 => (written_flac(d), sound_lines(d, "SampleRate: 44100\nBitsPerSample: 16\n"), false),
+        7 => (written_ogg(d), sound_lines(d, "SampleRate: 44100\n"), false),
+        8 => (written_wav(d), sound_lines(d, "NumChannels: 2\nSampleRate: 44100\nAvgBytesPerSec: 176400\nBitsPerSample: 16\n"), false),
+        _ => (written_m4a(d), sound_lines(d, "CreateDate: 1970:01:02 00:00:00\n"), false),
+    }
+}
+
+const KINDS: u64 = 10
+
+/// The lines that the readers give for `data`, or `.None` when they would ask exiftool.
+priv fn read_lines(data: [u8], picture: bool) -> Option<str> {
+    let tags = read_tags(data)
+    if tags.unsure { return .None }
+    let json = Option<std.json.Value>.Some(tags.to_json())
+    let lines = if picture { try metadata_lines(json, IMAGE_FIELDS) } else { try metadata_lines(json, AUDIO_FIELDS) }
+    lines.ok()
+}
+
+test "the fields of a drawn file read back, and none is made up when its end is missing" {
+    verify.property(.{ name: "native", seed: 11, trials: 600 }) { mut t =>
+        let d = drawn(mut t)
+        let (data, want, picture) = written(t.pick(KINDS), d, t.bool())
+        if (read_lines(data, picture) ?? "asks exiftool") != want { return false }
+        let known = want.split("\n")
+        for line in (read_lines(data.view_of()[..t.pick(data.len())], picture) ?? "").split("\n") {
+            if !known.contains(line) { return false }
+        }
+        true
+    }
+}
+
+test "damaged files never trap" {
+    verify.property(.{ name: "native damage", seed: 12, trials: 3000 }) { mut t =>
+        let d = drawn(mut t)
+        let (data, _, picture) = written(t.pick(KINDS), d, t.bool())
+        for _ in 0..t.pick(4) + 1 {
+            let at = t.pick(data.len())
+            // The numbers that sizes, offsets and counts go wrong with.
+            match t.pick(4) {
+                0 => data[at] = t.draw<u8>(),
+                1 => for i in at..std.num.min(at + 4, data.len()) { data[i] = 0xFF },
+                2 => for i in at..std.num.min(at + 4, data.len()) { data[i] = 0 },
+                _ => data[at] ^= 1u8 << t.pick(8).to_u8(),
+            }
+        }
+        let _ = read_lines(data, picture)
+        true
+    }
+}
+
+test "many pointers to the same bytes are not all followed" {
+    // 20,000 entries that each name an artist of a million letters. Reading all takes a minute.
+    let w = Writer { big: false }
+    w.out.push_bytes(b"II*\x00\x08\x00\x00\x00")
+    w.short(20000)
+    for _ in 0..20000 { w.entry(0x13B, 2, 1_000_000, 240014) }
+    w.long(0)
+    let letter: u8 = 'x'
+    w.out.push_bytes(Vec.filled(1_000_000, letter))
+    assert read_tags(w.out).unsure
+}
+
+test "a directory that links to itself is read once" {
+    assert read_lines(b"II*\x00\x08\x00\x00\x00\x02\x00\x00\x01\x03\x00\x01\x00\x00\x00\x05\x00\x00\x00\x01\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00\x08\x00\x00\x00", true) == .Some("ImageSize: 5x6\n")
+}

@@ -1,0 +1,39 @@
+namespace markitdown.media
+
+// AIFF sound, a list of chunks, and AAC sound, whose frames only tell the sampling rate.
+
+const AAC_RATES: [u64; 13] = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350]
+
+priv fn read_aac(mut tags: Tags, d: [u8]) {
+    if d.len() < 7 || d[2] >> 6 == 3 { return }
+    let rate = ((d[2] >> 2) & 15).to_u64()
+    if rate < 13 { tags.add("SampleRate", "${AAC_RATES[rate]}") }
+}
+
+priv fn read_aiff(mut tags: Tags, d: [u8]) {
+    let at: u64 = 12
+    while has(d, at, 8) {
+        let kind = d[at..at + 4]
+        let size = be32(d, at + 4)
+        at += 8
+        if !has(d, at, size) { return }
+        let body = d[at..at + size]
+        if kind == b"COMM"[..] {
+            if size >= 2 { tags.add("NumChannels", "${be16(body, 0)}") }
+            if size >= 18 { tags.add("SampleRate", fmt_g(extended(body), 15)) }
+        } else if kind == b"AUTH"[..] {
+            tags.add("Author", mac_text(body))
+        } else if kind == b"ID3 "[..] { read_id3v2(mut tags, body) }
+        at += size + (size & 1)
+    }
+}
+
+/// The 80-bit number at byte 8.
+priv fn extended(d: [u8]) -> f64 requires d.len() >= 18 {
+    let power = (be16(d, 8) & 0x7FFF).to_i64() - 16383 - 63
+    let x = be32(d, 10).to_f64() * 4294967296.0 + be32(d, 14).to_f64()
+    // A sampling rate lies well inside this range.
+    if power < -200 || power > 200 { return 0.0 }
+    for _ in 0..(if power < 0 { 0 - power } else { power }) { x = if power < 0 { x / 2.0 } else { x * 2.0 } }
+    if d[8] >= 0x80 { 0.0 - x } else { x }
+}

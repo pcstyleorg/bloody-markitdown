@@ -1,0 +1,483 @@
+namespace markitdown.media
+
+// XMP: RDF written as XML. This reads it the way exiftool does, which is not how an XML parser
+// would: any element without children, and any attribute, is a tag named after what it lies in.
+
+@derive(Copy, Eq)
+priv enum XmpShape {
+    Text
+    Date
+    /// Text in several languages, of which the default one is shown.
+    Languages
+    List
+    Latitude
+    Longitude
+}
+
+/// The properties with a rule of their own: namespace, name, tag, priority and shape. Any other
+/// property is a tag of its own name that gives way to every tag there is.
+const XMP_PROPERTIES: [(str, str, str, i64, XmpShape); 33] = [
+    ("dc", "title", "Title", 1, .Languages),
+    ("dc", "description", "Description", 1, .Languages),
+    ("pdf", "Author", "Author", 1, .Text),
+    ("pdf", "Title", "Title", 0, .Text),
+    ("pdf", "Keywords", "Keywords", -1, .Text),
+    ("photoshop", "DateCreated", "DateCreated", 1, .Date),
+    ("xmp", "CreateDate", "CreateDate", 0, .Date),
+    ("xmp", "Title", "Title", 0, .Languages),
+    ("xmp", "Description", "Description", 0, .Languages),
+    ("xmp", "Author", "Author", 0, .Text),
+    ("xmp", "Keywords", "Keywords", 0, .Text),
+    ("exif", "DateTimeOriginal", "DateTimeOriginal", 0, .Date),
+    ("exif", "GPSLatitude", "GPSLatitude", 0, .Latitude),
+    ("exif", "GPSLongitude", "GPSLongitude", 0, .Longitude),
+    ("drone-dji", "GpsLatitude", "GPSLatitude", 0, .Latitude),
+    ("drone-dji", "GpsLongitude", "GPSLongitude", 0, .Longitude),
+    ("tiff", "Artist", "Artist", 0, .Text),
+    ("tiff", "ImageWidth", "ImageWidth", 0, .Text),
+    ("tiff", "ImageLength", "ImageHeight", 0, .Text),
+    ("tiff", "BitsPerSample", "BitsPerSample", 0, .List),
+    ("xmpDM", "album", "Album", 1, .Text),
+    ("xmpDM", "genre", "Genre", 1, .Text),
+    ("xmpDM", "artist", "Artist", 0, .Text),
+    ("iptcExt", "Genre", "Genre", 1, .List),
+    ("prism", "genre", "Genre", 0, .List),
+    ("acdsee", "author", "Author", 0, .Text),
+    ("acdsee", "caption", "Caption", 0, .Text),
+    ("acdsee", "keywords", "Keywords", 0, .List),
+    ("crs", "Description", "Description", 0, .Languages),
+    ("crd", "Description", "Description", 0, .Languages),
+    ("photomech", "TimeCreated", "TimeCreated", 0, .Text),
+    // Its text is a tree of keywords, which exiftool names otherwise.
+    ("mwg-kw", "Keywords", "", 0, .Text),
+    ("GDepth", "ImageWidth", "ImageWidth", 0, .Text),
+]
+
+/// The prefixes above and those that name nothing, by address. A version number in the address
+/// may be another one.
+const XMP_NAMESPACES: [(str, str); 24] = [
+    ("http://www.w3.org/1999/02/22-rdf-syntax-ns#", "rdf"),
+    ("adobe:ns:meta/", "x"),
+    ("http://www.w3.org/2000/svg", "svg"),
+    ("http://ns.exiftool.org/1.0/", "et"),
+    ("http://purl.org/dc/elements/1.1/", "dc"),
+    ("http://ns.adobe.com/pdf/1.3/", "pdf"),
+    ("http://ns.adobe.com/photoshop/1.0/", "photoshop"),
+    ("http://ns.adobe.com/xap/1.0/", "xmp"),
+    ("http://ns.adobe.com/exif/1.0/", "exif"),
+    ("http://www.dji.com/drone-dji/1.0/", "drone-dji"),
+    ("http://ns.adobe.com/tiff/1.0/", "tiff"),
+    ("http://ns.adobe.com/xmp/1.0/DynamicMedia/", "xmpDM"),
+    ("http://iptc.org/std/Iptc4xmpExt/2008-02-29/", "iptcExt"),
+    ("http://prismstandard.org/namespaces/basic/2.0/", "prism"),
+    ("http://ns.acdsee.com/iptc/1.0/", "acdsee"),
+    ("http://ns.adobe.com/camera-raw-settings/1.0/", "crs"),
+    ("http://ns.adobe.com/camera-raw-defaults/1.0/", "crd"),
+    ("http://ns.camerabits.com/photomechanic/1.0/", "photomech"),
+    ("http://www.metadataworkinggroup.com/schemas/keywords/", "mwg-kw"),
+    ("http://ns.google.com/photos/1.0/depthmap/", "GDepth"),
+    // These have no property above. They are here so that their prefixes are free for others.
+    ("http://ns.adobe.com/xap/1.0/mm/", "xmpMM"),
+    ("http://ns.adobe.com/xap/1.0/rights/", "xmpRights"),
+    ("http://ns.adobe.com/lightroom/1.0/", "lr"),
+    ("http://ns.nikon.com/asteroid/1.0/", "ast"),
+]
+
+/// exiftool stops listing items after this many.
+const MAX_LIST_ITEMS: u64 = 1000
+/// Real XMP nests about ten deep. The name of a tag is put together from all of them.
+const MAX_XMP_DEPTH: u64 = 64
+/// Real XMP declares about twenty.
+const MAX_XMP_PREFIXES: u64 = 500
+
+/// An element that is still open.
+priv struct XmpElement {
+    /// The name as it is written, which its end tag repeats.
+    written: str
+    prefix: str
+    name: str
+    /// Where its contents start, and where the text of its start tag does.
+    body: u64
+    head: u64
+    prefixes: u64
+    items: u64 = 0
+    has_children: bool = false
+    has_values: bool = false
+    /// Nothing in it is read, because its list is full.
+    skipped: bool = false
+}
+
+priv struct XmpReader {
+    open: Vec<XmpElement> = []
+    /// What each declared prefix stands for. An inner declaration comes later.
+    prefixes: Vec<(str, str)> = []
+}
+
+/// Reads one XMP packet.
+priv fn read_xmp(mut tags: Tags, data: [u8]) {
+    let outer = tags.enter("XMP")
+    if has_at(data, 0, b"\xef\xbb\xbf<?xpacket") || has_at(data, 0, b"\x00\x00") || has_at(data, 1, b"\x00\x00\x00") {
+        // XMP encoded twice, and UTF-32.
+        tags.unsure = true
+    } else if data.len() >= 2 && (data[0] == 0 || data[1] == 0 || has_at(data, 0, b"\xfe\xff") || has_at(data, 0, b"\xff\xfe")) {
+        let from: u64 = if data[0] >= 0xFE { 2 } else { 0 }
+        let big = data[0] == 0 || data[0] == 0xFE
+        let text = utf16_text(data[from..], big)
+        read_xmp_text(mut tags, text)
+    } else {
+        read_xmp_text(mut tags, data)
+    }
+    tags.directory = outer
+}
+
+priv fn read_xmp_text(mut tags: Tags, data: [u8]) {
+    let r = XmpReader {}
+    let at: u64 = 0
+    while at < data.len() {
+        at = std.bytes.find_byte(data, at, data.len(), '<') + 1
+        if at >= data.len() { break }
+        if has_at(data, at, b"!--") {
+            let end = std.bytes.find(data, at, data.len(), b"-->")
+            if end == data.len() { break }
+            at = end + 3
+            continue
+        }
+        let closing = data[at] == '/'
+        let from = if closing || data[at] == '?' { at + 1 } else { at }
+        let name_end = xml_name_end(data, from)
+        if name_end == from { continue }
+        let end = std.bytes.find_byte(data, name_end, data.len(), '>')
+        if end == data.len() { break }
+        if closing {
+            if !r.close(mut tags, data, data[from..name_end], at - 1) { return }
+        } else if data[at] != '?' {
+            if !r.start(mut tags, data, from, name_end, end) { return }
+        }
+        at = end + 1
+    }
+    if r.open.len() > 0 { tags.unsure = true }
+}
+
+priv fn xml_name_end(d: [u8], from: u64) -> u64 requires from <= d.len() ensures { r => r >= from && r <= d.len() } {
+    let at = from
+    while at < d.len() && (std.text.is_ascii_alnum(d[at]) || d[at] >= 0x80 || d[at] == '-' || d[at] == ':' || d[at] == '.' || d[at] == '_') { at += 1 }
+    at
+}
+
+/// The prefix that `written` stands for, and the name after it.
+priv fn XmpReader.resolve(r: XmpReader, written: str) -> (str, str) {
+    let colon = written.find(":") catch { NotFound { .. } => return ("", written.clone()) }
+    let name: view str = written[colon + 1..]
+    for i in 0..r.prefixes.len() {
+        let known = r.prefixes[r.prefixes.len() - 1 - i]
+        if known.0 == written[..colon] { return (known.1.clone(), name.to_owned()) }
+    }
+    let prefix: view str = written[..colon]
+    let short: str = if prefix == "Iptc4xmpExt" { "iptcExt" } else if prefix == "photomechanic" { "photomech" } else { prefix.to_owned() }
+    (short, name.to_owned())
+}
+
+/// The prefix exiftool uses for the namespace `uri`, or `.None` for one with no rules here.
+priv fn xmp_prefix(uri: str) -> Option<str> {
+    let wanted = without_version(uri)
+    for (known, prefix) in XMP_NAMESPACES {
+        if uri == known || wanted == without_version(known) { return .Some(prefix.clone()) }
+    }
+    .None
+}
+
+/// `uri` without its first `/1.0` and without a slash at the end.
+priv fn without_version(uri: str) -> str {
+    for i in 0..uri.len() {
+        if uri.byte(i) != '/' { continue }
+        let whole = digits_from(uri, i + 1)
+        let dot = i + 1 + whole
+        if whole == 0 || !has_at(uri, dot, b".") { continue }
+        let end = dot + 1 + digits_from(uri, dot + 1)
+        if end == dot + 1 || end < uri.len() && uri.byte(end) != '/' { continue }
+        return "${uri[..i]}${without_final_slash(uri[end..].clone())}"
+    }
+    without_final_slash(uri)
+}
+
+priv fn without_final_slash(uri: str) -> str { if uri.ends_with("/") { uri[..uri.len() - 1].clone() } else { uri.clone() } }
+
+/// The next `name="value"` of a start tag, at or after `at`: where its name starts and ends, and
+/// where its value does.
+priv fn next_attribute(d: [u8], at: u64, end: u64) -> Option<(u64, u64, u64, u64)> requires at <= end && end <= d.len() {
+    let equals = at
+    loop {
+        equals = std.bytes.find_byte(d, equals, end, '=')
+        if equals == end { return .None }
+        let quote = equals + 1
+        while quote < end && std.text.is_ascii_space(d[quote]) { quote += 1 }
+        // The name is looked for only in front of a value, so that nothing is read again and again.
+        if quote < end && (d[quote] == '"' || d[quote] == '\'') {
+            let name_end = equals
+            while name_end > at && std.text.is_ascii_space(d[name_end - 1]) { name_end -= 1 }
+            let name = name_end
+            while name > at && !std.text.is_ascii_space(d[name - 1]) { name -= 1 }
+            if name < name_end {
+                let close = std.bytes.find_byte(d, quote + 1, end, d[quote])
+                if close == end { return .None }
+                return .Some((name, name_end, quote + 1, close))
+            }
+        }
+        equals += 1
+    }
+}
+
+/// A start tag, whose attributes lie in `name_end..end`. Returns whether to go on.
+priv fn XmpReader.start(mut r: XmpReader, mut tags: Tags, data: [u8], from: u64, name_end: u64, end: u64) -> bool requires from <= name_end && name_end <= end && end <= data.len() {
+    if r.open.len() >= MAX_XMP_DEPTH {
+        tags.unsure = true
+        return false
+    }
+    let empty = end > name_end && data[end - 1] == '/'
+    let stop = if empty { end - 1 } else { end }
+    let prefixes = r.prefixes.len()
+    let at = name_end
+    while next_attribute(data, at, stop) is .Some((a, b, v, w)) {
+        at = w + 1
+        if !has_at(data, a, b"xmlns:") || b <= a + 6 { continue }
+        let uri = utf8_text(data[v..w])
+        let written = utf8_text(data[a + 6..b])
+        // A prefix that means something else elsewhere is not taken for that.
+        if r.prefixes.len() >= MAX_XMP_PREFIXES {
+            tags.unsure = true
+            break
+        }
+        r.prefixes.push((written, xmp_prefix(uri) ?? "?"))
+    }
+    let written = utf8_text(data[from..name_end])
+    let (prefix, name) = r.resolve(written)
+    let skipped = false
+    if r.open.len() > 0 {
+        let is_item = prefix == "rdf" && name == "li"
+        // A list inside a list goes on with the outer one.
+        if is_item && r.starts_list() { tags.lists.clear() }
+        skipped = add_child(mut r.open, is_item)
+    }
+    r.open.push(XmpElement { written: move written, prefix: move prefix, name: move name, body: end + 1, head: name_end, prefixes, skipped })
+    let mine = r.open.len() - 1
+    at = name_end
+    while next_attribute(data, at, stop) is .Some((a, b, v, w)) {
+        at = w + 1
+        let (attr_prefix, attr) = r.resolve(utf8_text(data[a..b]))
+        if attr_prefix == "rdf" && attr == "nodeID" { tags.unsure = true }
+        if attr_prefix == "" { attr_prefix = r.open[mine].prefix.clone() }
+        if names_nothing(attr_prefix) { continue }
+        r.open[mine].has_values = true
+        r.found(mut tags, .Some((attr_prefix, attr)), data[v..w], "")
+    }
+    if empty { r.finish(mut tags, data, end, end, stop) }
+    true
+}
+
+/// Counts a child of the innermost element. Returns whether the child is skipped.
+priv fn add_child(mut open: Vec<XmpElement>, is_item: bool) -> bool requires open.len() > 0 {
+    let last = open.len() - 1
+    if is_item { open[last].items += 1 }
+    open[last].has_children = true
+    open[last].skipped || open[last].items > MAX_LIST_ITEMS
+}
+
+/// Whether an item in the innermost element is the first of a list that lies in no other.
+priv fn XmpReader.starts_list(r: XmpReader) -> bool requires r.open.len() > 0 {
+    if r.open[r.open.len() - 1].items > 0 { return false }
+    for e in r.open { if e.prefix == "rdf" && e.name == "li" { return false } }
+    true
+}
+
+priv fn names_nothing(prefix: str) -> bool {
+    match prefix {
+        "rdf" | "x" | "xml" | "xmlns" | "svg" | "office" | "et" => true,
+        _ => false,
+    }
+}
+
+/// An end tag at `at`. Returns whether to go on, which it does not when elements overlap.
+priv fn XmpReader.close(mut r: XmpReader, mut tags: Tags, data: [u8], written: [u8], at: u64) -> bool requires at <= data.len() {
+    if r.open.len() == 0 { return true }
+    let last = r.open.len() - 1
+    if written != std.bytes.of_str(r.open[last].written).view_of() {
+        for e in r.open {
+            if written == std.bytes.of_str(e.written).view_of() {
+                tags.unsure = true
+                return false
+            }
+        }
+        return true
+    }
+    let body = std.num.min(r.open[last].body, at)
+    let end = if body > 0 { body - 1 } else { 0 }
+    r.finish(mut tags, data, body, at, end)
+    true
+}
+
+/// Ends the innermost element, which is a tag when it holds no other. Its contents are
+/// `body..body_end`, and its attributes lie between its `head` and `end`.
+priv fn XmpReader.finish(mut r: XmpReader, mut tags: Tags, data: [u8], body: u64, body_end: u64, end: u64) requires r.open.len() > 0 && body <= body_end && body_end <= data.len() {
+    let last = r.open.len() - 1
+    let e = r.open[last]
+    if !e.has_children {
+        let inner = data[body..body_end]
+        let lang = ""
+        let instead: [u8] = b""
+        let at = std.num.min(e.head, data.len())
+        let stop = std.num.max(at, std.num.min(end, data.len()))
+        let resource = false
+        while next_attribute(data, at, stop) is .Some((a, b, v, w)) {
+            at = w + 1
+            let name = data[a..b]
+            if name == b"xml:lang"[..] { lang = utf8_text(data[v..w]) }
+            if name == b"rdf:value"[..] || name == b"rdf:resource"[..] {
+                instead = data[v..w]
+                resource = true
+            }
+            if name == b"rdf:about"[..] && !resource { instead = data[v..w] }
+            if name == b"rdf:datatype"[..] && std.bytes.find(data, v, w, b"base64") < w { tags.unsure = true }
+        }
+        let is_type = e.prefix == "rdf" && e.name == "type"
+        let value = if inner.len() > 0 { inner } else { instead }
+        if (value.len() > 0 || !e.has_values) && !(is_type && inner.len() == 0) {
+            r.found(mut tags, .None, value, lang)
+        }
+    }
+    r.prefixes.truncate(r.open[last].prefixes)
+    r.open.truncate(last)
+}
+
+/// `FoundXMP`: keeps a value under the name its elements make, with `attribute` after them.
+priv fn XmpReader.found(r: XmpReader, mut tags: Tags, attribute: Option<(str, str)>, raw: [u8], lang: str) requires r.open.len() > 0 {
+    if r.open[r.open.len() - 1].skipped { return }
+    let prefix = ""
+    let path = ""
+    for e in r.open { name_level(mut prefix, mut path, e.prefix, e.name) }
+    if attribute is .Some((p, n)) { name_level(mut prefix, mut path, p, n) }
+    if path == "" { return }
+    let in_list = attribute is .None && r.open.len() > 2 && r.open[r.open.len() - 1].name == "li" && r.open[r.open.len() - 1].prefix == "rdf"
+    let kind: view str = if in_list { r.open[r.open.len() - 2].name } else { "" }
+    let list = kind == "Bag" || kind == "Seq" || kind == "Alt"
+    let named = lang != "" && std.text.ascii_lower_str(lang) != "x-default"
+    for (known_prefix, id, tag, priority, shape) in XMP_PROPERTIES {
+        if known_prefix != prefix || id != path { continue }
+        if shape is .Languages && named { return }
+        let text = xml_text(raw)
+        let value = match shape {
+            .Date => xmp_date(text, true),
+            .Latitude => xmp_degrees(text, ("N", "S")),
+            .Longitude => xmp_degrees(text, ("E", "W")),
+            _ => if tag == "TimeCreated" { exif_time(text) } else { text },
+        }
+        if shape is .List {
+            tags.add_item("$prefix:$path", tag, move value, priority == 0)
+        } else if priority == 1 {
+            tags.add(tag, move value)
+        } else if priority == 0 {
+            tags.add_weak(tag, move value)
+        } else {
+            let _ = tags.put(tag, move value, priority)
+        }
+        return
+    }
+    let tag = capitalized(path)
+    if !is_kept(tag) || kind == "Alt" && named { return }
+    let text = xml_text(raw)
+    let value = quotient(text) ?? xmp_date(text, false)
+    if list && !(kind == "Alt" && lang != "") { tags.add_item("$prefix:$path", tag, move value, true) } else { tags.add_weak(tag, move value) }
+}
+
+/// Adds the name of one element to the name of a tag. RDF's own names say nothing, but its
+/// numbered ones do.
+priv fn name_level(mut prefix: str, mut path: str, level_prefix: str, name: str) {
+    if names_nothing(level_prefix) {
+        if level_prefix == "rdf" && name.starts_with("_") && path != "" { path.push(name) }
+        return
+    }
+    let plain = name.clone()
+    if std.text.ascii_upper_str(name) == name && name != "" {
+        // Names in capitals are ugly: `CREATE_DATE` becomes `createDate`.
+        plain = ""
+        for word in std.text.ascii_lower_str(name).split("_") { plain.push(if plain == "" { word.clone() } else { capitalized(word) }) }
+    }
+    path.push(if path == "" { plain } else { capitalized(plain) })
+    if prefix == "" { prefix = level_prefix.clone() }
+}
+
+priv fn capitalized(name: str) -> str {
+    if name == "" || !std.text.is_ascii_lower(name.byte(0)) { return name.clone() }
+    let first: str = name[..1].clone()
+    let out = std.text.ascii_upper_str(first)
+    out.push(name[1..])
+    out
+}
+
+priv fn xmp_degrees(text: str, letters: (str, str)) -> str {
+    let .Some(degrees) = to_degrees(text, true) else { return "" }
+    to_dms(degrees, letters)
+}
+
+/// The text of an element: its entities are replaced, except in CDATA sections.
+priv fn xml_text(raw: [u8]) -> str {
+    if std.bytes.find_byte2(raw, 0, raw.len(), '&', '<') == raw.len() { return utf8_text(raw) }
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    loop {
+        let open = std.bytes.find(raw, at, raw.len(), b"<![CDATA[")
+        let close = if open < raw.len() { std.bytes.find(raw, open + 9, raw.len(), b"]]>") } else { raw.len() }
+        if close == raw.len() {
+            push_unescaped(mut out, raw[at..])
+            return utf8_text(out)
+        }
+        push_unescaped(mut out, raw[at..open])
+        out.push_bytes(raw[open + 9..close])
+        at = close + 3
+    }
+}
+
+priv fn push_unescaped(mut out: Vec<u8>, raw: [u8]) {
+    let at: u64 = 0
+    while at < raw.len() {
+        let amp = std.bytes.find_byte(raw, at, raw.len(), '&')
+        out.push_bytes(raw[at..amp])
+        if amp == raw.len() { return }
+        // The longest entity there is, `&#x0010FFFF;`, is no longer than this.
+        let limit = std.num.min(amp + 16, raw.len())
+        let end = std.bytes.find_byte(raw, amp, limit, ';')
+        let c = if end < limit { entity(raw[amp + 1..end]) } else { Option<u32>.None }
+        if c is .Some(code) {
+            out.push_bytes(std.bytes.of_str(char_text(code)))
+            at = end + 1
+        } else {
+            out.push('&')
+            at = amp + 1
+        }
+    }
+}
+
+priv fn entity(name: [u8]) -> Option<u32> {
+    if name == b"amp"[..] { return .Some('&') }
+    if name == b"lt"[..] { return .Some('<') }
+    if name == b"gt"[..] { return .Some('>') }
+    if name == b"quot"[..] { return .Some('"') }
+    if name == b"apos"[..] { return .Some('\'') }
+    if name.len() < 2 || name[0] != '#' { return .None }
+    let hex = name[1] == 'x'
+    let from: u64 = if hex { 2 } else { 1 }
+    if name.len() == from { return .None }
+    let code: u32 = 0
+    for b in name[from..] {
+        let digit: u32 = if is_digit(b) { (b - '0').to_u32() } else if hex && std.text.is_ascii_hexdigit(b) { (std.text.ascii_lower(b) - 'a').to_u32() + 10 } else { return .None }
+        code = std.num.min(code * (if hex { 16 } else { 10 }) + digit, 0x110000)
+    }
+    .Some(code)
+}
+
+/// `code` as UTF-8, or `???` for a number that is no character.
+priv fn char_text(code: u32) -> str {
+    if code >= 0xD800 && code < 0xE000 || code > 0x10FFFF { return "???" }
+    let out = ""
+    push_char(mut out, code)
+    out
+}

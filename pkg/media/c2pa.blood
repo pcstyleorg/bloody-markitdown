@@ -1,0 +1,23 @@
+namespace markitdown.media
+
+// C2PA: the signed history that cameras, editors and image generators add to their files.
+
+/// Remembers the title in the history `d`, which is shown when the file has no other. exiftool
+/// also reads whatever else the history holds, but none of that has the name of a field.
+priv fn read_c2pa(mut tags: Tags, d: [u8]) {
+    if tags.history_title is .Some(_) { return }
+    // The key is a CBOR text of 8 bytes, and the title is the text after it.
+    let at = std.bytes.find(d, 0, d.len(), b"\x68dc:title") + 9
+    if !has(d, at, 3) { return }
+    let start = at + 1
+    let size = (d[at] & 0x1F).to_u64()
+    if d[at] >> 5 != 3 || size > 25 { return }
+    if size == 24 {
+        size = d[at + 1].to_u64()
+        start = at + 2
+    } else if size == 25 {
+        size = be16(d, at + 1)
+        start = at + 3
+    }
+    if has(d, start, size) { tags.history_title = .Some(utf8_text(d[start..start + size])) }
+}

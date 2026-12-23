@@ -1,0 +1,380 @@
+namespace markitdown.media
+
+// MP4 and QuickTime files, and HEIC pictures: atoms, which are a size, four letters, and either
+// data or more atoms.
+
+@derive(Copy)
+priv struct Atom {
+    /// Where its contents start and end. The four letters lie in front of them.
+    at: u64
+    end: u64
+    name: u64
+}
+
+/// The atom at `at`, or `.None` when there is no whole one before `end`.
+priv fn next_atom(d: [u8], at: u64, end: u64) -> Option<Atom> requires end <= d.len() ensures { r => r is .None || (r ?? Atom { at: 0, end: 0, name: 0 }).end <= end } {
+    if at > end || end - at < 8 { return .None }
+    let size = be32(d, at)
+    let body = at + 8
+    if size == 1 {
+        if end - at < 16 || be32(d, at + 8) >= 0x80000000 { return .None }
+        size = (be32(d, at + 8) << 32) | be32(d, at + 12)
+        body = at + 16
+    }
+    if size < body - at || size > end - at { return .None }
+    .Some(Atom { at: body, end: at + size, name: at + 4 })
+}
+
+priv fn is_atom(d: [u8], a: Atom, name: [u8]) -> bool { has_at(d, a.name, name) }
+
+const XMP_UUID: [u8; 16] = b"\xbe\x7a\xcf\xcb\x97\xa9\x42\xe8\x9c\x71\x99\x94\x91\xe3\xaf\xac"
+const C2PA_UUID: [u8; 16] = b"\xd8\xfe\xc3\xd6\x1b\x0e\x48\x3c\x92\x97\x58\x28\x87\x7e\xc4\x81"
+
+/// Reads a file whose first atom is one of those that start such files.
+priv fn read_quicktime(mut tags: Tags, d: [u8]) {
+    // Except in HEIC pictures, XMP wins over what would replace it.
+    if !has_at(d, 4, b"ftypheic") { tags.main = "XMP" }
+    tags.seen_iptc = true
+    let at: u64 = 0
+    while next_atom(d, at, d.len()) is .Some(a) {
+        at = a.end
+        let body = d[a.at..a.end]
+        if is_atom(d, a, b"moov") {
+            read_movie(mut tags, body)
+        } else if is_atom(d, a, b"meta") {
+            read_meta(mut tags, body, d)
+        } else if is_atom(d, a, b"uuid") {
+            if has_at(body, 0, XMP_UUID) { read_xmp(mut tags, body[16..]) } else if has_at(body, 0, C2PA_UUID) { read_c2pa(mut tags, body) } else if uuid_may_hold_fields(body) { tags.unsure = true }
+        } else if is_atom(d, a, b"IDIT") || is_atom(d, a, b"meco") || is_atom(d, a, b"sefd") && std.bytes.find(body, 0, body.len(), b"PEg_Info") < body.len() {
+            // Dates of dashboard cameras, other metadata, and edits by Samsung phones.
+            tags.unsure = true
+        }
+    }
+}
+
+/// Profiles, Canon's metadata, and what PSP players write.
+priv fn uuid_may_hold_fields(body: [u8]) -> bool {
+    has_at(body, 0, b"PROF!\xd2\x4f\xce") || has_at(body, 0, b"USMT!\xd2\x4f\xce") || has_at(body, 0, b"\x21\x0f\x16\x87\x91\x49\x11\xe4") || has_at(body, 0, b"\x85\xc0\xb6\x87\x82\x0f\x11\xe0")
+}
+
+priv fn read_movie(mut tags: Tags, d: [u8]) {
+    let at: u64 = 0
+    while next_atom(d, at, d.len()) is .Some(a) {
+        at = a.end
+        let body = d[a.at..a.end]
+        if is_atom(d, a, b"mvhd") {
+            if quicktime_time(body) is .Some(seconds) { tags.add("CreateDate", quicktime_date(mut tags, seconds)) }
+        } else if is_atom(d, a, b"udta") {
+            read_user_data(mut tags, body, false)
+        } else if is_atom(d, a, b"trak") {
+            read_track(mut tags, body)
+        } else if is_atom(d, a, b"meta") {
+            read_meta(mut tags, body, b"")
+        } else if is_atom(d, a, b"cmov") || is_atom(d, a, b"htka") || is_atom(d, a, b"meco") || is_atom(d, a, b"uuid") && uuid_may_hold_fields(body) { tags.unsure = true }
+    }
+}
+
+priv fn read_track(mut tags: Tags, d: [u8]) {
+    let at: u64 = 0
+    while next_atom(d, at, d.len()) is .Some(a) {
+        at = a.end
+        let body = d[a.at..a.end]
+        if is_atom(d, a, b"tkhd") {
+            let from: u64 = if has_at(body, 0, b"\x00") { 76 } else { 88 }
+            if has(body, from, 8) {
+                add_track_size(mut tags, "ImageWidth", be32(body, from))
+                add_track_size(mut tags, "ImageHeight", be32(body, from + 4))
+            }
+        } else if is_atom(d, a, b"udta") {
+            read_user_data(mut tags, body, true)
+        } else if is_atom(d, a, b"meta") {
+            read_meta(mut tags, body, b"")
+        } else if is_atom(d, a, b"meco") || is_atom(d, a, b"uuid") && (uuid_may_hold_fields(body) || has_at(body, 0, b"\xff\xcc\x82\x63\xf8\x55\x4a\x93")) { tags.unsure = true }
+    }
+}
+
+/// A size in 16.16 bits, which some programs write as a whole number.
+priv fn add_track_size(mut tags: Tags, name: str, size: u64) {
+    if size == 0 { return }
+    tags.add_weak(name, "${if size >= 0x100000 { size >> 16 } else { size }}")
+}
+
+/// The time a movie was created, in seconds.
+priv fn quicktime_time(header: [u8]) -> Option<u64> {
+    if has_at(header, 0, b"\x00") { return if has(header, 4, 4) { .Some(be32(header, 4)) } else { .None } }
+    if has(header, 4, 8) { .Some((be32(header, 4) << 32) | be32(header, 8)) } else { .None }
+}
+
+/// Seconds since 1904, or since 1970 in files by programs that got that wrong.
+priv fn quicktime_date(mut tags: Tags, seconds: u64) -> str {
+    let offset: u64 = 2082844800
+    let unix = if seconds >= offset { seconds - offset } else { seconds }
+    if unix == 0 { return "0000:00:00 00:00:00" }
+    // The year 9999.
+    if unix > 253402300799 {
+        tags.unsure = true
+        return ""
+    }
+    let day = std.time.civil_from_days((unix / 86400).to_i64())
+    let s = unix % 86400
+    "${day.year}:${two_digits(day.month.to_u64())}:${two_digits(day.day.to_u64())} ${two_digits(s / 3600)}:${two_digits(s / 60 % 60)}:${two_digits(s % 60)}"
+}
+
+priv fn two_digits(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// The tags whose names start with a copyright sign, and older ones. The last field says that
+/// the tag gives way to others.
+const QUICKTIME_NAMES: [([u8; 4], str, bool); 13] = [
+    (b"\xa9nam", "Title", false),
+    (b"\xa9ART", "Artist", false),
+    (b"\xa9alb", "Album", false),
+    (b"\xa9gen", "Genre", false),
+    (b"\xa9trk", "Track", false),
+    (b"\xa9des", "Description", false),
+    (b"\xa9aut", "Author", true),
+    (b"titl", "Title", true),
+    (b"albm", "Album", true),
+    (b"gnre", "Genre", true),
+    (b"dscp", "Description", true),
+    (b"desc", "Description", true),
+    (b"auth", "Author", false),
+]
+
+/// The `udta` atom. Texts of one track are named after it, and are no fields.
+priv fn read_user_data(mut tags: Tags, d: [u8], in_track: bool) {
+    let at: u64 = 0
+    while next_atom(d, at, d.len()) is .Some(a) {
+        at = a.end
+        let body = d[a.at..a.end]
+        let id = d[a.name..a.name + 4]
+        if id == b"meta"[..] {
+            read_meta(mut tags, body, b"")
+        } else if id == b"XMP_"[..] {
+            read_xmp(mut tags, body)
+        } else if id == b"Xtra"[..] {
+            read_xtra(mut tags, body)
+        } else if holds_camera_data(id) {
+            tags.unsure = true
+        } else if in_track {
+            continue
+        } else if id == b"date"[..] {
+            tags.add("DateTimeOriginal", with_zone_colon(xmp_date(utf8_text(before_nul(body)), true)))
+        } else if id != b"\xa9des"[..] && id != b"\xa9aut"[..] && id != b"desc"[..] {
+            for (known, name, weak) in QUICKTIME_NAMES {
+                if id != known[..] { continue }
+                if id[0] == 0xA9 { add_international_texts(mut tags, name, weak, body) } else if has(body, 6, 0) {
+                    add_language_text(mut tags, name, true, be16(body, 4), body[6..])
+                }
+            }
+        }
+    }
+}
+
+priv fn holds_camera_data(id: [u8]) -> bool {
+    for known in ["LEIC", "MVTG", "NCDT", "PANA", "PXMN", "QVMI", "RICO", "RMKN", "TTMD", "thmb", "tags"] {
+        if id == std.bytes.of_str(known).view_of() { return true }
+    }
+    false
+}
+
+/// `+0100` at the end of a date as `+01:00`.
+priv fn with_zone_colon(date: str) -> str {
+    let n = date.len()
+    if n < 5 || !digits_at(date, n - 4, 4) || date.byte(n - 5) != '+' && date.byte(n - 5) != '-' { return date.clone() }
+    "${date[..n - 2]}:${date[n - 2..]}"
+}
+
+/// Texts in several languages: each has its length and its language in front.
+priv fn add_international_texts(mut tags: Tags, name: str, weak: bool, d: [u8]) {
+    let at: u64 = 0
+    while has(d, at, 4) {
+        let size = be16(d, at)
+        let language = be16(d, at + 2)
+        at += 4
+        if !has(d, at, size) {
+            // Some programs count the four bytes before the text.
+            if size < 4 || !has(d, at, size - 4) { return }
+            size -= 4
+        }
+        if size == 0 { continue }
+        add_language_text(mut tags, name, weak, language, d[at..at + size])
+        at += size
+    }
+}
+
+/// A text in another language than English counts only when there is no other.
+priv fn add_language_text(mut tags: Tags, name: str, weak: bool, language: u64, text: [u8]) {
+    let is_wide = has_at(text, 0, b"\xfe\xff")
+    let old_code = (language < 0x400 || language == 0x7FFF) && !is_wide
+    let value = if is_wide {
+        utf16_text(text[2..], true)
+    } else if old_code && !std.bytes.is_valid_utf8(text) { mac_text(text) } else { utf8_text(without_final_nuls(text)) }
+    if is_default_language(language) && !weak { tags.add(name, move value) } else { tags.add_weak(name, move value) }
+}
+
+/// Whether a language is none, unknown or English.
+priv fn is_default_language(code: u64) -> bool { code == 0 || code == 0x55C4 || code == 0x15C7 }
+
+/// The `Xtra` atom of Windows: named lists of values.
+priv fn read_xtra(mut tags: Tags, d: [u8]) {
+    let at: u64 = 0
+    while has(d, at, 8) {
+        let size = be32(d, at)
+        let name_size = be32(d, at + 4)
+        if !has(d, at, size) || name_size + 18 > size { return }
+        let name = utf8_text(d[at + 8..at + 8 + name_size])
+        read_xtra_values(mut tags, name, d[at + 8 + name_size..at + size])
+        at += size
+    }
+}
+
+priv fn read_xtra_values(mut tags: Tags, name: str, d: [u8]) requires d.len() >= 10 {
+    // Windows also names a few of them by number.
+    if name.starts_with("{") {
+        tags.unsure = true
+        return
+    }
+    let tag = capitalized(name.replace("WM/", ""))
+    let weak = name == "Title" || name == "Author" || name == "Description" || name == "WM/Genre"
+    if !is_kept(tag) { return }
+    let outer = tags.enter("Xtra")
+    let at: u64 = 4
+    for _ in 0..std.num.max(be32(d, 0), 1) {
+        if !has(d, at, 6) { break }
+        let size = be32(d, at)
+        if size < 6 || !has(d, at, size) { break }
+        if be16(d, at + 4) == 8 { tags.add_item("Xtra:$name", tag, utf16_text(d[at + 6..at + size], false), weak) } else { tags.unsure = true }
+        at += size
+    }
+    tags.directory = outer
+}
+
+/// The `meta` atom of `file`, or of something in it, whose items then are not read.
+priv fn read_meta(mut tags: Tags, d: [u8], file: [u8]) {
+    let keys: Vec<str> = []
+    // QuickTime files leave out the version that MP4 files have here.
+    let at: u64 = if has_at(d, 4, b"hdlr") { 0 } else { 4 }
+    while next_atom(d, at, d.len()) is .Some(a) {
+        at = a.end
+        let body = d[a.at..a.end]
+        if is_atom(d, a, b"keys") {
+            keys = read_keys(body)
+        } else if is_atom(d, a, b"ilst") {
+            read_item_list(mut tags, body, keys)
+        } else if is_atom(d, a, b"xml ") && names_a_field(body) { tags.unsure = true }
+    }
+    read_items(mut tags, d, file)
+}
+
+/// The names that the numbers in an item list stand for, without the domain of Apple's own.
+priv fn read_keys(d: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 8
+    while has(d, at, 8) {
+        let size = be32(d, at)
+        if size < 8 || !has(d, at, size) { break }
+        let key: [u8] = before_nul(d[at + 8..at + size])
+        if has_at(d, at + 4, b"mdta") {
+            if has_at(key, 0, b"com.") { key = key[4..] }
+            if has_at(key, 0, b"apple.quicktime.") { key = key[16..] }
+        }
+        out.push(key_tag(key))
+        at += size
+    }
+    out
+}
+
+/// The tag a key names: an atom, or a name whose words are written together.
+priv fn key_tag(key: [u8]) -> str {
+    for (known, name, _) in QUICKTIME_NAMES { if key == known[..] { return name.clone() } }
+    if key == b"date"[..] { return "DateTimeOriginal" }
+    let name = ""
+    for word in utf8_text(key).replace("_", ".").replace(" ", ".").split(".") { name.push(capitalized(word)) }
+    name
+}
+
+/// The `ilst` atom, where iTunes keeps its tags.
+priv fn read_item_list(mut tags: Tags, d: [u8], keys: Vec<str>) {
+    let at: u64 = 0
+    while next_atom(d, at, d.len()) is .Some(a) {
+        at = a.end
+        let body = d[a.at..a.end]
+        let id = d[a.name..a.name + 4]
+        let number = be32(d, a.name)
+        if id == b"----"[..] {
+            read_named_item(mut tags, body)
+        } else if number >= 1 && number <= keys.len() {
+            let name = keys[number - 1].clone()
+            if is_kept(name) { read_item(mut tags, name, false, false, body) }
+        } else {
+            for (known, name, weak) in QUICKTIME_NAMES {
+                if id != known[..] { continue }
+                if has_at(body, 4, b"data\x00") {
+                    read_item(mut tags, name, weak, id == b"gnre"[..], body)
+                } else if id[0] == 0xA9 {
+                    add_international_texts(mut tags, name, weak, body)
+                } else if weak { tags.add_weak(name, utf8_text(before_nul(body))) } else { tags.add(name, utf8_text(before_nul(body))) }
+            }
+        }
+    }
+}
+
+/// The `data` atoms of one item: a kind, a country, a language and the value.
+priv fn read_item(mut tags: Tags, name: str, weak: bool, genre: bool, d: [u8]) {
+    let at: u64 = 0
+    while next_atom(d, at, d.len()) is .Some(a) {
+        at = a.end
+        if !is_atom(d, a, b"data") || a.end - a.at < 8 { continue }
+        let kind = be32(d, a.at)
+        let country = be16(d, a.at + 4)
+        let language = be16(d, a.at + 6)
+        let body = d[a.at + 8..a.end]
+        let value = item_text(mut tags, kind, body)
+        if genre {
+            if body.len() < 2 || be16(body, 0) == 0 {
+                tags.unsure = true
+                continue
+            }
+            value = genre_name(be16(body, 0) - 1)
+        }
+        if name == "DateTimeOriginal" { value = with_zone_colon(xmp_date(value, true)) }
+        // Codes up to 255 stand for a list of languages that is elsewhere.
+        if weak || country > 255 && country != 0x5A5A || language > 255 && !is_default_language(language) { tags.add_weak(name, move value) } else { tags.add(name, move value) }
+    }
+}
+
+priv fn item_text(mut tags: Tags, kind: u64, body: [u8]) -> str {
+    let n = body.len()
+    match kind {
+        1 | 4 => utf8_text(if n > 0 && body[n - 1] == 0 { body[..n - 1] } else { body }),
+        2 | 5 => utf16_text(body, true),
+        0 | 0x15 | 0x16 if n == 1 => if kind == 0x15 { "${body[0].to_i8()}" } else { "${body[0]}" },
+        0 | 0x15 | 0x16 if n == 2 => if kind == 0x15 { "${be16(body, 0).to_u16().to_i16()}" } else { "${be16(body, 0)}" },
+        0x15 | 0x16 if n == 4 => if kind == 0x15 { "${be32(body, 0).to_u32().to_i32()}" } else { "${be32(body, 0)}" },
+        3 | 0x15 | 0x16 | 0x17 | 0x18 => {
+            tags.unsure = true
+            ""
+        },
+        _ => binary_text(n),
+    }
+}
+
+priv fn binary_text(size: u64) -> str { "(Binary data $size bytes, use -b option to extract)" }
+
+/// An item named by its writer: the atoms `mean`, `name` and one or more `data`.
+priv fn read_named_item(mut tags: Tags, d: [u8]) {
+    let outer = tags.enter("iTunesInfo")
+    let name = ""
+    let at: u64 = 0
+    while next_atom(d, at, d.len()) is .Some(a) {
+        at = a.end
+        let body = d[a.at..a.end]
+        if is_atom(d, a, b"name") && body.len() > 4 { name = only_name_characters(utf8_text(body[4..])) }
+        if !is_atom(d, a, b"data") || name == "" { continue }
+        let value = if body.len() >= 8 { body[8..] } else { body }
+        let plain = true
+        for b in value { if b < 0x20 || b > 0x7E { plain = false } }
+        tags.add_item("----:$name", name, if plain { utf8_text(value) } else { binary_text(value.len()) }, false)
+    }
+    tags.directory = outer
+}

@@ -1,0 +1,57 @@
+namespace markitdown.media
+
+// GIF and BMP pictures, which say little more than their size.
+
+priv fn read_gif(mut tags: Tags, d: [u8]) {
+    if d.len() < 13 { return }
+    tags.add("ImageWidth", "${le16(d, 6)}")
+    tags.add("ImageHeight", "${le16(d, 8)}")
+    let at = 13 + color_table(d[10])
+    while has(d, at, 2) {
+        if d[at] == 0x2C {
+            // A frame: its header, colors, code size and blocks.
+            if !has(d, at, 11) { return }
+            at = after_blocks(d, at + 11 + color_table(d[at + 9]))
+            continue
+        }
+        if d[at] != 0x21 { return }
+        if has_at(d, at + 1, b"\xff\x0bXMP DataXMP") {
+            // The packet is written without the lengths a block starts with, and ends itself.
+            let body = d[at + 14..]
+            let mark = std.bytes.find(body, 0, body.len(), b"<?xpacket end=")
+            let end = std.num.min(mark + 19, std.bytes.find_byte(body, 0, body.len(), 0))
+            read_xmp(mut tags, body[..end])
+        } else if has_at(d, at + 1, b"\xff\x0bC2PA") {
+            tags.unsure = true
+        }
+        at = after_blocks(d, at + 2)
+    }
+}
+
+priv fn color_table(flags: u8) -> u64 ensures { r => r <= 768 } {
+    if flags & 0x80 == 0 { return 0 }
+    3 * (2u64 << (flags & 7).to_u64())
+}
+
+/// Where the blocks that start at `at` end.
+priv fn after_blocks(d: [u8], at: u64) -> u64 {
+    let next = at
+    while next < d.len() && d[next] != 0 { next += 1 + d[next].to_u64() }
+    next + 1
+}
+
+priv fn read_bmp(mut tags: Tags, d: [u8]) {
+    if d.len() < 18 { return }
+    let header = le32_at(d, 14)
+    if !has(d, 14, header) { return }
+    if header == 12 || header == 16 || header == 64 {
+        if !has(d, 18, 4) { return }
+        tags.add("ImageWidth", "${le16(d, 18)}")
+        tags.add("ImageHeight", "${le16(d, 20)}")
+    } else if has(d, 18, 8) {
+        tags.add("ImageWidth", "${le32_at(d, 18)}")
+        // A negative height means that the rows run from top to bottom.
+        let height = le32_at(d, 22).to_u32().to_i32().to_i64()
+        tags.add("ImageHeight", "${if height < 0 { 0 - height } else { height }}")
+    }
+}

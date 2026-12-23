@@ -1,0 +1,120 @@
+namespace markitdown.media
+
+// IPTC records, and the Photoshop resources that hold them in JPEG and TIFF files.
+
+/// Reads one IPTC record.
+priv fn read_iptc(mut tags: Tags, data: [u8]) {
+    let outer = tags.enter("IPTC")
+    let outer_weak = tags.weak
+    if tags.seen_iptc { tags.weak = true }
+    tags.seen_iptc = true
+    if data.len() >= 4 && data[0] != 0x1C && data[3] == 0x1C {
+        read_iptc_fields(mut tags, words_swapped(data))
+    } else {
+        read_iptc_fields(mut tags, data)
+    }
+    tags.weak = outer_weak
+    tags.directory = outer
+}
+
+/// Some programs store the record as 32-bit numbers in the wrong byte order.
+priv fn words_swapped(data: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(data.len() + 4)
+    let at: u64 = 0
+    while at < data.len() {
+        for i in 0..4 {
+            let from = at + 3 - i
+            out.push(if from < data.len() { data[from] } else { 0 })
+        }
+        at += 4
+    }
+    out.truncate(data.len())
+    out
+}
+
+/// How the text of the application record is written.
+@derive(Copy, Eq)
+priv enum IptcText {
+    Latin
+    Utf8
+    /// ISO 2022 character sets, which are left as they are.
+    Other
+}
+
+priv fn read_iptc_fields(mut tags: Tags, data: [u8]) {
+    let text = IptcText.Latin
+    let at: u64 = 0
+    while has(data, at, 5) {
+        if data[at] != 0x1C { return }
+        let record = data[at + 1]
+        let field = data[at + 2]
+        let size = be16(data, at + 3)
+        at += 5
+        if size >= 0x8000 {
+            let n = size - 0x8000
+            if n > 8 || !has(data, at, n) { return }
+            size = 0
+            for i in at..at + n { size = (size << 8) | data[i].to_u64() }
+            at += n
+        }
+        if !has(data, at, size) { return }
+        let value = without_final_nuls(data[at..at + size])
+        at += size
+        if record == 1 && field == 90 {
+            text = if value == b"\x1b%G"[..] { .Utf8 } else if has_at(value, 0, b"\x1b%") { .Other } else { .Latin }
+        }
+        if record != 2 { continue }
+        match field {
+            25 => tags.add_item("IPTC:Keywords", "Keywords", iptc_text(value, text), false),
+            55 => {
+                tags.add("IPTC:DateCreated", exif_date(utf8_text(value)))
+                tags.add("DateCreated", exif_date(utf8_text(value)))
+            },
+            60 => {
+                tags.add("IPTC:TimeCreated", exif_time(iptc_text(value, text)))
+                tags.add("TimeCreated", exif_time(iptc_text(value, text)))
+            },
+            _ => {},
+        }
+    }
+}
+
+priv fn without_final_nuls(b: [u8]) -> [u8] {
+    let end = b.len()
+    while end > 0 && b[end - 1] == 0 { end -= 1 }
+    b[..end]
+}
+
+priv fn iptc_text(value: [u8], text: IptcText) -> str {
+    let shifted = std.bytes.find_byte3(value, 0, value.len(), 0x14, 0x15, 0x1B) < value.len()
+    if text is .Latin && !shifted && !std.bytes.is_ascii(value) { latin_text(value) } else { utf8_text(value) }
+}
+
+/// Photoshop's image resources: IPTC, XMP and EXIF are among them.
+priv fn read_photoshop(mut tags: Tags, data: [u8]) {
+    let outer = tags.enter("Photoshop")
+    let at: u64 = 0
+    while has(data, at, 9) {
+        let kind = data[at..at + 4]
+        if kind != b"8BIM"[..] && kind != b"PHUT"[..] && kind != b"DCSR"[..] && kind != b"AgHg"[..] && kind != b"MeSa"[..] { break }
+        let id = be16(data, at + 4)
+        // The name is a length and its text, padded to an even size.
+        let name = 1 + data[at + 6].to_u64()
+        at += 6 + name + (name & 1)
+        if !has(data, at, 4) { break }
+        let size = be32(data, at)
+        at += 4
+        if !has(data, at, size) { break }
+        let body = data[at..at + size]
+        if kind == b"8BIM"[..] && size > 0 {
+            match id {
+                0x404 => read_iptc(mut tags, body),
+                0x422 => read_exif(mut tags, body),
+                0x424 => read_xmp(mut tags, body),
+                _ => {},
+            }
+        }
+        at += size + (size & 1)
+    }
+    tags.directory = outer
+}

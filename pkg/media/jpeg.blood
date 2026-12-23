@@ -1,0 +1,192 @@
+namespace markitdown.media
+
+// JPEG pictures: a list of segments, some of which hold EXIF, XMP or Photoshop resources.
+
+@derive(Copy)
+priv struct JpegSegment {
+    marker: u8
+    /// Where its contents start and end, and where the next segment does.
+    at: u64
+    end: u64
+}
+
+/// The segment at or after `at`, or `.None` when the rest holds no whole one.
+priv fn next_segment(d: [u8], at: u64) -> Option<JpegSegment> {
+    let from = std.bytes.find_byte(d, std.num.min(at, d.len()), d.len(), 0xFF)
+    while from < d.len() && d[from] == 0xFF { from += 1 }
+    if from >= d.len() { return .None }
+    let marker = d[from]
+    from += 1
+    // The markers without contents: restarts, and the start and end of the picture.
+    if marker == 0 || marker == 1 || marker >= 0xD0 && marker <= 0xD9 || marker == 0xDA { return .Some(JpegSegment { marker, at: from, end: from }) }
+    if !has(d, from, 2) { return .None }
+    let size = be16(d, from)
+    if size < 2 || !has(d, from, size) { return .None }
+    .Some(JpegSegment { marker, at: from + 2, end: from + size })
+}
+
+priv fn read_jpeg(mut tags: Tags, d: [u8]) requires d.len() >= 2 {
+    tags.is_jpeg = true
+    let has_size = false
+    let extended = ExtendedXmp {}
+    let history: Vec<u8> = []
+    let next = next_segment(d, 2)
+    while next is .Some(s) {
+        // The pixels follow, and nothing of ours comes after them except at the end of the file.
+        if s.marker == 0xDA || s.marker == 0xD9 {
+            if extended.whole() is .Some(packet) { read_xmp(mut tags, packet) }
+            break
+        }
+        next = next_segment(d, s.end)
+        // exiftool stops at a cut segment without reading the one before it.
+        let .Some(following) = next else { break }
+        let body = d[s.at..s.end]
+        match s.marker {
+            0xE1 => {
+                if exif_header(body) is .Some(header) {
+                    // A block too large for one segment goes on in the next.
+                    let block = body[header..].to_vec()
+                    let more = following
+                    while more.marker == 0xE1 && continues_exif(d[more.at..more.end]) {
+                        block.push_bytes(d[more.at + 6..more.end])
+                        next = next_segment(d, more.end)
+                        let .Some(after) = next else { break }
+                        more = after
+                    }
+                    read_exif(mut tags, block)
+                } else { read_app1(mut tags, mut extended, body) }
+            },
+            0xED => {
+                let header = photoshop_header(body)
+                if header > 0 {
+                    let block = body[header..].to_vec()
+                    let more = following
+                    while more.marker == 0xED && photoshop_header(d[more.at..more.end]) > 0 {
+                        block.push_bytes(d[more.at + photoshop_header(d[more.at..more.end])..more.end])
+                        next = next_segment(d, more.end)
+                        let .Some(after) = next else { break }
+                        more = after
+                    }
+                    read_photoshop(mut tags, block)
+                }
+            },
+            0xEB => if has_at(body, 0, b"JP") {
+                // The history is cut into segments, which all repeat the header of its box.
+                history.push_bytes(part(body, if history.len() == 0 { 8 } else { 16 }, body.len()))
+            },
+            _ => {
+                let is_frame = s.marker == 0xC0 || s.marker & 0xF0 == 0xC0 && s.marker & 3 != 0
+                if is_frame && body.len() >= 6 && !has_size {
+                    has_size = true
+                    tags.add("ImageWidth", "${be16(body, 3)}")
+                    tags.add("ImageHeight", "${be16(body, 1)}")
+                }
+                if only_exiftool_reads(s.marker, body) { tags.unsure = true }
+            },
+        }
+    }
+    read_c2pa(mut tags, history)
+    if has_known_trailer(d) { tags.unsure = true }
+}
+
+/// The length of the header before EXIF data. Some programs put a few stray bytes before it.
+priv fn exif_header(body: [u8]) -> Option<u64> ensures { r => r is .None || (r ?? 0) <= body.len() } {
+    for stray in 0..5 {
+        if has(body, stray, 6) && std.bytes.eq_ignore_ascii_case(body, stray, stray + 4, "exif") && body[stray + 4] == 0 { return .Some(stray + 6) }
+    }
+    .None
+}
+
+priv fn continues_exif(body: [u8]) -> bool ensures { r => !r || body.len() >= 6 } {
+    has_at(body, 0, b"Exif\x00\x00") && !has_at(body, 6, b"MM\x00\x2a") && !has_at(body, 6, b"II\x2a\x00")
+}
+
+/// The length of the header before Photoshop's resources, or 0.
+priv fn photoshop_header(body: [u8]) -> u64 ensures { r => r <= body.len() } {
+    if has_at(body, 0, b"Photoshop 3.0\x00") { return 14 }
+    if has_at(body, 0, b"Adobe_Photoshop2.5:") && body.len() >= 27 { 27 } else { 0 }
+}
+
+const XMP_HEADER: [u8; 29] = b"http://ns.adobe.com/xap/1.0/\x00"
+const EXTENDED_XMP_HEADER: [u8; 35] = b"http://ns.adobe.com/xmp/extension/\x00"
+
+priv fn read_app1(mut tags: Tags, mut extended: ExtendedXmp, body: [u8]) {
+    if has_at(body, 0, XMP_HEADER) {
+        read_xmp(mut tags, body[29..])
+        let mark = std.bytes.find(body, 0, body.len(), b"HasExtendedXMP")
+        // The name is followed by the identifier in quotes or between tags.
+        if has(body, mark + 14, 34) { extended.id = guid_after(body[mark + 14..]) }
+    } else if has_at(body, 0, EXTENDED_XMP_HEADER) {
+        extended.add(body)
+    } else if has_at(body, 0, b"QVCI\x00") || has_at(body, 0, b"FLIR\x00") || has_at(body, 0, b"PARROT\x00") {
+        tags.unsure = true
+    } else if has_at(body, 0, b"http") || has_at(body, 0, b"XMP\x00") || std.bytes.find(body, 0, body.len(), b"<exif:") < body.len() || std.bytes.find(body, 0, body.len(), b"<?xpacket") < body.len() {
+        read_xmp(mut tags, body)
+    }
+}
+
+/// The first 32 letters and digits in a row.
+priv fn guid_after(b: [u8]) -> Vec<u8> {
+    let run: u64 = 0
+    for i in 0..b.len() {
+        run = if std.text.is_ascii_alnum(b[i]) { run + 1 } else { 0 }
+        if run == 32 { return b[i + 1 - 32..i + 1].to_vec() }
+    }
+    []
+}
+
+/// XMP too large for one segment. The main packet names the identifier its parts carry.
+priv struct ExtendedXmp {
+    id: Vec<u8> = []
+    /// Identifier, offset and bytes of each part.
+    parts: Vec<(Vec<u8>, u64, Vec<u8>)> = []
+    size: u64 = 0
+}
+
+priv fn ExtendedXmp.add(mut x: ExtendedXmp, body: [u8]) {
+    // Each part holds up to 64 KB, so more of them than this are no real packet.
+    if body.len() <= 75 || x.parts.len() >= 1000 { return }
+    x.size = be32(body, 67)
+    x.parts.push((body[35..67].to_vec(), be32(body, 71), body[75..].to_vec()))
+}
+
+/// The packet, when all of it is there.
+priv fn ExtendedXmp.whole(x: ExtendedXmp) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    if x.id.len() == 0 { return .None }
+    // Parts are written in order. Each pass takes the next one, wherever it is.
+    let found = true
+    while found && out.len() < x.size {
+        found = false
+        for p in x.parts {
+            if p.0 == x.id && p.1 == out.len() {
+                out.push_bytes(p.2)
+                found = true
+            }
+        }
+    }
+    if out.len() == x.size && x.size > 0 { .Some(out) } else { .None }
+}
+
+/// Whether a segment is of a kind that can hold a field and is not read here: the notes of old
+/// cameras, FlashPix, SPIFF and the like.
+priv fn only_exiftool_reads(marker: u8, body: [u8]) -> bool {
+    match marker {
+        0xE0 => has_at(body, 6, b"HEAPJPGM"),
+        0xE2 | 0xE4 => has_at(body, 0, b"FPXR\x00"),
+        0xE6 => has_at(body, 0, b"GoPro\x00"),
+        0xE7 => has_at(body, 0, b"PENTAX \x00"),
+        0xE8 => has_at(body, 0, b"SPIFF\x00"),
+        0xE9 => has_at(body, 0, b"Media Jukebox\x00"),
+        0xEC => std.bytes.find(body, 0, body.len(), b"[picture info]") < body.len() || std.bytes.find(body, 0, body.len(), b"Type=") < body.len(),
+        _ => false,
+    }
+}
+
+/// `IdentifyTrailer`, for the kinds of data after a picture that can hold a field.
+priv fn has_known_trailer(d: [u8]) -> bool {
+    let n = d.len()
+    if n < 64 { return false }
+    let mie = has_at(d, n - 18, b"~\x00\x04\x00zmie~\x00\x00\x06") || has_at(d, n - 22, b"~\x00\x04\x00zmie~\x00\x00\x0a")
+    mie || has_at(d, n - 12, b"AXS!") || has_at(d, n - 12, b"AXS*") || has_at(d, n - 4, b"\xa1\xb2\xc3\xd4") || has_at(d, n - 8, b"cbipcbbl") || has_at(d, n - 64, b"CANON OPTIONAL DATA\x00")
+}

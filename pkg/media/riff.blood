@@ -1,0 +1,116 @@
+namespace markitdown.media
+
+// RIFF files: WAV sound and WebP pictures.
+
+priv fn read_riff(mut tags: Tags, d: [u8]) requires d.len() >= 12 {
+    if !has_at(d, 8, b"WAVE") && !has_at(d, 8, b"WEBP") {
+        tags.unsure = true
+        return
+    }
+    read_riff_chunks(mut tags, d[12..])
+}
+
+priv fn read_riff_chunks(mut tags: Tags, d: [u8]) {
+    let long_data: u64 = 0
+    let at: u64 = 0
+    while has(d, at, 8) {
+        let kind = d[at..at + 4]
+        let size = le32_at(d, at + 4)
+        at += 8
+        // Sound of more than 4 GB says how long it is elsewhere.
+        if kind == b"data"[..] && size == 0xFFFFFFFF { size = long_data }
+        let body = part(d, at, size)
+        if size > 0 && body.len() == size {
+            if kind == b"ds64"[..] && size >= 16 && be32(body, 12) == 0 { long_data = le32_at(body, 8) }
+            read_riff_chunk(mut tags, kind, body)
+        }
+        if size == 0 && kind == b"\x00\x00\x00\x00"[..] { return }
+        at += size + (size & 1)
+    }
+}
+
+priv fn read_riff_chunk(mut tags: Tags, kind: [u8], body: [u8]) requires kind.len() == 4 {
+    if kind == b"fmt "[..] {
+        if body.len() >= 4 { tags.add("NumChannels", "${le16(body, 2)}") }
+        if body.len() >= 8 { tags.add("SampleRate", "${le32_at(body, 4)}") }
+        if body.len() >= 12 { tags.add("AvgBytesPerSec", "${le32_at(body, 8)}") }
+        if body.len() >= 16 { tags.add("BitsPerSample", "${le16(body, 14)}") }
+    } else if kind == b"LIST"[..] {
+        if has_at(body, 0, b"INFO") || has_at(body, 0, b"INF0") || has_at(body, 0, b"exif") { read_riff_info(mut tags, body[4..]) }
+    } else if kind == b"bext"[..] {
+        if body.len() >= 256 { tags.add("Description", utf8_text(before_nul(body[..256]))) }
+        if body.len() >= 338 {
+            // The date and the time are two fields without a space between them.
+            let date = utf8_text(before_nul(body[320..338])).replace("-", ":")
+            if digits_at(date, 0, 4) && has_at(date, 4, b":") && digits_at(date, 5, 2) && has_at(date, 7, b":") && digits_at(date, 8, 2) { date = "${date[..10]} ${date[10..]}" }
+            tags.add("DateTimeOriginal", move date)
+        }
+    } else if kind == b"id3 "[..] {
+        read_id3v2(mut tags, body)
+    } else if kind == b"C2PA"[..] {
+        read_c2pa(mut tags, body)
+    } else if kind == b"XMP "[..] || kind == b"XMP\x00"[..] || kind == b"_PMX"[..] {
+        read_xmp(mut tags, body)
+    } else if kind == b"EXIF"[..] {
+        read_exif(mut tags, if has_at(body, 0, b"Exif\x00\x00") { body[6..] } else { body })
+    } else if kind == b"VP8X"[..] && body.len() >= 10 {
+        tags.add("ImageWidth", "${(le32_at(body, 4) & 0xFFFFFF) + 1}")
+        tags.add("ImageHeight", "${(le32_at(body, 6) >> 8) + 1}")
+    } else if kind == b"VP8 "[..] && has_at(body, 3, b"\x9d\x01\x2a") && body.len() >= 10 {
+        tags.add_weak("ImageWidth", "${le16(body, 6) & 0x3FFF}")
+        tags.add_weak("ImageHeight", "${le16(body, 8) & 0x3FFF}")
+    } else if kind == b"VP8L"[..] && has_at(body, 0, b"\x2f") && body.len() >= 6 {
+        tags.add_weak("ImageWidth", "${(le16(body, 1) & 0x3FFF) + 1}")
+        tags.add_weak("ImageHeight", "${((le32_at(body, 2) >> 6) & 0x3FFF) + 1}")
+    } else if kind == b"olym"[..] || kind == b"CSET"[..] || kind == b"IDIT"[..] || (kind == b"iXML"[..] || kind == b"aXML"[..]) && names_a_field(body) {
+        // Dictaphones, other character sets, and recorders' own XML.
+        tags.unsure = true
+    }
+}
+
+/// Whether an element of some XML has the name of a tag.
+priv fn names_a_field(xml: [u8]) -> bool {
+    let at: u64 = 0
+    loop {
+        at = std.bytes.find_byte(xml, at, xml.len(), '<')
+        if at == xml.len() { return false }
+        let end = xml_name_end(xml, at + 1)
+        let prefix = ""
+        let path = ""
+        name_level(mut prefix, mut path, "", utf8_text(xml[at + 1..end]))
+        let parts = path.split(":")
+        if is_kept(capitalized(parts[parts.len() - 1])) { return true }
+        at = end
+    }
+}
+
+/// The texts of a `LIST` chunk: `INFO` ones, and those of digital cameras.
+priv fn read_riff_info(mut tags: Tags, d: [u8]) {
+    let outer = tags.enter("Info")
+    let at: u64 = 0
+    while has(d, at, 9) {
+        let kind = d[at..at + 4]
+        let size = le32_at(d, at + 4)
+        at += 8
+        if !has(d, at, size) { break }
+        let text = latin_text(d[at..at + size])
+        at += size + (size & 1)
+        if kind == b"INAM"[..] || kind == b"TITL"[..] {
+            tags.add("Title", move text)
+        } else if kind == b"IART"[..] {
+            tags.add("Artist", move text)
+        } else if kind == b"IGNR"[..] || kind == b"GENR"[..] {
+            tags.add("Genre", move text)
+        } else if kind == b"IKEY"[..] {
+            tags.add("Keywords", move text)
+        } else if kind == b"ICRD"[..] {
+            tags.add("DateCreated", text.replace("-", ":"))
+        } else if kind == b"etim"[..] {
+            tags.add("TimeCreated", move text)
+        } else if kind == b"DTIM"[..] || kind == b"IDIT"[..] {
+            // Dates in the formats of old cameras.
+            tags.unsure = true
+        }
+    }
+    tags.directory = outer
+}

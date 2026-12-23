@@ -1,0 +1,43 @@
+namespace markitdown.media
+
+// Picks the reader for a file by its first bytes, which is all exiftool gets to see, too.
+
+/// What the atoms are named that can come first in a QuickTime file.
+const FIRST_ATOMS: [str; 9] = ["ftyp", "moov", "mdat", "free", "skip", "wide", "pnot", "meta", "junk"]
+
+/// The fields of `data`, with `unsure` set when it holds something that is not read here.
+priv fn read_tags(data: [u8]) -> Tags {
+    let tags = Tags {}
+    if has_at(data, 0, b"\xff\xd8\xff") {
+        read_jpeg(mut tags, data)
+    } else if has_at(data, 0, b"\x89PNG\r\n\x1a\n") {
+        read_png(mut tags, data)
+    } else if has_at(data, 0, b"GIF87a") || has_at(data, 0, b"GIF89a") {
+        read_gif(mut tags, data)
+    } else if has_at(data, 0, b"RIFF") && data.len() >= 12 {
+        read_riff(mut tags, data)
+    } else if has_at(data, 0, b"II*\x00") || has_at(data, 0, b"MM\x00*") {
+        read_tiff(mut tags, data, true)
+    } else if has_at(data, 0, b"BM") {
+        read_bmp(mut tags, data)
+    } else if has_at(data, 0, b"fLaC") {
+        read_flac(mut tags, data)
+    } else if has_at(data, 0, b"OggS") {
+        read_ogg(mut tags, data)
+    } else if has_at(data, 0, b"FORM") && (has_at(data, 8, b"AIFF") || has_at(data, 8, b"AIFC")) {
+        read_aiff(mut tags, data)
+    } else if has_at(data, 0, ASF_HEADER) {
+        read_asf(mut tags, data)
+    } else if starts_with_atom(data) {
+        read_quicktime(mut tags, data)
+    } else if is_adts(data, 0) {
+        read_aac(mut tags, data)
+    } else { read_mp3(mut tags, data) }
+    tags
+}
+
+priv fn starts_with_atom(data: [u8]) -> bool {
+    if data.len() < 8 { return false }
+    for name in FIRST_ATOMS { if data[4..8] == std.bytes.of_str(name).view_of() { return true } }
+    false
+}

@@ -1,0 +1,94 @@
+namespace markitdown.media
+
+// ASF files, which hold WMA sound: a list of objects, each named by a 16-byte GUID.
+
+const ASF_HEADER: [u8; 16] = b"\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9\x00\xaa\x00\x62\xce\x6c"
+const ASF_HEADER_EXTENSION: [u8; 16] = b"\xb5\x03\xbf\x5f\x2e\xa9\xcf\x11\x8e\xe3\x00\xc0\x0c\x20\x53\x65"
+const ASF_CONTENT: [u8; 16] = b"\x33\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9\x00\xaa\x00\x62\xce\x6c"
+const ASF_EXTENDED_CONTENT: [u8; 16] = b"\x40\xa4\xd0\xd2\x07\xe3\xd2\x11\x97\xf0\x00\xa0\xc9\x5e\xa8\x50"
+const ASF_METADATA: [u8; 16] = b"\xea\xcb\xf8\xc5\xaf\x5b\x77\x48\x84\x67\xaa\x8c\x44\xfa\x4c\xca"
+const ASF_METADATA_LIBRARY: [u8; 16] = b"\x94\x1c\x23\x44\x98\x94\xd1\x49\xa1\x41\x1d\x13\x4e\x45\x70\x54"
+const ASF_XMP: [u8; 16] = b"\xcb\xcf\x7a\xbe\xa9\x97\xe8\x42\x9c\x71\x99\x94\x91\xe3\xaf\xac"
+
+priv fn read_asf(mut tags: Tags, d: [u8]) {
+    let at: u64 = 0
+    while has(d, at, 24) {
+        let kind = d[at..at + 16]
+        let size = le32_at(d, at + 16)
+        if le32_at(d, at + 20) != 0 || size < 24 { return }
+        // These two hold other objects after a few bytes of their own.
+        if kind == ASF_HEADER[..] || kind == ASF_HEADER_EXTENSION[..] {
+            at += if kind == ASF_HEADER[..] { 30 } else { 46 }
+            continue
+        }
+        if !has(d, at, size) { return }
+        let body = d[at + 24..at + size]
+        at += size
+        if kind == ASF_CONTENT[..] {
+            read_asf_content(mut tags, body)
+        } else if kind == ASF_EXTENDED_CONTENT[..] {
+            read_asf_values(mut tags, body, false)
+        } else if kind == ASF_METADATA[..] || kind == ASF_METADATA_LIBRARY[..] {
+            read_asf_values(mut tags, body, true)
+        } else if kind == ASF_XMP[..] { read_xmp(mut tags, body) }
+    }
+}
+
+/// Five texts, whose lengths come first.
+priv fn read_asf_content(mut tags: Tags, d: [u8]) {
+    if d.len() < 10 { return }
+    let at: u64 = 10
+    let i: u64 = 0
+    for name in ["Title", "Author", "Copyright", "Description"] {
+        let size = le16(d, 2 * i)
+        i += 1
+        if size == 0 { continue }
+        if !has(d, at, size) { return }
+        tags.add(name, utf16_text(d[at..at + size], false))
+        at += size
+    }
+}
+
+/// A list of named values. Those in the `library` objects say more about each.
+priv fn read_asf_values(mut tags: Tags, d: [u8], library: bool) {
+    if d.len() < 2 { return }
+    let at: u64 = 2
+    for _ in 0..le16(d, 0) {
+        let kind: u64 = 0
+        let name_size: u64 = 0
+        let size: u64 = 0
+        let name_at: u64 = 0
+        if library {
+            if !has(d, at, 12) { return }
+            name_size = le16(d, at + 4)
+            kind = le16(d, at + 6)
+            size = le32_at(d, at + 8)
+            name_at = at + 12
+            at = name_at + name_size
+        } else {
+            if !has(d, at, 2) { return }
+            name_size = le16(d, at)
+            name_at = at + 2
+            at = name_at + name_size
+            if !has(d, at, 4) { return }
+            kind = le16(d, at)
+            size = le16(d, at + 2)
+            at += 4
+        }
+        if !has(d, name_at, name_size) || !has(d, at, size) { return }
+        let name = utf16_text(d[name_at..name_at + name_size], false)
+        if name.starts_with("WM/") { name = name[3..].clone() }
+        let body = d[at..at + size]
+        at += size
+        match name {
+            "Title" | "Author" | "Description" | "Genre" | "Track" => {
+                if kind == 0 {
+                    tags.add(name, utf16_text(body, false))
+                } else if kind == 3 && size == 4 {
+                    tags.add(name, "${le32_at(body, 0)}")
+                } else if kind == 5 && size == 2 { tags.add(name, "${le16(body, 0)}") } else { tags.unsure = true }
+            },
+            _ => {},
+        }
+    }
+}
