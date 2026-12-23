@@ -1,0 +1,158 @@
+# Pushing a tag such as v0.2.0 builds the programs for every system, runs each package on that
+# system, and publishes them as a GitHub release if all of that passes. A manual run does the same
+# without publishing. The tag has to match `markitdown.VERSION`.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Check the version
+    runs-on: luxor-ubuntu-small-2c-4g
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare the tag with markitdown.VERSION
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(sed -n 's/^pub const VERSION: str = "\(.*\)"$/\1/p' pkg/markitdown/markitdown.blood)
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "::error::the tag is $GITHUB_REF_NAME, but markitdown.VERSION is $version"; exit 1; }
+
+  build:
+    name: Build ${{ matrix.package }}
+    needs: version
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Building on AlmaLinux 9 lets the programs run on systems with glibc 2.34.
+          - package: linux-x86_64
+            runner: luxor-ubuntu-large-8c-16g
+            container: almalinux:9
+            install: |
+              dnf -q -y install clang lld llvm compiler-rt findutils diffutils tar gzip git
+              for d in /usr/lib/clang/*/lib/x86_64-redhat-linux-gnu; do ln -sfn "$d" "${d%/*}/x86_64-unknown-linux-gnu"; done
+          - package: windows-x86_64
+            target: x86_64-pc-windows-msvc
+            runner: luxor-ubuntu-large-8c-16g
+            install: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang lld llvm zip
+          - package: macos-arm64
+            runner: luxor-macos-26-half
+          - package: macos-x86_64
+            target: x86_64-apple-darwin
+            runner: luxor-macos-26-half
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install Clang
+        if: matrix.install
+        run: ${{ matrix.install }}
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.19/tools/install/install.sh |
+            sh -s -- --version 0.0.19
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
+      - name: Build
+        run: |
+          if [ "${{ matrix.package }}" = windows-x86_64 ]; then
+            LIB=$(./windows-sdk.sh ~/.cache/windows-sdk)
+            export LIB
+          fi
+          ./release.sh ${{ matrix.target }}
+          ./package.sh ${{ matrix.package }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: markitdown-${{ matrix.package }}
+          path: build/dist/markitdown-*
+          if-no-files-found: error
+          retention-days: 7
+
+  try:
+    name: Try ${{ matrix.package }}
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest systems that GitHub has machines for. Luxor has none of these.
+        include:
+          - package: linux-x86_64
+            runner: ubuntu-22.04
+            install: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+          - package: macos-arm64
+            runner: macos-15
+            install: brew install ffmpeg
+          - package: macos-x86_64
+            runner: macos-15-intel
+            install: brew install ffmpeg
+          - package: windows-x86_64
+            runner: windows-2025
+            install: choco install ffmpeg --no-progress -y
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: markitdown-${{ matrix.package }}
+          path: build
+      - name: Unpack
+        run: |
+          cd build
+          case ${{ matrix.package }} in windows-*) 7z x -y ./*.zip ;; *) tar -xzf ./*.tar.gz ;; esac
+          mv markitdown-${{ matrix.package }} package
+      # The audio converters run ffprobe and ffmpeg, as the original does.
+      - name: Install FFmpeg
+        run: ${{ matrix.install }}
+      - name: Compare with the original's output
+        run: |
+          case ${{ matrix.package }} in windows-*) suffix=.exe ;; *) suffix= ;; esac
+          testdata/compare.sh "build/package/markitdown$suffix"
+      - name: Convert through the MCP server
+        run: |
+          root=$(pwd -W 2>/dev/null || pwd)
+          printf '%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"release","version":"1"}}}' \
+            '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"convert_to_markdown","arguments":{"uri":"file:///'"${root#/}"'/testdata/files/test.docx"}}}' |
+            build/package/markitdown-mcp | jq -rj 'select(.id == 2).result.content[0].text' | tr -d '\r' > build/mcp.md
+          cmp build/mcp.md testdata/expected/test.docx.md
+
+  publish:
+    name: Publish
+    needs: try
+    if: github.ref_type == 'tag'
+    runs-on: luxor-ubuntu-small-2c-4g
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && sha256sum markitdown-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          # What changed comes from the section of CHANGELOG.md named after the version.
+          awk -v heading="## ${GITHUB_REF_NAME#v}" '/^## / { on = $0 == heading; next } on' CHANGELOG.md > notes.md
+          cat .github/release-notes.md >> notes.md
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$GITHUB_REF_NAME" --notes-file notes.md dist/*

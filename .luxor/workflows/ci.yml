@@ -4,6 +4,7 @@ name: CI
 
 on:
   push:
+    branches: ['**']
   workflow_dispatch:
 
 permissions:
@@ -44,3 +45,8 @@ jobs:
           blood build markitdown.mcp.main -o build/markitdown-mcp
       - name: Compare with the original's output
         run: testdata/compare.sh
+      - name: Build for Intel Macs and compare under Rosetta
+        if: runner.os == 'macOS'
+        run: |
+          blood build markitdown.cli.main --target x86_64-apple-darwin --lto full -o build/markitdown-intel
+          testdata/compare.sh build/markitdown-intel

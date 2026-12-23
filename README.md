@@ -6,15 +6,16 @@ It reads PDF, Word, PowerPoint, Excel (`.xlsx` and `.xls`), Outlook messages, EP
 
 ## Download
 
-The [latest release](https://github.com/pcstyleorg/bloody-markitdown/releases/latest) has both programs, `markitdown` and `markitdown-mcp`, for three systems:
+The [latest release](https://github.com/pcstyleorg/bloody-markitdown/releases/latest) has both programs, `markitdown` and `markitdown-mcp`, for four systems:
 
 | System | File | Needs |
 |---|---|---|
 | Linux | `markitdown-linux-x86_64.tar.gz` | glibc 2.34 or newer, as in Ubuntu 22.04, Debian 12 and RHEL 9 |
-| macOS | `markitdown-macos-arm64.tar.gz` | Apple silicon and macOS 15 or newer |
+| Mac with Apple silicon | `markitdown-macos-arm64.tar.gz` | macOS 15 or newer |
+| Mac with an Intel processor | `markitdown-macos-x86_64.tar.gz` | macOS 15 or newer |
 | Windows | `markitdown-windows-x86_64.zip` | 64-bit Windows 10 or newer |
 
-The Linux and Windows programs need a processor with AVX2, such as an Intel Haswell, an AMD Zen or anything newer. The programs are not signed, so macOS blocks them if a browser downloaded them. Allow them with `xattr -d com.apple.quarantine markitdown markitdown-mcp`.
+The x86_64 programs need a processor with AVX2, such as an Intel Haswell, an AMD Zen or anything newer. The programs are not signed, so macOS blocks them if a browser downloaded them. Allow them with `xattr -d com.apple.quarantine markitdown markitdown-mcp`.
 
 As with the original, audio other than WAV needs `ffmpeg`, and the metadata of pictures and audio needs `exiftool`.
 
@@ -35,6 +36,8 @@ Blood 0.0.19 has no Windows release, so the Windows programs are built on Linux.
 ```sh
 LIB=$(./windows-sdk.sh ~/.cache/windows-sdk) ./release.sh x86_64-pc-windows-msvc
 ```
+
+On a Mac, `./release.sh x86_64-apple-darwin` builds for Intel processors.
 
 ## Use
 
@@ -112,7 +115,11 @@ testdata/compare.sh
 
 The tests named `*_props_tests.blood` and `damaged_tests.blood` use Blood's `verify` package. They check rules over drawn input, for example that a changed byte in a ZIP file never gives wrong contents and that no damaged file traps the program. Blood's compiler also proves bounds and arithmetic checks as it builds, and leaves the ones it cannot prove in the program. `blood profile pkg/archive --prove` lists both kinds.
 
-Every push runs all of this on Linux and macOS, and `compare.sh` on Windows.
+Every push runs all of this on Linux and macOS, and `compare.sh` on Windows and with the Intel Mac program.
+
+## Release
+
+Set `markitdown.VERSION`, add a section for it to `CHANGELOG.md`, and push a tag such as `v0.2.0`. `.github/workflows/release.yml` then builds the packages, runs each on its own system, and publishes them if every output matches.
 
 ## Licenses
 
