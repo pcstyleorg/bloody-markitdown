@@ -29,6 +29,8 @@ priv enum Converter {
     Doc
     Ppt
     Xlsb
+    Tar
+    Compressed
 }
 
 /// Every enabled converter in the order it is tried: by priority, and within one priority the
@@ -58,7 +60,7 @@ priv fn registered(md: MarkItDown) -> Vec<Converter> {
 /// `registered` has declined or failed, so they never change what the original's converters answer.
 priv fn added(md: MarkItDown) -> Vec<Converter> {
     if !md.enable_builtins || !md.enable_added { return [] }
-    [.OpenDocument, .Doc, .Ppt, .Xlsb]
+    [.OpenDocument, .Doc, .Ppt, .Xlsb, .Tar, .Compressed]
 }
 
 /// The original's class name, which error reports show, or one like it for an added converter.
@@ -95,13 +97,15 @@ priv fn converter_name(c: Converter) -> str {
         .Doc => "DocConverter",
         .Ppt => "PptConverter",
         .Xlsb => "XlsbConverter",
+        .Tar => "TarConverter",
+        .Compressed => "CompressedFileConverter",
     }
 }
 
 /// Whether what `run_converter` answers can depend on the charset in `info`.
 priv fn reads_charset(c: Converter) -> bool {
     match c {
-        .Docx | .Xlsx | .Xls | .Pptx | .Pdf | .Epub | .Msg | .Zip | .Rss | .Image | .Audio | .Ocr(_) | .OpenDocument | .Doc | .Ppt | .Xlsb => false,
+        .Docx | .Xlsx | .Xls | .Pptx | .Pdf | .Epub | .Msg | .Zip | .Rss | .Image | .Audio | .Ocr(_) | .OpenDocument | .Doc | .Ppt | .Xlsb | .Tar => false,
         _ => true,
     }
 }
@@ -142,6 +146,8 @@ priv fn accepts(c: Converter, md: MarkItDown, data: [u8], info: markitdown.core.
         .Doc => markitdown.doc.accepts(data),
         .Ppt => markitdown.ppt.accepts(data),
         .Xlsb => markitdown.xlsb.accepts(data),
+        .Tar => markitdown.archive.is_tar(data),
+        .Compressed => markitdown.archive.is_compressed(data),
     }
 }
 
@@ -186,5 +192,7 @@ priv fn run_converter(
         .Doc => markitdown.doc.convert(data)?,
         .Ppt => markitdown.ppt.convert(data)?,
         .Xlsb => markitdown.xlsb.convert(data, mut budget)?,
+        .Tar => convert_tar(md, data, info, opts, false, mut budget)?,
+        .Compressed => convert_compressed(md, data, info, opts, mut budget)?,
     }
 }

@@ -1,0 +1,92 @@
+namespace markitdown
+
+/// Converts a tar file as `convert_zip` does a ZIP file. The original reads neither tar files nor
+/// what is in them, so the formats that this port adds stay on for the members.
+priv fn convert_tar(
+    md: MarkItDown,
+    data: [u8],
+    info: markitdown.core.StreamInfo,
+    opts: markitdown.core.Options,
+    paid: bool,
+    mut budget: markitdown.core.Budget,
+) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error } {
+    let members = markitdown.archive.open_tar(data, mut budget)?
+    let source = set_or(set_or(info.url, info.local_path), info.filename)
+    let path = set_or(source, .Some("(unknown)")) ?? ""
+    let out = std.text.Builder.from_str("Content from the tar file `$path`:\n\n")
+    let result = try convert_tar_members(md, data, members, opts, paid, mut budget, mut out)
+    markitdown.archive.close(mut budget)
+    result?
+    markitdown.core.Converted { markdown: markitdown.core.finish_stripped(move out) }
+}
+
+priv fn convert_tar_members(
+    md: MarkItDown,
+    data: [u8],
+    members: Vec<markitdown.archive.TarMember>,
+    opts: markitdown.core.Options,
+    paid: bool,
+    mut budget: markitdown.core.Budget,
+    mut out: std.text.Builder,
+) needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error } {
+    for member in members {
+        let info = markitdown.core.StreamInfo {
+            extension: .Some(markitdown.core.splitext(member.name))
+            filename: .Some(markitdown.core.basename(member.name).clone())
+        }
+        member.charge(paid, mut budget)?
+        let bytes = data[member.start..member.start + member.size]
+        let converted = convert_shared(md, bytes, info, opts, mut budget) catch {
+            markitdown.core.Error.Unsupported(_) | markitdown.core.Error.AllFailed(_) => continue,
+            e => fail e,
+        }
+        out.push_str("## File: ${member.name}\n\n")
+        out.push_str(converted.markdown)
+        out.push_str("\n\n")
+    }
+}
+
+/// Converts what a gzip, bzip2 or xz file holds. A tar file in it is shown under the name of the
+/// compressed file, and counts as one level of nesting with it.
+priv fn convert_compressed(
+    md: MarkItDown,
+    data: [u8],
+    info: markitdown.core.StreamInfo,
+    opts: markitdown.core.Options,
+    mut budget: markitdown.core.Budget,
+) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error } {
+    let name = set_or(info.filename, .Some("(unknown)")) ?? ""
+    let inner = markitdown.archive.decompress(data, name, mut budget)?
+    if markitdown.archive.is_tar(inner) {
+        markitdown.archive.close(mut budget)
+        return convert_tar(md, inner, info, opts, true, mut budget)?
+    }
+    let result = try convert_shared(md, inner, inner_info(info), opts, mut budget)
+    markitdown.archive.close(mut budget)
+    match move result {
+        .Ok(converted) => converted,
+        .Err(e) => fail e,
+    }
+}
+
+/// What is known about the file inside a compressed one: its name is that of the compressed file
+/// without the last extension.
+priv fn inner_info(info: markitdown.core.StreamInfo) -> markitdown.core.StreamInfo {
+    let name = set_or(set_or(info.filename, info.local_path), info.url) ?? ""
+    let suffix = markitdown.core.splitext(name)
+    let filename = without_suffix(info.filename, suffix)
+    markitdown.core.StreamInfo {
+        extension: if filename is .Some(inner) { .Some(markitdown.core.splitext(inner)) } else { .None }
+        charset: info.charset.clone()
+        filename
+        local_path: without_suffix(info.local_path, suffix)
+        url: without_suffix(info.url, suffix)
+    }
+}
+
+priv fn without_suffix(name: Option<str>, suffix: str) -> Option<str> {
+    match name {
+        .Some(text) => .Some(if text.ends_with(suffix) { text[..text.len() - suffix.len()].clone() } else { text.clone() }),
+        .None => .None,
+    }
+}
