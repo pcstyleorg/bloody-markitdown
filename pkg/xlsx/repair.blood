@@ -73,7 +73,7 @@ priv fn write_header(mut out: std.bytes.Bytes, name: str, part: [u8]) {
 
 priv fn is_byte_space(b: u8) -> bool { b == ' ' || (b >= 9 && b <= 13) }
 
-priv fn has_at(data: [u8], i: u64, word: [u8]) -> bool {
+priv fn has_at(data: [u8], i: u64, word: [u8]) -> bool requires i <= data.len() {
     i + word.len() <= data.len() && std.bytes.eq(data[i..i + word.len()], word)
 }
 

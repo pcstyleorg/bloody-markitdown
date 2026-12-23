@@ -314,7 +314,7 @@ priv fn check_print_title(text: str) fails { markitdown.core.Error } {
 }
 
 /// Where a sheet name with its `!` ends, or 0.
-priv fn title_end(b: [u8], i: u64, mut named: bool) -> u64 {
+priv fn title_end(b: [u8], i: u64, mut named: bool) -> u64 requires i < b.len() ensures { r => r == 0 || (i < r && r <= b.len()) } {
     if b[i] == '\'' {
         let k = i + 1
         while k < b.len() && (b[k] != '\'' || byte_at(b, k + 1) == '\'') { k += if b[k] == '\'' { 2 } else { 1 } }
@@ -330,13 +330,13 @@ priv fn title_end(b: [u8], i: u64, mut named: bool) -> u64 {
 }
 
 /// Where `$1:$2` or `$A:$B` starting at `i` ends, or 0.
-priv fn span_end(b: [u8], i: u64, letters: bool) -> u64 {
+priv fn span_end(b: [u8], i: u64, letters: bool) -> u64 requires i <= b.len() ensures { r => r == 0 || (i < r && r <= b.len()) } {
     let first = span_side(b, i, letters)
     if first == 0 || byte_at(b, first) != ':' { return 0 }
     span_side(b, first + 1, letters)
 }
 
-priv fn span_side(b: [u8], i: u64, letters: bool) -> u64 {
+priv fn span_side(b: [u8], i: u64, letters: bool) -> u64 requires i <= b.len() ensures { r => r == 0 || (i < r && r <= b.len()) } {
     let from = if byte_at(b, i) == '$' { i + 1 } else { i }
     let k = from
     if letters {

@@ -101,7 +101,7 @@ priv fn list_len(d: markitdown.xmldom.Doc, name: str) -> u64 {
 }
 
 /// The position `list[i]` means in Python, where negative numbers count from the end.
-priv fn python_index(i: Whole, len: u64) -> u64 fails { markitdown.core.Error } {
+priv fn python_index(i: Whole, len: u64) -> u64 fails { markitdown.core.Error } ensures { r => r < len } {
     if i is .Small(n) {
         if n >= 0 && n.to_u64() < len { return n.to_u64() }
         if n < 0 && n > std.i64.MIN && n.abs().to_u64() <= len { return len - n.abs().to_u64() }

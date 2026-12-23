@@ -84,7 +84,7 @@ priv fn byte_table(name: str) -> Vec<Option<u32>> fails { Refused } {
     table
 }
 
-priv fn from_table(data: [u8], table: Vec<Option<u32>>) -> Vec<u8> {
+priv fn from_table(data: [u8], table: Vec<Option<u32>>) -> Vec<u8> requires table.len() == 256 {
     let out = ""
     let whole = for b in data {
         if table[b.to_u64()] is .Some(c) { out.push_scalar(c) } else { break false }
@@ -109,7 +109,7 @@ priv fn from_utf16(data: [u8], little: bool) -> Vec<u8> {
     finish(out, i == data.len())
 }
 
-priv fn utf16_unit(data: [u8], i: u64, little: bool) -> u32 {
+priv fn utf16_unit(data: [u8], i: u64, little: bool) -> u32 requires data.len() >= 2 && i <= data.len() - 2 {
     let a = data[i].to_u32()
     let b = data[i + 1].to_u32()
     if little { a | (b << 8) } else { (a << 8) | b }
@@ -156,8 +156,8 @@ priv fn is_xml_space(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b ==
 
 /// expat's `parsePseudoAttribute`: the next `name="value"` from `i`, or `.None` at the end. A
 /// value is never empty.
-priv fn pseudo_attribute(text: [u8], mut i: u64) -> Option<(str, str)> fails { markitdown.core.Error } {
-    if i == text.len() { return .None }
+priv fn pseudo_attribute(text: [u8], mut i: u64) -> Option<(str, str)> fails { markitdown.core.Error } requires i <= text.len() {
+    if i >= text.len() { return .None }
     if !is_xml_space(text[i]) { fail bad_declaration() }
     while is_xml_space(byte_at(text, i)) { i += 1 }
     if i == text.len() { return .None }
