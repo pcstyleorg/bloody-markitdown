@@ -126,6 +126,52 @@ priv fn refill(mut l: Lexer, len: u64) -> bool {
     true
 }
 
+/// The next token, if that is a number of up to 15 digits and what ends it is in the same read. If
+/// not, the lexer stays as it is. Contents of pages are mostly such numbers.
+priv fn plain_number(mut l: Lexer, src: [u8]) -> Option<Obj> requires l.at <= l.buf_end {
+    if !(l.state is .Main) || l.buf_end > src.len() { return .None }
+    let j = l.at
+    while j < l.buf_end && is_space(src[j]) { j += 1 }
+    let from = j
+    let minus = false
+    if j < l.buf_end && (src[j] == '-' || src[j] == '+') {
+        minus = src[j] == '-'
+        j += 1
+    }
+    let first = j
+    let acc: u64 = 0
+    // Sixteen digits, or fifteen and a point, are enough to know that there are too many.
+    let limit = std.num.min<u64>(l.buf_end, first + 17)
+    while j < limit && is_digit(src[j]) {
+        acc = acc * 10 + (src[j] - '0').to_u64()
+        j += 1
+    }
+    let digits = j - first
+    let decimals: u64 = 0
+    let real = digits > 0 && j < limit && src[j] == '.'
+    if real {
+        j += 1
+        let point = j
+        while j < limit && is_digit(src[j]) {
+            acc = acc * 10 + (src[j] - '0').to_u64()
+            j += 1
+        }
+        decimals = j - point
+        digits += decimals
+    }
+    if digits == 0 || digits > 15 || j >= limit { return .None }
+    l.token_pos = from
+    l.cur.clear()
+    l.at = j
+    if !real {
+        let n = acc.to_i64()
+        return .Some(.Int(if minus { -n } else { n }))
+    }
+    // Both numbers are exact, so one division rounds correctly.
+    let x = acc.to_f64() / TENS[decimals]
+    .Some(.Real(if minus { -x } else { x }))
+}
+
 /// `nexttoken`. A token that the end of the input cuts short still counts when a line end would
 /// have completed it.
 pub fn Lexer.next(mut l: Lexer, src: [u8]) -> Option<Token> fails { markitdown.core.Error } {

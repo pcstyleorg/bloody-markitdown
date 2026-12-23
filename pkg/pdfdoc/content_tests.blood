@@ -72,3 +72,34 @@ test "arrays nested too deep lose only what is inside" {
     let got = run([nested])
     assert got.starts_with("[1, [[[") && got.ends_with("]]], 3] | op Q")
 }
+
+/// What `run` answers if the parser takes every token from the lexer.
+priv fn by_lexer(src: [u8]) -> str fails { markitdown.core.Error } {
+    let out: Vec<str> = []
+    for t in tokens(src)? {
+        out.push(match t {
+            .Int(n) => Obj.Int(n).py_repr(),
+            .Real(x) => Obj.Real(x).py_repr(),
+            .Big(digits) => digits.clone(),
+            .Keyword(op) => "op $op",
+            _ => "other",
+        })
+    }
+    std.text.join(out, " | ")
+}
+
+test "numbers outside of arrays read as the lexer reads them" {
+    let pieces: [str; 18] = ["0", "7", "12", "99999", "123456789012345", "9223372036854775807", "-", "+", ".", ".", "5", " ", " ", "\r\n", "\0", "Tf", "% 1\n", "000000000000000"]
+    let differs = ""
+    verify.property(.{ name: "numbers", seed: 5, trials: 3000 }) { mut t =>
+        let src: Vec<u8> = []
+        // Some of them lie across the end of a read.
+        if t.pick(2) == 0 { src.resize_u8(BUFSIZ - t.pick(24), ' ') }
+        for _ in 0..t.pick(12) { src.push_bytes(std.bytes.of_str(pieces[t.pick(pieces.len())])) }
+        let want = by_lexer(src) catch { e => "failed ${error_text(e)}" }
+        let got = run([src.clone()])
+        if got != want { differs = "${py_bytes(src)}: $got\n$want" }
+        true
+    }
+    assert differs == ""
+}

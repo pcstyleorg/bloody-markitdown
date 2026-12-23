@@ -36,6 +36,7 @@ pub fn ContentParser.next(mut p: ContentParser, mut d: Document) -> Option<Val> 
     loop {
         if p.ready.try_pop() is .Some(v) { return .Some(move v) }
         if p.done { return .None }
+        if p.is_open && !p.parser.nested() && plain_number(mut p.parser.lex, p.data) is .Some(number) { return .Some(.Obj(move number)) }
         let token = p.next_token(mut d)?
         if !p.parser.nested() && is_plain(token) {
             return match move token {
