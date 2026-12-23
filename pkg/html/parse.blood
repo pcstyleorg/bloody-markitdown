@@ -72,7 +72,7 @@ priv fn join_words(s: str) -> str {
 
 /// Python's `source[from:to].lower()`, with two differences: a capital sigma always becomes `σ`,
 /// never the final `ς`, and capitals that Unicode added after 15.0 are lowered too.
-priv fn py_lower(source: str, from: u64, to: u64) -> str {
+priv fn py_lower(source: str, from: u64, to: u64) -> str requires from <= to && to <= source.len() {
     let s = ""
     s.push(source[from..to])
     if std.bytes.is_ascii(s) { return std.text.ascii_lower_str(s) }
@@ -208,7 +208,7 @@ priv struct RawTag {
 /// Reads the tag whose name starts at `at`. `.None` when it does not end, which includes a quote
 /// that is never closed. This follows `locatetagend` and `attrfind_tolerant` step by step,
 /// including where those regular expressions backtrack.
-priv fn scan_tag(b: [u8], at: u64, mut attrs: Vec<RawAttr>) -> Option<RawTag> {
+priv fn scan_tag(b: [u8], at: u64, mut attrs: Vec<RawAttr>) -> Option<RawTag> requires at < b.len() {
     let n = b.len()
     let p = at + 1
     while p < n && !is_space(b[p]) && b[p] != '/' && b[p] != '>' { p += 1 }
@@ -334,7 +334,7 @@ priv fn tokenize(source: str) -> Tokenizer {
 
 /// `goahead`: reads from `at` as far as possible and answers where it stopped. Without `last` it
 /// stops at anything the end of the source cuts off; with `last` it reads that too.
-priv fn Tokenizer.advance(mut t: Tokenizer, source: str, at: u64, last: bool) -> u64 {
+priv fn Tokenizer.advance(mut t: Tokenizer, source: str, at: u64, last: bool) -> u64 requires at <= source.len() ensures { r => r >= at && r <= source.len() } {
     let b: [u8] = source
     let n = b.len()
     let i = at
@@ -390,7 +390,7 @@ priv fn Tokenizer.advance(mut t: Tokenizer, source: str, at: u64, last: bool) ->
 }
 
 /// Where the raw text from `at` ends: at the element's end tag, or at `&` when references count.
-priv fn Tokenizer.find_raw_end(t: Tokenizer, b: [u8], at: u64) -> u64 {
+priv fn Tokenizer.find_raw_end(t: Tokenizer, b: [u8], at: u64) -> u64 requires at <= b.len() ensures { r => r >= at && r <= b.len() } {
     let n = b.len()
     let name: [u8] = t.raw_name
     let i = at
@@ -413,7 +413,7 @@ priv fn same_letters(a: [u8], b: [u8]) -> bool {
 }
 
 /// Reads the markup at `i`, a `<`. Answers where it ends, or `.None` when the source ends first.
-priv fn Tokenizer.markup(mut t: Tokenizer, source: str, i: u64, last: bool) -> Option<u64> {
+priv fn Tokenizer.markup(mut t: Tokenizer, source: str, i: u64, last: bool) -> Option<u64> requires i < source.len() {
     let b: [u8] = source
     let n = b.len()
     if i + 1 == n {
@@ -435,7 +435,7 @@ priv fn Tokenizer.markup(mut t: Tokenizer, source: str, i: u64, last: bool) -> O
     .Some(i + 1)
 }
 
-priv fn Tokenizer.start_tag(mut t: Tokenizer, source: str, i: u64) -> Option<u64> {
+priv fn Tokenizer.start_tag(mut t: Tokenizer, source: str, i: u64) -> Option<u64> requires i < source.len() && source.len() - i > 1 {
     let raw: Vec<RawAttr> = []
     let .Some(tag) = scan_tag(source, i + 1, mut raw) else { return .None }
     let name = py_lower(source, i + 1, tag.name_end)
@@ -448,7 +448,7 @@ priv fn Tokenizer.start_tag(mut t: Tokenizer, source: str, i: u64) -> Option<u64
     .Some(tag.end)
 }
 
-priv fn Tokenizer.end_tag(mut t: Tokenizer, source: str, i: u64) -> Option<u64> {
+priv fn Tokenizer.end_tag(mut t: Tokenizer, source: str, i: u64) -> Option<u64> requires i < source.len() && source.len() - i > 1 {
     let b: [u8] = source
     let n = b.len()
     let gt = std.bytes.find_byte(b, i + 2, n, '>')
@@ -466,7 +466,7 @@ priv fn Tokenizer.end_tag(mut t: Tokenizer, source: str, i: u64) -> Option<u64> 
 }
 
 /// `parse_comment` and `parse_html_declaration`.
-priv fn Tokenizer.declaration(mut t: Tokenizer, source: str, i: u64) -> Option<u64> {
+priv fn Tokenizer.declaration(mut t: Tokenizer, source: str, i: u64) -> Option<u64> requires i < source.len() && source.len() - i > 1 {
     let b: [u8] = source
     let n = b.len()
     let rest = b[i..]
@@ -528,7 +528,7 @@ priv fn Tokenizer.unknown(mut t: Tokenizer, s: str) {
 }
 
 /// The markup at `i` that the end of the source cuts off. Tags vanish; the rest become nodes.
-priv fn Tokenizer.unfinished(mut t: Tokenizer, source: str, i: u64) {
+priv fn Tokenizer.unfinished(mut t: Tokenizer, source: str, i: u64) requires i < source.len() && source.len() - i > 1 {
     let b: [u8] = source
     let n = b.len()
     let rest = b[i..]
@@ -563,7 +563,7 @@ priv fn Tokenizer.unfinished(mut t: Tokenizer, source: str, i: u64) {
 
 /// Reads the `&#` reference at `i` and answers where it ends. It needs a character after it that
 /// is not a hexadecimal digit, even when it is decimal.
-priv fn Tokenizer.numeric(mut t: Tokenizer, b: [u8], i: u64) -> Option<u64> {
+priv fn Tokenizer.numeric(mut t: Tokenizer, b: [u8], i: u64) -> Option<u64> requires i < b.len() && b.len() - i > 1 {
     let n = b.len()
     let hex = i + 2 < n && b[i + 2] | 0x20 == 'x'
     let from = if hex { i + 3 } else { i + 2 }
@@ -576,7 +576,7 @@ priv fn Tokenizer.numeric(mut t: Tokenizer, b: [u8], i: u64) -> Option<u64> {
 
 /// Reads the `&name` reference at `i` and answers where it ends. The name may hold `-` and `.`,
 /// and a semicolon after an unknown name is lost.
-priv fn Tokenizer.named(mut t: Tokenizer, source: str, i: u64) -> Option<u64> {
+priv fn Tokenizer.named(mut t: Tokenizer, source: str, i: u64) -> Option<u64> requires i < source.len() && source.len() - i > 1 {
     let b: [u8] = source
     let n = b.len()
     let to = i + 2
@@ -592,7 +592,7 @@ priv fn Tokenizer.named(mut t: Tokenizer, source: str, i: u64) -> Option<u64> {
 }
 
 /// `tag.get_text(separator, strip=strip)`.
-pub fn Dom.get_text(d: Dom, id: u64, separator: str, strip: bool) -> str {
+pub fn Dom.get_text(d: Dom, id: u64, separator: str, strip: bool) -> str requires id < d.nodes.len() {
     let wanted: Option<Kind> = if d.nodes[id].kind is .Element { container_kind(d.nodes[id].name) } else { .None }
     let out = std.text.Builder.new()
     let first = true
@@ -616,7 +616,7 @@ pub fn Dom.get_text(d: Dom, id: u64, separator: str, strip: bool) -> str {
 }
 
 /// `tag.string`: the only string inside `id`, looking through single children.
-pub fn Dom.string(d: Dom, id: u64) -> Option<str> {
+pub fn Dom.string(d: Dom, id: u64) -> Option<str> requires id < d.nodes.len() {
     let at = id
     loop {
         if d.nodes[at].kind is .Element || d.nodes[at].kind is .Document {

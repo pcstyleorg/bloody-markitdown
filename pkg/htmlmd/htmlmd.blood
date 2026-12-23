@@ -8,7 +8,7 @@ const NESTED_FRAMES: u64 = 12
 
 /// `_CustomMarkdownify(**options).convert_soup(tag)`. Fails with `RecursionError` where the
 /// original does, at about 490 nested tags.
-pub fn convert_node(dom: markitdown.html.Dom, id: u64, opts: markitdown.core.Options) -> str fails { markitdown.core.Error } {
+pub fn convert_node(dom: markitdown.html.Dom, id: u64, opts: markitdown.core.Options) -> str fails { markitdown.core.Error } requires id < dom.nodes.len() {
     render(dom, id, opts, DIRECT_FRAMES)?
 }
 

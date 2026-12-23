@@ -3,7 +3,7 @@ namespace markitdown.html
 /// `str(tag)`, or the whole page for the document node: bs4's "minimal" output. Attributes come
 /// out sorted, and a `<meta>` that names a charset says `utf-8`. A node that is not a tag gives its
 /// own text, unescaped.
-pub fn Dom.to_html(d: Dom, id: u64) -> str {
+pub fn Dom.to_html(d: Dom, id: u64) -> str requires id < d.nodes.len() {
     if !(d.nodes[id].kind is .Element | .Document) { return d.nodes[id].text.clone() }
     let out = std.text.Builder.new()
     let at = id
@@ -26,7 +26,7 @@ pub fn Dom.to_html(d: Dom, id: u64) -> str {
     }
 }
 
-priv fn push_end_tag(mut out: std.text.Builder, d: Dom, id: u64) {
+priv fn push_end_tag(mut out: std.text.Builder, d: Dom, id: u64) requires id < d.nodes.len() {
     if !(d.nodes[id].kind is .Element) { return }
     out.push_str("</")
     out.push_str(d.nodes[id].name)
@@ -34,7 +34,7 @@ priv fn push_end_tag(mut out: std.text.Builder, d: Dom, id: u64) {
 }
 
 /// A string node, a start tag, or a whole element when it has no children.
-priv fn push_node(mut out: std.text.Builder, d: Dom, id: u64) {
+priv fn push_node(mut out: std.text.Builder, d: Dom, id: u64) requires id < d.nodes.len() {
     let text: view str = d.nodes[id].text
     match d.nodes[id].kind {
         .Document => {},

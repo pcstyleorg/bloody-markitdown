@@ -80,15 +80,15 @@ priv fn declared_charset(b: [u8]) -> Option<str> {
 /// `\s` in a Python pattern for bytes.
 priv fn is_byte_space(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13) }
 
-priv fn skip_space(b: [u8], from: u64) -> u64 {
+priv fn skip_space(b: [u8], from: u64) -> u64 ensures { r => r >= from && (r == from || r <= b.len()) } {
     let at = from
     while at < b.len() && is_byte_space(b[at]) { at += 1 }
     at
 }
 
 /// Whether the lowercase text `word` is at `at`, in any case.
-priv fn word_at(b: [u8], at: u64, word: [u8]) -> bool {
-    at + word.len() <= b.len() && same_letters(b[at..at + word.len()], word)
+priv fn word_at(b: [u8], at: u64, word: [u8]) -> bool requires at <= b.len() {
+    word.len() <= b.len() - at && same_letters(b[at..at + word.len()], word)
 }
 
 /// The group of `^\s*<\?.*encoding=['"](.*?)['"].*\?>`.

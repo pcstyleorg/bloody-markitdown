@@ -29,13 +29,13 @@ priv struct Run {
 
 /// Converts `id` and everything below it. `frame` is the number of Python stack frames open when
 /// the original calls `process_tag` on it.
-priv fn render(dom: markitdown.html.Dom, id: u64, opts: markitdown.core.Options, frame: u64) -> str fails { markitdown.core.Error } {
+priv fn render(dom: markitdown.html.Dom, id: u64, opts: markitdown.core.Options, frame: u64) -> str fails { markitdown.core.Error } requires id < dom.nodes.len() && frame <= RECURSION_LIMIT {
     let run = Run { keep_data_uris: opts.keep_data_uris, below_pre: has_ancestor(dom, id, "pre") }
     process_tag(dom, id, mut run, Parents {}, frame)?
 }
 
 /// `process_tag`. The recursion stops at about 500 levels, where the original's does.
-priv fn process_tag(dom: markitdown.html.Dom, id: u64, mut run: Run, parents: Parents, frame: u64) -> str fails { markitdown.core.Error } {
+priv fn process_tag(dom: markitdown.html.Dom, id: u64, mut run: Run, parents: Parents, frame: u64) -> str fails { markitdown.core.Error } requires id < dom.nodes.len() && frame <= RECURSION_LIMIT {
     // The least any tag needs. Checked before going deeper; the exact need is checked after.
     if frame + 3 > RECURSION_LIMIT { fail recursion_error() }
     let name = tag_name(dom, id)
@@ -96,7 +96,7 @@ priv fn recursion_error() -> markitdown.core.Error { markitdown.core.failed("Rec
 
 /// `_can_ignore`, for nodes that are not tags: comments, and whitespace next to the inner or outer
 /// edge of a block.
-priv fn can_ignore(dom: markitdown.html.Dom, id: u64) -> bool {
+priv fn can_ignore(dom: markitdown.html.Dom, id: u64) -> bool requires id < dom.nodes.len() {
     let node: view markitdown.html.Node = dom.nodes[id]
     if node.kind is .Comment | .Doctype { return true }
     if !is_blank(node.text) { return false }
@@ -106,7 +106,7 @@ priv fn can_ignore(dom: markitdown.html.Dom, id: u64) -> bool {
 }
 
 /// `process_text`.
-priv fn process_text(dom: markitdown.html.Dom, id: u64, parents: Parents, frame: u64) -> str fails { markitdown.core.Error } {
+priv fn process_text(dom: markitdown.html.Dom, id: u64, parents: Parents, frame: u64) -> str fails { markitdown.core.Error } requires id < dom.nodes.len() && frame <= RECURSION_LIMIT {
     let node: view markitdown.html.Node = dom.nodes[id]
     let alone = is_falsy(dom, node.prev) && is_falsy(dom, node.next)
     if frame + (if alone { 2 } else { 3 }) > RECURSION_LIMIT { fail recursion_error() }
@@ -173,16 +173,16 @@ priv fn is_blank(s: str) -> bool {
 
 // The tree, as the original asks about it.
 
-priv fn tag_name(dom: markitdown.html.Dom, id: u64) -> str {
+priv fn tag_name(dom: markitdown.html.Dom, id: u64) -> str requires id < dom.nodes.len() {
     if dom.nodes[id].kind is .Document { "[document]" } else { dom.nodes[id].name.clone() }
 }
 
 /// The name of the parent, or `""` for a node without one.
-priv fn parent_name(dom: markitdown.html.Dom, id: u64) -> str {
+priv fn parent_name(dom: markitdown.html.Dom, id: u64) -> str requires id < dom.nodes.len() {
     if dom.nodes[id].parent is .Some(p) { tag_name(dom, p) } else { "" }
 }
 
-priv fn has_ancestor(dom: markitdown.html.Dom, id: u64, name: str) -> bool {
+priv fn has_ancestor(dom: markitdown.html.Dom, id: u64, name: str) -> bool requires id < dom.nodes.len() {
     let at = dom.nodes[id].parent
     while at is .Some(p) {
         if dom.is_element(p, name) { return true }
@@ -220,7 +220,7 @@ priv fn is_block_or_pre(dom: markitdown.html.Dom, id: Option<u64>) -> bool {
     is_block(dom, id) || dom.is_element(n, "pre")
 }
 
-priv fn prev_element(dom: markitdown.html.Dom, id: u64) -> Option<u64> {
+priv fn prev_element(dom: markitdown.html.Dom, id: u64) -> Option<u64> requires id < dom.nodes.len() {
     let at = dom.nodes[id].prev
     while at is .Some(n) {
         if dom.nodes[n].kind is .Element { return at }
@@ -232,7 +232,7 @@ priv fn prev_element(dom: markitdown.html.Dom, id: u64) -> Option<u64> {
 // Conversions of one tag, given its converted content.
 
 /// `get_conv_fn` and the function it finds.
-priv fn convert_tag(dom: markitdown.html.Dom, id: u64, name: str, move text: str, mut run: Run, parents: Parents) -> str fails { markitdown.core.Error } {
+priv fn convert_tag(dom: markitdown.html.Dom, id: u64, name: str, move text: str, mut run: Run, parents: Parents) -> str fails { markitdown.core.Error } requires id < dom.nodes.len() {
     if call_error(name, run.first_tag) is .Some(message) { fail markitdown.core.failed("TypeError", message) }
     if run.first_tag is .None { run.first_tag = .Some(name.clone()) }
     match name {
@@ -413,7 +413,7 @@ priv fn convert_input(dom: markitdown.html.Dom, id: u64) -> str {
 }
 
 /// `convert_list`. The next sibling with content decides whether a blank line follows.
-priv fn convert_list(dom: markitdown.html.Dom, id: u64, text: str, parents: Parents) -> str {
+priv fn convert_list(dom: markitdown.html.Dom, id: u64, text: str, parents: Parents) -> str requires id < dom.nodes.len() {
     if parents.li { return "\n${markitdown.core.rstrip(text)}" }
     let at = dom.nodes[id].next
     while at is .Some(n) {
@@ -428,7 +428,7 @@ priv fn convert_list(dom: markitdown.html.Dom, id: u64, text: str, parents: Pare
     "\n\n$text"
 }
 
-priv fn convert_li(dom: markitdown.html.Dom, id: u64, text: str) -> str fails { markitdown.core.Error } {
+priv fn convert_li(dom: markitdown.html.Dom, id: u64, text: str) -> str fails { markitdown.core.Error } requires id < dom.nodes.len() {
     let trimmed = markitdown.core.strip(text)
     if trimmed.is_empty() { return "\n" }
     let bullet = ""
@@ -482,7 +482,7 @@ priv fn convert_cell(dom: markitdown.html.Dom, id: u64, text: str) -> str fails 
 
 /// Writes the line that makes a row a header: below it if it is one, or below an empty row above it
 /// if the table starts without one.
-priv fn convert_tr(dom: markitdown.html.Dom, id: u64, text: str) -> str fails { markitdown.core.Error } {
+priv fn convert_tr(dom: markitdown.html.Dom, id: u64, text: str) -> str fails { markitdown.core.Error } requires id < dom.nodes.len() {
     let row = "|$text\n"
     if prev_element(dom, id) is .Some(_) { return row }
 
@@ -500,7 +500,7 @@ priv fn convert_tr(dom: markitdown.html.Dom, id: u64, text: str) -> str fails { 
 }
 
 /// Whether the `<thead>` around a row has no other row, however deeply nested.
-priv fn is_only_row(dom: markitdown.html.Dom, id: u64) -> bool {
+priv fn is_only_row(dom: markitdown.html.Dom, id: u64) -> bool requires id < dom.nodes.len() {
     let .Some(head) = dom.nodes[id].parent else { return false }
     let at = dom.next_in(head, head)
     while at is .Some(n) {
@@ -511,7 +511,7 @@ priv fn is_only_row(dom: markitdown.html.Dom, id: u64) -> bool {
 }
 
 /// Whether the `<tbody>` around a row comes first, or in a table without a `<thead>`.
-priv fn starts_table(dom: markitdown.html.Dom, id: u64) -> bool {
+priv fn starts_table(dom: markitdown.html.Dom, id: u64) -> bool requires id < dom.nodes.len() {
     let .Some(body) = dom.nodes[id].parent else { return false }
     let .Some(table) = dom.nodes[body].parent else { return true }
     prev_element(dom, body) is .None || dom.find(table, "thead") is .None
