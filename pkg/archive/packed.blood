@@ -1,0 +1,80 @@
+namespace markitdown.archive
+
+priv const TOO_MANY: str = "Archive entry count limit exceeded"
+priv const TOO_LARGE: str = "Archive total expansion limit exceeded"
+
+/// Whether the contents start as a gzip, bzip2 or xz file does.
+pub fn is_compressed(data: [u8]) -> bool {
+    data.starts_with(b"\x1F\x8B\x08") || data.starts_with(XZ_MAGIC) || is_bzip2(data)
+}
+
+/// "BZh" alone could be text, so this also wants the start of a block or of the stream's end.
+priv fn is_bzip2(data: [u8]) -> bool {
+    if data.len() < 10 || !data.starts_with(b"BZh") || data[3] < '1' || data[3] > '9' { return false }
+    data[4..].starts_with(b"\x31\x41\x59\x26\x53\x59") || data[4..].starts_with(b"\x17\x72\x45\x38\x50\x90")
+}
+
+/// The contents of a file for which `is_compressed` holds, charged to `budget` as a ZIP file with
+/// one member called `name` is. A tar file inside may be as large as all of its members together
+/// may be. Call `close` when done with the contents.
+pub fn decompress(data: [u8], name: str, mut budget: markitdown.core.Budget) -> Vec<u8> fails { markitdown.core.Error } {
+    enter(mut budget)?
+    budget.archive_entries = budget.archive_entries.saturating_add(1)
+    if budget.archive_entries > budget.archive.max_entries { fail budget.exceeded(TOO_MANY) }
+    let member_max = budget.archive.max_member_bytes
+    let ratio_max = std.num.max<u64>(budget.archive.ratio_grace_bytes, ratio_bytes(data.len(), budget.archive.max_compression_ratio))
+    let room = budget.archive.max_total_bytes.saturating_sub(budget.archive_bytes)
+    let tar_max = std.num.min<u64>(ratio_max, room)
+
+    let out: Vec<u8> = []
+    let max = std.num.min<u64>(tar_max, member_max)
+    let ending = unpack(data, max, mut out)
+    if ending is .Full && max < tar_max && is_tar(out) {
+        out.clear()
+        max = tar_max
+        ending = unpack(data, max, mut out)
+    }
+    // What a damaged file gave before the damage is charged too, as its time is spent.
+    spend(out.len(), mut budget)?
+    if ending is .Failed(e) { fail e.clone() }
+    if ending is .Full {
+        if max == room { fail budget.exceeded(TOO_LARGE) }
+        let limit_name = if max == ratio_max { "compression ratio" } else { "member size" }
+        fail budget.exceeded("Archive $limit_name limit exceeded: ${py_repr(name)}")
+    }
+    budget.archive_depth += 1
+    out
+}
+
+/// How reading a compressed file ended: at its end, at the most bytes allowed, or in an error.
+priv enum Ending { Whole, Full, Failed(markitdown.core.Error) }
+
+priv fn unpack(data: [u8], max: u64, mut out: Vec<u8>) -> Ending
+    requires out.is_empty()
+{
+    try {
+        if data.starts_with(XZ_MAGIC) {
+            unxz(data, max, mut out)?
+        } else if data.starts_with(b"BZh") {
+            bunzip2_all(data, max, mut out)?
+        } else {
+            gunzip(data, max, mut out)?
+        }
+        Ending.Whole
+    } catch {
+        Full {} => Ending.Full,
+        e => Ending.Failed(e),
+    }
+}
+
+/// Fails when another level of nesting would be too deep.
+priv fn enter(mut budget: markitdown.core.Budget) fails { markitdown.core.Error } {
+    budget.check()?
+    if budget.archive_depth >= budget.archive.max_depth { fail budget.exceeded("Archive nesting depth limit exceeded") }
+}
+
+/// Adds `size` bytes to the total.
+priv fn spend(size: u64, mut budget: markitdown.core.Budget) fails { markitdown.core.Error } {
+    budget.archive_bytes = budget.archive_bytes.saturating_add(size)
+    if budget.archive_bytes > budget.archive.max_total_bytes { fail budget.exceeded(TOO_LARGE) }
+}

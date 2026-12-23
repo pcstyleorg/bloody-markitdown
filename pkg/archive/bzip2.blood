@@ -7,7 +7,7 @@ priv const BZ_GROUP_SIZE: u64 = 50
 priv const BZ_MAX_SELECTORS: u64 = 18_002
 priv const BZ_MAX_CODE: u64 = 20
 
-/// Reads bits from the top of each byte down.
+/// Reads bits from the top of each byte down. Between two reads fewer than eight bits are held.
 priv struct BitReader {
     data: [u8]
     pos: u64
@@ -15,8 +15,12 @@ priv struct BitReader {
     held: u64
 }
 
-/// The next `n` bits, at most 32.
-priv fn BitReader.take(mut b: BitReader, n: u64) -> u64 fails { Halt } {
+/// The next `n` bits.
+@inline(always)
+priv fn BitReader.take(mut b: BitReader, n: u64) -> u64 fails { Halt }
+    requires n <= 32 && b.held < 8
+    ensures { v => v < 1 << n && b.held < 8 }
+{
     while b.held < n {
         if b.pos >= b.data.len() { fail .Dry }
         b.hold = ((b.hold & 0xFF_FFFF_FFFF) << 8) | b.data[b.pos].to_u64()
@@ -28,7 +32,10 @@ priv fn BitReader.take(mut b: BitReader, n: u64) -> u64 fails { Halt } {
 }
 
 /// Fails unless the next bytes are `want`, each as soon as it is read.
-priv fn BitReader.expect(mut b: BitReader, want: [u8]) fails { Halt } {
+priv fn BitReader.expect(mut b: BitReader, want: [u8]) fails { Halt }
+    requires b.held < 8
+    ensures { _ => b.held < 8 }
+{
     for w in want {
         if b.take(8)? != w.to_u64() { fail .Damaged }
     }
@@ -42,7 +49,11 @@ priv struct BzTable {
     perm: Vec<u64>
 }
 
-priv fn bz_table(lens: [u64]) -> BzTable {
+/// `lens` holds a code length from 1 to 20 for each symbol.
+priv fn bz_table(lens: [u64]) -> BzTable
+    requires lens.len() >= 3 && lens.len() <= 258
+    ensures { t => t.shortest >= 1 && t.shortest <= BZ_MAX_CODE && t.perm.len() == lens.len() }
+{
     let shortest: u64 = 32
     let longest: u64 = 0
     let base: [i64; 24] = [0; 24]
@@ -67,7 +78,10 @@ priv fn bz_table(lens: [u64]) -> BzTable {
     BzTable { shortest, limit, base, perm }
 }
 
-priv fn BzTable.symbol(t: BzTable, mut b: BitReader) -> u64 fails { Halt } {
+@inline(always)
+priv fn BzTable.symbol(t: BzTable, mut b: BitReader) -> u64 fails { Halt }
+    requires t.shortest >= 1 && t.shortest <= BZ_MAX_CODE && b.held < 8
+{
     let n = t.shortest
     let code = b.take(n)?.to_i64()
     loop {
@@ -86,21 +100,29 @@ priv struct BzCodes {
     tables: Vec<BzTable>
     selectors: Vec<u64>
     group: u64
+    /// The group's table, and how many of its symbols are left.
+    table: u64
     left: u64
 }
 
-priv fn BzCodes.next(mut c: BzCodes, mut b: BitReader) -> u64 fails { Halt } {
+priv fn BzCodes.next(mut c: BzCodes, mut b: BitReader) -> u64 fails { Halt }
+    ensures { _ => c.left < BZ_GROUP_SIZE }
+{
     if c.left == 0 {
         if c.group >= c.selectors.len() { fail .Damaged }
+        c.table = c.selectors[c.group]
         c.group += 1
         c.left = BZ_GROUP_SIZE
     }
     c.left -= 1
-    c.tables[c.selectors[c.group - 1]].symbol(mut b)?
+    c.tables[c.table].symbol(mut b)?
 }
 
 /// The selectors and coding tables of a block over `alphabet` symbols.
-priv fn read_codes(mut b: BitReader, alphabet: u64) -> BzCodes fails { Halt } {
+priv fn read_codes(mut b: BitReader, alphabet: u64) -> BzCodes fails { Halt }
+    requires alphabet >= 3 && alphabet <= 258 && b.held < 8
+    ensures { c => c.selectors.len() <= BZ_MAX_SELECTORS && c.table < c.tables.len() }
+{
     let groups = b.take(3)?
     if groups < 2 || groups > 6 { fail .Damaged }
     let count = b.take(15)?
@@ -137,8 +159,10 @@ priv fn read_codes(mut b: BitReader, alphabet: u64) -> BzCodes fails { Halt } {
         }
         tables.push(bz_table(lens))
     }
-    BzCodes { tables, selectors, group: 0, left: 0 }
+    BzCodes { tables, selectors, group: 0, table: 0, left: 0 }
 }
+
+priv const BZ_CRC: [u32; 256] = bz_crc_table()
 
 priv fn bz_crc_table() -> [u32; 256] {
     let table: [u32; 256] = [0; 256]
@@ -155,20 +179,21 @@ priv struct BzOut {
     keep: u64
     total: u64
     crc: u32
-    table: [u32; 256]
 }
 
-priv fn BzOut.put(mut o: BzOut, c: u8, times: u64, mut out: Vec<u8>) {
-    for _ in 0..times {
-        o.crc = (o.crc << 8) ^ o.table[((o.crc >> 24) ^ c.to_u32()).to_u64()]
-        if out.len() < o.keep { out.push(c) }
-    }
-    o.total += times
+@inline(always)
+priv fn BzOut.put(mut o: BzOut, c: u8, mut out: Vec<u8>) {
+    o.crc = (o.crc << 8) ^ BZ_CRC[((o.crc >> 24) ^ c.to_u32()).to_u64()]
+    if out.len() < o.keep { out.push(c) }
+    o.total += 1
 }
 
 /// Decodes one block after its magic number, of at most `max` bytes before the run lengths are
 /// undone, and answers its checksum.
-priv fn read_block(mut b: BitReader, max: u64, mut o: BzOut, mut out: Vec<u8>) -> u32 fails { Halt } {
+priv fn read_block(mut b: BitReader, max: u64, mut o: BzOut, mut out: Vec<u8>) -> u32 fails { Halt }
+    requires max <= 900_000 && b.held < 8
+    ensures { _ => b.held < 8 }
+{
     let stored = b.take(32)?.to_u32()
     let randomised = b.take(1)? == 1
     let origin = b.take(24)?
@@ -242,13 +267,13 @@ priv fn read_block(mut b: BitReader, max: u64, mut o: BzOut, mut out: Vec<u8>) -
         at = (e >> 8).to_u64()
         if run == 4 {
             // Four equal bytes are followed by how many more there are.
-            o.put(last, c.to_u64(), mut out)
+            for _ in 0..c { o.put(last, mut out) }
             run = 0
             continue
         }
         run = if run > 0 && c == last { run + 1 } else { 1 }
         last = c
-        o.put(c, 1, mut out)
+        o.put(c, mut out)
     }
     if run == 4 { fail .Damaged }
     let crc = o.crc ^ 0xFFFF_FFFF
@@ -262,23 +287,52 @@ priv fn read_block(mut b: BitReader, max: u64, mut o: BzOut, mut out: Vec<u8>) -
 /// keeps all of it.
 priv fn bunzip2(data: [u8], keep: u64, mut out: Vec<u8>) -> bool fails { Halt } {
     let b = BitReader { data, pos: 0, hold: 0, held: 0 }
+    let o = BzOut { keep, total: 0, crc: 0 }
+    read_stream(mut b, MAX_STEP, mut o, mut out)?
+    true
+}
+
+/// `bz2.open(data).read()` onto the end of `out`, which may grow to `max` bytes. Python ignores
+/// what follows the first stream unless it is a whole one. A second stream that is damaged fails
+/// here, because its contents would be missing.
+priv fn bunzip2_all(data: [u8], max: u64, mut out: Vec<u8>) fails { markitdown.core.Error, Full }
+    requires out.len() <= max
+{
+    let b = BitReader { data, pos: 0, hold: 0, held: 0 }
+    let o = BzOut { keep: max, total: out.len(), crc: 0 }
+    loop {
+        read_stream(mut b, max, mut o, mut out) catch {
+            Halt.Dry => fail cut_short(),
+            Halt.Damaged => fail markitdown.core.failed("OSError", "Invalid data stream"),
+            Halt.TooLong => fail Full {},
+        }
+        // A stream ends with the byte its last bit is in.
+        b.held = 0
+        if !data[b.pos..].starts_with(b"BZh") { return }
+    }
+}
+
+/// Decodes one stream. It fails with `TooLong` after the block that takes the total past `max`.
+priv fn read_stream(mut b: BitReader, max: u64, mut o: BzOut, mut out: Vec<u8>) fails { Halt }
+    requires b.held < 8 && b.pos <= b.data.len()
+    ensures { _ => b.held < 8 && b.pos <= b.data.len() }
+{
     b.expect(b"BZh")?
     let level = b.take(8)?
     if level < 0x31 || level > 0x39 { fail .Damaged }
-    let max = (level - 0x30) * 100_000
-    let o = BzOut { keep, total: 0, crc: 0, table: bz_crc_table() }
+    let block_max = (level - 0x30) * 100_000
     let combined: u32 = 0
     loop {
         let magic = b.take(8)?
         if magic == 0x17 {
             b.expect(b"\x72\x45\x38\x50\x90")?
             if b.take(32)?.to_u32() != combined { fail .Damaged }
-            return true
+            return
         }
         if magic != 0x31 { fail .Damaged }
         b.expect(b"\x41\x59\x26\x53\x59")?
-        let crc = read_block(mut b, max, mut o, mut out)?
+        let crc = read_block(mut b, block_max, mut o, mut out)?
         combined = ((combined << 1) | (combined >> 31)) ^ crc
-        if o.total > MAX_STEP { fail .TooLong }
+        if o.total > max { fail .TooLong }
     }
 }

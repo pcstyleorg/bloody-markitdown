@@ -123,3 +123,26 @@ test "an archive that is not a zip fails as BadZipFile" {
     assert empty.err() == .Some(markitdown.core.failed("BadZipFile", "File is not a zip file"))
     assert b.archive_depth == 0
 }
+
+// Two entries for one empty member, whose own header says that its data starts past the end.
+priv fn starts_past_end() -> Vec<u8> {
+    let s = ""
+    s.push("504b0304140000000800000021000000000000000000000000000500ffff612e747874504b0102140014000000080000")
+    s.push("002100000000000000000000000000050000000000000000000000000000000000612e747874504b0102140014000000")
+    s.push("080000002100000000000000000000000000050000000000000000000000000000000000612e747874504b0506000000")
+    s.push("000200020066000000230000000000")
+    fixture_bytes(s)
+}
+
+test "a member that starts past the end of the archive does not stop the program" {
+    for method in [0u8, 8] {
+        // The method is in the local header and in both entries.
+        let data = starts_past_end()
+        for at in [8u64, 45, 96] { data[at] = method }
+        let b = markitdown.core.Budget.new()
+        let r = open(data, mut b)?
+        assert r.read_at(0, mut b)? == []
+        assert (try r.read_at(1, mut b)) == .Err(markitdown.core.failed("BadZipFile", "Overlapped entries: 'a.txt' (possible zip bomb)"))
+        assert open_plain(data)?.read_plain(0, 100, mut b)? == []
+    }
+}

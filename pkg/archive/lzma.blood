@@ -1,7 +1,8 @@
 namespace markitdown.archive
 
-// The LZMA1 decoder of liblzma 5.8, for the stream a ZIP member holds after its header. It takes
-// input at the same points as liblzma, so a stream cut short gives the same bytes.
+// The LZMA decoder of liblzma 5.8, for the stream a ZIP member holds after its header, and for the
+// chunks of an xz file. It takes input at the same points as liblzma, so a stream cut short gives
+// the same bytes.
 
 /// Why `unlzma` gave no end marker.
 @derive(Copy, Eq, Show)
@@ -18,7 +19,22 @@ priv struct RangeDecoder {
     code: u64
 }
 
+/// `rc_read_init`: takes the five bytes that a stream starts with.
+priv fn range_decoder(data: [u8]) -> RangeDecoder fails { Halt }
+    ensures { r => r.pos == 5 && r.code <= 0xFFFF_FFFF }
+{
+    let r = RangeDecoder { data, pos: 0, range: 0xFFFF_FFFF, code: 0 }
+    for i in 0..5 {
+        if i >= data.len() { fail .Dry }
+        if i == 0 && data[0] != 0 { fail .Damaged }
+        r.code = (r.code << 8) | data[i].to_u64()
+        r.pos += 1
+    }
+    r
+}
+
 /// `rc_normalize`.
+@inline(always)
 priv fn RangeDecoder.normalize(mut r: RangeDecoder) fails { Halt } {
     if r.range < 0x100_0000 {
         if r.pos >= r.data.len() { fail .Dry }
@@ -29,7 +45,11 @@ priv fn RangeDecoder.normalize(mut r: RangeDecoder) fails { Halt } {
 }
 
 /// Decodes a bit with the probability at `at`, and adapts it.
-priv fn RangeDecoder.bit(mut r: RangeDecoder, mut probs: Vec<u16>, at: u64) -> u64 fails { Halt } {
+@inline(always)
+priv fn RangeDecoder.bit(mut r: RangeDecoder, mut probs: Vec<u16>, at: u64) -> u64 fails { Halt }
+    requires at < probs.len()
+    ensures { bit => bit <= 1 }
+{
     r.normalize()?
     let p = probs[at].to_u64()
     let bound = (r.range >> 11) * p
@@ -45,7 +65,9 @@ priv fn RangeDecoder.bit(mut r: RangeDecoder, mut probs: Vec<u16>, at: u64) -> u
 }
 
 /// `rc_direct`: a bit without a probability.
-priv fn RangeDecoder.direct(mut r: RangeDecoder) -> u64 fails { Halt } {
+priv fn RangeDecoder.direct(mut r: RangeDecoder) -> u64 fails { Halt }
+    ensures { bit => bit <= 1 }
+{
     r.normalize()?
     r.range = r.range >> 1
     let rest = (r.code + 0x1_0000_0000 - r.range) & 0xFFFF_FFFF
@@ -55,14 +77,20 @@ priv fn RangeDecoder.direct(mut r: RangeDecoder) -> u64 fails { Halt } {
 }
 
 /// `rc_bittree`: `bits` bits, the highest first.
-priv fn RangeDecoder.tree(mut r: RangeDecoder, mut probs: Vec<u16>, at: u64, bits: u64) -> u64 fails { Halt } {
+priv fn RangeDecoder.tree(mut r: RangeDecoder, mut probs: Vec<u16>, at: u64, bits: u64) -> u64 fails { Halt }
+    requires bits <= 8 && at <= probs.len() && probs.len() - at >= 1 << bits
+    ensures { sym => sym < 1 << bits }
+{
     let sym: u64 = 1
     for _ in 0..bits { sym = sym * 2 + r.bit(mut probs, at + sym)? }
     sym - (1 << bits)
 }
 
 /// The same, the lowest bit first. `at` is the place before the tree's first probability.
-priv fn RangeDecoder.reverse_tree(mut r: RangeDecoder, mut probs: Vec<u16>, at: u64, bits: u64) -> u64 fails { Halt } {
+priv fn RangeDecoder.reverse_tree(mut r: RangeDecoder, mut probs: Vec<u16>, at: u64, bits: u64) -> u64 fails { Halt }
+    requires bits <= 5 && at <= probs.len() && probs.len() - at >= 1 << bits
+    ensures { value => value < 1 << bits }
+{
     let sym: u64 = 1
     let value: u64 = 0
     for i in 0..bits {
@@ -88,15 +116,21 @@ priv const MATCH_LEN: u64 = 832
 priv const REP_LEN: u64 = 1_346
 priv const LITERAL: u64 = 1_860
 
-/// `len_decode`: a length from 2 to 273.
-priv fn RangeDecoder.length(mut r: RangeDecoder, mut probs: Vec<u16>, at: u64, pos_state: u64) -> u64 fails { Halt } {
+/// `len_decode`, with the length decoder at `at`.
+priv fn RangeDecoder.length(mut r: RangeDecoder, mut probs: Vec<u16>, at: u64, pos_state: u64) -> u64 fails { Halt }
+    requires pos_state < 16 && at <= probs.len() && probs.len() - at >= 514
+    ensures { len => len >= 2 && len <= 273 }
+{
     if r.bit(mut probs, at)? == 0 { return 2 + r.tree(mut probs, at + 2 + pos_state * 8, 3)? }
     if r.bit(mut probs, at + 1)? == 0 { return 10 + r.tree(mut probs, at + 130 + pos_state * 8, 3)? }
     18 + r.tree(mut probs, at + 258, 8)?
 }
 
 /// The distance of a match of `len` bytes, less one.
-priv fn RangeDecoder.distance(mut r: RangeDecoder, mut probs: Vec<u16>, len: u64) -> u64 fails { Halt } {
+priv fn RangeDecoder.distance(mut r: RangeDecoder, mut probs: Vec<u16>, len: u64) -> u64 fails { Halt }
+    requires len >= 2 && probs.len() >= LITERAL
+    ensures { distance => distance <= 0xFFFF_FFFF }
+{
     let slot = r.tree(mut probs, DIST_SLOT + std.num.min<u64>(len - 2, 3) * 64, 6)?
     if slot < 4 { return slot }
     let low = (slot >> 1) - 1
@@ -109,40 +143,86 @@ priv fn RangeDecoder.distance(mut r: RangeDecoder, mut probs: Vec<u16>, len: u64
     high * 16 + r.reverse_tree(mut probs, DIST_ALIGN, 4)?
 }
 
-/// Decodes the stream after `props`, the five bytes of properties, onto the end of `out`. It
-/// answers `true` at the end marker.
-priv fn lzma1(data: [u8], props: [u8], mut out: Vec<u8>) -> bool fails { Unlzma } {
-    if props.len() != 5 || props[0] > 224 { fail .BadProperties }
-    let packed = props[0].to_u64()
-    let (pb, lp, lc) = (packed / 45, packed / 9 % 5, packed % 9)
-    if lc + lp > 4 { fail .BadProperties }
-    let size = props[1].to_u64() | (props[2].to_u64() << 8) | (props[3].to_u64() << 16) | (props[4].to_u64() << 24)
-    // liblzma rounds the dictionary up, and refuses only what reaches further back than that.
-    let dict = (std.num.max<u64>(size, 4_096) + 15) / 16 * 16
-    lzma1_body(data, lc, lp, pb, dict, mut out) catch { e => fail .Stopped(e) }
+/// What the decoder keeps between two LZMA2 chunks. An LZMA1 stream is all one chunk.
+priv struct Lzma {
+    probs: Vec<u16>
+    state: u64 = 0
+    /// The last four distances, less one.
+    reps: [u64; 4] = [0; 4]
+    lc: u64 = 0
+    lp: u64 = 0
+    pb: u64 = 0
+    /// How far back a match may reach.
+    dict: u64
+    /// Where the dictionary starts in the output.
+    base: u64 = 0
 }
 
-/// `lzma_decode`.
-priv fn lzma1_body(data: [u8], lc: u64, lp: u64, pb: u64, dict: u64, mut out: Vec<u8>) -> bool fails { Halt } {
-    let r = RangeDecoder { data, pos: 0, range: 0xFFFF_FFFF, code: 0 }
-    for i in 0..5 {
-        if r.pos >= data.len() { fail .Dry }
-        if i == 0 && data[0] != 0 { fail .Damaged }
-        r.code = (r.code << 8) | data[r.pos].to_u64()
-        r.pos += 1
-    }
-    let probs: Vec<u16> = []
-    for _ in 0..LITERAL + (0x300 << (lc + lp)) { probs.push(1024) }
-    let state: u64 = 0
-    let reps: [u64; 4] = [0; 4]
-    let pos_mask: u64 = (1 << pb) - 1
-    let literal_mask: u64 = (1 << lp) - 1
-    loop {
-        if out.len() > MAX_STEP { fail .TooLong }
-        let pos_state = out.len() & pos_mask
+/// liblzma rounds a dictionary's size up, and refuses only what reaches further back than that.
+priv fn lzma_new(dict: u64, base: u64) -> Lzma
+    requires dict <= 0xFFFF_FFFF
+{
+    Lzma { probs: [], dict: (std.num.max<u64>(dict, 4_096) + 15) / 16 * 16, base }
+}
+
+/// Takes the byte that holds `lc`, `lp` and `pb`. Answers whether they are allowed.
+priv fn Lzma.set_properties(mut s: Lzma, packed: u8) -> bool
+    ensures { ok => !ok || (s.lc + s.lp <= 4 && s.pb <= 4) }
+{
+    if packed > 224 { return false }
+    let p = packed.to_u64()
+    s.pb = p / 45
+    s.lp = p / 9 % 5
+    s.lc = p % 9
+    s.lc + s.lp <= 4
+}
+
+/// `lzma_decoder_reset`.
+priv fn Lzma.reset(mut s: Lzma)
+    requires s.lc <= 4 && s.lp <= 4 && s.lc + s.lp <= 4
+{
+    s.state = 0
+    s.reps = [0; 4]
+    s.probs = Vec.filled<u16>(LITERAL + (0x300 << (s.lc + s.lp)), 1024)
+}
+
+/// Decodes the stream after `props`, the five bytes of properties, onto the end of `out`, which
+/// has to be empty. It answers `true` at the end marker.
+priv fn lzma1(data: [u8], props: [u8], mut out: Vec<u8>) -> bool fails { Unlzma }
+    requires out.is_empty()
+{
+    if props.len() != 5 { fail .BadProperties }
+    let s = lzma_new(le32(props, 1).to_u64(), 0)
+    if !s.set_properties(props[0]) { fail .BadProperties }
+    s.reset()
+    try {
+        let r = range_decoder(data)?
+        if !lzma_run(mut r, mut s, MAX_STEP + 1, mut out)? { fail Halt.TooLong }
+        true
+    } catch { e => fail .Stopped(e) }
+}
+
+/// `lzma_decode`: decodes until `out` holds `end` bytes, or answers `true` at the end marker before
+/// that. It fails with `TooLong` for a match that would pass `end`.
+priv fn lzma_run(mut r: RangeDecoder, mut s: Lzma, end: u64, mut out: Vec<u8>) -> bool fails { Halt }
+    requires s.base <= out.len() && out.len() <= end
+    requires s.state < 12 && s.lc <= 4 && s.lp <= 4 && s.pb <= 4 && s.lc + s.lp <= 4
+    requires s.probs.len() == LITERAL + (0x300 << (s.lc + s.lp))
+    requires s.state < 7 || s.reps[0] < out.len() - s.base
+    ensures { marked => marked || out.len() == end }
+{
+    let (lc, base, dict) = (s.lc, s.base, s.dict)
+    let state = s.state
+    let reps = s.reps
+    let probs = std.mem.take(mut s.probs)
+    let pos_mask: u64 = (1 << s.pb) - 1
+    let literal_mask: u64 = (1 << s.lp) - 1
+    while out.len() < end {
+        let done = out.len() - base
+        let pos_state = done & pos_mask
         if r.bit(mut probs, IS_MATCH + state * 16 + pos_state)? == 0 {
-            let before: u64 = if out.is_empty() { 0 } else { out[out.len() - 1].to_u64() }
-            let at = LITERAL + 0x300 * (((out.len() & literal_mask) << lc) + (before >> (8 - lc)))
+            let before: u64 = if done == 0 { 0 } else { out[out.len() - 1].to_u64() }
+            let at = LITERAL + 0x300 * (((done & literal_mask) << lc) + (before >> (8 - lc)))
             let sym: u64 = 1
             if state >= 7 {
                 // After a match, the byte the last distance leads to guides the first bits.
@@ -169,11 +249,11 @@ priv fn lzma1_body(data: [u8], lc: u64, lp: u64, pb: u64, dict: u64, mut out: Ve
                 if r.code != 0 { fail .Damaged }
                 return true
             }
-            if distance >= std.num.min<u64>(out.len(), dict) { fail .Damaged }
+            if distance >= std.num.min<u64>(done, dict) { fail .Damaged }
             reps = [distance, reps[0], reps[1], reps[2]]
             state = if state < 7 { 7 } else { 10 }
         } else {
-            if out.is_empty() { fail .Damaged }
+            if done == 0 { fail .Damaged }
             let short = false
             if r.bit(mut probs, IS_REP0 + state)? == 0 {
                 short = r.bit(mut probs, IS_REP0_LONG + state * 16 + pos_state)? == 0
@@ -191,16 +271,93 @@ priv fn lzma1_body(data: [u8], lc: u64, lp: u64, pb: u64, dict: u64, mut out: Ve
                 state = if state < 7 { 8 } else { 11 }
             }
         }
-        let from = out.len() - 1 - reps[0]
-        for i in 0..len { out.push(out[from + i]) }
+        if len > end - out.len() { fail .TooLong }
+        copy_back(mut out, reps[0] + 1, len)
     }
+    s.state = state
+    s.reps = reps
+    s.probs = move probs
+    false
 }
 
 /// `zipfile.LZMADecompressor().decompress(data)`: two bytes of version, the length of the
 /// properties, the properties, then the stream.
-priv fn unlzma(data: [u8], mut out: Vec<u8>) -> bool fails { Unlzma } {
+priv fn unlzma(data: [u8], mut out: Vec<u8>) -> bool fails { Unlzma }
+    requires out.is_empty()
+{
     if data.len() <= 4 { fail .Stopped(.Dry) }
     let body = 4 + le16(data, 2).to_u64()
     if data.len() <= body { fail .Stopped(.Dry) }
     lzma1(data[body..], data[4..body], mut out)?
+}
+
+/// Two bytes, the high one first.
+priv fn be16(d: [u8], at: u64) -> u64
+    requires at < d.len() && d.len() - at >= 2
+{
+    (d[at].to_u64() << 8) | d[at + 1].to_u64()
+}
+
+/// `lzma2_decode`: decodes the chunks at `start` onto the end of `out`, which may grow to `max`
+/// bytes, and answers where they end.
+priv fn lzma2(data: [u8], start: u64, dict: u64, max: u64, mut out: Vec<u8>) -> u64 fails { Halt }
+    requires start <= data.len() && dict <= 0xFFFF_FFFF && out.len() <= max
+    ensures { end => end > start && end <= data.len() && out.len() <= max }
+{
+    let s = lzma_new(dict, out.len())
+    let started = false
+    let has_properties = false
+    let at = start
+    loop {
+        if at >= data.len() { fail .Dry }
+        let control = data[at].to_u64()
+        at += 1
+        if control == 0 { return at }
+        if control >= 0xE0 || control == 1 {
+            // The dictionary starts over, and the next LZMA chunk has to bring its properties.
+            started = true
+            has_properties = false
+            s.base = out.len()
+        }
+        if !started || (control > 2 && control < 0x80) { fail .Damaged }
+        if control < 0x80 {
+            if data.len() - at < 2 { fail .Dry }
+            let size = be16(data, at) + 1
+            at += 2
+            if size > max - out.len() { fail .TooLong }
+            if size > data.len() - at { fail .Dry }
+            push_slice(mut out, data[at..at + size])
+            at += size
+            continue
+        }
+        if control < 0xC0 && !has_properties { fail .Damaged }
+        if data.len() - at < 5 { fail .Dry }
+        let size = ((control & 0x1F) << 16) + be16(data, at) + 1
+        let packed = be16(data, at + 2) + 1
+        at += 4
+        if control >= 0xC0 {
+            if !s.set_properties(data[at]) { fail .Damaged }
+            has_properties = true
+            at += 1
+        }
+        if control >= 0xA0 { s.reset() }
+        if size > max - out.len() { fail .TooLong }
+        let got = std.num.min<u64>(packed, data.len() - at)
+        lzma2_chunk(data[at..at + got], size, mut s, mut out) catch {
+            Halt.Dry => fail if got < packed { Halt.Dry } else { Halt.Damaged },
+            _ => fail .Damaged,
+        }
+        if got < packed { fail .Damaged }
+        at += packed
+    }
+}
+
+/// Decodes a chunk of exactly `size` bytes, which has to use all of `data`.
+priv fn lzma2_chunk(data: [u8], size: u64, mut s: Lzma, mut out: Vec<u8>) fails { Halt }
+    requires size <= 2_097_152 && s.base <= out.len()
+{
+    let r = range_decoder(data)?
+    if lzma_run(mut r, mut s, out.len() + size, mut out)? { fail .Damaged }
+    r.normalize()?
+    if r.code != 0 || r.pos != data.len() { fail .Damaged }
 }

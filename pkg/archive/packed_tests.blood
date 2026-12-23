@@ -1,0 +1,204 @@
+namespace markitdown.archive
+
+// testdata/archive holds files that gzip 1.13, bzip2 1.0.8, xz 5.8, GNU tar 1.35 and Python 3.12
+// wrote. Its notes.txt files are several streams each, with every optional part of the formats
+// that these programs can write.
+
+priv fn notes() -> str {
+    let out = ""
+    for i in 0..3000 { out.push("line $i of the notes\n") }
+    out
+}
+
+priv fn packed_file(name: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.read("testdata/archive/$name")?
+}
+
+test "files in several streams are read whole, and charged once" {
+    provide { std.sys.SystemFs } {
+        for name in ["notes.txt.gz", "notes.txt.bz2", "notes.txt.xz"] {
+            let data = packed_file(name)?
+            let b = markitdown.core.Budget.new()
+            assert is_compressed(data) && !is_tar(data)
+            assert std.bytes.to_str(decompress(data, name, mut b)?)? == notes()
+            assert b.archive_bytes == notes().len() && b.archive_entries == 1 && b.archive_depth == 1
+            close(mut b)
+            assert b.archive_depth == 0
+        }
+    }
+}
+
+test "tar files give their regular files, whatever the format of the names" {
+    let long = "${std.text.repeat("a long directory name/", 4)}${std.text.repeat("é", 30)}/${std.text.repeat("n", 97)}.csv"
+    let middle = "${std.text.repeat("m", 60)}/${std.text.repeat("k", 60)}.txt"
+    // The files that GNU tar stored without their holes are left out, like links, pipes and directories.
+    let short: Vec<(str, str)> = [("empty.txt", ""), ("notes/block.txt", std.text.repeat("x", 512)), ("notes/table.csv", "a,b\n1,2\n"), ("zhard", "a,b\n1,2\n")]
+    provide { std.sys.SystemFs } {
+        // The second is how many members there are with those left out.
+        let formats: [(str, u64); 6] = [("v7", 7), ("ustar", 9), ("oldgnu", 10), ("gnu", 11), ("posix", 11), ("posix01", 11)]
+        for (name, all) in formats {
+            let want = short.clone()
+            if name != "v7" { want.push((middle.clone(), "middle\n")) }
+            if name != "v7" && name != "ustar" { want.push((long.clone(), "long,name\n")) }
+            want.push(("empty.txt", ""))
+            let b = markitdown.core.Budget.new()
+            let data = decompress(packed_file("$name.tar.gz")?, "", mut b)?
+            close(mut b)
+            assert is_tar(data)
+            let got: Vec<(str, str)> = []
+            for m in open_tar(data, mut b)? { got.push((m.name.clone(), std.bytes.to_str(data[m.start..m.start + m.size])?)) }
+            std.test.assert_eq(name, got, want)
+            std.test.assert_eq("$name: members", b.archive_entries, all + 1)
+        }
+    }
+}
+
+/// What the readers make of `data`, in the form of testdata/archive/damaged.txt.
+priv fn told(data: [u8]) -> str {
+    let b = markitdown.core.Budget.new()
+    // Damage can make a few bytes claim a lot, which is Python's to find out.
+    b.archive.max_compression_ratio = 1.0e9
+    let read = try {
+        if is_tar(data) {
+            let out = "tar"
+            for m in open_tar(data, mut b)? {
+                out.push(" ${m.size} ${std.hash.crc32(data[m.start..m.start + m.size])} ")
+                for c in std.bytes.of_str(m.name) { out.push("$c,") }
+            }
+            out
+        } else {
+            let got = decompress(data, "", mut b)?
+            "ok ${got.len()} ${std.hash.crc32(got)}"
+        }
+    }
+    match read {
+        .Ok(text) => text.clone(),
+        .Err(markitdown.core.Error.Failed { kind, message }) => "$kind: $message",
+        .Err(e) => cmp_err(e),
+    }
+}
+
+// Each line of damaged.txt is what `gzip.open`, `bz2.open`, `lzma.open` or `tarfile.open` in Python
+// 3.12 gives for a file, a tab, and the file in hex. Most are damaged or cut short. The last 21 are
+// xz files put together by hand: chunks that reset parts of the decoder, and wrong numbers behind
+// right checksums.
+test "damaged files fail as they do in Python" {
+    provide { std.sys.SystemFs } {
+        let checked: u64 = 0
+        for line in std.sys.Fs.read_text("testdata/archive/damaged.txt")?.lines() {
+            let parts = line.split("\t")
+            checked += 1
+            std.test.assert_eq("line $checked", told(std.text.from_hex(parts[1])?), parts[0].clone())
+        }
+        assert checked == 191
+    }
+}
+
+// These three are where Python gives less than the file holds, and says nothing.
+test "what follows the first stream or member is never lost in silence" {
+    provide { std.sys.SystemFs } {
+        for name in ["notes.txt.bz2", "notes.txt.xz"] {
+            let data = packed_file(name)?
+            let whole = told(data)
+            // Bytes that no stream starts with are not part of the file.
+            data.push_bytes(b"trailing")
+            assert told(data) == whole
+            // Damage in the last stream.
+            let at = data.len() - 60
+            data[at] ^= 1
+            assert !told(data).starts_with("ok")
+        }
+        let tar = decompress(packed_file("gnu.tar.gz")?, "", mut markitdown.core.Budget.new())?
+        tar[512] ^= 1
+        assert told(tar) == "ReadError: bad checksum"
+        assert told(tar[..512 + 100]) == "ReadError: truncated header"
+    }
+}
+
+test "contents alone tell the formats" {
+    let text: [str; 6] = ["", "BZh9 is how bzip2 files start", "\u{1f}", "ustar", "PK\u{3}\u{4}", "7zXZ"]
+    for t in text { assert !is_compressed(std.bytes.of_str(t)) && !is_tar(std.bytes.of_str(t)) }
+    let zeros: Vec<u8> = []
+    zeros.resize_u8(10_240, 0)
+    assert !is_tar(zeros)
+}
+
+priv fn limited(change: str, data: [u8], mut b: markitdown.core.Budget) -> str {
+    b.archive = match change {
+        "member" => markitdown.core.ArchiveLimits { max_member_bytes: 50_000 },
+        "ratio" => markitdown.core.ArchiveLimits { max_compression_ratio: 2.0, ratio_grace_bytes: 1000 },
+        "total" => markitdown.core.ArchiveLimits { max_total_bytes: 50_000 },
+        "depth" => markitdown.core.ArchiveLimits { max_depth: b.archive_depth },
+        _ => markitdown.core.ArchiveLimits { max_entries: b.archive_entries },
+    }
+    let read = try decompress(data, "n", mut b)
+    match read {
+        .Ok(got) => "ok ${got.len()}",
+        .Err(markitdown.core.Error.Limit(m)) => m.clone(),
+        .Err(e) => cmp_err(e),
+    }
+}
+
+test "every limit of the budget stops a compressed file" {
+    let cases: [(str, str); 5] = [
+        ("member", "Archive member size limit exceeded: 'n'"),
+        ("ratio", "Archive compression ratio limit exceeded: 'n'"),
+        ("total", "Archive total expansion limit exceeded"),
+        ("depth", "Archive nesting depth limit exceeded"),
+        ("entries", "Archive entry count limit exceeded"),
+    ]
+    provide { std.sys.SystemFs } {
+        for name in ["notes.txt.gz", "notes.txt.bz2", "notes.txt.xz"] {
+            let data = packed_file(name)?
+            for (change, message) in cases {
+                let b = markitdown.core.Budget { archive_depth: 3, archive_entries: 7, ..markitdown.core.Budget.new() }
+                std.test.assert_eq("$name $change", limited(change, data, mut b), message.clone())
+                assert b.failure == .Some(message.clone())
+                assert b.archive_depth == 3 && b.archive_bytes <= 50_000
+            }
+            // Exactly as much as there is may come out.
+            let exact = markitdown.core.Budget.new()
+            exact.archive.max_member_bytes = notes().len()
+            exact.archive.max_total_bytes = notes().len()
+            assert decompress(data, "n", mut exact)?.len() == notes().len()
+        }
+    }
+}
+
+test "a compressed tar may pass the limit for one member, but no member may" {
+    provide { std.sys.SystemFs } {
+        let data = packed_file("gnu.tar.gz")?
+        let b = markitdown.core.Budget.new()
+        b.archive.max_member_bytes = 512
+        let tar = decompress(data, "a.tar.gz", mut b)?
+        close(mut b)
+        let paid = b.archive_bytes
+        assert paid == tar.len() && paid > 512
+        let members = open_tar(tar, mut b)?
+        members[0].charge(true, mut b)?
+        assert b.archive_bytes == paid
+        b.archive.max_member_bytes = 511
+        assert (try members[1].charge(true, mut b)) is .Err(_) && b.failure == .Some("Archive member size limit exceeded: 'notes/block.txt'")
+        // A tar file that was not compressed is charged by the member.
+        let plain = markitdown.core.Budget.new()
+        for m in open_tar(tar, mut plain)? { m.charge(false, mut plain)? }
+        assert plain.archive_bytes == 512 + 8 + 8 + 7 + 10
+        plain.archive.max_total_bytes = plain.archive_bytes + 511
+        assert (try members[1].charge(false, mut plain)) is .Err(_) && plain.failure == .Some("Archive total expansion limit exceeded")
+        let few = markitdown.core.Budget.new()
+        few.archive.max_entries = 4
+        assert (try open_tar(tar, mut few)) == .Err(markitdown.core.Error.Limit("Archive entry count limit exceeded"))
+        assert few.archive_depth == 0
+    }
+}
+
+test "what a damaged file unpacks to is charged too" {
+    provide { std.sys.SystemFs } {
+        let data = packed_file("notes.txt.gz")?
+        let b = markitdown.core.Budget.new()
+        // Only the last member's checksum is wrong. Three zeros follow it.
+        data[data.len() - 11] ^= 1
+        assert (try decompress(data, "", mut b)) is .Err(markitdown.core.Error.Failed { .. })
+        assert b.archive_bytes == notes().len() && b.archive_depth == 0
+    }
+}

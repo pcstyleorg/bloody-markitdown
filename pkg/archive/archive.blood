@@ -67,7 +67,7 @@ pub fn open_with(data: [u8], mut budget: markitdown.core.Budget, options: Option
     Reader { members, comment, skip_unsupported_compression: options.skip_unsupported_compression, data: copy }
 }
 
-/// Leaves the nesting level `open` entered.
+/// Leaves the nesting level that `open`, `open_tar` or `decompress` entered.
 pub fn close(mut budget: markitdown.core.Budget) {
     if budget.archive_depth > 0 { budget.archive_depth -= 1 }
 }
@@ -81,7 +81,9 @@ pub fn Reader.names(r: Reader) -> Vec<str> {
 
 /// The index of the member called `name`. When names repeat, the last one wins, as in
 /// `ZipFile.getinfo`.
-pub fn Reader.find(r: Reader, name: str) -> Option<u64> {
+pub fn Reader.find(r: Reader, name: str) -> Option<u64>
+    ensures { found => match found { .Some(i) => i < r.members.len(), .None => true } }
+{
     let i = r.members.len()
     while i > 0 {
         i -= 1
@@ -188,10 +190,24 @@ priv fn ratio_bytes(compressed: u64, ratio: f64) -> u64 {
     (lo >> s) | (hi << (64 - s))
 }
 
-// Little-endian fields. Callers check the bounds.
-priv fn le16(d: [u8], at: u64) -> u16 { d[at].to_u16() | (d[at + 1].to_u16() << 8) }
-priv fn le32(d: [u8], at: u64) -> u32 { le16(d, at).to_u32() | (le16(d, at + 2).to_u32() << 16) }
-priv fn le64(d: [u8], at: u64) -> u64 { le32(d, at).to_u64() | (le32(d, at + 4).to_u64() << 32) }
+// Little-endian fields.
+priv fn le16(d: [u8], at: u64) -> u16
+    requires at < d.len() && d.len() - at >= 2
+{
+    d[at].to_u16() | (d[at + 1].to_u16() << 8)
+}
+
+priv fn le32(d: [u8], at: u64) -> u32
+    requires at < d.len() && d.len() - at >= 4
+{
+    le16(d, at).to_u32() | (le16(d, at + 2).to_u32() << 16)
+}
+
+priv fn le64(d: [u8], at: u64) -> u64
+    requires at < d.len() && d.len() - at >= 8
+{
+    le32(d, at).to_u64() | (le32(d, at + 4).to_u64() << 32)
+}
 
 priv fn has_sig(d: [u8], at: u64, b2: u8, b3: u8) -> bool {
     at <= d.len() && d.len() - at >= 4 && d[at] == 'P' && d[at + 1] == 'K' && d[at + 2] == b2 && d[at + 3] == b3
@@ -208,7 +224,9 @@ priv struct EndRec {
 }
 
 /// `_EndRecData`: the end record, or `.None` when there is none.
-priv fn end_record(data: [u8], mut comment: Vec<u8>) -> Option<EndRec> fails { markitdown.core.Error } {
+priv fn end_record(data: [u8], mut comment: Vec<u8>) -> Option<EndRec> fails { markitdown.core.Error }
+    ensures { found => match found { .Some(rec) => rec.location <= data.len(), .None => true } }
+{
     let n = data.len()
     if n >= 22 {
         let at = n - 22
@@ -235,7 +253,10 @@ priv fn end_record(data: [u8], mut comment: Vec<u8>) -> Option<EndRec> fails { m
 }
 
 /// `_EndRecData64`: updates the record from a ZIP64 end record, if one precedes it.
-priv fn end_record64(data: [u8], offset: u64, move rec: EndRec) -> EndRec fails { markitdown.core.Error } {
+priv fn end_record64(data: [u8], offset: u64, move rec: EndRec) -> EndRec fails { markitdown.core.Error }
+    requires offset <= data.len() && rec.location == offset
+    ensures { r => r.location <= offset }
+{
     if offset < 20 { return rec }
     let loc = offset - 20
     if !has_sig(data, loc, 6, 7) { return rec }
@@ -447,8 +468,11 @@ priv struct Ext {
 }
 
 /// The checks `ZipFile.open` makes on a member's own header, and where its data starts. `shown` is
-/// how its message for an encrypted member writes what the caller asked for.
-priv fn member_start(data: [u8], info: Member, shown: str) -> u64 fails { markitdown.core.Error } {
+/// how its message for an encrypted member writes what the caller asked for. A damaged member can
+/// say that it starts past the end of the archive.
+priv fn member_start(data: [u8], info: Member, shown: str) -> u64 fails { markitdown.core.Error }
+    ensures { pos => pos <= data.len() + 0xFFFF }
+{
     if info.header_offset < 0 { fail markitdown.core.failed("ValueError", "negative seek value ${info.header_offset}") }
     let h = info.header_offset.to_u64()
     let n = data.len()
@@ -480,7 +504,7 @@ priv fn open_member(data: [u8], info: Member) -> Ext fails { markitdown.core.Err
     Ext {
         method: info.method
         name: info.name.clone()
-        start: pos
+        start: std.num.min<u64>(pos, data.len())
         pos
         compress_left: info.compressed_size
         left: info.size.saturating_add(1)
@@ -502,7 +526,10 @@ priv const WINDOW_TRIM: u64 = 4_194_304
 
 /// `decompressor.decompress(data, max_out)` over the compressed bytes read so far, or its
 /// `flush()`, which takes no output bound and drops a data error.
-priv fn inflate_step(mut x: Ext, data: [u8], max_out: u64, flush: bool) -> Vec<u8> fails { markitdown.core.Error } {
+priv fn inflate_step(mut x: Ext, data: [u8], max_out: u64, flush: bool) -> Vec<u8> fails { markitdown.core.Error }
+    requires x.start <= data.len() && x.fed <= data.len() - x.start
+    ensures { _ => x.tail <= x.fed && x.window.len() <= WINDOW_TRIM }
+{
     let before = x.window.len()
     let inp = data[x.start..x.start + x.fed]
     let ran = try z_run(mut x.z, inp, x.fed, max_out, mut x.window)
@@ -527,8 +554,10 @@ priv fn inflate_step(mut x: Ext, data: [u8], max_out: u64, flush: bool) -> Vec<u
 }
 
 /// `ZipExtFile._read2`: the next compressed bytes, as a range of `data`.
-priv fn read2(mut x: Ext, n: u64, data: [u8]) -> (u64, u64) fails { markitdown.core.Error } {
-    if x.compress_left == 0 { return (x.pos, 0) }
+priv fn read2(mut x: Ext, n: u64, data: [u8]) -> (u64, u64) fails { markitdown.core.Error }
+    ensures { r => r.0 <= data.len() && r.1 <= data.len() - r.0 }
+{
+    if x.compress_left == 0 { return (std.num.min<u64>(x.pos, data.len()), 0) }
     let want = std.num.min<u64>(std.num.max<u64>(n, MIN_READ_SIZE), x.compress_left)
     let avail = if x.pos < data.len() { data.len() - x.pos } else { 0 }
     let got = std.num.min<u64>(want, avail)
@@ -540,7 +569,9 @@ priv fn read2(mut x: Ext, n: u64, data: [u8]) -> (u64, u64) fails { markitdown.c
 }
 
 /// `ZipExtFile._read1`.
-priv fn read_step(mut x: Ext, n: u64, data: [u8]) -> Vec<u8> fails { markitdown.core.Error } {
+priv fn read_step(mut x: Ext, n: u64, data: [u8]) -> Vec<u8> fails { markitdown.core.Error }
+    requires x.tail <= x.fed
+{
     if x.eof || n == 0 { return [] }
     let piece: Vec<u8> = []
     if x.method == 8 {
@@ -568,7 +599,10 @@ priv fn read_step(mut x: Ext, n: u64, data: [u8]) -> Vec<u8> fails { markitdown.
 }
 
 /// `ZipExtFile.read1(n)`.
-priv fn read1(mut x: Ext, n: u64, data: [u8]) -> Vec<u8> fails { markitdown.core.Error } {
+priv fn read1(mut x: Ext, n: u64, data: [u8]) -> Vec<u8> fails { markitdown.core.Error }
+    requires n <= CHUNK_SIZE && x.offset <= x.readbuf.len()
+    ensures { r => r.len() <= n && x.offset <= x.readbuf.len() }
+{
     let end = n + x.offset
     if end < x.readbuf.len() {
         let part: Vec<u8> = []
