@@ -1,0 +1,101 @@
+namespace markitdown.odf
+
+const MANIFEST: str = "META-INF/manifest.xml"
+
+/// An open document: its members, and what the manifest says about them.
+priv struct Package {
+    zip: markitdown.archive.Reader
+    /// Where each member is in the archive. The last of those with one name counts.
+    index: std.BTreeMap<str, u64>
+    types: std.BTreeMap<str, str>
+    opts: markitdown.core.Options
+}
+
+priv struct Manifest {
+    /// The media type of each path, `/` for the document itself.
+    types: std.BTreeMap<str, str>
+    encrypted: bool = false
+}
+
+/// Fails for a document that needs a password. One whose manifest is missing or damaged is read
+/// without it.
+priv fn open_package(move zip: markitdown.archive.Reader, opts: markitdown.core.Options, mut budget: markitdown.core.Budget) -> Package fails { markitdown.core.Error } {
+    let p = Package { zip, index: std.BTreeMap.new(), types: std.BTreeMap.new(), opts: opts.clone() }
+    for i in 0..p.zip.members.len() { p.index.insert(p.zip.members[i].name.clone(), i) }
+    if has_member(p, MANIFEST) {
+        let found = try read_tree(p, MANIFEST, mut budget)
+        match move found {
+            .Ok(tree) => {
+                let manifest = read_manifest(tree)
+                if manifest.encrypted { fail markitdown.core.failed("EncryptedDocumentError", "the document is encrypted and needs a password") }
+                p.types = move manifest.types
+            },
+            .Err(markitdown.core.Error.Limit(message)) => fail markitdown.core.Error.Limit(message.clone()),
+            .Err(_) => {},
+        }
+    }
+    p
+}
+
+/// Macro libraries can be encrypted on their own, so only the contents count.
+priv fn read_manifest(t: Tree) -> Manifest {
+    let out = Manifest { types: std.BTreeMap.new() }
+    for id in t.doc.elements(t.doc.root) {
+        if tag(t, id) != "manifest:file-entry" { continue }
+        let path = attr_or(t, id, "manifest:full-path", "").to_owned()
+        if (path == "content.xml" || path == "encrypted-package") && child(t, id, "manifest:encryption-data") is .Some(_) { out.encrypted = true }
+        out.types.insert(path, attr_or(t, id, "manifest:media-type", "").to_owned())
+    }
+    out
+}
+
+priv fn has_member(p: Package, name: str) -> bool { p.index.contains(name) }
+
+priv fn read_member(p: Package, name: str, mut budget: markitdown.core.Budget) -> Vec<u8> fails { markitdown.core.Error } {
+    let .Some(i) = p.index.get_cloned(name) else { fail markitdown.core.failed("KeyError", "There is no item named '$name' in the archive") }
+    p.zip.read_at(i, mut budget)?
+}
+
+priv fn read_tree(p: Package, name: str, mut budget: markitdown.core.Budget) -> Tree fails { markitdown.core.Error } {
+    parse_tree(read_member(p, name, mut budget)?)?
+}
+
+/// The member a link such as `Pictures/a.png` or `./Object 1` names, without a slash at its end.
+priv fn member_name(href: str) -> str {
+    let from: u64 = if href.starts_with("./") { 2 } else { 0 }
+    let to = if href.len() > from && href.ends_with("/") { href.len() - 1 } else { href.len() }
+    let name: view str = href[from..to]
+    name.to_owned()
+}
+
+/// The MIME type of a picture: what the document says, or else what the name of the member says.
+priv fn picture_type(p: Package, t: Tree, image: u64, name: str) -> str requires image < t.doc.len() {
+    let own = attr_or(t, image, "draw:mime-type", attr_or(t, image, "loext:mime-type", ""))
+    let given = if own != "" { own.to_owned() } else { p.types.get_cloned(name) ?? "" }
+    // Without parameters, which LibreOffice adds to some.
+    let kind: view str = given[..given.find(";") ?? given.len()]
+    if kind != "" { return kind.to_owned() }
+    match std.text.lower(markitdown.core.splitext(name)) {
+        ".jpg" | ".jpeg" => "image/jpeg",
+        ".gif" => "image/gif",
+        ".svg" => "image/svg+xml",
+        ".bmp" => "image/bmp",
+        ".tif" | ".tiff" => "image/tiff",
+        ".webp" => "image/webp",
+        ".emf" => "image/x-emf",
+        ".wmf" => "image/x-wmf",
+        _ => "image/png",
+    }
+}
+
+/// Counts text that a few bytes of the document made, such as the copies of a repeated cell,
+/// against what the conversion may unpack.
+priv fn charge(bytes: u64, mut budget: markitdown.core.Budget) fails { markitdown.core.Error } {
+    budget.archive_bytes = budget.archive_bytes.saturating_add(bytes)
+    if budget.archive_bytes > budget.archive.max_total_bytes { fail budget.exceeded("OpenDocument repeated content limit exceeded") }
+}
+
+/// Deeper nesting than this fails, as it does in the other converters.
+const MAX_DEPTH: u64 = 200
+
+priv fn recursion_error() -> markitdown.core.Error { markitdown.core.failed("RecursionError", "maximum recursion depth exceeded") }

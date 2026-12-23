@@ -1,0 +1,413 @@
+namespace markitdown.odf
+
+// Text documents become the tree that `markitdown.docxread` makes of a Word document, so that the
+// rest of the way to Markdown is the same.
+
+/// What reading a text document needs and does not change.
+priv struct Env { p: Package, t: Tree, styles: Styles }
+
+priv struct State {
+    notes: Vec<markitdown.docxread.Note> = []
+    footnotes: u64 = 0
+    endnotes: u64 = 0
+    /// A paragraph or a space came just before.
+    after_space: bool = true
+    /// The paragraph being read has a field that hides it.
+    hidden: bool = false
+    /// How many repeated rows and cells around this place are being read again.
+    copies: u64 = 0
+    /// How many table cells are around this place.
+    cells: u64 = 0
+    depth: u64 = 0
+}
+
+/// What a stretch of a paragraph becomes. `extra` holds the contents of text boxes, which come after the
+/// paragraph, as they do from a Word document.
+priv struct Found {
+    elements: Vec<markitdown.docxread.Element> = []
+    extra: Vec<markitdown.docxread.Element> = []
+}
+
+priv fn text_markdown(move p: Package, move t: Tree, body: u64, mut budget: markitdown.core.Budget) -> str fails { markitdown.core.Error } {
+    let common: Option<Tree> = if has_member(p, "styles.xml") { .Some(read_tree(p, "styles.xml", mut budget)?) } else { .None }
+    let styles = read_styles(t, common)
+    let env = Env { p, t, styles }
+    let s = State {}
+    let children: Vec<markitdown.docxread.Element> = []
+    read_blocks(env, mut s, body, mut children, mut budget)?
+    let doc = markitdown.docxread.Document { children, notes: std.mem.take(mut s.notes) }
+    let keep = env.p.opts.keep_data_uris
+    let html = markitdown.docxhtml.convert<markitdown.core.Error>(doc, "u => u") { img =>
+        if keep {
+            .None
+        } else {
+            // The data would be cut from the Markdown again, so it was not read.
+            .Some([("alt", img.alt_text.clone() ?? ""), ("src", "data:${img.content_type.clone() ?? ""};base64,")])
+        }
+    }?
+    markitdown.htmlmd.convert_string(html, env.p.opts)?.markdown
+}
+
+/// Goes a level deeper, until `leave`.
+priv fn enter(mut s: State) fails { markitdown.core.Error } {
+    if s.depth >= MAX_DEPTH { fail recursion_error() }
+    s.depth += 1
+}
+
+priv fn leave(mut s: State) requires s.depth > 0 { s.depth -= 1 }
+
+/// What an element of a repeated row or cell counts for, more or less what it takes in memory.
+const COPY_BYTES: u64 = 256
+
+priv fn read_blocks(env: Env, mut s: State, id: u64, mut out: Vec<markitdown.docxread.Element>, mut budget: markitdown.core.Budget) fails { markitdown.core.Error } requires id < env.t.doc.len() {
+    enter(mut s)?
+    let at = env.t.doc.first_child(id)
+    while at is .Some(c) {
+        read_block(env, mut s, c, mut out, mut budget)?
+        at = env.t.doc.next(c)
+    }
+    leave(mut s)
+}
+
+priv fn read_block(env: Env, mut s: State, id: u64, mut out: Vec<markitdown.docxread.Element>, mut budget: markitdown.core.Budget) fails { markitdown.core.Error } requires id < env.t.doc.len() {
+    let t = env.t
+    if s.copies > 0 { charge(COPY_BYTES, mut budget)? }
+    let name = tag(t, id)
+    match name {
+        "text:p" | "text:h" => read_paragraph(env, mut s, id, .None, mut out, mut budget)?,
+        "text:list" => read_list(env, mut s, id, "", 1, mut out, mut budget)?,
+        "text:numbered-paragraph" => read_item(env, mut s, id, attr_or(t, id, "text:style-name", ""), count(t, id, "text:level"), true, mut out, mut budget)?,
+        "table:table" => read_table(env, mut s, id, mut out, mut budget)?,
+        "text:section" => {
+            let shown = attr_or(t, id, "text:display", "true")
+            if shown == "none" || (shown == "condition" && attr_or(t, id, "text:is-hidden", "false") == "true") { return }
+            read_blocks(env, mut s, id, mut out, mut budget)?
+        },
+        "text:index-body" | "text:index-title" | "text:table-of-content" | "text:illustration-index" | "text:table-index" | "text:object-index" | "text:user-index" | "text:alphabetical-index" | "text:bibliography" => {
+            read_blocks(env, mut s, id, mut out, mut budget)?
+        },
+        _ if name.starts_with("draw:") => {
+            // Placed on the page and not in a paragraph.
+            let found = Found {}
+            read_shape(env, mut s, id, mut found, mut budget)?
+            out.push(.Paragraph(markitdown.docxread.Paragraph { children: move found.elements }))
+            out.append_move(move found.extra)
+        },
+        _ => {},
+    }
+}
+
+priv fn read_paragraph(
+    env: Env,
+    mut s: State,
+    id: u64,
+    move numbering: Option<markitdown.docxread.NumberingLevel>,
+    mut out: Vec<markitdown.docxread.Element>,
+    mut budget: markitdown.core.Budget,
+) fails { markitdown.core.Error } requires id < env.t.doc.len() {
+    let t = env.t
+    let (format, title) = apply_style(env.styles, "paragraph", attr_or(t, id, "text:style-name", ""), Format {})
+    // A table cell has no headings in Markdown, and the space around them would be lost there. The
+    // named heading styles still count, as they do in a Word document.
+    if tag(t, id) == "text:h" && s.cells == 0 {
+        let level = count(t, id, "text:outline-level")
+        if level <= 6 { title = "heading $level" }
+    }
+    s.after_space = true
+    s.hidden = false
+    let found = Found {}
+    read_inline(env, mut s, id, format, mut found, mut budget)?
+    if s.hidden { return }
+    release_breaks(mut found.elements)
+    out.push(.Paragraph(markitdown.docxread.Paragraph { children: move found.elements, style_name: .Some(title), numbering }))
+    out.append_move(move found.extra)
+}
+
+/// Reads blocks from inside a paragraph, which goes on afterwards.
+priv fn read_aside(env: Env, mut s: State, id: u64, mut out: Vec<markitdown.docxread.Element>, mut budget: markitdown.core.Budget) fails { markitdown.core.Error } requires id < env.t.doc.len() {
+    let after_space = s.after_space
+    let hidden = s.hidden
+    read_blocks(env, mut s, id, mut out, mut budget)?
+    s.after_space = after_space
+    s.hidden = hidden
+}
+
+priv fn push_text(mut out: Found, f: Format, move text: str) { if !text.is_empty() { push_run(mut out, f, .Text(text)) } }
+
+priv fn push_run(mut out: Found, f: Format, move content: markitdown.docxread.Element) {
+    out.elements.push(.Run(markitdown.docxread.Run {
+        children: [content]
+        style_name: if f.strong { .Some("Strong") } else { .None }
+        is_bold: f.bold
+        is_italic: f.italic
+        is_underline: f.underline
+        is_strikethrough: f.strike
+    }))
+}
+
+/// Takes the formatting off line breaks that end a formatted stretch, where Markdown would lose them.
+priv fn release_breaks(mut elements: Vec<markitdown.docxread.Element>) {
+    let plain = true
+    let i = elements.len()
+    while i > 0 {
+        i -= 1
+        match elements[i] {
+            .Run(r) if r.children.len() == 1 && r.children[0] is .Break(_) => {
+                if plain { elements[i] = .Run(markitdown.docxread.Run { children: [.Break(.Line)] }) }
+            },
+            .Run(r) => plain = !(r.is_bold || r.is_italic || r.is_underline || r.is_strikethrough || r.style_name is .Some(_)),
+            _ => plain = true,
+        }
+    }
+}
+
+priv fn read_inline(env: Env, mut s: State, id: u64, f: Format, mut out: Found, mut budget: markitdown.core.Budget) fails { markitdown.core.Error } requires id < env.t.doc.len() {
+    let t = env.t
+    enter(mut s)?
+    let at = t.doc.first_child(id)
+    while at is .Some(c) {
+        at = t.doc.next(c)
+        if s.copies > 0 { charge(COPY_BYTES + t.doc.value(c).len(), mut budget)? }
+        if t.doc.kind(c) is .Text {
+            let text = ""
+            push_collapsed(mut text, t.doc.value(c), false, mut s.after_space)
+            push_text(mut out, f, move text)
+            continue
+        }
+        let name = tag(t, c)
+        match name {
+            "text:span" => {
+                let (inner, title) = apply_style(env.styles, "text", attr_or(t, c, "text:style-name", ""), f)
+                if title == "Strong Emphasis" || title == "Strong" { inner.strong = true }
+                read_inline(env, mut s, c, inner, mut out, mut budget)?
+            },
+            "text:s" => {
+                // Any number of spaces is one in Markdown.
+                push_text(mut out, f, " ")
+                s.after_space = false
+            },
+            "text:tab" => {
+                push_text(mut out, f, "\t")
+                s.after_space = false
+            },
+            "text:line-break" => {
+                push_run(mut out, f, .Break(.Line))
+                s.after_space = false
+            },
+            "text:a" => read_link(env, mut s, c, f, mut out, mut budget)?,
+            "text:note" => read_note(env, mut s, c, mut out, mut budget)?,
+            "text:hidden-paragraph" => if attr_or(t, c, "text:is-hidden", "true") != "false" { s.hidden = true },
+            "loext:content-control" if attr_or(t, c, "loext:checkbox", "false") == "true" => {
+                push_run(mut out, f, .Checkbox(attr_or(t, c, "loext:checked", "false") == "true"))
+            },
+            "field:fieldmark" if attr_or(t, c, "field:type", "").ends_with(".FORMCHECKBOX") => push_run(mut out, f, .Checkbox(is_checked(t, c))),
+            _ if name.starts_with("draw:") => read_shape(env, mut s, c, mut out, mut budget)?,
+            _ => if holds_text(t, c) { read_inline(env, mut s, c, f, mut out, mut budget)? },
+        }
+    }
+    leave(mut s)
+}
+
+/// Whether a checkbox of a form is ticked.
+priv fn is_checked(t: Tree, id: u64) -> bool requires id < t.doc.len() {
+    for c in t.doc.elements(id) {
+        if attr_or(t, c, "field:name", "").ends_with("Checkbox_Checked") { return attr_or(t, c, "field:value", "") == "true" }
+    }
+    false
+}
+
+/// The target of a link. A path that leaves the document's archive is relative to the document.
+priv fn link_target(t: Tree, id: u64) -> str requires id < t.doc.len() {
+    let href: view str = markitdown.core.strip(attr_or(t, id, "xlink:href", ""))
+    let target: view str = if href.starts_with("../") { href[3..] } else { href }
+    target.to_owned()
+}
+
+priv fn read_link(env: Env, mut s: State, id: u64, f: Format, mut out: Found, mut budget: markitdown.core.Budget) fails { markitdown.core.Error } requires id < env.t.doc.len() {
+    let href = link_target(env.t, id)
+    let inside = Found {}
+    let name = tag(env.t, id)
+    if name == "draw:a" { read_shapes(env, mut s, id, mut inside, mut budget)? } else { read_inline(env, mut s, id, f, mut inside, mut budget)? }
+    if href == "" {
+        out.elements.append_move(move inside.elements)
+    } else if !inside.elements.is_empty() {
+        out.elements.push(.Hyperlink(markitdown.docxread.Hyperlink { children: move inside.elements, href: .Some(href) }))
+    }
+    out.extra.append_move(move inside.extra)
+}
+
+/// Notes are numbered as Word numbers them, whatever they are called here.
+priv fn read_note(env: Env, mut s: State, id: u64, mut out: Found, mut budget: markitdown.core.Budget) fails { markitdown.core.Error } requires id < env.t.doc.len() {
+    let .Some(content) = child(env.t, id, "text:note-body") else { return }
+    let kind: markitdown.docxread.NoteKind = if attr_or(env.t, id, "text:note-class", "footnote") == "endnote" { .Endnote } else { .Footnote }
+    if kind is .Endnote { s.endnotes += 1 } else { s.footnotes += 1 }
+    let key = markitdown.docxread.NoteKey { kind, id: "${if kind is .Endnote { s.endnotes } else { s.footnotes }}" }
+    let body: Vec<markitdown.docxread.Element> = []
+    read_aside(env, mut s, content, mut body, mut budget)?
+    out.elements.push(.NoteReference(key.clone()))
+    s.notes.push(markitdown.docxread.Note { key, body })
+}
+
+/// `outer` is the style of the list around this one, which it keeps unless it has its own.
+priv fn read_list(env: Env, mut s: State, id: u64, outer: str, level: u64, mut out: Vec<markitdown.docxread.Element>, mut budget: markitdown.core.Budget) fails { markitdown.core.Error } requires id < env.t.doc.len() {
+    let t = env.t
+    enter(mut s)?
+    let style = attr_or(t, id, "text:style-name", outer).to_owned()
+    let at = t.doc.first_child(id)
+    while at is .Some(c) {
+        at = t.doc.next(c)
+        if s.copies > 0 { charge(COPY_BYTES, mut budget)? }
+        match tag(t, c) {
+            "text:list-item" => read_item(env, mut s, c, style, level, true, mut out, mut budget)?,
+            "text:list-header" => read_item(env, mut s, c, style, level, false, mut out, mut budget)?,
+            _ => {},
+        }
+    }
+    leave(mut s)
+}
+
+/// Only the first paragraph of an item has a number or a bullet. Word knows no others in a list.
+priv fn read_item(env: Env, mut s: State, id: u64, style: str, level: u64, marked: bool, mut out: Vec<markitdown.docxread.Element>, mut budget: markitdown.core.Budget) fails { markitdown.core.Error } requires id < env.t.doc.len() && level >= 1 {
+    let t = env.t
+    enter(mut s)?
+    let mark: Option<markitdown.docxread.NumberingLevel> = if marked {
+        .Some(markitdown.docxread.NumberingLevel { level_index: "${level - 1}", is_ordered: env.styles.ordered.get_cloned("$style/$level") ?? false })
+    } else {
+        .None
+    }
+    let at = t.doc.first_child(id)
+    while at is .Some(c) {
+        at = t.doc.next(c)
+        match tag(t, c) {
+            "text:p" | "text:h" => read_paragraph(env, mut s, c, mark.take(), mut out, mut budget)?,
+            "text:list" => read_list(env, mut s, c, style, level + 1, mut out, mut budget)?,
+            _ => read_block(env, mut s, c, mut out, mut budget)?,
+        }
+    }
+    leave(mut s)
+}
+
+priv fn read_table(env: Env, mut s: State, id: u64, mut out: Vec<markitdown.docxread.Element>, mut budget: markitdown.core.Budget) fails { markitdown.core.Error } requires id < env.t.doc.len() {
+    let t = env.t
+    enter(mut s)?
+    let rows: Vec<markitdown.docxread.Element> = []
+    // Nodes are numbered in document order, so the header rows are those between these two.
+    let head = child(t, id, "table:table-header-rows") ?? t.doc.len()
+    let head_end = if head < t.doc.len() { past(t, head, id) ?? t.doc.len() } else { head }
+    let at = next_row(t, id, id)
+    while at is .Some(row) {
+        let is_header = row > head && row < head_end
+        for i in 0..count(t, row, "table:number-rows-repeated") {
+            if i > 0 {
+                s.copies += 1
+                charge(COPY_BYTES, mut budget)?
+            }
+            rows.push(.Row(markitdown.docxread.TableRow { children: read_cells(env, mut s, row, mut budget)?, is_header }))
+            if i > 0 { s.copies -= 1 }
+        }
+        at = next_row(t, row, id)
+    }
+    out.push(.Table(markitdown.docxread.Table { children: rows }))
+    leave(mut s)
+}
+
+/// The next row of table `table` after `id`, which is a row or the table itself. Rows can be in groups.
+priv fn next_row(t: Tree, id: u64, table: u64) -> Option<u64> requires id < t.doc.len() {
+    let at = if id == table { t.doc.first_child(id) } else { past(t, id, table) }
+    while at is .Some(c) {
+        match tag(t, c) {
+            "table:table-row" => return at,
+            "table:table-header-rows" | "table:table-rows" | "table:table-row-group" => at = t.doc.next_in(c, table),
+            _ => at = past(t, c, table),
+        }
+    }
+    .None
+}
+
+/// Cells that another one covers are left out, as Word has none in their place.
+priv fn read_cells(env: Env, mut s: State, row: u64, mut budget: markitdown.core.Budget) -> Vec<markitdown.docxread.Element> fails { markitdown.core.Error } requires row < env.t.doc.len() {
+    let t = env.t
+    let out: Vec<markitdown.docxread.Element> = []
+    let at = t.doc.first_child(row)
+    while at is .Some(c) {
+        at = t.doc.next(c)
+        if tag(t, c) != "table:table-cell" { continue }
+        let colspan = count(t, c, "table:number-columns-spanned")
+        for i in 0..count(t, c, "table:number-columns-repeated") {
+            // Each column that a cell spans is written, up to a thousand.
+            charge(std.num.min<u64>(colspan - 1, 1000) * 2 + (if i > 0 { COPY_BYTES } else { 0 }), mut budget)?
+            if i > 0 { s.copies += 1 }
+            let children: Vec<markitdown.docxread.Element> = []
+            s.cells += 1
+            read_blocks(env, mut s, c, mut children, mut budget)?
+            s.cells -= 1
+            out.push(.Cell(markitdown.docxread.TableCell { children, colspan, rowspan: count(t, c, "table:number-rows-spanned") }))
+            if i > 0 { s.copies -= 1 }
+        }
+    }
+    out
+}
+
+priv fn read_shapes(env: Env, mut s: State, id: u64, mut out: Found, mut budget: markitdown.core.Budget) fails { markitdown.core.Error } requires id < env.t.doc.len() {
+    enter(mut s)?
+    let at = env.t.doc.first_child(id)
+    while at is .Some(c) {
+        read_shape(env, mut s, c, mut out, mut budget)?
+        at = env.t.doc.next(c)
+    }
+    leave(mut s)
+}
+
+/// A drawing: a frame around a picture or a text box, a group, a link around one of them, or a shape
+/// that has text of its own.
+priv fn read_shape(env: Env, mut s: State, id: u64, mut out: Found, mut budget: markitdown.core.Budget) fails { markitdown.core.Error } requires id < env.t.doc.len() {
+    let t = env.t
+    match tag(t, id) {
+        "draw:g" => read_shapes(env, mut s, id, mut out, mut budget)?,
+        "draw:a" => read_link(env, mut s, id, Format {}, mut out, mut budget)?,
+        "draw:frame" => {
+            if child(t, id, "draw:text-box") is .Some(text) { return read_aside(env, mut s, text, mut out.extra, mut budget)? }
+            // The converter for Word passes over charts.
+            if child(t, id, "draw:object") is .Some(object) && is_chart(env.p, member_name(attr_or(t, object, "xlink:href", ""))) { return }
+            if read_picture(env, id, mut budget)? is .Some(picture) { out.elements.push(.Image(picture)) }
+        },
+        "draw:control" | "draw:page-thumbnail" => {},
+        name if name.starts_with("draw:") => read_aside(env, mut s, id, mut out.extra, mut budget)?,
+        _ => {},
+    }
+}
+
+priv fn is_chart(p: Package, object: str) -> bool {
+    let listed = p.types.get_cloned("$object/") ?? p.types.get_cloned(object) ?? ""
+    listed.starts_with("application/vnd.oasis.opendocument.chart")
+}
+
+/// The picture in a frame. Of several, all show the same, and the first that is not SVG is what
+/// Word would have. One that is not in the archive is left out, as a linked picture is.
+priv fn read_picture(env: Env, frame: u64, mut budget: markitdown.core.Budget) -> Option<markitdown.docxread.Image> fails { markitdown.core.Error } requires frame < env.t.doc.len() {
+    let .Some((image, name)) = find_picture(env.p, env.t, frame) else { return .None }
+    let content_type = picture_type(env.p, env.t, image, name)
+    let data: Vec<u8> = if env.p.opts.keep_data_uris { read_member(env.p, name, mut budget)? } else { [] }
+    let alt = described(env.t, frame, "svg:desc")
+    if markitdown.core.strip(alt) == "" { alt = described(env.t, frame, "svg:title") }
+    .Some(markitdown.docxread.Image { alt_text: .Some(alt), content_type: .Some(content_type), data })
+}
+
+priv fn find_picture(p: Package, t: Tree, frame: u64) -> Option<(u64, str)> requires frame < t.doc.len() ensures { r => match r { .Some(found) => found.0 < t.doc.len(), .None => true } } {
+    let best: Option<(u64, str)> = .None
+    let at = child(t, frame, "draw:image")
+    while at is .Some(c) {
+        at = t.doc.next(c)
+        if tag(t, c) != "draw:image" { continue }
+        let name = member_name(attr_or(t, c, "xlink:href", ""))
+        if !has_member(p, name) { continue }
+        if picture_type(p, t, c, name) != "image/svg+xml" { return .Some((c, name)) }
+        if best is .None { best = .Some((c, name)) }
+    }
+    best
+}
+
+/// The title or the description of a drawing.
+priv fn described(t: Tree, id: u64, name: str) -> str requires id < t.doc.len() {
+    if child(t, id, name) is .Some(c) { t.doc.text(c) } else { "" }
+}

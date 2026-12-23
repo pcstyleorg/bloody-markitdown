@@ -1,0 +1,43 @@
+namespace markitdown.odf
+
+/// A chart: its title and the numbers behind it. They are in a table of the chart's own, with the
+/// categories in the first column and the names of the series in the first row.
+priv fn chart_markdown(p: Package, name: str, mut budget: markitdown.core.Budget) -> str fails { markitdown.core.Error } {
+    let unsupported = "\n\n[unsupported chart]\n\n"
+    let member = "$name/content.xml"
+    if !has_member(p, member) { return unsupported }
+    let t = read_tree(p, member, mut budget)?
+    let .Some(body) = child(t, t.doc.root, "office:body") else { return unsupported }
+    let .Some(holder) = child(t, body, "office:chart") else { return unsupported }
+    let .Some(chart) = child(t, holder, "chart:chart") else { return unsupported }
+    let .Some(table) = child(t, chart, "table:table") else { return unsupported }
+    let md = "\n\n### Chart"
+    if child(t, chart, "chart:title") is .Some(title) { md.push(": ${paragraphs(t, title, 1, mut budget)?}") }
+    md.push("\n\n")
+    let columns: u64 = 0
+    let at = next_row(t, table, table)
+    while at is .Some(row) {
+        at = next_row(t, row, table)
+        let cells: Vec<str> = []
+        for c in t.doc.elements(row) {
+            if tag(t, c) != "table:table-cell" { continue }
+            let text = if cells.is_empty() || columns == 0 { paragraphs(t, c, 1, mut budget)? } else { chart_value(t, c) }
+            cells.push(text)
+        }
+        if cells.is_empty() { continue }
+        if columns == 0 {
+            columns = cells.len()
+            cells[0] = "Category"
+            md.push("| ${std.text.join(cells, " | ")} |\n|${"---|".repeat(columns)}")
+        } else {
+            md.push("\n| ${std.text.join(cells, " | ")} |")
+        }
+    }
+    md
+}
+
+/// A number the way Python prints it, or `None` for a gap in the series.
+priv fn chart_value(t: Tree, id: u64) -> str requires id < t.doc.len() {
+    let x = std.num.parse_f64(attr_or(t, id, "office:value", "")) catch { std.Malformed { .. } => return "None" }
+    if x.is_nan() { "None" } else { markitdown.sheet.float_repr(x) }
+}

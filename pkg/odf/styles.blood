@@ -1,0 +1,116 @@
+namespace markitdown.odf
+
+/// What a style sets itself, without what it inherits.
+@derive(Copy)
+priv struct Look {
+    bold: Option<bool> = .None
+    italic: Option<bool> = .None
+    underline: Option<bool> = .None
+    strike: Option<bool> = .None
+}
+
+/// An automatic style, which is how a document stores formatting that was applied by hand.
+priv struct Auto {
+    look: Look
+    /// The named style it changes, or `""`.
+    parent: str
+}
+
+/// The styles of a text document. Keys are `family:name`.
+priv struct Styles {
+    autos: std.BTreeMap<str, Auto>
+    /// The name each named style shows to people.
+    titles: std.BTreeMap<str, str>
+    /// By list style and level, such as `L1/2`: whether that level is numbered.
+    ordered: std.BTreeMap<str, bool>
+}
+
+/// Reads the automatic styles of `content` and the named ones of `common`, which is `styles.xml`.
+priv fn read_styles(content: Tree, common: Option<Tree>) -> Styles {
+    let out = Styles { autos: std.BTreeMap.new(), titles: std.BTreeMap.new(), ordered: std.BTreeMap.new() }
+    if common is .Some(c) {
+        if child(c, c.doc.root, "office:styles") is .Some(id) {
+            for s in c.doc.elements(id) {
+                if tag(c, s) == "style:style" {
+                    let name = attr_or(c, s, "style:name", "")
+                    out.titles.insert("${attr_or(c, s, "style:family", "")}:$name", attr_or(c, s, "style:display-name", name).to_owned())
+                } else if tag(c, s) == "text:list-style" {
+                    read_list_style(c, s, mut out)
+                }
+            }
+        }
+    }
+    if child(content, content.doc.root, "office:automatic-styles") is .Some(id) {
+        for s in content.doc.elements(id) {
+            if tag(content, s) == "style:style" {
+                let key = "${attr_or(content, s, "style:family", "")}:${attr_or(content, s, "style:name", "")}"
+                let look = if child(content, s, "style:text-properties") is .Some(p) { read_look(content, p) } else { Look {} }
+                out.autos.insert(key, Auto { look, parent: attr_or(content, s, "style:parent-style-name", "").to_owned() })
+            } else if tag(content, s) == "text:list-style" {
+                read_list_style(content, s, mut out)
+            }
+        }
+    }
+    out
+}
+
+priv fn read_list_style(t: Tree, id: u64, mut out: Styles) requires id < t.doc.len() {
+    for level in t.doc.elements(id) {
+        let ordered = tag(t, level) == "text:list-level-style-number"
+        out.ordered.insert("${attr_or(t, id, "style:name", "")}/${attr_or(t, level, "text:level", "")}", ordered)
+    }
+}
+
+priv fn read_look(t: Tree, id: u64) -> Look requires id < t.doc.len() {
+    Look {
+        bold: match attr(t, id, "fo:font-weight") {
+            .Some(v) => .Some(v == "bold" || (std.num.parse_u64(v) ?? 400) >= 600),
+            .None => .None,
+        }
+        italic: match attr(t, id, "fo:font-style") {
+            .Some(v) => .Some(v == "italic" || v == "oblique"),
+            .None => .None,
+        }
+        underline: drawn(t, id, "style:text-underline-style", "style:text-underline-type")
+        strike: drawn(t, id, "style:text-line-through-style", "style:text-line-through-type")
+    }
+}
+
+/// Whether a line is drawn at the text, which either of two attributes can say.
+priv fn drawn(t: Tree, id: u64, style: str, kind: str) -> Option<bool> requires id < t.doc.len() {
+    if attr(t, id, style) is .Some(v) { return .Some(v != "none") }
+    if attr(t, id, kind) is .Some(v) { return .Some(v != "none") }
+    .None
+}
+
+/// The formatting of a run.
+@derive(Copy)
+priv struct Format {
+    bold: bool = false
+    italic: bool = false
+    underline: bool = false
+    strike: bool = false
+    /// The named style is the one Word calls "Strong", the only one the converter for Word shows.
+    strong: bool = false
+}
+
+priv fn Format.with(f: Format, look: Look) -> Format {
+    Format {
+        bold: look.bold ?? f.bold
+        italic: look.italic ?? f.italic
+        underline: look.underline ?? f.underline
+        strike: look.strike ?? f.strike
+        strong: f.strong
+    }
+}
+
+/// What a paragraph or a span with style `name` looks like, and what its named style is called.
+priv fn apply_style(s: Styles, family: str, name: str, f: Format) -> (Format, str) {
+    let key = "$family:$name"
+    let out = f
+    if s.autos.get_view(key) is .Some(auto) {
+        out = f.with(auto.look)
+        key = "$family:${auto.parent}"
+    }
+    (out, s.titles.get_cloned(key) ?? "")
+}

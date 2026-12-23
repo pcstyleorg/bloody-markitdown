@@ -1,0 +1,227 @@
+namespace markitdown.odf
+
+/// The most cells one sheet may span, as in the converter for Excel.
+const MAX_SHEET_CELLS: u64 = 20_000_000
+
+/// What a cell costs in memory, for one that is a copy, and in the output, for one that is empty.
+const CELL_BYTES: u64 = 8
+
+/// What reading the cells needs to know about the document.
+priv struct Book {
+    /// By cell style: whether its times count hours past a day.
+    elapsed: std.BTreeMap<str, bool>
+    /// Day zero, in days since 1970-01-01.
+    epoch: i64
+}
+
+/// The columns of a sheet, for the cells that leave their style to them.
+@derive(Copy)
+priv struct Column { end: u64, elapsed: bool }
+
+/// A cell of the row being read that holds something.
+@derive(Copy)
+priv struct Placed { column: u64, cell: markitdown.sheet.Cell }
+
+/// A heading and a table for every sheet, hidden ones included.
+priv fn spreadsheet_markdown(p: Package, t: Tree, body: u64, mut budget: markitdown.core.Budget) -> str fails { markitdown.core.Error } requires body < t.doc.len() {
+    let book = Book { elapsed: std.BTreeMap.new(), epoch: USUAL_EPOCH }
+    if has_member(p, "styles.xml") {
+        let common = read_tree(p, "styles.xml", mut budget)?
+        read_elapsed(common, "office:styles", mut book.elapsed)
+    }
+    read_elapsed(t, "office:automatic-styles", mut book.elapsed)
+    if child(t, body, "table:calculation-settings") is .Some(settings) {
+        if child(t, settings, "table:null-date") is .Some(id) {
+            if parse_date(attr_or(t, id, "table:date-value", "")) is .Some(micros) { book.epoch = micros / DAY_MICROS }
+        }
+    }
+    let out = std.text.Builder.new()
+    for id in t.doc.elements(body) {
+        // LibreOffice keeps what it last saw of other files in tables of their own.
+        if tag(t, id) != "table:table" || attr_or(t, id, "table:style-name", "") == "ta_extref" { continue }
+        let texts: Vec<str> = []
+        let sheet = read_sheet(t, id, book, mut texts, mut budget)?
+        out.push_str("## ${attr_or(t, id, "table:name", "").to_owned().replace("\n", " ")}\n")
+        sheet.push_markdown(texts, mut out)?
+        out.push_byte('\n')
+    }
+    out.finish()
+}
+
+/// Finds the cell styles below `holder` whose times are durations. The styles of `styles.xml` come
+/// first, as those of the contents are based on them.
+priv fn read_elapsed(t: Tree, holder: str, mut out: std.BTreeMap<str, bool>) {
+    let .Some(id) = child(t, t.doc.root, holder) else { return }
+    let formats: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    for s in t.doc.elements(id) {
+        if tag(t, s) == "number:time-style" { formats.insert(attr_or(t, s, "style:name", "").to_owned(), attr_or(t, s, "number:truncate-on-overflow", "true") == "false") }
+    }
+    for s in t.doc.elements(id) {
+        if tag(t, s) != "style:style" || attr_or(t, s, "style:family", "") != "table-cell" { continue }
+        let elapsed = if attr(t, s, "style:data-style-name") is .Some(format) {
+            formats.get_cloned(format.to_owned()) ?? false
+        } else {
+            out.get_cloned(attr_or(t, s, "style:parent-style-name", "").to_owned()) ?? false
+        }
+        out.insert(attr_or(t, s, "style:name", "").to_owned(), elapsed)
+    }
+}
+
+priv fn read_columns(t: Tree, table: u64, book: Book) -> Vec<Column> requires table < t.doc.len() {
+    let out: Vec<Column> = []
+    let end: u64 = 0
+    let at = t.doc.first_child(table)
+    while at is .Some(c) {
+        match tag(t, c) {
+            "table:table-column" => {
+                end = std.num.min<u64>(end + count(t, c, "table:number-columns-repeated"), MAX_COUNT)
+                out.push(Column { end, elapsed: book.is_elapsed(attr_or(t, c, "table:default-cell-style-name", "")) })
+                at = past(t, c, table)
+            },
+            "table:table-columns" | "table:table-header-columns" | "table:table-column-group" => at = t.doc.next_in(c, table),
+            _ => at = past(t, c, table),
+        }
+    }
+    out
+}
+
+priv fn Book.is_elapsed(b: Book, style: view str) -> bool { b.elapsed.get_cloned(style.to_owned()) ?? false }
+
+/// Whether the times of column `column` are durations when neither cell nor row has a style.
+priv fn column_elapsed(columns: Vec<Column>, column: u64) -> bool {
+    let low: u64 = 0
+    let high = columns.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        if columns[middle].end <= column { low = middle + 1 } else { high = middle }
+    }
+    low < columns.len() && columns[low].elapsed
+}
+
+/// Reads one sheet. Rows and columns that hold nothing count only when something follows them.
+priv fn read_sheet(t: Tree, table: u64, book: Book, mut texts: Vec<str>, mut budget: markitdown.core.Budget) -> markitdown.sheet.Sheet fails { markitdown.core.Error } requires table < t.doc.len() {
+    let sheet = markitdown.sheet.Sheet.new(attr_or(t, table, "table:name", "").to_owned(), false)
+    let columns = read_columns(t, table, book)
+    let blanks: u64 = 0
+    let stored: u64 = 0
+    let row: Vec<Placed> = []
+    let at = next_row(t, table, table)
+    while at is .Some(id) {
+        at = next_row(t, id, table)
+        row.clear()
+        let copied = read_row(t, id, book, columns, mut texts, mut row, mut budget)?
+        let count = count(t, id, "table:number-rows-repeated")
+        if row.is_empty() {
+            blanks = std.num.min<u64>(blanks + count, MAX_COUNT)
+            continue
+        }
+        let width = std.num.max<u64>(sheet.width, row[row.len() - 1].column + 1)
+        let height = sheet.height() + blanks + count
+        if height > MAX_SHEET_CELLS / width { fail markitdown.core.failed("MemoryError", "a sheet of $height rows and $width columns") }
+        if count > 1 { charge((count - 1).saturating_mul(copied), mut budget)? }
+        for _ in 0..blanks { sheet.end_row() }
+        blanks = 0
+        for _ in 0..count {
+            for c in row { sheet.add(c.column, c.cell) }
+            sheet.end_row()
+        }
+        stored += count * row.len()
+    }
+    // Empty cells are written out too, and only those of the first rows were paid for with input.
+    charge((sheet.width * sheet.height()).saturating_sub(stored) * CELL_BYTES, mut budget)?
+    sheet
+}
+
+/// Puts the cells of a row that hold something in `row`, and answers what a copy of them costs.
+priv fn read_row(
+    t: Tree,
+    id: u64,
+    book: Book,
+    columns: Vec<Column>,
+    mut texts: Vec<str>,
+    mut row: Vec<Placed>,
+    mut budget: markitdown.core.Budget,
+) -> u64 fails { markitdown.core.Error } requires id < t.doc.len() ensures { _ => row.is_empty() || row[row.len() - 1].column < MAX_SHEET_CELLS } {
+    let row_style = attr(t, id, "table:default-cell-style-name")
+    let column: u64 = 0
+    let cost: u64 = 0
+    let at = t.doc.first_child(id)
+    while at is .Some(c) {
+        at = t.doc.next(c)
+        let name = tag(t, c)
+        if name != "table:table-cell" && name != "table:covered-table-cell" { continue }
+        let count = count(t, c, "table:number-columns-repeated")
+        let cell = read_cell(t, c, book, { => match attr(t, c, "table:style-name") {
+            .Some(style) => book.is_elapsed(style),
+            .None => if row_style is .Some(style) { book.is_elapsed(style) } else { column_elapsed(columns, column) },
+        } }, mut texts, mut budget)?
+        if cell is .Empty {
+            column = std.num.min<u64>(column + count, MAX_COUNT)
+            continue
+        }
+        if column + count > MAX_SHEET_CELLS { fail markitdown.core.failed("MemoryError", "a row of ${column + count} columns") }
+        let size = CELL_BYTES + (if cell is .Text(i) { texts[i.to_u64()].len() } else { 0 })
+        charge((count - 1).saturating_mul(size), mut budget)?
+        cost = cost.saturating_add(count.saturating_mul(size))
+        for i in 0..count { row.push(Placed { column: column + i, cell }) }
+        column += count
+    }
+    cost
+}
+
+/// The value of a cell as openpyxl has it for the same cell of a workbook. `elapsed` answers whether a
+/// time in it is a duration.
+priv fn read_cell(t: Tree, id: u64, book: Book, elapsed: () -> bool, mut texts: Vec<str>, mut budget: markitdown.core.Budget) -> markitdown.sheet.Cell fails { markitdown.core.Error } requires id < t.doc.len() {
+    if t.doc.first_child(id) is .None && attr(t, id, "office:value-type") is .None { return .Empty }
+    if attr_or(t, id, "calcext:value-type", "") == "error" { return .Error }
+    let value: markitdown.sheet.Cell = match attr_or(t, id, "office:value-type", "") {
+        "float" | "percentage" | "currency" => {
+            // Older programs write an error as a zero that shows as the error.
+            if attr(t, id, "table:formula") is .Some(_) && is_error_text(paragraphs(t, id, 0, mut budget)?) { return .Error }
+            number_cell(attr_or(t, id, "office:value", ""), mut texts)
+        },
+        "date" => match parse_date(attr_or(t, id, "office:date-value", "")) {
+            // Day zero is what a time without a date has.
+            .Some(micros) if micros >= book.epoch * DAY_MICROS && micros < (book.epoch + 1) * DAY_MICROS => .Time(micros - book.epoch * DAY_MICROS),
+            .Some(micros) => .DateTime(micros),
+            .None => .Empty,
+        },
+        "time" => if parse_duration(attr_or(t, id, "office:time-value", "")) is .Some(days) { time_cell(days, elapsed(), book.epoch) } else { .Empty },
+        "boolean" => match attr_or(t, id, "office:boolean-value", "") {
+            "true" => .Bool(true),
+            "false" => .Bool(false),
+            _ => .Empty,
+        },
+        _ => .Empty,
+    }
+    if !(value is .Empty) { return value }
+    let text = if attr(t, id, "office:string-value") is .Some(s) { s.to_owned() } else { paragraphs(t, id, 0, mut budget)? }
+    if text.is_empty() { return .Empty }
+    texts.push(text)
+    .Text((texts.len() - 1).to_u32())
+}
+
+priv fn is_error_text(text: str) -> bool {
+    match text {
+        "#DIV/0!" | "#N/A" | "#NAME?" | "#NULL!" | "#NUM!" | "#REF!" | "#VALUE!" => true,
+        _ => text.starts_with("Err:"),
+    }
+}
+
+/// `office:value`: an integer when it is written as one, as in a workbook. `.Empty` when it is no number.
+priv fn number_cell(text: str, mut texts: Vec<str>) -> markitdown.sheet.Cell {
+    let digits: view str = if text.starts_with("-") { text[1..] } else { text }
+    if digits.is_empty() || digits.skip_bytes(0, { c => (c >= '0' && c <= '9') || c == '.' || c == 'e' || c == 'E' || c == '+' || c == '-' }) < digits.len() { return .Empty }
+    if digits.skip_bytes(0, { c => c >= '0' && c <= '9' }) == digits.len() {
+        return .Int(std.num.parse_i64(text) catch {
+            std.Overflow { .. } => {
+                let sign = if digits.len() < text.len() { "-" } else { "" }
+                texts.push("$sign${digits[digits.skip_bytes(0, { c => c == '0' })..]}")
+                return .BigInt((texts.len() - 1).to_u32())
+            },
+            std.Malformed { .. } => return .Empty,
+        })
+    }
+    let x = std.num.parse_f64(text) catch { std.Malformed { .. } => return .Empty }
+    if x.is_finite() { .Float(x) } else { .Error }
+}

@@ -1,0 +1,98 @@
+namespace markitdown.odf
+
+// The text of cells and shapes, where the converters for Excel and PowerPoint keep no formatting.
+
+/// Whether the text inside an inline element belongs to the paragraph around it.
+priv fn holds_text(t: Tree, id: u64) -> bool requires id < t.doc.len() {
+    let name = tag(t, id)
+    match name {
+        "text:note" | "text:ruby-text" | "text:script" | "text:tracked-changes" => false,
+        // The text such a field shows while it is hidden is not the one it hides.
+        "text:hidden-text" => attr_or(t, id, "text:is-hidden", "true") == "false",
+        _ => (name.starts_with("text:") || name.starts_with("loext:") || name.starts_with("field:")) && attr_or(t, id, "text:display", "") != "none",
+    }
+}
+
+/// Adds text with each run of white space as one space, and none where `after_space` says that a
+/// paragraph or a space came just before. With `keep_spaces`, runs of nothing but spaces stay.
+priv fn push_collapsed(mut out: str, text: str, keep_spaces: bool, mut after_space: bool) {
+    let at: u64 = 0
+    while at < text.len() {
+        let end = text.skip_bytes(at, { b => !is_xml_space(b) })
+        if end > at {
+            out.push(text[at..end])
+            after_space = false
+        }
+        at = text.skip_bytes(end, { b => is_xml_space(b) })
+        if keep_spaces && text.skip_bytes(end, { b => b == ' ' }) == at {
+            out.push(text[end..at])
+        } else if at > end && !after_space {
+            out.push(" ")
+            after_space = true
+        }
+    }
+}
+
+priv fn is_xml_space(b: u8) -> bool { b == ' ' || b == '\t' || b == '\r' || b == '\n' }
+
+/// Adds the spaces of a `text:s`.
+priv fn push_spaces(mut out: str, count: u64, mut budget: markitdown.core.Budget) fails { markitdown.core.Error } {
+    charge(count, mut budget)?
+    for _ in 0..count { out.push(" ") }
+}
+
+/// Adds the text of a paragraph. On a slide, `slide` is its number, and line breaks are the vertical
+/// tabs that python-pptx reads them as. Elsewhere it is 0.
+priv fn push_paragraph(t: Tree, id: u64, slide: u64, mut out: str, mut budget: markitdown.core.Budget) fails { markitdown.core.Error } requires id < t.doc.len() {
+    let after_space = true
+    let at = t.doc.first_child(id)
+    while at is .Some(c) {
+        // LibreOffice writes and reads the spaces in cells as they are, against the standard.
+        if t.doc.kind(c) is .Text { push_collapsed(mut out, t.doc.value(c), slide == 0, mut after_space) }
+        let inside = false
+        match tag(t, c) {
+            "" => {},
+            "text:s" => {
+                push_spaces(mut out, count(t, c, "text:c"), mut budget)?
+                after_space = false
+            },
+            "text:tab" => {
+                out.push("\t")
+                after_space = false
+            },
+            "text:line-break" => {
+                out.push(if slide > 0 { "\u{B}" } else { "\n" })
+                after_space = false
+            },
+            // A slide has its number here, and a placeholder in the text.
+            "text:page-number" if slide > 0 => {
+                out.push("$slide")
+                after_space = false
+            },
+            _ => inside = holds_text(t, c),
+        }
+        at = if inside { t.doc.next_in(c, id) } else { past(t, c, id) }
+    }
+}
+
+/// The paragraphs of a cell or a shape, list items included, a line for each.
+priv fn paragraphs(t: Tree, id: u64, slide: u64, mut budget: markitdown.core.Budget) -> str fails { markitdown.core.Error } requires id < t.doc.len() {
+    let out = ""
+    let first = true
+    let at = t.doc.first_child(id)
+    while at is .Some(c) {
+        let name = tag(t, c)
+        if name == "text:p" || name == "text:h" {
+            if !first { out.push("\n") }
+            first = false
+            push_paragraph(t, c, slide, mut out, mut budget)?
+            at = past(t, c, id)
+        } else {
+            at = if name.starts_with("text:") && holds_text(t, c) { t.doc.next_in(c, id) } else { past(t, c, id) }
+        }
+    }
+    out
+}
+
+/// Python's `html.escape`.
+priv fn html_escape(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#x27;") }

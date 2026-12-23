@@ -1,0 +1,119 @@
+namespace markitdown.odf
+
+const DAY_MICROS: i64 = 86_400_000_000
+
+/// 1899-12-30, 0001-01-01 and 9999-12-31, in days since 1970-01-01.
+const USUAL_EPOCH: i64 = -25_569
+const FIRST_DAY: i64 = -719_162
+const LAST_DAY: i64 = 2_932_896
+
+/// Longer durations do not fit a cell's 64-bit count of microseconds. The converter for Excel has the
+/// same limit.
+const MAX_DURATION_DAYS: f64 = 106_751_990.0
+
+/// Days from 1970-01-01 to a date (Howard Hinnant's `days_from_civil`).
+priv fn days_from_civil(year: i64, month: i64, day: i64) -> i64 requires year >= 1 && year <= 9999 && month >= 1 && month <= 12 && day >= 1 && day <= 31 ensures { r => r >= FIRST_DAY && r <= LAST_DAY } {
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = y / 400
+    let yoe = y - era * 400
+    let mp = if month > 2 { month - 3 } else { month + 9 }
+    let doy = (153 * mp + 2) / 5 + day - 1
+    era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
+}
+
+priv fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        2 => if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) { 29 } else { 28 },
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// The number written with exactly `n` digits at `at`.
+priv fn digits_at(b: [u8], at: u64, n: u64) -> Option<i64> requires n <= 4 ensures { r => match r { .Some(x) => x >= 0 && x <= 9999, .None => true } } {
+    if at > b.len() || b.len() - at < n { return .None }
+    let out: i64 = 0
+    for c in b[at..at + n] {
+        if c < '0' || c > '9' { return .None }
+        out = out * 10 + (c - '0').to_i64()
+    }
+    .Some(out)
+}
+
+/// `office:date-value`: microseconds since 1970-01-01, to the millisecond, for a date in the years 1 to
+/// 9999 with or without a time.
+priv fn parse_date(text: str) -> Option<i64> ensures { r => match r { .Some(x) => x >= FIRST_DAY * DAY_MICROS && x < (LAST_DAY + 1) * DAY_MICROS, .None => true } } {
+    let b: [u8] = text
+    let year = digits_at(b, 0, 4)?
+    let month = digits_at(b, 5, 2)?
+    let day = digits_at(b, 8, 2)?
+    if b[4] != '-' || b[7] != '-' || year < 1 || month < 1 || month > 12 || day < 1 || day > days_in_month(year, month) { return .None }
+    let micros = days_from_civil(year, month, day) * DAY_MICROS
+    if b.len() > 10 {
+        if b[10] != 'T' { return .None }
+        let hour = digits_at(b, 11, 2)?
+        let minute = digits_at(b, 14, 2)?
+        let second = digits_at(b, 17, 2) ?? 0
+        if b[13] != ':' || hour > 23 || minute > 59 || second > 59 { return .None }
+        micros += (((hour * 60 + minute) * 60 + second) * 1000 + milliseconds(b, 19)) * 1000
+    }
+    if micros < (LAST_DAY + 1) * DAY_MICROS { .Some(micros) } else { .None }
+}
+
+/// The decimals after a point at `at`, rounded to milliseconds.
+priv fn milliseconds(b: [u8], at: u64) -> i64 ensures { ms => ms >= 0 && ms <= 1000 } {
+    if at >= b.len() || (b[at] != '.' && b[at] != ',') { return 0 }
+    let n: i64 = 0
+    for k in 1..5 {
+        let c: u8 = if at + k < b.len() { b[at + k] } else { '0' }
+        n = n * 10 + (if c >= '0' && c <= '9' { (c - '0').to_i64() } else { 0 })
+    }
+    (n + 5) / 10
+}
+
+/// `office:time-value`, an ISO 8601 duration such as `PT36H00M00.5S`, in days. Years and months have no
+/// fixed length, so they are refused.
+priv fn parse_duration(text: str) -> Option<f64> {
+    let b: [u8] = text
+    let negative = text.starts_with("-")
+    let at: u64 = if negative { 1 } else { 0 }
+    if at >= b.len() || b[at] != 'P' { return .None }
+    at += 1
+    let seconds: f64 = 0.0
+    let in_time = false
+    let found = false
+    while at < b.len() {
+        if b[at] == 'T' && !in_time {
+            in_time = true
+            at += 1
+            continue
+        }
+        let end = text.skip_bytes(at, { c => (c >= '0' && c <= '9') || c == '.' })
+        if end == at || end >= b.len() || b[at] == '.' || b[end - 1] == '.' { return .None }
+        let unit: f64 = match b[end] {
+            'D' if !in_time => 86400.0,
+            'H' if in_time => 3600.0,
+            'M' if in_time => 60.0,
+            'S' if in_time => 1.0,
+            _ => return .None,
+        }
+        seconds += unit * (std.num.parse_f64(text[at..end]) catch { std.Malformed { .. } => return .None })
+        found = true
+        at = end + 1
+    }
+    let days = seconds / 86400.0
+    if !found || !(days <= MAX_DURATION_DAYS) { return .None }
+    .Some(if negative { 0.0 - days } else { days })
+}
+
+/// What openpyxl makes of a time in a cell, `days` long. In a format that counts hours past a day, or
+/// before the epoch, it is a duration. In any other, a whole day or more makes it a date from the
+/// epoch on, where Excel's calendar has a day too many before March 1900.
+priv fn time_cell(days: f64, elapsed: bool, epoch: i64) -> markitdown.sheet.Cell requires days >= 0.0 - MAX_DURATION_DAYS && days <= MAX_DURATION_DAYS {
+    let ms = (days * 86_400_000.0).round_ties_even().to_i64()
+    if elapsed || ms < 0 { return .Delta(ms * 1000) }
+    if ms < 86_400_000 { return .Time(ms * 1000) }
+    let day = epoch + ms / 86_400_000 + (if epoch == USUAL_EPOCH && days < 60.0 { 1 } else { 0 })
+    if day < FIRST_DAY || day > LAST_DAY { return .Error }
+    .DateTime(day * DAY_MICROS + ms % 86_400_000 * 1000)
+}
