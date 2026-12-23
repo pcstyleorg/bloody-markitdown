@@ -38,25 +38,6 @@ test "accepts HTML from a YouTube video URL only" {
     assert !accepts([], html)
 }
 
-test "html_unescape follows html.unescape" {
-    assert html_unescape("a &amp; b") == "a & b"
-    assert html_unescape("&#39;x&#x27;") == "'x'"
-    assert html_unescape("&amp;amp;") == "&amp;"
-    assert html_unescape("&notit;") == "\u{ac}it;"
-    assert html_unescape("&notin;") == "\u{2209}"
-    assert html_unescape("&#0;") == "\u{fffd}"
-    assert html_unescape("&#128;") == "\u{20ac}"
-    assert html_unescape("&#x110000;") == "\u{fffd}"
-    assert html_unescape("&#55296;") == "\u{fffd}"
-    assert html_unescape("&#1;") == ""
-    assert html_unescape("&ampx") == "&x"
-    assert html_unescape("&; & x &#; &#xZ &bogus;") == "&; & x &#; &#xZ &bogus;"
-    assert html_unescape("&Eacute") == "\u{c9}"
-    assert html_unescape("&eacute;s") == "\u{e9}s"
-    assert html_unescape("&AMP") == "&"
-    assert html_unescape("&#99999999999999999999;") == "\u{fffd}"
-}
-
 test "py_float_repr follows repr(float)" {
     assert py_float_repr(1.0) == "1.0"
     assert py_float_repr(0.1) == "0.1"

@@ -152,6 +152,25 @@ test "a decimal reference too long for Python's int fails only when asked" {
     assert text("&#${std.text.repeat("0", 4298)}65;", "", false)? == "A"
 }
 
+test "unescape_text follows html.unescape" {
+    assert unescape_text("a &amp; b") == "a & b"
+    assert unescape_text("&#39;x&#x27;") == "'x'"
+    assert unescape_text("&amp;amp;") == "&amp;"
+    assert unescape_text("&notit;") == "\u{ac}it;"
+    assert unescape_text("&notin;") == "\u{2209}"
+    assert unescape_text("&#0;") == "\u{fffd}"
+    assert unescape_text("&#128;") == "\u{20ac}"
+    assert unescape_text("&#x110000;") == "\u{fffd}"
+    assert unescape_text("&#55296;") == "\u{fffd}"
+    assert unescape_text("&#1;") == ""
+    assert unescape_text("&ampx") == "&x"
+    assert unescape_text("&; & x &#; &#xZ &bogus;") == "&; & x &#; &#xZ &bogus;"
+    assert unescape_text("&Eacute") == "\u{c9}"
+    assert unescape_text("&eacute;s") == "\u{e9}s"
+    assert unescape_text("&AMP") == "&"
+    assert unescape_text("&#99999999999999999999;") == "\u{fffd}"
+}
+
 test "charsets declared in a page" {
     assert declared_charset(b"<META http-equiv=x content='text/html; charset=Latin-1'>") == Option.Some("latin-1")
     assert declared_charset(b" <?xml version='1.0' encoding='KOI8-R' ?><meta charset=x>") == Option.Some("koi8-r")

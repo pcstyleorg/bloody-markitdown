@@ -196,7 +196,7 @@ pub fn fetch_transcript(mut s: Session, video_id: str, languages: [str]) -> Fetc
 priv fn fetch_html(mut s: Session, video_id: str) -> str needs { http.Client } fails { markitdown.core.Error } {
     let resp = s.request(.Get, "$WATCH_URL$video_id", .None)?
     check_status(resp, video_id)?
-    html_unescape(resp.text())
+    markitdown.html.unescape_text(resp.text())
 }
 
 priv fn fetch_video_html(mut s: Session, video_id: str) -> str needs { http.Client } fails { markitdown.core.Error } {
@@ -379,7 +379,7 @@ pub fn parse_transcript(raw: str) -> Vec<Snippet> fails { markitdown.core.Error 
         let .Some(start_text) = start_attr else { fail markitdown.core.failed("KeyError", "'start'") }
         let start = py_float(start_text)?
         let duration = py_float(doc.attr(el, "dur") ?? "0.0")?
-        out.push(Snippet { text: strip_tags(html_unescape(text)), start, duration })
+        out.push(Snippet { text: strip_tags(markitdown.html.unescape_text(text)), start, duration })
     }
     out
 }

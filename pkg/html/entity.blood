@@ -87,6 +87,13 @@ priv fn code_points(list: [u8]) -> str {
     out
 }
 
+/// Python's `html.unescape`, except that a decimal number too long for Python's `int` reads as one
+/// that no character has.
+pub fn unescape_text(s: str) -> str {
+    let ignored: Option<str> = .None
+    unescape(s, mut ignored)
+}
+
 /// Python's `html.unescape`, which bs4 applies to attribute values only. The message of the
 /// `ValueError` it would raise goes to `error`.
 priv fn unescape(b: [u8], mut error: Option<str>) -> str {
