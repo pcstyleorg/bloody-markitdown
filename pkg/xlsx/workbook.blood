@@ -13,6 +13,7 @@ priv enum Part {
 priv struct Workbook {
     package: Package
     context: Context
+    strings: Vec<str>
     sheets: Vec<Part>
 }
 
@@ -74,7 +75,7 @@ priv fn load(move p: Package, mut action: str, mut budget: markitdown.core.Budge
     action = "assign names"
     check_defined_names(book, sheets)?
     let epoch = if mac { MAC_EPOCH } else { WINDOWS_EPOCH }
-    Workbook { package: move p, context: Context { schema: move s, strings: move strings, styles: move styles, epoch }, sheets: move sheets }
+    Workbook { package: move p, context: Context { schema: move s, styles: move styles, epoch }, strings: move strings, sheets: move sheets }
 }
 
 /// `Bool`: three spellings are false, and every other text is true.

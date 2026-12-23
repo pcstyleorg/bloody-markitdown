@@ -8,6 +8,5 @@ Package {
         Dep { name: "markitdown.core" }
         Dep { name: "markitdown.charset" }
         Dep { name: "markitdown.sheet" }
-        Dep { name: "markitdown.htmlmd" }
     ]
 }

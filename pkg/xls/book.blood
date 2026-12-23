@@ -125,12 +125,17 @@ priv struct Record {
 }
 
 /// One raw cell value, before pandas sees it.
-@derive(Show)
+@derive(Copy, Show)
 priv enum Raw {
-    Text(str)
+    /// An index into `Book.texts`.
+    Text(u32)
     Num(f64)
     Code(u8)
 }
+
+/// A cell that was put into a worksheet.
+@derive(Copy)
+priv struct Put { value: Raw, row: u32, column: u16, ty: u8 }
 
 /// A worksheet as `xlrd.sheet.Sheet` holds it.
 priv struct XSheet {
@@ -138,10 +143,10 @@ priv struct XSheet {
     number: u64
     nrows: u64
     ncols: u64
-    types: Vec<Vec<u8>>
-    /// Each cell's value, as an index into `pool`; 0 is xlrd's `''` for an empty cell.
-    values: Vec<Vec<u32>>
-    pool: Vec<Raw>
+    /// The length of each row's lists. Cells that were not put are empty.
+    lengths: Vec<u32>
+    /// The cells in the order of their records. A later one replaces an earlier one in its place.
+    puts: Vec<Put>
     first_full_rowx: i64
     utter_max_rows: u64
     ixfe: Option<u64>
@@ -165,7 +170,10 @@ priv struct Book {
     countries: u32
     raw_user_name: bool
     user_name: Vec<u8>
-    sst: Vec<str>
+    /// The text of every cell. `_sharedstrings` is the part from `sst_from` to `sst_end`.
+    texts: Vec<str>
+    sst_from: u64 = 0
+    sst_end: u64 = 0
     /// `format_map`: format key to format type.
     format_map: Map<u64, u8>
     actualfmtcount: u64
@@ -199,7 +207,7 @@ priv struct Book {
 priv fn new_book(move mem: Vec<u8>, base: u64) -> Book {
     let b = Book {
         mem, base, pos: base.to_i64(), biff_version: 0, codepage: .None, encoding: .None,
-        datemode: 0, countries: 0, raw_user_name: false, user_name: [], sst: [],
+        datemode: 0, countries: 0, raw_user_name: false, user_name: [], texts: [],
         format_map: Map.new(), actualfmtcount: 0, xfcount: 0, xf_format_keys: [],
         xf_types: Map.new(), xf_epilogue_done: false, sheet_names: [], sh_abs_posn: [],
         sheets: [], sheethdr_count: 0, sheetsoffset: .None, supbook_types: [],
@@ -592,7 +600,9 @@ priv fn handle_sst(mut b: Book, first: Vec<u8>) fails { markitdown.core.Error } 
         strings.push(acc.to_str() ?? "")
         i += 1
     }
-    b.sst = strings
+    b.sst_from = b.texts.len()
+    b.texts.append_move(move strings)
+    b.sst_end = b.texts.len()
 }
 
 /// `Book.handle_datemode`.
@@ -785,7 +795,7 @@ priv fn get_sheet(mut b: Book, n: u64, update_pos: bool) fails { markitdown.core
     if update_pos { b.pos = b.sh_abs_posn[n] }
     let _ = getbof(mut b, XL_WORKSHEET)?
     let sh = XSheet {
-        name: b.sheet_names[n].clone(), number: n, nrows: 0, ncols: 0, types: [], values: [], pool: [.Text("")],
+        name: b.sheet_names[n].clone(), number: n, nrows: 0, ncols: 0, lengths: [], puts: [],
         first_full_rowx: -1,
         utter_max_rows: if b.biff_version >= 80 { 65536 } else { 16384 },
         ixfe: .None, cell_attr_to_xfx: Map.new(),

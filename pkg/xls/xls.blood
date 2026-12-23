@@ -6,67 +6,60 @@ pub fn accepts(data: [u8], info: markitdown.core.StreamInfo) -> bool {
     info.matches([".xls"], ["application/vnd.ms-excel", "application/excel"])
 }
 
-/// `XlsConverter.convert`.
+/// `XlsConverter.convert`: `pd.read_excel(data, sheet_name=None, engine="xlrd")`, and a heading and a
+/// table for each frame.
 pub fn convert(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options) -> markitdown.core.Converted fails { markitdown.core.Error } {
-    let _ = info.url.is_some()
-    let sheets = read_workbook(data)?
-    let md = std.bytes.Bytes.new()
-    for s in sheets {
-        md.push_str("## ${s.name}\n")
-        let html = s.try_to_html()?
-        let converted = markitdown.htmlmd.convert_string(html, opts)?
-        md.push_str(markitdown.core.strip(converted.markdown))
-        md.push_str("\n\n")
-    }
-    let text = md.to_str() ?? ""
-    markitdown.core.Converted { markdown: markitdown.core.strip(text).to_owned() }
-}
-
-/// `pd.read_excel(data, sheet_name=None, engine="xlrd")` up to the frames: each sheet's name and
-/// the cells pandas' `XlrdReader.get_sheet_data` hands to its parser, in sheet order.
-pub fn read_workbook(data: [u8]) -> Vec<markitdown.sheet.Sheet> fails { markitdown.core.Error } {
+    let _ = (info.url.is_some(), opts.strict)
     let b = open_workbook(data)?
-    let out: Vec<markitdown.sheet.Sheet> = []
-    let seen: Vec<str> = []
+    let out = std.text.Builder.new()
+    let seen: std.BTreeMap<str, bool> = std.BTreeMap.new()
     for i in 0..b.sheet_names.len() {
         let name = b.sheet_names[i].clone()
         // `sheet_by_name` finds the first sheet of a name, and the dict keeps one entry per name.
         if seen.contains(name) { continue }
-        seen.push(name.clone())
-        let x = first_index(b.sheet_names, name)
-        if x >= b.sheets.len() { fail list_index() }
-        let .Some(sh) = b.sheets.get_view(x) else { fail list_index() }
-        let .Some(s) = sh else { fail list_index() }
-        let rows: Vec<Vec<markitdown.sheet.Cell>> = []
-        for r in 0..s.nrows {
-            if r >= s.types.len() { fail list_index() }
-            let row: Vec<markitdown.sheet.Cell> = []
-            for c in 0..s.types[r].len() {
-                row.push(parse_cell(s.pool[s.values[r][c].to_u64()], s.types[r][c], b.datemode)?)
-            }
-            rows.push(row)
-        }
-        out.push(markitdown.sheet.Sheet { name, rows, keep_blank_edges: true })
+        seen.insert(name.clone(), true)
+        if i >= b.sheets.len() { fail list_index() }
+        // Each sheet's cells are let go once they are written.
+        let .Some(cells) = std.mem.take(mut b.sheets[i]) else { fail list_index() }
+        let sheet = read_frame(cells, name, b.datemode)?
+        out.push_str("## $name\n")
+        sheet.push_markdown(b.texts, mut out)?
+        out.push_byte('\n')
     }
-    if out.is_empty() { fail markitdown.core.failed("ValueError", "Sheet name is an empty list") }
+    if seen.is_empty() { fail markitdown.core.failed("ValueError", "Sheet name is an empty list") }
+    markitdown.core.Converted { markdown: markitdown.core.finish_stripped(move out) }
+}
+
+/// The cells pandas' `XlrdReader.get_sheet_data` hands to its parser. Blank rows and columns at the
+/// end stay, where they become `NaN` rows and `Unnamed: n` columns.
+priv fn read_frame(move x: XSheet, name: str, datemode: u16) -> markitdown.sheet.Sheet fails { markitdown.core.Error } {
+    let out = markitdown.sheet.Sheet.new(name, true)
+    // Nearly always in order already.
+    x.puts.sort_by { a, b => place(a).cmp(place(b)) }
+    let at: u64 = 0
+    for r in 0..x.nrows {
+        if r >= x.lengths.len() { fail list_index() }
+        out.width = std.num.max<u64>(out.width, x.lengths[r].to_u64())
+        while at < x.puts.len() && x.puts[at].row.to_u64() == r {
+            let p = x.puts[at]
+            at += 1
+            if at < x.puts.len() && place(x.puts[at]) == place(p) { continue }
+            out.add(p.column.to_u64(), parse_cell(p.value, p.ty, datemode)?)
+        }
+        out.end_row()
+    }
     out
 }
 
-priv fn first_index(names: Vec<str>, name: str) -> u64 {
-    for i in 0..names.len() {
-        if names[i] == name { return i }
-    }
-    names.len()
-}
+/// Where a cell stands, in reading order.
+priv fn place(p: Put) -> u64 { p.row.to_u64() << 16 | p.column.to_u64() }
 
 /// `_parse_cell` in pandas' `XlrdReader.get_sheet_data`.
 priv fn parse_cell(value: Raw, ty: u8, datemode: u16) -> markitdown.sheet.Cell fails { markitdown.core.Error } {
     if ty == XL_CELL_EMPTY { return .Empty }
     match value {
-        .Text(s) => .Str(s.clone()),
-        .Code(c) => {
-            if ty == XL_CELL_ERROR { .Float(std.f64.from_bits(0x7FF8000000000000)) } else { .Bool(c != 0) }
-        },
+        .Text(t) => .Text(t),
+        .Code(c) => if ty == XL_CELL_ERROR { .Error } else { .Bool(c != 0) },
         .Num(v) => {
             if ty == XL_CELL_DATE { return xldate_cell(v, datemode)? }
             // A number whose XF names a format that does not exist is typed as text, and pandas
@@ -74,7 +67,7 @@ priv fn parse_cell(value: Raw, ty: u8, datemode: u16) -> markitdown.sheet.Cell f
             if ty != XL_CELL_NUMBER { return .Float(v) }
             if v.is_finite() && v.trunc() == v {
                 if v >= -9223372036854775808.0 && v < 9223372036854775808.0 { return .Int(v.to_i64()) }
-                return .BigInt(std.text.fmt_f64_fixed(v, 0))
+                return .BigFloat(v)
             }
             .Float(v)
         },

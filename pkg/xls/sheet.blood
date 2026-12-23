@@ -4,16 +4,15 @@ namespace markitdown.xls
 // `ragged_rows=False`.
 
 /// `Sheet.put_cell_unragged`. `ctype` 255 means "look the type up from the XF".
-priv fn put_cell(mut b: Book, mut sh: XSheet, rowx: u64, colx: u64, ctype: u8, move value: Raw, xf_index: u64) fails { markitdown.core.Error } {
+priv fn put_cell(mut b: Book, mut sh: XSheet, rowx: u64, colx: u64, ctype: u8, value: Raw, xf_index: u64) fails { markitdown.core.Error } {
     let ty = ctype
     if ty == 255 {
         ty = b.xf_types.lookup(xf_index) ?? { fail markitdown.core.failed("KeyError", "$xf_index") }
     }
-    let slot = sh.pool.len().to_u32()
-    if rowx < sh.types.len() && colx < sh.types[rowx].len() {
-        sh.types[rowx][colx] = ty
-        sh.values[rowx][colx] = slot
-        sh.pool.push(value)
+    // Both come from two bytes of the file.
+    let put = Put { value, row: rowx.to_u32(), column: colx.to_u16(), ty }
+    if rowx < sh.lengths.len() && colx < sh.lengths[rowx].to_u64() {
+        sh.puts.push(put)
         return
     }
     let nr = rowx + 1
@@ -30,44 +29,26 @@ priv fn put_cell(mut b: Book, mut sh: XSheet, rowx: u64, colx: u64, ctype: u8, m
     }
     if nr <= sh.nrows {
         // The row exists in xlrd's lists: nrows never exceeds their length.
-        if rowx >= sh.types.len() { fail list_index() }
-        while sh.types[rowx].len() < sh.ncols {
-            sh.types[rowx].push(XL_CELL_EMPTY)
-            sh.values[rowx].push(0)
-        }
+        if rowx >= sh.lengths.len() { fail list_index() }
+        sh.lengths[rowx] = std.num.max<u32>(sh.lengths[rowx], sh.ncols.to_u32())
     } else {
-        for _ in sh.nrows..nr {
-            let trow: Vec<u8> = []
-            let vrow: Vec<u32> = []
-            for _ in 0..sh.ncols {
-                trow.push(XL_CELL_EMPTY)
-                vrow.push(0)
-            }
-            sh.types.push(trow)
-            sh.values.push(vrow)
-        }
+        for _ in sh.nrows..nr { sh.lengths.push(sh.ncols.to_u32()) }
         sh.nrows = nr
     }
-    if rowx >= sh.types.len() || colx >= sh.types[rowx].len() { fail list_index() }
-    sh.types[rowx][colx] = ty
-    sh.values[rowx][colx] = slot
-    sh.pool.push(value)
+    if rowx >= sh.lengths.len() || colx >= sh.lengths[rowx].to_u64() { fail list_index() }
+    sh.puts.push(put)
+}
+
+/// `put_cell` for text.
+priv fn put_text(mut b: Book, mut sh: XSheet, rowx: u64, colx: u64, move text: str, xf_index: u64) fails { markitdown.core.Error } {
+    b.texts.push(move text)
+    put_cell(mut b, mut sh, rowx, colx, XL_CELL_TEXT, .Text((b.texts.len() - 1).to_u32()), xf_index)?
 }
 
 /// `Sheet.tidy_dimensions`, without merged cells (read only with formatting_info).
 priv fn tidy_dimensions(mut sh: XSheet) {
-    let ubound = if sh.first_full_rowx == -2 { sh.nrows.to_i64() } else { sh.first_full_rowx }
-    let rowx: i64 = 0
-    while rowx < ubound {
-        let r = rowx.to_u64()
-        if r < sh.types.len() {
-            while sh.types[r].len() < sh.ncols {
-                sh.types[r].push(XL_CELL_EMPTY)
-                sh.values[r].push(0)
-            }
-        }
-        rowx += 1
-    }
+    let ubound = if sh.first_full_rowx == -2 { sh.nrows } else { std.num.max<i64>(sh.first_full_rowx, 0).to_u64() }
+    for r in 0..std.num.min<u64>(ubound, sh.lengths.len()) { sh.lengths[r] = std.num.max<u32>(sh.lengths[r], sh.ncols.to_u32()) }
 }
 
 /// `unpack_RK`.
@@ -181,11 +162,12 @@ priv fn read_sheet(mut b: Book, mut sh: XSheet) fails { markitdown.core.Error } 
         } else if rc == XL_LABELSST {
             need_exact(data, 10)?
             let idx = i32_at(data, 6).to_i64()
-            let n = b.sst.len().to_i64()
+            let n = (b.sst_end - b.sst_from).to_i64()
             let j = if idx < 0 { idx + n } else { idx }
             if j < 0 || j >= n { fail list_index() }
-            let s = markitdown.sheet.shared_text(b.sst[j.to_u64()], mut b.shared)?
-            put_cell(mut b, mut sh, u16_at(data, 0).to_u64(), u16_at(data, 2).to_u64(), XL_CELL_TEXT, .Text(s), u16_at(data, 4).to_u64())?
+            let at = b.sst_from + j.to_u64()
+            markitdown.sheet.count_shared(b.texts[at], mut b.shared)?
+            put_cell(mut b, mut sh, u16_at(data, 0).to_u64(), u16_at(data, 2).to_u64(), XL_CELL_TEXT, .Text(at.to_u32()), u16_at(data, 4).to_u64())?
         } else if rc == XL_LABEL {
             need(data, 0, 6)?
             let strg = if bv < 80 {
@@ -194,7 +176,7 @@ priv fn read_sheet(mut b: Book, mut sh: XSheet) fails { markitdown.core.Error } 
             } else {
                 unpack_unicode(data, 6, 2)?
             }
-            put_cell(mut b, mut sh, u16_at(data, 0).to_u64(), u16_at(data, 2).to_u64(), XL_CELL_TEXT, .Text(strg), u16_at(data, 4).to_u64())?
+            put_text(mut b, mut sh, u16_at(data, 0).to_u64(), u16_at(data, 2).to_u64(), strg, u16_at(data, 4).to_u64())?
         } else if rc == XL_RSTRING {
             need(data, 0, 6)?
             let pos: i64 = 0
@@ -218,7 +200,7 @@ priv fn read_sheet(mut b: Book, mut sh: XSheet) fails { markitdown.core.Error } 
                 }
             }
             if pos != data.len().to_i64() { fail assertion() }
-            put_cell(mut b, mut sh, u16_at(data, 0).to_u64(), u16_at(data, 2).to_u64(), XL_CELL_TEXT, .Text(strg), u16_at(data, 4).to_u64())?
+            put_text(mut b, mut sh, u16_at(data, 0).to_u64(), u16_at(data, 2).to_u64(), strg, u16_at(data, 4).to_u64())?
         } else if rc == XL_RK {
             need(data, 0, 6)?
             let d = unpack_rk(pyslice(data, 6, 10))?
@@ -360,7 +342,7 @@ priv fn old_record(mut b: Book, mut sh: XSheet, rc: u16, data: Vec<u8>) fails { 
         let enc = encoding(mut b)?
         let strg = unpack_string(data, 7, enc, 1)?
         let xfx = fixed_biff2_xfindex(mut b, mut sh, data[4..7], .None)?
-        put_cell(mut b, mut sh, u16_at(data, 0).to_u64(), u16_at(data, 2).to_u64(), XL_CELL_TEXT, .Text(strg), xfx)?
+        put_text(mut b, mut sh, u16_at(data, 0).to_u64(), u16_at(data, 2).to_u64(), strg, xfx)?
     } else if rc == XL_BOOLERR_B2 {
         need_exact(data, 9)?
         let cellty = if data[8] != 0 { XL_CELL_ERROR } else { XL_CELL_BOOLEAN }
@@ -409,13 +391,13 @@ priv fn formula(mut b: Book, mut sh: XSheet, data: Vec<u8>) fails { markitdown.c
                 data2 = r3.data
             }
             let strg = string_record_contents(mut b, data2)?
-            put_cell(mut b, mut sh, rowx, colx, XL_CELL_TEXT, .Text(strg), xf_index)?
+            put_text(mut b, mut sh, rowx, colx, strg, xf_index)?
         } else if first_byte == 1 {
             put_cell(mut b, mut sh, rowx, colx, XL_CELL_BOOLEAN, .Code(result[2]), xf_index)?
         } else if first_byte == 2 {
             put_cell(mut b, mut sh, rowx, colx, XL_CELL_ERROR, .Code(result[2]), xf_index)?
         } else if first_byte == 3 {
-            put_cell(mut b, mut sh, rowx, colx, XL_CELL_TEXT, .Text(""), xf_index)?
+            put_text(mut b, mut sh, rowx, colx, "", xf_index)?
         } else {
             fail xlrd_error("unexpected special case (${hex(first_byte.to_u64(), 2)}) in FORMULA")
         }

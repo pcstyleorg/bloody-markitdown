@@ -6,7 +6,6 @@ namespace markitdown.xlsx
 /// What the rows of a workbook's sheets are read with.
 priv struct Context {
     schema: Schema
-    strings: Vec<str>
     styles: DateStyles
     /// Day zero of the workbook's dates, in days since 1970-01-01.
     epoch: i64
@@ -161,22 +160,41 @@ priv fn run_text(d: markitdown.xmldom.Doc, id: u64) -> str {
     if last_child(d, id, "t") is .Some(t) { node_text(d, t, .ElementTree) ?? "" } else { "" }
 }
 
+/// The text of a workbook's cells.
+priv struct Texts {
+    /// The shared strings, then what the sheet being read holds itself.
+    list: Vec<str>
+    shared: u64
+    /// The bytes of shared strings in the cells so far.
+    used: u64 = 0
+}
+
+/// A cell with text of its own.
+priv fn Texts.add(mut t: Texts, move text: str) -> markitdown.sheet.Cell {
+    t.list.push(move text)
+    .Text((t.list.len() - 1).to_u32())
+}
+
 /// The rows read so far.
 priv struct Rows {
-    rows: Vec<Vec<markitdown.sheet.Cell>> = []
+    sheet: markitdown.sheet.Sheet
+    /// The cells of the row being read, and the column of each.
+    cells: Vec<markitdown.sheet.Cell> = []
+    columns: Vec<u64> = []
+    /// The same cells in their places.
+    row: Vec<markitdown.sheet.Cell> = []
     /// Empty rows since the last one with data. They only count when more data follows.
     blanks: u64 = 0
     /// The number of the next row, as `_cells_by_row` counts them.
     next: i64 = 1
     /// The number of the last `row` element.
     current: i64 = 0
-    width: u64 = 0
 }
 
-/// The rows pandas gets from a worksheet: `OpenpyxlReader.get_sheet_data`. `shared` counts the
-/// bytes of shared strings in the workbook's cells.
-priv fn read_rows(c: Context, data: [u8], mut shared: u64) -> Vec<Vec<markitdown.sheet.Cell>> fails { markitdown.core.Error } {
-    let out = Rows {}
+/// The rows pandas gets from a worksheet: `OpenpyxlReader.get_sheet_data`.
+priv fn read_rows(c: Context, name: str, data: [u8], mut texts: Texts) -> markitdown.sheet.Sheet fails { markitdown.core.Error } {
+    let out = Rows { sheet: markitdown.sheet.Sheet.new(name, false) }
+    texts.list.truncate(texts.shared)
     let stream = new_stream(data)?
     let r = new_recorder()
     loop {
@@ -184,12 +202,12 @@ priv fn read_rows(c: Context, data: [u8], mut shared: u64) -> Vec<Vec<markitdown
         if e is .End { break }
         if record(mut r, move e, HANDLED) is .Some(id) {
             if r.doc.uri(id) == "" && names_one_of(HANDLED, r.doc.local(id)) {
-                if r.doc.local(id) == "row" { read_row(c, r.doc, id, mut out, mut shared)? } else { check_property(c.schema, r.doc, id)? }
+                if r.doc.local(id) == "row" { read_row(c, r.doc, id, mut out, mut texts)? } else { check_property(c.schema, r.doc, id)? }
                 forget(mut r, id)
             }
         }
     }
-    out.rows
+    move out.sheet
 }
 
 /// The dispatch in `WorkSheetParser.parse` for everything but rows.
@@ -221,56 +239,51 @@ priv fn whole_text(n: Whole) -> str {
 }
 
 /// `parse_row`, then what `_cells_by_row`, `_get_row` and pandas do with the row.
-priv fn read_row(c: Context, d: markitdown.xmldom.Doc, id: u64, mut out: Rows, mut shared: u64) fails { markitdown.core.Error } {
+priv fn read_row(c: Context, d: markitdown.xmldom.Doc, id: u64, mut out: Rows, mut texts: Texts) fails { markitdown.core.Error } {
     if attribute(d, id, "r") is .Some(r) { out.current = row_number(r)? } else { out.current = out.current.saturating_add(1) }
-    let row: Vec<markitdown.sheet.Cell> = []
     let column: u64 = 0
-    let columns: Vec<u64> = []
-    let cells: Vec<markitdown.sheet.Cell> = []
+    out.cells.clear()
+    out.columns.clear()
+    out.row.clear()
     let at = d.first_child(id)
     while at is .Some(e) {
         at = d.next(e)
         if !(d.kind(e) is .Element) { continue }
-        cells.push(read_cell(c, d, e, mut column, mut shared)?)
-        columns.push(column)
+        out.cells.push(read_cell(c, d, e, mut column, mut texts)?)
+        out.columns.push(column)
     }
     // Rows that go backwards are dropped.
     if out.next > out.current { return }
     // The row is as wide as its last element says; a cell that repeats replaces the earlier one.
-    for i in 0..cells.len() {
-        if columns[i] > column { continue }
-        let place = columns[i] - 1
-        let blank = is_empty_cell(cells[i])
-        if place >= row.len() {
-            if blank { continue }
-            row.reserve(place + 1 - row.len())
-            while row.len() < place { row.push(.Empty) }
-            row.push(cells[i].clone())
-        } else {
-            row[place] = cells[i].clone()
+    for i in 0..out.cells.len() {
+        if out.columns[i] > column { continue }
+        let place = out.columns[i] - 1
+        // An empty string and no value come to the same.
+        let cell = if out.cells[i] is .Text(t) && texts.list[t.to_u64()].is_empty() { markitdown.sheet.Cell.Empty } else { out.cells[i] }
+        if place < out.row.len() {
+            out.row[place] = cell
+        } else if !(cell is .Empty) {
+            while out.row.len() < place { out.row.push(.Empty) }
+            out.row.push(cell)
         }
     }
-    while row.len() > 0 && is_empty_cell(row[row.len() - 1]) { row.truncate(row.len() - 1) }
+    let width = out.row.len()
+    while width > 0 && out.row[width - 1] is .Empty { width -= 1 }
     out.blanks = out.blanks.saturating_add((out.current - out.next).to_u64())
     out.next = out.current.saturating_add(1)
-    if row.is_empty() {
+    if width == 0 {
         out.blanks = out.blanks.saturating_add(1)
         return
     }
-    out.width = std.num.max<u64>(out.width, row.len())
-    let height = out.blanks.saturating_add(out.rows.len() + 1)
-    if height > MAX_SHEET_CELLS / out.width { fail markitdown.core.failed("MemoryError", "a sheet of $height rows and ${out.width} columns") }
-    for _ in 0..out.blanks { out.rows.push([]) }
+    width = std.num.max<u64>(width, out.sheet.width)
+    let height = out.blanks.saturating_add(out.sheet.height() + 1)
+    if height > MAX_SHEET_CELLS / width { fail markitdown.core.failed("MemoryError", "a sheet of $height rows and $width columns") }
+    for _ in 0..out.blanks { out.sheet.end_row() }
     out.blanks = 0
-    out.rows.push(move row)
-}
-
-priv fn is_empty_cell(c: markitdown.sheet.Cell) -> bool {
-    match c {
-        .Empty => true,
-        .Str(text) => text.is_empty(),
-        _ => false,
+    for i in 0..out.row.len() {
+        if !(out.row[i] is .Empty) { out.sheet.add(i, out.row[i]) }
     }
+    out.sheet.end_row()
 }
 
 /// A row's `r`, which some programs write as `1.0`.
@@ -285,7 +298,7 @@ priv fn float_error(text: str) -> markitdown.core.Error { value_error("could not
 
 /// `parse_cell` and pandas' `_convert_cell`. `column` is the previous cell's column on the way
 /// in, and this one's on the way out.
-priv fn read_cell(c: Context, d: markitdown.xmldom.Doc, id: u64, mut column: u64, mut shared: u64) -> markitdown.sheet.Cell fails { markitdown.core.Error } {
+priv fn read_cell(c: Context, d: markitdown.xmldom.Doc, id: u64, mut column: u64, mut texts: Texts) -> markitdown.sheet.Cell fails { markitdown.core.Error } {
     let kind = attribute(d, id, "t") ?? "n"
     let style = Whole.Small(0)
     if attribute(d, id, "s") is .Some(s) {
@@ -303,21 +316,23 @@ priv fn read_cell(c: Context, d: markitdown.xmldom.Doc, id: u64, mut column: u64
     let .Some(v) = value else {
         if kind != "inlineStr" { return .Empty }
         let .Some(is) = first_main(d, id, "is") else { return .Empty }
-        return .Str(rich_text(c.schema, d, is)?)
+        return texts.add(rich_text(c.schema, d, is)?)
     }
     match kind {
-        "n" => number_cell(c, v, style)?,
+        "n" => number_cell(c, v, style, mut texts)?,
         "s" => {
             let .Some(n) = parse_int(v) else { fail int_error(v) }
-            .Str(markitdown.sheet.shared_text(c.strings[python_index(n, c.strings.len())?], mut shared)?)
+            let at = python_index(n, texts.shared)?
+            markitdown.sheet.count_shared(texts.list[at], mut texts.used)?
+            .Text(at.to_u32())
         },
         "b" => {
             let .Some(n) = parse_int(v) else { fail int_error(v) }
             .Bool(n != Whole.Small(0))
         },
         "d" => from_iso8601(v)?,
-        "e" => .Error(v),
-        _ => .Str(v),
+        "e" => .Error,
+        _ => texts.add(v),
     }
 }
 
@@ -331,7 +346,7 @@ priv fn first_main(d: markitdown.xmldom.Doc, id: u64, name: str) -> Option<u64> 
     .None
 }
 
-priv fn number_cell(c: Context, text: str, style: Whole) -> markitdown.sheet.Cell fails { markitdown.core.Error } {
+priv fn number_cell(c: Context, text: str, style: Whole, mut texts: Texts) -> markitdown.sheet.Cell fails { markitdown.core.Error } {
     let number: Number = if text.contains(".") || text.contains("E") || text.contains("e") {
         let .Some(x) = parse_float(text) else { fail float_error(text) }
         .Float(x)
@@ -340,11 +355,14 @@ priv fn number_cell(c: Context, text: str, style: Whole) -> markitdown.sheet.Cel
         .Int(n)
     }
     if is_date_style(c.styles, style) {
-        return from_excel(number, c.epoch, is_duration_style(c.styles, style)) ?? markitdown.sheet.Cell.Error("#VALUE!")
+        return from_excel(number, c.epoch, is_duration_style(c.styles, style)) ?? markitdown.sheet.Cell.Error
     }
     match number {
         .Int(.Small(n)) => .Int(n),
-        .Int(.Big(digits)) => .BigInt(digits),
+        .Int(.Big(digits)) => {
+            texts.list.push(digits)
+            .BigInt((texts.list.len() - 1).to_u32())
+        },
         .Float(x) => {
             if x.is_infinite() { fail markitdown.core.failed("OverflowError", "cannot convert float infinity to integer") }
             .Float(x)

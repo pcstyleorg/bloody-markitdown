@@ -51,63 +51,14 @@ priv fn py_timedelta(t: i64) -> str {
     "$day $unit, $rest"
 }
 
-/// The finest part any of the values needs: 0 for whole seconds, 3 or 6 digits.
-priv fn fraction_digits(values: Vec<Option<i64>>) -> u64 {
-    let digits: u64 = 0
-    for v in values {
-        if v is .Some(t) {
-            if t % 1_000 != 0 { return 6 }
-            if t % 1_000_000 != 0 { digits = 3 }
-        }
-    }
-    digits
-}
-
-priv fn whole_days(values: Vec<Option<i64>>) -> bool {
-    for v in values {
-        if v is .Some(t) {
-            if t % DAY_MICROS != 0 { return false }
-        }
-    }
-    true
-}
-
-/// `DatetimeArray._format_native_types`: one format for the whole column.
-priv fn datetime_texts(values: Vec<Option<i64>>) -> Vec<str> {
-    let dates_only = whole_days(values)
-    let digits = fraction_digits(values)
-    let out: Vec<str> = Vec.with_capacity(values.len())
-    for v in values {
-        let .Some(t) = v else {
-            out.push("NaT")
-            continue
-        }
-        let day = floor_div(t, DAY_MICROS)
-        let rest = t - day * DAY_MICROS
-        let text = date_text(day)
-        if !dates_only { text.push(" ${clock_text(rest)}") }
-        if digits == 3 { text.push(".${padded(rest % 1_000_000 / 1_000, 3)}") }
-        if digits == 6 { text.push(".${padded(rest % 1_000_000, 6)}") }
-        out.push(move text)
-    }
-    out
-}
-
-/// `get_format_timedelta64`: one format for the whole column.
-priv fn timedelta_texts(values: Vec<Option<i64>>) -> Vec<str> {
-    let days_only = whole_days(values)
-    let fraction = fraction_digits(values) > 0
-    let out: Vec<str> = Vec.with_capacity(values.len())
-    for v in values {
-        let .Some(t) = v else {
-            out.push("NaT")
-            continue
-        }
-        let text = if days_only { "${t / DAY_MICROS} days" } else { long_timedelta(t) }
-        if fraction && t % 1_000_000 == 0 { text.push(".000000") }
-        out.push(move text)
-    }
-    out
+/// One date of a column, of which all have times or none, and all as many decimals.
+priv fn push_datetime(mut out: std.text.Builder, t: i64, dates_only: bool, digits: u64) {
+    let day = floor_div(t, DAY_MICROS)
+    let rest = t - day * DAY_MICROS
+    out.push_str(date_text(day))
+    if !dates_only { out.push_str(" ${clock_text(rest)}") }
+    if digits == 3 { out.push_str(".${padded(rest % 1_000_000 / 1_000, 3)}") }
+    if digits == 6 { out.push_str(".${padded(rest % 1_000_000, 6)}") }
 }
 
 /// `str` of a pandas `Timedelta`: `1 days 02:03:04`, with microseconds when there are any.

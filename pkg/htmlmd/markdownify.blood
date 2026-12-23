@@ -111,7 +111,7 @@ priv fn process_text(dom: markitdown.html.Dom, id: u64, parents: Parents, frame:
     let alone = is_falsy(dom, node.prev) && is_falsy(dom, node.next)
     if frame + (if alone { 2 } else { 3 }) > RECURSION_LIMIT { fail recursion_error() }
 
-    let text = normalize_text(node.text, !parents.pre, !parents.noformat)
+    let text = normalize_text(node.text, !parents.pre, !parents.noformat, '\n')
     let in_block = is_block(dom, node.parent)
     if is_block_or_pre(dom, node.prev) || (in_block && is_falsy(dom, node.prev)) {
         text = text[text.skip_bytes(0, { b => is_ascii_blank(b) })..].clone()
@@ -122,10 +122,19 @@ priv fn process_text(dom: markitdown.html.Dom, id: u64, parents: Parents, frame:
     text
 }
 
-/// With `collapse`, turns each run of spaces, tabs and line ends into one newline if it has a line
-/// end and one space if not. With `escape`, puts a backslash before `*` and `_`.
-priv fn normalize_text(text: str, collapse: bool, escape: bool) -> str {
+/// Writes what `text` reads as in the only text node of a table cell. It has to come without
+/// whitespace at either end.
+pub fn push_cell_text(mut out: std.text.Builder, text: str) { push_normalized(mut out, text, true, true, ' ') }
+
+priv fn normalize_text(text: str, collapse: bool, escape: bool, line_end: std.text.Ascii) -> str {
     let out = std.text.Builder.with_capacity(text.len())
+    push_normalized(mut out, text, collapse, escape, line_end)
+    out.finish()
+}
+
+/// With `collapse`, turns each run of spaces, tabs and line ends into one `line_end` if it has a
+/// line end and one space if not. With `escape`, puts a backslash before `*` and `_`.
+priv fn push_normalized(mut out: std.text.Builder, text: str, collapse: bool, escape: bool, line_end: std.text.Ascii) {
     let at: u64 = 0
     while at < text.len() {
         let end = text.skip_bytes(at, { b => !is_ascii_blank(b) && b != '*' && b != '_' })
@@ -143,14 +152,13 @@ priv fn normalize_text(text: str, collapse: bool, escape: bool) -> str {
             if !collapse {
                 out.push_str(run)
             } else if run.contains("\n") || run.contains("\r") {
-                out.push_byte('\n')
+                out.push_ascii(line_end)
             } else {
                 out.push_byte(' ')
             }
             at = end
         }
     }
-    out.finish()
 }
 
 priv fn is_ascii_blank(b: u8) -> bool { b == ' ' || b == '\t' || b == '\r' || b == '\n' }
@@ -370,7 +378,7 @@ priv fn convert_dt(text: str, parents: Parents) -> str {
 }
 
 /// `re_all_whitespace.sub(' ', text)`.
-priv fn spaces_collapsed(text: str) -> str { normalize_text(text, true, false).replace("\n", " ") }
+priv fn spaces_collapsed(text: str) -> str { normalize_text(text, true, false, ' ') }
 
 priv fn convert_heading(name: str, move text: str, parents: Parents) -> str fails { markitdown.core.Error } {
     let end: u64 = 1

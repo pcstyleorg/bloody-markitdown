@@ -1,6 +1,37 @@
 namespace markitdown.sheet
 
-/// The column labels as `to_html` prints them, from the first row.
+/// A header cell as pandas holds it once `read_excel` has converted it. An empty cell is `""`.
+@derive(Eq, Show)
+priv enum Val {
+    Nan
+    Str(str)
+    Int(i64)
+    Big(str)
+    Float(f64)
+    Bool(bool)
+    DateTime(i64)
+    Date(i64)
+    Time(i64)
+    Delta(i64)
+}
+
+/// Python's `str` of a value.
+priv fn py_str(v: Val) -> str {
+    match v {
+        .Nan => "nan",
+        .Str(text) => text.clone(),
+        .Int(n) => "$n",
+        .Big(digits) => digits.clone(),
+        .Float(x) => float_repr(x),
+        .Bool(b) => if b { "True" } else { "False" },
+        .DateTime(t) => py_datetime(t),
+        .Date(d) => date_text(d),
+        .Time(t) => time_text(t),
+        .Delta(t) => py_timedelta(t),
+    }
+}
+
+/// The column labels as `to_html` prints them, from the first row. `height` counts the rows below.
 priv fn header_labels(move row: Vec<Val>, height: u64, sheet: str) -> Vec<str> fails { markitdown.core.Error } {
     if row[0] is .Str(text) { row[0] = .Str(without_bom(text, sheet)?) }
     let unnamed: Vec<bool> = [v == Val.Str("") for v in row]
@@ -62,7 +93,6 @@ priv fn hash_key(v: Val) -> str {
         .Time(_) => "t${py_str(v)}",
         .Delta(_) => "x${py_str(v)}",
         .Nan => "nan",
-        .Nothing => "none",
     }
 }
 
