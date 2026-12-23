@@ -110,6 +110,35 @@ priv fn bytes_repr(d: [u8]) -> str {
     out.to_str() ?? ""
 }
 
+/// Python's `repr(str)`. Of the characters past ASCII only the C1 controls are escaped.
+priv fn py_repr(s: str) -> str {
+    let quote: u8 = if s.contains("'") && !s.contains("\"") { '"' } else { '\'' }
+    let out = std.bytes.Bytes.new()
+    out.push_byte(quote)
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        if d.c == quote.to_u32() || d.c == '\\' {
+            out.push_byte('\\')
+            out.push_byte(d.c.to_u8())
+        } else if d.c == '\t' {
+            out.push_str("\\t")
+        } else if d.c == '\n' {
+            out.push_str("\\n")
+        } else if d.c == '\r' {
+            out.push_str("\\r")
+        } else if d.c < 0x20 || (d.c >= 0x7F && d.c <= 0xA0) {
+            out.push_str("\\x")
+            push_hex2(mut out, d.c.to_u8())
+        } else {
+            out.push_str(s[at..at + d.len])
+        }
+        at += d.len
+    }
+    out.push_byte(quote)
+    out.to_str() ?? ""
+}
+
 priv fn push_hex2(mut out: std.bytes.Bytes, b: u8) {
     let digits = b"0123456789abcdef"
     out.push_byte(digits[(b >> 4).to_u64()])

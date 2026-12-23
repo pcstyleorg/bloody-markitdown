@@ -1,0 +1,1 @@
+ERR TypeError: bad operand type for unary -: 'str'

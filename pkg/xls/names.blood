@@ -1,0 +1,576 @@
+namespace markitdown.xls
+
+// `names_epilogue` in `xlrd/book.py` and `evaluate_name_formula` in `xlrd/formula.py`. Defined names
+// never reach the cells, but a formula xlrd cannot evaluate stops the whole load, in valid
+// workbooks too. So this keeps of an operand only what can make a later step fail: its kind and
+// value, and of a reference only which parts are relative. What xlrd logs is left out.
+
+/// `xlrd.book.Name`, as NAME records define it.
+priv struct Name {
+    is_macro: bool
+    binary: bool
+    extern_sheet: u64
+    sheet: u64
+    formula: Vec<u8>
+    formula_len: i64
+    /// An index into the sheets, or a negative number for no single sheet.
+    scope: i64 = 0
+    evaluated: bool = false
+    any_err: bool = false
+    stack: Vec<Operand> = []
+}
+
+@derive(Copy, Eq, Show)
+priv enum Kind { Rel, Ref, Unknown, Text, Num, Bool, Err, Missing }
+
+/// The value of an operand, by the Python type that holds it.
+@derive(Eq, Show)
+priv enum NameValue {
+    Nothing
+    Float(f64)
+    Int(i64)
+    Str(str)
+    /// A list of references: for each, a bit for every part that is relative.
+    Refs(Vec<u8>)
+}
+
+@derive(Eq, Show)
+priv struct Operand {
+    kind: Kind
+    value: NameValue = .Nothing
+}
+
+priv const UNKNOWN: Operand = Operand { kind: .Unknown }
+
+/// How deep names may refer to each other: `STACK_PANIC_LEVEL`.
+priv const MAX_NAME_LEVEL: u64 = 10
+
+/// `sztab3` for BIFF 5 and 7, and `sztab4` for BIFF 8: the size of each token, -1 when it varies,
+/// and -2 where the version has no such token.
+priv const SIZES_7: [i64; 64] = [-2, 5, 5, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -2, -1, -2, -2, 2, 2, 3, 9, 9, 3, 4, 15, 4, 7, 7, 7, 7, 3, 4, 7, 4, 7, 3, 3, -2, -2, -2, -2, -2, -2, -2, -2, -2, 25, 18, 21, 18, 21, -2, -2]
+priv const SIZES_8: [i64; 64] = [-2, 5, 5, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -2, -2, 2, 2, 3, 9, 9, 3, 4, 5, 5, 9, 7, 7, 7, 3, 5, 9, 5, 9, 3, 3, -2, -2, -2, -2, -2, -2, -2, -2, -2, 7, 7, 11, 7, 11, -2, -2]
+
+/// `onames`.
+priv const TOKEN_NAMES: [str; 64] = ["Unk00", "Exp", "Tbl", "Add", "Sub", "Mul", "Div", "Power", "Concat", "LT", "LE", "EQ", "GE", "GT", "NE", "Isect", "List", "Range", "Uplus", "Uminus", "Percent", "Paren", "MissArg", "Str", "Extended", "Attr", "Sheet", "EndSheet", "Err", "Bool", "Int", "Num", "Array", "Func", "FuncVar", "Name", "Ref", "Area", "MemArea", "MemErr", "MemNoMem", "MemFunc", "RefErr", "AreaErr", "RefN", "AreaN", "MemAreaN", "MemNoMemN", "", "", "", "", "", "", "", "", "FuncCE", "NameX", "Ref3d", "Area3d", "RefErr3d", "AreaErr3d", "", ""]
+
+/// `func_defs`: the number of each function, and the fewest and most arguments it takes.
+priv const FUNCTIONS: [(u64, u64, u64); 260] = [
+    (0, 0, 30), (1, 2, 3), (2, 1, 1), (3, 1, 1), (4, 0, 30), (5, 1, 30), (6, 1, 30), (7, 1, 30), (8, 0, 1), (9, 0, 1), (10, 0, 0), (11, 2, 30), (12, 1, 30), (13, 1, 2),
+    (14, 2, 3), (15, 1, 1), (16, 1, 1), (17, 1, 1), (18, 1, 1), (19, 0, 0), (20, 1, 1), (21, 1, 1), (22, 1, 1), (23, 1, 1), (24, 1, 1), (25, 1, 1), (26, 1, 1), (27, 2, 2),
+    (28, 2, 3), (29, 2, 4), (30, 2, 2), (31, 3, 3), (32, 1, 1), (33, 1, 1), (34, 0, 0), (35, 0, 0), (36, 1, 30), (37, 1, 30), (38, 1, 1), (39, 2, 2), (40, 3, 3), (41, 3, 3),
+    (42, 3, 3), (43, 3, 3), (44, 3, 3), (45, 3, 3), (46, 1, 30), (47, 3, 3), (48, 2, 2), (49, 1, 4), (50, 1, 4), (51, 1, 4), (52, 1, 4), (56, 3, 5), (57, 3, 5), (58, 3, 5),
+    (59, 3, 5), (60, 3, 6), (61, 3, 3), (62, 1, 2), (63, 0, 0), (64, 2, 3), (65, 3, 3), (66, 3, 3), (67, 1, 1), (68, 1, 1), (69, 1, 1), (70, 1, 2), (71, 1, 1), (72, 1, 1),
+    (73, 1, 1), (74, 0, 0), (75, 1, 1), (76, 1, 1), (77, 1, 1), (78, 3, 5), (82, 2, 3), (83, 1, 1), (86, 1, 1), (92, 4, 4), (97, 2, 2), (98, 1, 1), (99, 1, 1), (100, 2, 30),
+    (101, 3, 4), (102, 3, 4), (105, 1, 1), (109, 1, 2), (111, 1, 1), (112, 1, 1), (113, 1, 1), (114, 1, 1), (115, 1, 2), (116, 1, 2), (117, 2, 2), (118, 1, 1), (119, 4, 4), (120, 3, 4),
+    (121, 1, 1), (124, 2, 3), (125, 1, 2), (126, 1, 1), (127, 1, 1), (128, 1, 1), (129, 1, 1), (130, 1, 1), (131, 1, 1), (140, 1, 1), (141, 1, 1), (142, 3, 3), (143, 4, 4), (144, 4, 5),
+    (148, 1, 2), (162, 1, 1), (163, 1, 1), (164, 1, 1), (165, 2, 2), (167, 4, 6), (168, 4, 6), (169, 0, 30), (183, 0, 30), (184, 1, 1), (189, 3, 3), (190, 1, 1), (193, 1, 30), (194, 1, 30),
+    (195, 3, 3), (196, 3, 3), (197, 1, 2), (198, 1, 1), (199, 3, 3), (204, 1, 2), (205, 2, 3), (206, 2, 3), (207, 4, 4), (208, 1, 2), (209, 1, 2), (210, 3, 3), (211, 1, 1), (212, 2, 2),
+    (213, 2, 2), (214, 1, 1), (215, 1, 1), (216, 2, 3), (219, 2, 5), (220, 2, 3), (221, 0, 0), (222, 5, 7), (227, 1, 30), (228, 1, 30), (229, 1, 1), (230, 1, 1), (231, 1, 1), (232, 1, 1),
+    (233, 1, 1), (234, 1, 1), (235, 3, 3), (244, 1, 1), (247, 4, 5), (252, 2, 2), (261, 1, 1), (269, 1, 30), (270, 3, 5), (271, 1, 1), (272, 3, 5), (273, 4, 4), (274, 2, 2), (275, 2, 2),
+    (276, 2, 2), (277, 3, 3), (278, 3, 3), (279, 1, 1), (280, 3, 3), (281, 3, 3), (282, 3, 3), (283, 1, 1), (284, 1, 1), (285, 2, 2), (286, 4, 4), (287, 3, 3), (288, 2, 2), (289, 4, 4),
+    (290, 3, 3), (291, 3, 3), (292, 3, 3), (293, 4, 4), (294, 1, 1), (295, 3, 3), (296, 1, 1), (297, 3, 3), (298, 1, 1), (299, 2, 2), (300, 3, 3), (301, 3, 3), (302, 4, 4), (303, 2, 2),
+    (304, 2, 2), (305, 2, 2), (306, 2, 2), (307, 2, 2), (308, 2, 2), (309, 3, 3), (310, 2, 2), (311, 2, 2), (312, 2, 2), (313, 2, 2), (314, 2, 2), (315, 2, 2), (316, 4, 4), (317, 3, 4),
+    (318, 1, 30), (319, 1, 30), (320, 1, 30), (321, 0, 30), (322, 1, 30), (323, 1, 30), (324, 2, 3), (325, 2, 2), (326, 2, 2), (327, 2, 2), (328, 2, 2), (329, 2, 3), (330, 1, 30), (331, 2, 2),
+    (332, 2, 2), (336, 0, 30), (337, 2, 2), (342, 1, 1), (343, 1, 1), (344, 2, 30), (345, 2, 3), (346, 2, 2), (347, 1, 1), (350, 4, 4), (351, 3, 3), (352, 1, 1), (353, 2, 2), (354, 1, 2),
+    (358, 2, 2), (359, 1, 2), (360, 1, 1), (361, 1, 30), (362, 1, 30), (363, 1, 30), (364, 1, 30), (365, 1, 30), (366, 1, 30), (367, 1, 30), (368, 1, 1), (369, 1, 1), (370, 1, 1), (371, 1, 1),
+    (372, 1, 1), (373, 1, 1), (374, 1, 1), (375, 1, 1), (376, 1, 1), (377, 1, 1), (378, 1, 1), (379, 2, 5),
+]
+
+priv fn formula_error(message: str) -> markitdown.core.Error { markitdown.core.failed("FormulaError", message) }
+
+priv fn type_error(message: str) -> markitdown.core.Error { markitdown.core.failed("TypeError", message) }
+
+/// `func_defs[id]`: the fewest and most arguments of a function.
+priv fn arguments_of(id: u64) -> Option<(u64, u64)> {
+    for f in FUNCTIONS {
+        if f.0 == id { return .Some((f.1, f.2)) }
+    }
+    .None
+}
+
+/// Python's `names[i]`, where a negative index counts from the end.
+priv fn name_index(b: Book, i: i64) -> u64 fails { markitdown.core.Error } {
+    let n = b.names.len().to_i64()
+    let j = if i < 0 { i + n } else { i }
+    if j < 0 || j >= n { fail list_index() }
+    j.to_u64()
+}
+
+/// `names_epilogue`, up to the maps by name.
+priv fn names_epilogue(mut b: Book) fails { markitdown.core.Error } {
+    for i in 0..b.names.len() {
+        let scope: i64 = -1
+        if b.biff_version >= 80 {
+            let n = b.names[i].sheet
+            if n > b.all_sheets.len() {
+                scope = -3
+            } else if n > 0 {
+                scope = b.all_sheets[n - 1]
+                if scope == -1 { scope = -2 }
+            }
+        } else if b.names[i].extern_sheet != 0 {
+            let n = b.names[i].extern_sheet
+            let .Some(sheet) = b.extern_names.get_view(n) else { fail markitdown.core.failed("KeyError", "$n") }
+            scope = -2
+            // Of sheets with the same name, the last one counts.
+            for s in 0..b.sheet_names.len() {
+                if b.sheet_names[s] == sheet { scope = s.to_i64() }
+            }
+        }
+        b.names[i].scope = scope
+    }
+    for i in 0..b.names.len() {
+        if b.names[i].is_macro || b.names[i].binary || b.names[i].evaluated { continue }
+        evaluate_name(mut b, i, 0)?
+    }
+}
+
+priv fn pop(mut stack: Vec<Operand>) -> Operand fails { markitdown.core.Error } { stack.try_pop() ?? { fail assertion() } }
+
+/// Python's `type(v).__name__`.
+priv fn type_name(v: NameValue) -> str {
+    match v {
+        .Nothing => "NoneType",
+        .Float(_) => "float",
+        .Int(_) => "int",
+        .Str(_) => "str",
+        .Refs(_) => "list",
+    }
+}
+
+priv fn number_of(v: NameValue) -> Option<f64> {
+    match v {
+        .Float(x) => .Some(x),
+        .Int(n) => .Some(n.to_f64()),
+        _ => .None,
+    }
+}
+
+/// `num2strg`.
+priv fn number_text(v: NameValue) -> NameValue {
+    match v {
+        .Float(x) => {
+            let s = markitdown.sheet.float_repr(x)
+            .Str(if s.ends_with(".0") { s[..s.len() - 2].clone() } else { s })
+        },
+        .Int(n) => .Str("$n"),
+        // A list of references as text: what it says is not needed, only that it is no number.
+        .Refs(_) => .Str("[Ref3D]"),
+        _ => v.clone(),
+    }
+}
+
+/// Python's `a op b` for the arithmetic operators. A negative number to a fractional power is a
+/// complex number to Python, and unknown here.
+priv fn arithmetic(op: u8, a: NameValue, b: NameValue) -> NameValue fails { markitdown.core.Error } {
+    let sign = match op { 3 => "+", 4 => "-", 5 => "*", 6 => "/", _ => "** or pow()" }
+    let (.Some(x), .Some(y)) = (number_of(a), number_of(b)) else {
+        if op == 3 {
+            if a is .Str(s) {
+                if b is .Str(t) { return .Str("$s$t") }
+                fail type_error("can only concatenate str (not \"${type_name(b)}\") to str")
+            }
+            if a is .Refs(s) {
+                if b is .Refs(t) {
+                    let both = s.clone()
+                    push_bytes(mut both, t)
+                    return .Refs(both)
+                }
+                fail type_error("can only concatenate list (not \"${type_name(b)}\") to list")
+            }
+        }
+        if op == 5 {
+            // A sequence times something, where a sequence on the right is asked last.
+            let by = if number_of(a).is_some() { type_name(a) } else { type_name(b) }
+            if by == "int" { return .Nothing }
+            fail type_error("can't multiply sequence by non-int of type '$by'")
+        }
+        fail type_error("unsupported operand type(s) for $sign: '${type_name(a)}' and '${type_name(b)}'")
+    }
+    let whole = a is .Int(_) && b is .Int(_)
+    match op {
+        3 => if whole { whole_number(x + y) } else { .Float(x + y) },
+        4 => if whole { whole_number(x - y) } else { .Float(x - y) },
+        5 => if whole { whole_number(x * y) } else { .Float(x * y) },
+        6 => {
+            if y == 0.0 { fail markitdown.core.failed("ZeroDivisionError", if whole { "division by zero" } else { "float division by zero" }) }
+            .Float(x / y)
+        },
+        _ => {
+            if x == 0.0 && y < 0.0 { fail markitdown.core.failed("ZeroDivisionError", "0.0 cannot be raised to a negative power") }
+            if x < 0.0 && x.is_finite() && y.is_finite() && y.trunc() != y {
+                if (-x).pow(y).is_infinite() { fail markitdown.core.failed("OverflowError", "complex exponentiation") }
+                return .Nothing
+            }
+            let p = x.pow(y)
+            if p.is_infinite() && x.is_finite() && y.is_finite() { fail markitdown.core.failed("OverflowError", "(34, 'Numerical result out of range')") }
+            if whole { whole_number(p) } else { .Float(p) }
+        },
+    }
+}
+
+/// Python's `a op b` for the comparisons.
+priv fn compare(op: u8, a: NameValue, b: NameValue) -> bool fails { markitdown.core.Error } {
+    if number_of(a) is .Some(x) && number_of(b) is .Some(y) {
+        return match op { 9 => x < y, 10 => x <= y, 11 => x == y, 12 => x >= y, 13 => x > y, _ => x != y }
+    }
+    if a is .Str(s) && b is .Str(t) {
+        return match op { 9 => s < t, 10 => s <= t, 11 => s == t, 12 => s >= t, 13 => s > t, _ => s != t }
+    }
+    // References compare by identity, so two lists of them are never equal.
+    if op == 11 { return false }
+    if op == 14 { return true }
+    let sign = match op { 9 => "<", 10 => "<=", 12 => ">=", _ => ">" }
+    let (x, y) = if a is .Refs(_) && b is .Refs(_) { ("Ref3D", "Ref3D") } else { (type_name(a), type_name(b)) }
+    fail type_error("'$sign' not supported between instances of '$x' and '$y'")
+}
+
+/// An operand as `_arith_argdict` or `_strg_argdict` converts it.
+priv fn converted(op: u8, o: Operand) -> NameValue fails { markitdown.core.Error } {
+    if op == 8 && o.kind == .Num { return number_text(o.value) }
+    if op < 8 && o.kind == .Text && o.value is .Str(s) { return .Float(python_float(s)?) }
+    o.value.clone()
+}
+
+priv fn is_plain(o: Operand) -> bool { o.kind == .Num || o.kind == .Text }
+
+priv fn is_ref(o: Operand) -> bool { o.kind == .Ref || o.kind == .Rel }
+
+/// A whole result of whole operands, while a float holds it exactly.
+priv fn whole_number(x: f64) -> NameValue {
+    if x.trunc() == x && x.abs() <= 9007199254740992.0 { .Int(x.to_i64()) } else { .Float(x) }
+}
+
+/// `do_binop`.
+priv fn binary(op: u8, mut stack: Vec<Operand>) fails { markitdown.core.Error } {
+    if stack.len() < 2 { fail assertion() }
+    let b = pop(mut stack)?
+    let a = pop(mut stack)?
+    let kind: Kind = if op < 8 { .Num } else if op == 8 { .Text } else { .Bool }
+    if !is_plain(a) || !is_plain(b) || a.value is .Nothing || b.value is .Nothing {
+        stack.push(Operand { kind })
+        return
+    }
+    if op >= 9 {
+        stack.push(Operand { kind, value: .Int(if compare(op, a.value, b.value)? { 1 } else { 0 }) })
+        return
+    }
+    // The right operand is converted first.
+    let y = converted(op, b)?
+    let x = converted(op, a)?
+    stack.push(Operand { kind, value: arithmetic(if op == 8 { 3 } else { op }, x, y)? })
+}
+
+/// `float(s)`. Digits from other scripts, which Python also reads, are refused here.
+priv fn python_float(s: str) -> f64 fails { markitdown.core.Error } {
+    let t = markitdown.core.strip(s).clone()
+    let bad = markitdown.core.failed("ValueError", "could not convert string to float: ${py_repr(s)}")
+    let from: u64 = if t.starts_with("+") || t.starts_with("-") { 1 } else { 0 }
+    let rest = std.text.lower(t[from..])
+    if rest == "inf" || rest == "infinity" { return if t.starts_with("-") { -std.f64.INFINITY } else { std.f64.INFINITY } }
+    if rest == "nan" { return std.f64.NAN }
+    // Digits with single underscores between them, one point, and an exponent.
+    let digits: u64 = 0
+    let state: u8 = 0
+    let last: u8 = '.'
+    for i in 0..rest.len() {
+        let c = rest.byte(i)
+        if std.text.is_ascii_digit(c) {
+            digits += 1
+        } else if c == '_' {
+            if !std.text.is_ascii_digit(last) || i + 1 == rest.len() || !std.text.is_ascii_digit(rest.byte(i + 1)) { fail bad }
+        } else if c == '.' && state == 0 {
+            state = 1
+        } else if c == 'e' && state < 2 && digits > 0 {
+            state = 2
+            digits = 0
+        } else if (c == '+' || c == '-') && last == 'e' {
+        } else {
+            fail bad
+        }
+        last = c
+    }
+    if digits == 0 { fail bad }
+    let plain = t.replace("_", "")
+    std.num.parse_f64(plain) catch { _ => fail bad }
+}
+
+/// `do_unaryop`: unary plus, minus and percent.
+priv fn unary(op: u8, mut stack: Vec<Operand>) fails { markitdown.core.Error } {
+    let a = pop(mut stack)?
+    let value: NameValue = if a.value is .Nothing || op == 0x12 {
+        a.value.clone()
+    } else if number_of(a.value) is .Some(x) {
+        if op == 0x14 { .Float(x / 100.0) } else if a.value is .Int(n) { .Int(-n) } else { .Float(-x) }
+    } else if op == 0x14 {
+        fail type_error("unsupported operand type(s) for /: '${type_name(a.value)}' and 'float'")
+    } else {
+        fail type_error("bad operand type for unary -: '${type_name(a.value)}'")
+    }
+    stack.push(Operand { kind: .Num, value })
+}
+
+/// `tIsect`, `tList` and `tRange`: the operators on references.
+priv fn combine(op: u8, mut stack: Vec<Operand>) fails { markitdown.core.Error } {
+    if stack.len() < 2 { fail assertion() }
+    let b = pop(mut stack)?
+    let a = pop(mut stack)?
+    let res = Operand { kind: .Ref }
+    if a.kind == .Err || b.kind == .Err {
+        res.kind = .Err
+    } else if op == 0x10 {
+        if is_ref(a) && is_ref(b) {
+            if a.kind == .Rel || b.kind == .Rel { res.kind = .Rel }
+            if a.value is .Refs(x) && b.value is .Refs(y) {
+                if x.is_empty() || y.len() != 1 { fail assertion() }
+                let both = x.clone()
+                push_bytes(mut both, y)
+                res.value = .Refs(both)
+            }
+        }
+    } else if is_ref(a) && a.kind == b.kind {
+        res.kind = a.kind
+        if a.value is .Refs(x) && b.value is .Refs(y) {
+            if x.len() != 1 || y.len() != 1 { fail assertion() }
+            if x == y { res.value = .Refs(x.clone()) }
+        }
+    }
+    stack.push(res)
+}
+
+/// `get_cell_addr` or `get_cell_range_addr`: which of row, last row, column and last column are
+/// relative, as bits. One cell gives the same bits for both ends.
+priv fn relative_parts(data: [u8], pos: i64, bv: u32, area: bool) -> u8 fails { markitdown.core.Error } {
+    let size: u64 = if bv >= 80 { if area { 8 } else { 4 } } else if area { 6 } else { 3 }
+    need(data, pos, size)?
+    let at = span(data.len(), pos, pos + size.to_i64()).lo
+    // The flags stand in the column for BIFF 8, and in the row before it.
+    let first = if bv >= 80 { at + (if area { 4 } else { 2 }) } else { at }
+    let a = u16_at(data, first)
+    let b = u16_at(data, if area { first + 2 } else { first })
+    ((a >> 15) | ((b >> 15) << 1) | (((a >> 14) & 1) << 2) | (((b >> 14) & 1) << 3)).to_u8()
+}
+
+/// `get_externsheet_local_range`: the first sheet, or a negative number for a sheet elsewhere.
+priv fn extern_sheet_range(b: Book, ref_index: u64) -> i64 fails { markitdown.core.Error } {
+    let .Some(info) = b.extern_info.get_cloned(ref_index) else { return -101 }
+    let (book, first, last) = info
+    if b.supbook_addins == .Some(book) {
+        if first != 0xFFFE || last != 0xFFFE { fail assertion() }
+        return -5
+    }
+    if b.supbook_locals != .Some(book) { return -4 }
+    if first == 0xFFFE && last == 0xFFFE { return -1 }
+    if first == 0xFFFF && last == 0xFFFF { return -2 }
+    if first > last || last >= b.all_sheets.len() { return -102 }
+    sheet_between(b, first, last)
+}
+
+priv fn sheet_between(b: Book, first: u64, last: u64) -> i64 {
+    let (x, y) = (b.all_sheets[first], b.all_sheets[last])
+    if x < 0 || x > y { -3 } else { x }
+}
+
+priv fn i16_at(d: [u8], at: u64) -> i64 { (u16_at(d, at) ^ 0x8000).to_i64() - 0x8000 }
+
+/// `get_externsheet_local_range_b57`, for the 14 bytes at `pos` of a 3D reference before BIFF 8.
+priv fn extern_sheet_range_7(b: Book, data: [u8], pos: i64) -> i64 fails { markitdown.core.Error } {
+    need(data, pos, 14)?
+    let at = span(data.len(), pos, pos + 14).lo
+    let (book, first, last) = (i16_at(data, at), i16_at(data, at + 10), i16_at(data, at + 12))
+    if book > 0 { return -4 }
+    if first == -1 && last == -1 { return -2 }
+    if first < 0 || first > last || last >= b.all_sheets.len().to_i64() { return -103 }
+    sheet_between(b, first.to_u64(), last.to_u64())
+}
+
+/// What a formula knows besides its stack: whether anything in it is an error.
+priv fn refer_to(mut b: Book, target: i64, level: u64, mut any_err: bool) -> Operand fails { markitdown.core.Error } {
+    let t = name_index(b, target)?
+    if !b.names[t].evaluated { evaluate_name(mut b, t, level + 1)? }
+    let res = UNKNOWN.clone()
+    if b.names[t].is_macro || b.names[t].binary || b.names[t].any_err {
+        any_err = true
+    } else {
+        if b.names[t].stack.len() != 1 { fail assertion() }
+        res = b.names[t].stack[0].clone()
+    }
+    let scope = b.names[t].scope
+    let sheets = b.sheet_names.len().to_i64()
+    if scope != -1 && (scope >= sheets || scope + sheets < 0) { fail list_index() }
+    res
+}
+
+/// The value of `tFuncVar` for `IF` and `CHOOSE`, which pick one of their arguments.
+priv fn chosen(function: u64, args: [Operand]) -> Operand fails { markitdown.core.Error } {
+    let condition = args[0]
+    let pick: u64 = 0
+    if function == 1 {
+        if condition.kind != .Num && condition.kind != .Bool { return UNKNOWN.clone() }
+        let .Some(x) = number_of(condition.value) else { return UNKNOWN.clone() }
+        if x != 0.0 && x != 1.0 { return UNKNOWN.clone() }
+        if args.len() == 2 && x == 0.0 { return Operand { kind: .Bool, value: .Int(0) } }
+        pick = if x == 1.0 { 1 } else { 2 }
+    } else {
+        if condition.kind != .Num { return UNKNOWN.clone() }
+        let .Some(x) = number_of(condition.value) else { fail type_error("'<=' not supported between instances of 'int' and '${type_name(condition.value)}'") }
+        if !(x >= 1.0 && x < args.len().to_f64()) { return UNKNOWN.clone() }
+        pick = x.to_u64()
+    }
+    if args[pick].kind == .Missing { return Operand { kind: .Num, value: .Int(0) } }
+    args[pick].clone()
+}
+
+/// `evaluate_name_formula`.
+priv fn evaluate_name(mut b: Book, index: u64, level: u64) fails { markitdown.core.Error } {
+    if level > MAX_NAME_LEVEL { fail xlrd_error("Excessive indirect references in NAME formula") }
+    let data = b.names[index].formula.clone()
+    let end = b.names[index].formula_len
+    let bv = b.biff_version
+    let any_err = false
+    let stack: Vec<Operand> = if end == 0 { [UNKNOWN.clone()] } else { [] }
+    let pos: i64 = 0
+    while pos < end {
+        let op = pyindex(data, pos)?
+        let opcode = op & 0x1F
+        let class = (op & 0x60) >> 5
+        let at = (if class != 0 { opcode + 32 } else { opcode }).to_u64()
+        let size = if bv >= 80 { SIZES_8[at] } else { SIZES_7[at] }
+        if size == -2 { fail formula_error("ERROR *** Unexpected token ${hex(op.to_u64(), 2)} (\"${TOKEN_NAMES[at]}\"); biff_version=$bv") }
+        let misplaced = formula_error("ERROR *** Token ${hex(op.to_u64(), 2)} (${TOKEN_NAMES[at]}) found in NAME formula")
+        if class == 0 {
+            size = plain_token(mut b, data, pos, opcode, size, mut stack) catch { e => fail if opcode < 3 { misplaced } else { e } }
+            pos += size
+            continue
+        }
+        match opcode {
+            0x00 => stack.push(UNKNOWN.clone()),
+            0x01 => {
+                let id = unpack_u16(data, pos + 1)?.to_u64()
+                if arguments_of(id) is .Some((n, _)) {
+                    if stack.len() < n { fail assertion() }
+                    stack.truncate(stack.len() - n)
+                }
+                stack.push(UNKNOWN.clone())
+            },
+            0x02 => {
+                need(data, pos + 1, 3)?
+                let n = (data[(pos + 1).to_u64()] & 127).to_u64()
+                let id = (u16_at(data, (pos + 2).to_u64()) & 0x7FFF).to_u64()
+                let res = UNKNOWN.clone()
+                if arguments_of(id) is .Some((min, max)) {
+                    if n < min || n > max || stack.len() < n { fail assertion() }
+                    if id == 1 || id == 100 { res = chosen(id, stack.view_of()[stack.len() - n..])? }
+                    // `del stack[-0:]` empties the stack.
+                    stack.truncate(if n == 0 { 0 } else { stack.len() - n })
+                }
+                stack.push(res)
+            },
+            0x03 => {
+                let target = unpack_u16(data, pos + 1)?.to_i64() - 1
+                stack.push(refer_to(mut b, target, level, mut any_err)?)
+            },
+            0x04 | 0x05 => {
+                let bits = relative_parts(data, pos + 1, bv, opcode == 5)?
+                stack.push(if class == 1 { Operand { kind: .Rel, value: .Refs([bits | 0x30]) } } else { UNKNOWN.clone() })
+            },
+            0x06 | 0x0C | 0x0D => fail misplaced,
+            0x09 => { let _ = unpack_u16(data, pos + 1)? },
+            0x1A | 0x1B => {
+                let bits = relative_parts(data, pos + (if bv >= 80 { 3 } else { 15 }), bv, opcode == 0x1B)?
+                let sheet = if bv >= 80 { extern_sheet_range(b, unpack_u16(data, pos + 1)?.to_u64())? } else { extern_sheet_range_7(b, data, pos + 1)? }
+                if sheet < -1 { any_err = true }
+                stack.push(Operand { kind: if bits != 0 { .Rel } else { .Ref }, value: if class == 1 { .Refs([bits]) } else { .Nothing } })
+            },
+            0x19 => stack.push(extern_name(mut b, data, pos, index, level, mut any_err)?),
+            0x07 | 0x08 | 0x0A | 0x0B | 0x1C | 0x1D => {
+                any_err = true
+                stack.push(Operand { kind: .Err })
+            },
+            _ => any_err = true,
+        }
+        pos += size
+    }
+    b.names[index].stack = stack
+    b.names[index].any_err = any_err
+    b.names[index].evaluated = true
+}
+
+/// A token without a class: operators and constants. Answers its size.
+priv fn plain_token(mut b: Book, data: [u8], pos: i64, opcode: u8, fixed: i64, mut stack: Vec<Operand>) -> i64 fails { markitdown.core.Error } {
+    match opcode {
+        0x00 | 0x01 | 0x02 => fail assertion(),
+        0x0F | 0x10 | 0x11 => combine(opcode, mut stack)?,
+        0x12 | 0x13 | 0x14 => unary(opcode, mut stack)?,
+        0x15 => {},
+        0x16 => stack.push(Operand { kind: .Missing }),
+        0x17 => {
+            let next: i64 = 0
+            let s = if b.biff_version <= 70 {
+                unpack_string_pos(data, pos + 1, b.encoding.clone() ?? "", 1, mut next)?
+            } else {
+                unpack_unicode_pos(data, pos + 1, 1, 0, mut next)?
+            }
+            stack.push(Operand { kind: .Text, value: .Str(s) })
+            return next - pos
+        },
+        0x18 => fail formula_error("tExtended token not implemented"),
+        0x19 => {
+            need(data, pos + 1, 3)?
+            let sub = data[(pos + 1).to_u64()]
+            if sub == 0x04 { return u16_at(data, (pos + 2).to_u64()).to_i64() * 2 + 6 }
+            if sub == 0x10 {
+                let _ = pop(mut stack)?
+                stack.push(Operand { kind: .Num })
+            }
+            return 4
+        },
+        0x1C => {
+            need(data, pos + 1, 1)?
+            let code = data[(pos + 1).to_u64()]
+            // `error_text_from_code`.
+            let known = match code { 0x00 | 0x07 | 0x0F | 0x17 | 0x1D | 0x24 | 0x2A => true, _ => false }
+            if !known { fail markitdown.core.failed("KeyError", "$code") }
+            stack.push(Operand { kind: .Err, value: .Int(code.to_i64()) })
+        },
+        0x1D => {
+            need(data, pos + 1, 1)?
+            let on = data[(pos + 1).to_u64()]
+            if on > 1 { fail markitdown.core.failed("IndexError", "tuple index out of range") }
+            stack.push(Operand { kind: .Bool, value: .Int(on.to_i64()) })
+        },
+        0x1E => stack.push(Operand { kind: .Num, value: .Float(unpack_u16(data, pos + 1)?.to_f64()) }),
+        0x1F => {
+            need(data, pos + 1, 8)?
+            stack.push(Operand { kind: .Num, value: .Float(f64_at(data, (pos + 1).to_u64())) })
+        },
+        _ => binary(opcode, mut stack)?,
+    }
+    fixed
+}
+
+/// `tNameX`: a name through an EXTERNSHEET entry.
+priv fn extern_name(mut b: Book, data: [u8], pos: i64, index: u64, level: u64, mut any_err: bool) -> Operand fails { markitdown.core.Error } {
+    let new = b.biff_version >= 80
+    need(data, pos + 1, if new { 4 } else { 12 })?
+    let at = (pos + 1).to_u64()
+    let first = u16_at(data, at)
+    let target = u16_at(data, if new { at + 2 } else { at + 10 }).to_i64() - 1
+    if target == index.to_i64() {
+        any_err = true
+        return UNKNOWN.clone()
+    }
+    let sheet: i64 = 0
+    if new {
+        sheet = extern_sheet_range(b, first.to_u64())?
+    } else if first == 0 || first < 0x8000 {
+        // 0 is refused, and a positive number is another file.
+        return UNKNOWN.clone()
+    } else {
+        // A negative one counts the EXTERNSHEET records of this file.
+        let .Some(kind) = b.extern_types.get_cloned((0xFFFF - first).to_u64()) else { fail list_index() }
+        sheet = if kind == 4 { -1 } else { -666 }
+    }
+    if sheet < -1 { return UNKNOWN.clone() }
+    refer_to(mut b, target, level, mut any_err)?
+}

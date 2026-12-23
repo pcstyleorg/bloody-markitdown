@@ -1,0 +1,1 @@
+ERR FormulaError: ERROR *** Token 0x2d (AreaN) found in NAME formula

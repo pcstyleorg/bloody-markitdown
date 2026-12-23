@@ -182,6 +182,16 @@ priv struct Book {
     sheethdr_count: u64
     sheetsoffset: Option<i64>
     supbook_types: Vec<u8>
+    /// `_supbook_locals_inx` and `_supbook_addins_inx`.
+    supbook_locals: Option<u64> = .None
+    supbook_addins: Option<u64> = .None
+    /// `_all_sheets_map`: for each BOUNDSHEET record its worksheet, or -1.
+    all_sheets: Vec<i64> = []
+    /// `_externsheet_info`, and `_externsheet_type_b57` and `_extnsht_name_from_num` before BIFF 8.
+    extern_info: Vec<(u64, u64, u64)> = []
+    extern_types: Vec<u8> = []
+    extern_names: Map<u64, str> = Map.new()
+    names: Vec<Name> = []
 }
 
 priv fn new_book(move mem: Vec<u8>, base: u64) -> Book {
@@ -498,6 +508,7 @@ priv fn parse_globals(mut b: Book) fails { markitdown.core.Error } {
             // Read only with formatting_info.
         } else if rc == XL_EOF {
             xf_epilogue(mut b)
+            names_epilogue(mut b)?
             if b.encoding.is_none() { let _ = derive_encoding(mut b)? }
             return
         }
@@ -617,6 +628,7 @@ priv fn handle_boundsheet(mut b: Book, data: [u8]) fails { markitdown.core.Error
         sheet_type = data[5]
         sheet_name = if bv < 80 { unpack_string(data, 6, b.encoding.clone() ?? "", 1)? } else { unpack_unicode(data, 6, 1)? }
     }
+    b.all_sheets.push(if sheet_type == 0 { b.sheet_names.len().to_i64() } else { -1 })
     if sheet_type == 0 {
         b.sheet_names.push(sheet_name)
         b.sh_abs_posn.push(abs_posn)
@@ -633,7 +645,7 @@ priv fn handle_externname(mut b: Book, data: [u8]) fails { markitdown.core.Error
     }
 }
 
-/// `Book.handle_externsheet`: it consumes CONTINUE records and checks the names it reads.
+/// `Book.handle_externsheet`: it consumes CONTINUE records.
 priv fn handle_externsheet(mut b: Book, first: Vec<u8>) fails { markitdown.core.Error } {
     let _ = derive_encoding(mut b)?
     let data = first.clone()
@@ -646,13 +658,17 @@ priv fn handle_externsheet(mut b: Book, first: Vec<u8>) fails { markitdown.core.
             if r.code != XL_CONTINUE { fail xlrd_error("Missing CONTINUE after EXTERNSHEET record") }
             push_bytes(mut data, r.data)
         }
+        for i in 0..num_refs {
+            let at = 2 + i * 6
+            b.extern_info.push((u16_at(data, at).to_u64(), u16_at(data, at + 2).to_u64(), u16_at(data, at + 4).to_u64()))
+        }
     } else {
         need(data, 0, 2)?
         let nc = data[0].to_i64()
         let ty = data[1]
-        if ty == 3 {
-            let _ = decode(pyslice(data, 2, nc + 2), b.encoding.clone() ?? "")?
-        }
+        let number = b.extern_types.len() + 1
+        if ty == 3 { b.extern_names.insert(number, decode(pyslice(data, 2, nc + 2), b.encoding.clone() ?? "")?) }
+        b.extern_types.push(if ty >= 1 && ty <= 4 { ty } else { 0 })
     }
 }
 
@@ -693,10 +709,12 @@ priv fn handle_supbook(mut b: Book, data: [u8]) fails { markitdown.core.Error } 
     need(data, 0, 2)?
     let num_sheets = u16_at(data, 0)
     if pyslice(data, 2, 4) == b"\x01\x04".to_vec() {
+        b.supbook_locals = .Some(b.supbook_types.len())
         b.supbook_types.push(SUPBOOK_INTERNAL)
         return
     }
     if pyslice(data, 0, 4) == b"\x01\x00\x01\x3A".to_vec() {
+        b.supbook_addins = .Some(b.supbook_types.len())
         b.supbook_types.push(SUPBOOK_ADDIN)
         return
     }
@@ -719,22 +737,28 @@ priv fn handle_supbook(mut b: Book, data: [u8]) fails { markitdown.core.Error } 
     }
 }
 
-/// `Book.handle_name`, up to the formula: names do not reach the cells pandas reads.
-///
-/// Differs from xlrd: name formulas are not evaluated, so a damaged NAME formula that makes
-/// xlrd's `evaluate_name_formula` raise loads here.
+/// `Book.handle_name`. The name itself reaches nothing pandas reads, so it is only decoded.
 priv fn handle_name(mut b: Book, data: [u8]) fails { markitdown.core.Error } {
     let bv = b.biff_version
     if bv < 50 { return }
     let _ = derive_encoding(mut b)?
     need(data, 0, 14)?
     let name_len = data[3].to_i64()
-    let pos: i64 = 0
+    let pos: i64 = 14 + name_len
     if bv < 80 {
-        let _ = decode(pyslice(data, 14, 14 + name_len), b.encoding.clone() ?? "")?
+        let _ = decode(pyslice(data, 14, pos), b.encoding.clone() ?? "")?
     } else {
         let _ = unpack_unicode_pos(data, 14, 0, name_len, mut pos)?
     }
+    let flags = u16_at(data, 0)
+    b.names.push(Name {
+        is_macro: flags & 8 != 0
+        binary: flags & 0x1000 != 0
+        extern_sheet: u16_at(data, 6).to_u64()
+        sheet: u16_at(data, 8).to_u64()
+        formula: pyslice(data, pos, data.len().to_i64())
+        formula_len: u16_at(data, 4).to_i64()
+    })
 }
 
 /// `Book.handle_sheethdr` (BIFF 4W): the sheet follows at once.
