@@ -76,7 +76,7 @@ priv fn put_start(mut s: Sink, mut names: Vec<Written>, tag: Tag, scopes: Vec<Sc
 }
 
 /// lxml's name in the tree: one with a prefix that has no namespace is all local.
-priv fn tree_name(mut doc: markitdown.xmldom.Doc, mut names: Vec<Written>, written: u64, uri: view str, attribute: bool) -> u32 {
+priv fn tree_name(mut doc: markitdown.xmldom.Doc, mut names: Vec<Written>, written: u64, uri: view str, attribute: bool) -> u32 requires written < names.len() {
     let known = meaning(names[written], attribute)
     if known.state != 0 { return known.name }
     let w = names[written]
@@ -185,7 +185,7 @@ priv fn Sink.soup_start(mut s: Sink, mut names: Vec<Written>, tag: Tag, scopes: 
 }
 
 /// What a tag or attribute is to BeautifulSoup. lxml drops a prefix without a namespace.
-priv fn Sink.soup_meaning(mut s: Sink, mut names: Vec<Written>, written: u64, uri: view str, attribute: bool) -> Meaning {
+priv fn Sink.soup_meaning(mut s: Sink, mut names: Vec<Written>, written: u64, uri: view str, attribute: bool) -> Meaning requires written < names.len() {
     let known = meaning(names[written], attribute)
     if known.state == s.state { return known }
     let (space, local) = soup_name(uri, names[written].local)
