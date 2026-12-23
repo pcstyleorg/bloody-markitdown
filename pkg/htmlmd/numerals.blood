@@ -130,7 +130,7 @@ priv fn invalid_int(s: str) -> markitdown.core.Error {
 }
 
 /// `max(1, min(cap, int(s)))` for text that `is_digits` accepts.
-priv fn clamped_int(s: str, cap: u64) -> u64 fails { markitdown.core.Error } {
+priv fn clamped_int(s: str, cap: u64) -> u64 fails { markitdown.core.Error } requires cap > 0 ensures { r => r >= 1 && r <= cap } {
     let digits = add_to_int(s, 0)?
     let n = if digits.len() > 4 { cap } else { std.text.parse_u64(digits) ?? cap }
     if n > cap { cap } else if n == 0 { 1 } else { n }

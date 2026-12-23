@@ -65,7 +65,7 @@ pub fn convert_wikipedia(data: [u8], info: markitdown.core.StreamInfo, opts: mar
 
 /// Whether `id` is an element whose space-separated `class` holds `class`, splitting on Python's
 /// whitespace the way BeautifulSoup does.
-pub fn has_py_class(dom: markitdown.html.Dom, id: u64, class: str) -> bool {
+pub fn has_py_class(dom: markitdown.html.Dom, id: u64, class: str) -> bool requires id < dom.nodes.len() {
     if !(dom.nodes[id].kind is .Element) { return false }
     let .Some(value) = dom.attr(id, "class") else { return false }
     let at: u64 = 0
@@ -107,7 +107,7 @@ priv fn find_with_attr(dom: markitdown.html.Dom, name: str, attr: str, value: st
 }
 
 /// `root.find_all(class_=class)`: every element below `root` with that class, in document order.
-priv fn find_all_with_class(dom: markitdown.html.Dom, root: u64, class: str) -> Vec<u64> {
+priv fn find_all_with_class(dom: markitdown.html.Dom, root: u64, class: str) -> Vec<u64> requires root < dom.nodes.len() {
     let out: Vec<u64> = []
     let at = dom.next_in(root, root)
     while at is .Some(n) {

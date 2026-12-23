@@ -89,7 +89,7 @@ pub fn Dom.insert_before(mut d: Dom, before: u64, id: u64) {
 }
 
 /// Takes `id` and everything below it out of the tree.
-pub fn Dom.extract(mut d: Dom, id: u64) {
+pub fn Dom.extract(mut d: Dom, id: u64) requires id < d.nodes.len() {
     let prev = d.nodes[id].prev
     let next = d.nodes[id].next
     let .Some(parent) = d.nodes[id].parent else { return }
@@ -101,12 +101,12 @@ pub fn Dom.extract(mut d: Dom, id: u64) {
 }
 
 /// Whether `id` is an element called `name`.
-pub fn Dom.is_element(d: Dom, id: u64, name: str) -> bool {
+pub fn Dom.is_element(d: Dom, id: u64, name: str) -> bool requires id < d.nodes.len() {
     d.nodes[id].kind is .Element && d.nodes[id].name == name
 }
 
 /// The value of an attribute, by its lowercased name.
-pub fn Dom.attr(d: Dom, id: u64, name: str) -> Option<str> {
+pub fn Dom.attr(d: Dom, id: u64, name: str) -> Option<str> requires id < d.nodes.len() {
     for a in d.nodes[id].attrs {
         if a.name == name { return .Some(a.value.clone()) }
     }
@@ -114,7 +114,7 @@ pub fn Dom.attr(d: Dom, id: u64, name: str) -> Option<str> {
 }
 
 /// Sets or adds an attribute.
-pub fn Dom.set_attr(mut d: Dom, id: u64, name: str, value: str) {
+pub fn Dom.set_attr(mut d: Dom, id: u64, name: str, value: str) requires id < d.nodes.len() {
     for a in mut d.nodes[id].attrs {
         if a.name == name {
             a.value = value.clone()
@@ -125,7 +125,7 @@ pub fn Dom.set_attr(mut d: Dom, id: u64, name: str, value: str) {
 }
 
 /// Whether the space-separated `class` attribute contains `class`.
-pub fn Dom.has_class(d: Dom, id: u64, class: str) -> bool {
+pub fn Dom.has_class(d: Dom, id: u64, class: str) -> bool requires id < d.nodes.len() {
     let .Some(value) = d.attr(id, "class") else { return false }
     let words = std.text.replace(std.text.replace(value, "\n", " "), "\t", " ")
     for w in words.split(" ") {
@@ -135,7 +135,7 @@ pub fn Dom.has_class(d: Dom, id: u64, class: str) -> bool {
 }
 
 /// The children of `id`.
-pub fn Dom.children(d: Dom, id: u64) -> Vec<u64> {
+pub fn Dom.children(d: Dom, id: u64) -> Vec<u64> requires id < d.nodes.len() {
     let out: Vec<u64> = []
     let at = d.nodes[id].first_child
     while at is .Some(c) {
@@ -146,7 +146,7 @@ pub fn Dom.children(d: Dom, id: u64) -> Vec<u64> {
 }
 
 /// The node after `id` in document order that is still below `within`.
-pub fn Dom.next_in(d: Dom, id: u64, within: u64) -> Option<u64> {
+pub fn Dom.next_in(d: Dom, id: u64, within: u64) -> Option<u64> requires id < d.nodes.len() {
     if d.nodes[id].first_child is .Some(c) { return .Some(c) }
     let at = id
     while at != within {
@@ -158,7 +158,7 @@ pub fn Dom.next_in(d: Dom, id: u64, within: u64) -> Option<u64> {
 }
 
 /// Every element below `id` with one of these names, in document order.
-pub fn Dom.find_all(d: Dom, id: u64, names: [str]) -> Vec<u64> {
+pub fn Dom.find_all(d: Dom, id: u64, names: [str]) -> Vec<u64> requires id < d.nodes.len() {
     let out: Vec<u64> = []
     let at = d.next_in(id, id)
     while at is .Some(n) {
@@ -176,7 +176,7 @@ pub fn Dom.find_all(d: Dom, id: u64, names: [str]) -> Vec<u64> {
 }
 
 /// The first element below `id` called `name`.
-pub fn Dom.find(d: Dom, id: u64, name: str) -> Option<u64> {
+pub fn Dom.find(d: Dom, id: u64, name: str) -> Option<u64> requires id < d.nodes.len() {
     let at = d.next_in(id, id)
     while at is .Some(n) {
         if d.is_element(n, name) { return .Some(n) }

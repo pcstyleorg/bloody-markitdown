@@ -23,7 +23,7 @@ priv fn c1_control(n: u32) -> str {
 
 /// The number written in `digits`, stopping past the last character. Python's `int` raises for a
 /// long decimal; its message goes to `error` and the answer is out of range.
-priv fn number(digits: [u8], hex: bool, mut error: Option<str>) -> u32 {
+priv fn number(digits: [u8], hex: bool, mut error: Option<str>) -> u32 ensures { r => r <= 0x110000 } {
     if !hex && digits.len() > INT_DIGITS_MAX {
         if error is .None {
             error = .Some("Exceeds the limit ($INT_DIGITS_MAX digits) for integer string conversion: value has ${digits.len()} digits; use sys.set_int_max_str_digits() to increase the limit")
