@@ -1,13 +1,81 @@
 namespace markitdown.xlsb
 
-/// Whether the contents are one of binary Excel workbooks. Names and MIME types are not looked at.
+/// The most that `accepts` unpacks of the package's relationships.
+const MAX_LINKS_BYTES: u64 = 1_048_576
+
+/// Whether the contents are a ZIP archive whose main part is a binary Excel workbook. Names and MIME
+/// types are not looked at.
 pub fn accepts(data: [u8]) -> bool {
-    let _ = data
-    false
+    let opened = try markitdown.archive.open_plain(data)
+    let .Ok(zip) = move opened else { return false }
+    let p = index_package(move zip)
+    let budget = markitdown.core.Budget.new()
+    if p.index.get_cloned("_rels/.rels") is .Some(i) {
+        let read = try p.zip.read_plain(i, MAX_LINKS_BYTES, mut budget)
+        if read is .Ok(part) {
+            let links = try read_links(part, "")
+            return if links is .Ok(list) { book_path(p, list) is .Some(_) } else { false }
+        }
+    }
+    // With the relationships unreadable, as they are under a password, `convert` can say why.
+    has_part(p, "xl/workbook.bin")
 }
 
-/// The document as Markdown.
+/// The main part, if it is a binary workbook.
+priv fn book_path(p: Package, links: Vec<Link>) -> Option<str> {
+    let path = target_of(links, "officeDocument")?
+    if is_binary_part(path) && has_part(p, path) { .Some(path) } else { .None }
+}
+
+/// A heading and a table for every worksheet, hidden ones included: what the original's
+/// XlsxConverter prints for the same workbook once Excel has saved it as `.xlsx`.
+///
+/// Every part counts towards the conversion's limits. A sheet that spans more than 20,000,000 cells,
+/// a workbook that spans more than 50,000,000, or cells that repeat shared strings to more than
+/// 512 MiB, fail with `MemoryError`.
 pub fn convert(data: [u8], mut budget: markitdown.core.Budget) -> markitdown.core.Converted fails { markitdown.core.Error } {
-    let _ = data
-    fail markitdown.core.failed("NotImplementedError", "")
+    if is_encrypted(data) { fail value_error("Workbook is encrypted") }
+    let zip = markitdown.archive.open(data, mut budget)?
+    let out = try convert_package(index_package(move zip), mut budget)
+    markitdown.archive.close(mut budget)
+    markitdown.core.Converted { markdown: out? }
+}
+
+/// Whether this is the OLE2 file that Excel wraps around a workbook with a password.
+priv fn is_encrypted(data: [u8]) -> bool {
+    if !std.bytes.starts_with(data, b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1") { return false }
+    let name = b"E\x00n\x00c\x00r\x00y\x00p\x00t\x00e\x00d\x00P\x00a\x00c\x00k\x00a\x00g\x00e\x00"
+    std.bytes.find(data, 0, data.len(), name) < data.len()
+}
+
+priv fn convert_package(p: Package, mut budget: markitdown.core.Budget) -> str fails { markitdown.core.Error } {
+    let links = read_links(read_part(p, "_rels/.rels", mut budget)?, "")?
+    let .Some(path) = book_path(p, links) else { fail markitdown.core.failed("OSError", "File contains no valid workbook part") }
+    let book = read_workbook(read_part(p, path, mut budget)?)?
+    let own: Vec<Link> = []
+    if has_part(p, links_path(path)) { own = read_links(read_part(p, links_path(path), mut budget)?, path)? }
+    let texts: Vec<str> = []
+    if target_of(own, "sharedStrings") is .Some(target) { texts = read_strings(read_part(p, target, mut budget)?)? }
+    let styles: Vec<Numbers> = []
+    if target_of(own, "styles") is .Some(target) && has_part(p, target) { styles = read_styles(read_part(p, target, mut budget)?)? }
+    let by_id: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for i in 0..own.len() { by_id.insert(own[i].id.clone(), i) }
+
+    let shared = texts.len()
+    let c = Context { styles, epoch: book.epoch, texts, shared }
+    let out = std.text.Builder.new()
+    let seen: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    for entry in book.sheets {
+        if entry.link == "" { continue }
+        let .Some(i) = by_id.get_cloned(entry.link) else { fail markitdown.core.failed("KeyError", "'${entry.link}'") }
+        // Of sheets with the same name, pandas reads the first. A chart sheet gives no table.
+        if !has_part(p, own[i].target) || own[i].kind.contains("chartsheet") || seen.contains(entry.name) { continue }
+        seen.insert(entry.name.clone(), true)
+        let sheet = read_sheet(mut c, entry.name, read_part(p, own[i].target, mut budget)?)?
+        out.push_str("## ${entry.name}\n")
+        sheet.push_markdown(c.texts, mut out)?
+        out.push_byte('\n')
+    }
+    if seen.len() == 0 { fail value_error("Sheet name is an empty list") }
+    markitdown.core.finish_stripped(move out)
 }

@@ -1,0 +1,184 @@
+/// Properties of reading drawn workbooks, whose records and tables are both written here.
+namespace markitdown.xlsb
+
+priv fn push_record(mut out: std.bytes.Bytes, kind: u64, body: [u8]) {
+    if kind < 128 {
+        out.push_byte(kind.to_u8())
+    } else {
+        out.push_byte((kind & 127 | 128).to_u8())
+        out.push_byte((kind >> 7).to_u8())
+    }
+    let left = body.len()
+    while left > 127 {
+        out.push_byte((left & 127 | 128).to_u8())
+        left >>= 7
+    }
+    out.push_byte(left.to_u8())
+    out.push_bytes(body)
+}
+
+/// ASCII text as an `XLWideString`.
+priv fn push_wide(mut out: std.bytes.Bytes, text: str) {
+    out.push_u32_le(text.len().to_u32())
+    for b in std.bytes.of_str(text) {
+        out.push_byte(b)
+        out.push_byte(0)
+    }
+}
+
+/// A drawn cell: its record, and how a column that also holds words prints it.
+priv fn push_cell(mut t: std.Tape, mut out: std.bytes.Bytes, column: u64, after: bool, mut strings: Vec<str>) -> str {
+    let body = std.bytes.Bytes.new()
+    let choice = t.pick(8)
+    // A cell right after another may leave its column out, unless it is a formula or rich text.
+    let short = after && choice < 6 && t.bool()
+    if !short { body.push_u32_le(column.to_u32()) }
+    body.push_u32_le(0)
+    // Quarters have an exact form as an integer over 100, as both kinds of float, and in print.
+    let n = t.int_span(-4000, 4000)
+    let whole = n % 4 == 0
+    let sign = if n < 0 { "-" } else { "" }
+    let printed = if whole { "${n / 4}" } else { "$sign${n.abs() / 4}.${["", "25", "5", "75"][(n.abs() % 4).to_u64()]}" }
+    let word = "w${t.pick(20)}"
+    let bits = (n.to_f64() / 4.0).to_bits()
+    match choice {
+        0 => {
+            body.push_u32_le(((n * 25) << 2).to_u32() | 3)
+            push_record(mut out, if short { 13 } else { 2 }, body)
+            printed
+        },
+        1 => {
+            body.push_u32_le((bits >> 32).to_u32())
+            push_record(mut out, if short { 13 } else { 2 }, body)
+            printed
+        },
+        2 => {
+            body.push_u64_le(bits)
+            push_record(mut out, if short { 16 } else { 5 }, body)
+            printed
+        },
+        3 => {
+            body.push_byte(if whole { 1 } else { 0 })
+            push_record(mut out, if short { 15 } else { 4 }, body)
+            if whole { "True" } else { "False" }
+        },
+        4 => {
+            body.push_u32_le(strings.len().to_u32())
+            strings.push(word.clone())
+            push_record(mut out, if short { 18 } else { 7 }, body)
+            word
+        },
+        5 => {
+            push_wide(mut body, word)
+            push_record(mut out, if short { 17 } else { 6 }, body)
+            word
+        },
+        6 => {
+            push_wide(mut body, word)
+            // The formula's own bytes follow its result.
+            body.push_bytes(t.bytes(200))
+            push_record(mut out, 8, body)
+            word
+        },
+        _ => {
+            body.push_byte(1)
+            push_wide(mut body, word)
+            push_record(mut out, 62, body)
+            word
+        },
+    }
+}
+
+/// A drawn workbook of one sheet, and its Markdown.
+priv struct Drawn { file: Vec<u8>, table: str }
+
+priv fn draw_workbook(mut t: std.Tape) -> Drawn {
+    let width = t.pick(5) + 1
+    let height = t.pick(6) + 1
+    let sheet = std.bytes.Bytes.new()
+    let strings: Vec<str> = []
+    let table = "## Drawn\n"
+    // A header, then a word in every column, so that no column becomes numbers.
+    for r in 0..height + 2 {
+        let row = std.bytes.Bytes.new()
+        row.push_u32_le(r.to_u32())
+        row.push_bytes(t.bytes(8))
+        push_record(mut sheet, 0, row)
+        table.push("|")
+        let after = false
+        for c in 0..width {
+            if r < 2 {
+                let body = std.bytes.Bytes.new()
+                body.push_u32_le(c.to_u32())
+                body.push_u32_le(0)
+                push_wide(mut body, "h$r$c")
+                push_record(mut sheet, 6, body)
+                table.push(" h$r$c |")
+            } else if t.pick(4) == 0 && (c + 1 < width || r + 1 < height + 2) {
+                table.push(" NaN |")
+                after = false
+            } else {
+                table.push(" ${push_cell(mut t, mut sheet, c, after, mut strings)} |")
+                after = true
+            }
+            // A record of a type that means nothing here.
+            if t.pick(6) == 0 { push_record(mut sheet, t.uint_span(200, 16_000), t.bytes(300)) }
+        }
+        table.push("\n")
+        if r == 0 { table.push("|${" --- |".repeat(width)}\n") }
+    }
+    let shared = std.bytes.Bytes.new()
+    for s in strings {
+        let item = std.bytes.Bytes.new()
+        item.push_byte(0)
+        push_wide(mut item, s)
+        push_record(mut shared, 19, item)
+    }
+    let entry = std.bytes.Bytes.new()
+    entry.push_u32_le(t.pick(3).to_u32())
+    entry.push_u32_le(1)
+    push_wide(mut entry, "r1")
+    push_wide(mut entry, "Drawn")
+    let book = std.bytes.Bytes.new()
+    push_record(mut book, 156, entry)
+    let kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    let z = zip.Archive.new()
+    let _ = try z.put("_rels/.rels", std.bytes.of_str("<Relationships><Relationship Id=\"a\" Type=\"$kind/officeDocument\" Target=\"b/book.bin\"/></Relationships>"), .Stored)
+    let _ = try z.put("b/_rels/book.bin.rels", std.bytes.of_str("<Relationships><Relationship Id=\"r1\" Type=\"$kind/worksheet\" Target=\"s.bin\"/><Relationship Id=\"r2\" Type=\"$kind/sharedStrings\" Target=\"/t.bin\"/></Relationships>"), .Stored)
+    let _ = try z.put("b/book.bin", book, .Stored)
+    let _ = try z.put("b/s.bin", sheet, .Stored)
+    let _ = try z.put("t.bin", shared, .Stored)
+    Drawn { file: z.to_bytes(), table }
+}
+
+test "a drawn workbook prints the cells that were drawn" {
+    verify.property(.{ name: "xlsb", seed: 5, trials: 300 }) { mut t =>
+        let drawn = draw_workbook(mut t)
+        accepts(drawn.file) && outcome(drawn.file) == markitdown.core.rstrip(drawn.table)
+    }
+}
+
+test "damaged parts fail or read as something" {
+    verify.property(.{ name: "xlsb damage", seed: 6, trials: 1500 }) { mut t =>
+        let part = t.bytes(60)
+        for _ in 0..t.pick(4) {
+            // Lengths and types that are likely to matter.
+            let body = t.bytes(24)
+            let piece = std.bytes.Bytes.new()
+            push_record(mut piece, [0u64, 2, 5, 7, 8, 17, 19, 44, 47, 62, 153, 156, 617][t.pick(13)], body)
+            part.push_bytes(piece)
+        }
+        part.truncate(part.len() - t.pick(part.len() + 1) / 4)
+        let c = Context { styles: [.Dates, .Durations], epoch: MAC_EPOCH, texts: ["a"], shared: 1 }
+        let sheet = try read_sheet(mut c, "S", part)
+        let strings = try read_strings(part)
+        let styles = try read_styles(part)
+        let book = try read_workbook(part)
+        // No more can come out of a part than its bytes hold.
+        let few = part.len() / 2
+        (sheet is .Err(_) || c.texts.len() <= few + 1)
+            && (if strings is .Ok(list) { list.len() <= few } else { true })
+            && (if styles is .Ok(list) { list.len() <= few } else { true })
+            && (if book is .Ok(b) { b.sheets.len() <= few } else { true })
+    }
+}
