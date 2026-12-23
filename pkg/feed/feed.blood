@@ -35,11 +35,12 @@ pub fn accepts(data: [u8], info: markitdown.core.StreamInfo) -> bool {
     false
 }
 
-/// The name of the document element, or `.None` where only the parser can tell: after a document
-/// type with declarations, and in encodings that do not extend ASCII.
+/// The name of the document element, or `.None` where only the parser can tell: in encodings that do
+/// not extend ASCII, and for RSS with declarations, which the parser may refuse.
 priv fn root_name(data: [u8]) -> Option<str> {
     let n = data.len()
     let at: u64 = if data.starts_with(b"\xEF\xBB\xBF") { 3 } else { 0 }
+    let declared = false
     loop {
         while at < n && std.bytes.is_space(data[at]) { at += 1 }
         let rest = data[at..]
@@ -49,7 +50,10 @@ priv fn root_name(data: [u8]) -> Option<str> {
             at = std.bytes.find(data, at, n, b"-->")
         } else if rest.starts_with(b"<!DOCTYPE") {
             at = std.bytes.find_byte2(data, at, n, '[', '>')
-            if at < n && data[at] == '[' { return .None }
+            if at < n && data[at] == '[' {
+                declared = true
+                at = declarations_end(data, at + 1)
+            }
         } else {
             break
         }
@@ -61,7 +65,25 @@ priv fn root_name(data: [u8]) -> Option<str> {
         if data[end] == 0 { return .None }
         end += 1
     }
-    .Some(std.text.from_utf8_lossy(data[at + 1..end]))
+    let name = std.text.from_utf8_lossy(data[at + 1..end])
+    if declared && name == "rss" { .None } else { .Some(name) }
+}
+
+/// Where the `]` after the declarations of a document type is, or the length.
+priv fn declarations_end(data: [u8], from: u64) -> u64 requires from <= data.len() ensures { r => r <= data.len() } {
+    let n = data.len()
+    let at = from
+    while at < n && data[at] != ']' {
+        if data[at] == '"' || data[at] == '\'' {
+            at = std.bytes.find_byte(data, at + 1, n, data[at])
+        } else if data[at..].starts_with(b"<!--") {
+            at = std.bytes.find(data, at, n, b"-->")
+        } else if data[at..].starts_with(b"<?") {
+            at = std.bytes.find(data, at, n, b"?>")
+        }
+        at = std.num.min(at + 1, n)
+    }
+    at
 }
 
 /// `RssConverter.convert`. The document URL that relative links resolve against is
