@@ -41,6 +41,6 @@ test "mistakes are reported in argparse's words" {
 }
 
 test "help and the version end the program before later mistakes" {
-    assert (try parsed("--foobar|-v|-o")) == .Err(Exit { status: 0, out: "markitdown 0.1.10\n" })
+    assert (try parsed("--foobar|-v|-o")) == .Err(Exit { status: 0, out: "markitdown ${markitdown.VERSION}\n" })
     assert (try parsed("-hz")) == .Err(Exit { status: 0, out: help_text(specs(), 80) })
 }
