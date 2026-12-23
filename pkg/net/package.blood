@@ -3,6 +3,7 @@ Package {
     name: "markitdown.net"
     src: "."
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    ffi: Ffi { macos: Link { c_sources: ["macos_stat.c"] } }
     deps: [
         Dep { name: "markitdown.core" }
         Dep { name: "markitdown.charset" }

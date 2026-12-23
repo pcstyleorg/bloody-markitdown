@@ -11,6 +11,8 @@ set -eu
 cd "$(dirname "$0")"
 target=${1:-}
 case $target in *windows*) suffix=.exe ;; *) suffix= ;; esac
+# Linking for Intel Macs fails without it: https://github.com/anomalyco/blood/issues/179
+case $target in x86_64-apple-darwin) lto="--lto full" ;; *) lto= ;; esac
 if [ "$(uname)" = Darwin ]; then
     profdata=${LLVM_PROFDATA:-$(xcrun --find llvm-profdata)}
 else
@@ -33,6 +35,6 @@ find testdata -path testdata/expected -prune -o -type f ! -name '*.wav' ! -name 
     xargs -0 -n 1 -P 8 $limit "$work/markitdown" >/dev/null 2>&1 || true
 "$profdata" merge -o "$work/profdata" "$work"/*.profraw
 
-blood build markitdown.cli.main ${target:+--target "$target"} --pgo use="$work/profdata" -o "build/markitdown$suffix"
-blood build markitdown.mcp.main ${target:+--target "$target"} --pgo use="$work/profdata" -o "build/markitdown-mcp$suffix"
+blood build markitdown.cli.main ${target:+--target "$target"} $lto --pgo use="$work/profdata" -o "build/markitdown$suffix"
+blood build markitdown.mcp.main ${target:+--target "$target"} $lto --pgo use="$work/profdata" -o "build/markitdown-mcp$suffix"
 rm -rf "$work"
