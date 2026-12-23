@@ -66,10 +66,10 @@ priv struct Column {
 }
 
 /// How each column prints: type inference.
-priv fn column_styles(s: Sheet, texts: Vec<str>) -> Vec<Style> fails { markitdown.core.Error } {
-    let rows = s.height() - 1
+priv fn column_styles(s: Sheet, texts: Vec<str>) -> Vec<Style> fails { markitdown.core.Error } requires s.ends.len() > 0 {
+    let rows = s.ends.len() - 1
     let columns: Vec<Column> = [Column {} for _ in 0..s.width]
-    for r in 1..s.height() {
+    for r in 1..s.ends.len() {
         for i in s.ends[r - 1]..s.ends[r] {
             let c = s.columns[i].to_u64()
             columns[c].see(s.cells[i], r == 1, texts)

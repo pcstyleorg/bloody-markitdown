@@ -87,7 +87,7 @@ priv fn long_properties(f: markitdown.cfb.File) -> (u32, u32) fails { markitdown
     (message, internet)
 }
 
-priv fn u32_at(d: [u8], at: u64) -> u32 {
+priv fn u32_at(d: [u8], at: u64) -> u32 requires d.len() >= 4 && at <= d.len() - 4 {
     d[at].to_u32() | (d[at + 1].to_u32() << 8) | (d[at + 2].to_u32() << 16) | (d[at + 3].to_u32() << 24)
 }
 
@@ -197,7 +197,7 @@ priv fn decode_iso2022_jp(data: [u8]) -> str fails { markitdown.core.Error } {
 }
 
 /// The length of the designation `\x1b(?:\([BJI]|\$[@B]|\$\(D)` at `i`, or 0.
-priv fn escape_len(d: [u8], i: u64) -> u64 {
+priv fn escape_len(d: [u8], i: u64) -> u64 requires i < d.len() ensures { r => r <= d.len() - i } {
     if i + 2 < d.len() {
         let a = d[i + 1]
         let b = d[i + 2]
@@ -231,7 +231,7 @@ priv fn utf16le_strict(b: [u8]) -> Option<str> {
 }
 
 /// The length of the well-formed UTF-8 sequence at `i`, or 0.
-priv fn utf8_len(d: [u8], i: u64) -> u64 {
+priv fn utf8_len(d: [u8], i: u64) -> u64 requires i < d.len() ensures { r => r <= d.len() - i } {
     let b = d[i]
     if b < 0x80 { return 1 }
     let n: u64 = if b >= 0xC2 && b <= 0xDF { 2 } else if b >= 0xE0 && b <= 0xEF { 3 } else if b >= 0xF0 && b <= 0xF4 { 4 } else { 0 }

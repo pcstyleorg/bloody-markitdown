@@ -32,7 +32,7 @@ priv fn py_str(v: Val) -> str {
 }
 
 /// The column labels as `to_html` prints them, from the first row. `height` counts the rows below.
-priv fn header_labels(move row: Vec<Val>, height: u64, sheet: str) -> Vec<str> fails { markitdown.core.Error } {
+priv fn header_labels(move row: Vec<Val>, height: u64, sheet: str) -> Vec<str> fails { markitdown.core.Error } requires row.len() > 0 {
     if row[0] is .Str(text) { row[0] = .Str(without_bom(text, sheet)?) }
     let unnamed: Vec<bool> = [v == Val.Str("") for v in row]
     for i in 0..row.len() {
@@ -98,7 +98,7 @@ priv fn hash_key(v: Val) -> str {
 
 /// `mangle_dupe_names`: repeats become `name.1`, `name.2`, skipping names already in the row.
 /// Unnamed columns are renamed last.
-priv fn mangle_dupe_names(move names: Vec<Val>, unnamed: Vec<bool>) -> Vec<Val> {
+priv fn mangle_dupe_names(move names: Vec<Val>, unnamed: Vec<bool>) -> Vec<Val> requires unnamed.len() == names.len() {
     let order: Vec<u64> = [i for i in 0..names.len() if !unnamed[i]]
     for i in 0..names.len() {
         if unnamed[i] { order.push(i) }

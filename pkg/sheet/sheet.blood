@@ -73,7 +73,7 @@ const MAX_CELLS: u64 = 20_000_000
 const MAX_SHARED_TEXT: u64 = 536_870_912
 
 /// Counts a shared string for one more cell. `used` is the bytes the workbook's cells took so far.
-pub fn count_shared(text: str, mut used: u64) fails { markitdown.core.Error } {
+pub fn count_shared(text: str, mut used: u64) fails { markitdown.core.Error } requires used <= MAX_SHARED_TEXT {
     if text.len() > MAX_SHARED_TEXT - used { fail markitdown.core.failed("MemoryError", "more than 512 MiB of text in cells") }
     used += text.len()
 }
@@ -129,7 +129,7 @@ pub fn Sheet.push_markdown(s: Sheet, texts: Vec<str>, mut out: std.text.Builder)
 }
 
 /// The first row, with an empty string for a cell that is not there.
-priv fn Sheet.header(s: Sheet, texts: Vec<str>) -> Vec<Val> {
+priv fn Sheet.header(s: Sheet, texts: Vec<str>) -> Vec<Val> requires s.ends.len() > 0 ensures { r => r.len() >= s.width } {
     let row: Vec<Val> = []
     for i in 0..s.ends[0] {
         while row.len() < s.columns[i].to_u64() { row.push(.Str("")) }

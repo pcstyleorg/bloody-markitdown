@@ -67,23 +67,23 @@ pub fn is_cfb(data: [u8]) -> bool {
 
 priv fn ole_error(message: str) -> markitdown.core.Error { markitdown.core.failed("OleFileError", message) }
 
-priv fn u16_at(d: [u8], at: u64) -> u64 { d[at].to_u64() | (d[at + 1].to_u64() << 8) }
+priv fn u16_at(d: [u8], at: u64) -> u64 requires d.len() >= 2 && at <= d.len() - 2 { d[at].to_u64() | (d[at + 1].to_u64() << 8) }
 
-priv fn u32_at(d: [u8], at: u64) -> u32 {
+priv fn u32_at(d: [u8], at: u64) -> u32 requires d.len() >= 4 && at <= d.len() - 4 {
     d[at].to_u32() | (d[at + 1].to_u32() << 8) | (d[at + 2].to_u32() << 16) | (d[at + 3].to_u32() << 24)
 }
 
 /// `2 ** shift`, or `u64` max when that does not fit. Every use of a value that large ends
 /// in the same branch the exact value would take.
-priv fn pow2(shift: u64) -> u64 { if shift >= 64 { std.u64.MAX } else { 1u64 << shift } }
+priv fn pow2(shift: u64) -> u64 ensures { r => r > 0 } { if shift >= 64 { std.u64.MAX } else { 1u64 << shift } }
 
-priv fn ceil_div(n: u64, d: u64) -> u64 {
+priv fn ceil_div(n: u64, d: u64) -> u64 requires n > 0 && d > 0 ensures { r => r > 0 } {
     let q = n / d
     if n % d != 0 { q + 1 } else { q }
 }
 
-/// Python's `a // b` on integers, for `b != 0`.
-priv fn floor_div(a: i64, b: i64) -> i64 {
+/// Python's `a // b` on integers.
+priv fn floor_div(a: i64, b: i64) -> i64 requires b != 0 {
     let q = a / b
     if a % b != 0 && ((a < 0) != (b < 0)) { q - 1 } else { q }
 }
@@ -123,8 +123,8 @@ pub fn open(data: [u8]) -> File fails { markitdown.core.Error } {
     f
 }
 
-/// `OleFileIO.getsect`: the offset of sector `sect`, whose `ss` bytes all lie in the file.
-priv fn sector_at(data: [u8], ss: u64, sect: u32) -> u64 fails { markitdown.core.Error } {
+/// `OleFileIO.getsect`: the offset of sector `sect`.
+priv fn sector_at(data: [u8], ss: u64, sect: u32) -> u64 fails { markitdown.core.Error } ensures { r => ss <= data.len() && r <= data.len() - ss } {
     let pos = ss.saturating_mul(sect.to_u64() + 1)
     if pos > SSIZE_MAX { fail ole_error("OLE sector index out of range") }
     if pos.saturating_add(ss) > data.len() { fail ole_error("incomplete OLE sector") }
@@ -147,7 +147,9 @@ priv fn push_words(mut fat: Vec<u32>, s: [u8], cap: u64) {
 
 /// `OleFileIO.loadfat_sect`: follows the first `count` FAT sector numbers in `index` up to the
 /// first end marker.
-priv fn load_fat_sectors(data: [u8], ss: u64, mut fat: Vec<u32>, index: [u8], count: u64, cap: u64) fails { markitdown.core.Error } {
+priv fn load_fat_sectors(data: [u8], ss: u64, mut fat: Vec<u32>, index: [u8], count: u64, cap: u64) fails { markitdown.core.Error }
+    requires count <= index.len() / 4
+{
     for i in 0..count {
         let isect = u32_at(index, i * 4)
         if isect == ENDOFCHAIN || isect == FREESECT { return }
@@ -263,7 +265,9 @@ priv fn load_directory(mut f: File, first_dir: u32) fails { markitdown.core.Erro
 }
 
 /// `OleDirectoryEntry.__init__` for entry `sid`, or the node already made for it.
-priv fn load_entry(mut f: File, dir: [u8], mut slots: Vec<u64>, sid: u32) -> u64 {
+priv fn load_entry(mut f: File, dir: [u8], mut slots: Vec<u64>, sid: u32) -> u64
+    requires sid.to_u64() < slots.len() && slots.len() <= dir.len() / 128
+{
     let s = sid.to_u64()
     if slots[s] != std.u64.MAX { return slots[s] }
     let e = dir[s * 128..s * 128 + 128]
@@ -306,7 +310,9 @@ priv fn init_frames(f: File, node: u64, sid: u32) -> u64 {
 }
 
 /// `OleDirectoryEntry.build_storage_tree`. `depth` counts the Python frames of the walk.
-priv fn build_tree(mut f: File, dir: [u8], mut slots: Vec<u64>, node: u64, depth: u64) fails { markitdown.core.Error } {
+priv fn build_tree(mut f: File, dir: [u8], mut slots: Vec<u64>, node: u64, depth: u64) fails { markitdown.core.Error }
+    requires node < f.nodes.len() && slots.len() <= dir.len() / 128 && depth <= MAX_FRAMES
+{
     frame(depth + 2)?
     let child = f.nodes[node].child
     if child == NOSTREAM { return }
@@ -316,7 +322,9 @@ priv fn build_tree(mut f: File, dir: [u8], mut slots: Vec<u64>, node: u64, depth
 }
 
 /// `OleDirectoryEntry.append_kids`: an in-order walk of one storage's red-black tree.
-priv fn append_kids(mut f: File, dir: [u8], mut slots: Vec<u64>, parent: u64, sid: u32, depth: u64) fails { markitdown.core.Error } {
+priv fn append_kids(mut f: File, dir: [u8], mut slots: Vec<u64>, parent: u64, sid: u32, depth: u64) fails { markitdown.core.Error }
+    requires parent < f.nodes.len() && slots.len() <= dir.len() / 128 && depth <= MAX_FRAMES
+{
     frame(depth + 2)?
     if sid == NOSTREAM { return }
     if sid.to_u64() >= slots.len() {
@@ -366,7 +374,7 @@ priv fn join(prefix: str, name: str) -> str { if prefix.is_empty() { name.clone(
 
 /// `OleFileIO._list` with both streams and storages. Each node is listed once, since the walk
 /// that built the tree gave each one a single parent.
-priv fn list(mut f: File, node: u64, prefix: str, depth: u64) {
+priv fn list(mut f: File, node: u64, prefix: str, depth: u64) requires node < f.nodes.len() {
     if depth > MAX_FRAMES { return }
     let kids = f.nodes[node].kids.clone()
     for k in kids {
