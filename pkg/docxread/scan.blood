@@ -1,0 +1,447 @@
+namespace markitdown.docxread
+
+// Reads a part straight from its bytes, as word processors write them, without building the whole
+// XML tree first. It knows elements, attributes, text, references, namespaces and comments, and
+// checks that they are well-formed. Whatever else a part has makes it give up, and then the part is
+// read the way the original reads it, which also has the right error for a damaged one.
+
+/// The part is not what this file knows.
+@derive(Copy)
+priv struct Unusual {}
+
+/// A name as it is written in the part, which is looked up once.
+@derive(Copy)
+priv struct Written {
+    at: u32
+    len: u32
+    /// Its first eight bytes.
+    head: u64
+    /// Where its colon is, counted from `at`, or `len`.
+    colon: u32
+    /// It is `xmlns` or starts with `xmlns:`.
+    declares: bool
+    /// What it stands for as a tag and as an attribute, while `Scan.bindings` is `known`.
+    tag: Name = .Other
+    attribute: Name = .Other
+    known: u32 = 0
+    /// The last tag that had an attribute called this.
+    used: u32 = 0
+}
+
+/// A prefix, which is `len` bytes from `at` on, and what mammoth calls its namespace.
+priv struct Binding { at: u32, len: u32, prefix: str }
+
+/// An open element.
+@derive(Copy)
+priv struct Open {
+    written: u32
+    name: Name
+    /// Its place in `Builder.nodes`, or `LEFT_OUT`.
+    node: u32
+    /// Where its tag starts.
+    from: u32
+    /// What `Scan.scopes` and `Scan.bindings` were before it.
+    scopes: u32
+    bindings: u32
+}
+
+@derive(Copy)
+priv struct Raw { written: u32, at: u32, len: u32, raw: bool }
+
+priv struct Scan {
+    out: Builder = Builder {}
+    names: Vec<Written> = []
+    /// A hash table over `names`: places in it, counted from 1.
+    slots: [u16; 1024] = [0; 1024]
+    scopes: Vec<Binding> = []
+    /// A number for what `scopes` holds, which no other content has had, and the highest so far.
+    bindings: u32 = 1
+    numbered: u32 = 1
+    open: Vec<Open> = []
+    /// The attributes of the tag being read.
+    raw: Vec<Raw> = []
+    tags: u32 = 0
+    /// The `w:t` or `w:instrText` being read.
+    text: Option<u64> = .None
+    /// Text that is not in the part, which goes behind it.
+    added: Vec<u8> = []
+    /// How many `oMath` and `oMathPara` elements are open, and the equations read in the second.
+    math: u64 = 0
+    equations: Vec<(u64, u64)> = []
+    /// It has XML too deep for mammoth, which would not get over that whatever else there is.
+    too_deep: bool = false
+}
+
+priv const LEFT_OUT: u32 = std.u32.MAX
+
+/// More names than this, or longer ones, are not what a word processor writes.
+priv const MAX_NAMES: u64 = 512
+priv const MAX_NAME: u64 = 255
+
+/// What a byte is in a tag: 1 for one that can be in a name, 2 for white space, and 0 for others.
+priv const CLASS: [u8; 256] = byte_classes()
+
+priv fn byte_classes() -> [u8; 256] {
+    let out = [0u8; 256]
+    for c in 0..256 {
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c == ':' { out[c] = 1 }
+    }
+    out[9] = 2
+    out[10] = 2
+    out[13] = 2
+    out[32] = 2
+    out
+}
+
+priv fn class_at(b: [u8], at: u64) -> u8 { if at < b.len() { CLASS[b[at].to_u64()] } else { 0 } }
+
+/// Reads a part. Its equations become runs of text, as in `pre_process_docx`.
+priv fn scan(move data: Vec<u8>) -> Result<Tree, Vec<u8>> fails { markitdown.core.Error } {
+    let s = Scan {}
+    let read = try s.part(data)
+    if s.too_deep { fail recursion_error() }
+    if read is .Err(_) { return .Err(data) }
+    data.append_copy(s.added)
+    .Ok(Tree { nodes: s.out.nodes, attrs: s.out.attrs, bytes: data })
+}
+
+/// Whether every byte is one that XML allows as it is, and what is left to check is only markup.
+priv fn is_plain(b: [u8]) -> bool {
+    let odd: u8 = 0
+    let high: u8 = 0
+    for c in b {
+        odd |= if c < 0x20 && c != '\n' && c != '\r' && c != '\t' { 1 } else { 0 }
+        high |= if c == 0xEF { 1 } else { 0 }
+    }
+    if odd != 0 || !std.bytes.is_valid_utf8(b) { return false }
+    let n = b.len()
+    // U+FFFE and U+FFFF.
+    if high != 0 && (std.bytes.find(b, 0, n, b"\xEF\xBF\xBE") < n || std.bytes.find(b, 0, n, b"\xEF\xBF\xBF") < n) { return false }
+    std.bytes.find(b, 0, n, b"]]>") == n
+}
+
+priv fn Scan.part(mut s: Scan, b: [u8]) fails { Unusual } {
+    if b.len() > 1 << 30 || !is_plain(b) { fail Unusual {} }
+    let at = prolog(b)?
+    if byte_at(b, at) != '<' || byte_at(b, at + 1) == '/' { fail Unusual {} }
+    loop {
+        // A `<` is at `at`.
+        match byte_at(b, at + 1) {
+            '/' => at = s.end_tag(b, at)?,
+            '!' => {
+                if s.text is .Some(_) { fail Unusual {} }
+                at = comment_end(b, at)?
+            },
+            _ => at = s.start_tag(b, at)?,
+        }
+        if s.open.is_empty() { break }
+        if s.open.len() > MAX_XML_DEPTH && !std.bytes.starts_with(b[at..], b"</") {
+            // An equation is gone before mammoth sees the part.
+            s.too_deep = s.math == 0
+            fail Unusual {}
+        }
+        let from = at
+        let raw = false
+        while at < b.len() && b[at] != '<' {
+            if b[at] == '&' {
+                let .Some(found) = reference(b, at) else { fail Unusual {} }
+                at = found.end
+                raw = true
+            } else {
+                if b[at] == '\r' { raw = true }
+                at += 1
+            }
+        }
+        if at == b.len() { fail Unusual {} }
+        if s.text is .Some(id) && at > from {
+            s.out.nodes[id].at = from.to_u32()
+            s.out.nodes[id].len = (at - from).to_u32()
+            s.out.nodes[id].raw = raw
+        }
+    }
+    if misc(b, at)? < b.len() || s.out.nodes.is_empty() { fail Unusual {} }
+}
+
+/// Where the document element starts.
+priv fn prolog(b: [u8]) -> u64 fails { Unusual } ensures { r => r <= b.len() } {
+    let at: u64 = if std.bytes.starts_with(b, b"\xEF\xBB\xBF") { 3 } else { 0 }
+    if std.bytes.starts_with(b[at..], b"<?xml") {
+        at += 5
+        if declared(b, mut at, b"version")? != "1.0" { fail Unusual {} }
+        let encoding = std.text.ascii_lower_str(declared(b, mut at, b"encoding")?)
+        let standalone = declared(b, mut at, b"standalone")?
+        if (encoding != "" && encoding != "utf-8") || (standalone != "" && standalone != "yes" && standalone != "no") { fail Unusual {} }
+        while class_at(b, at) == 2 { at += 1 }
+        if !std.bytes.starts_with(b[at..], b"?>") { fail Unusual {} }
+        at += 2
+    }
+    misc(b, at)?
+}
+
+/// Reads what the XML declaration says of `name`, and past it. `""` if that does not come next.
+priv fn declared(b: [u8], mut at: u64, name: [u8]) -> str fails { Unusual } requires at <= b.len() ensures { _ => at <= b.len() } {
+    let from = at
+    while class_at(b, from) == 2 { from += 1 }
+    if from == at || !std.bytes.starts_with(b[from..], name) { return "" }
+    from += name.len()
+    let quote = byte_at(b, from + 1)
+    if byte_at(b, from) != '=' || (quote != '"' && quote != '\'') { fail Unusual {} }
+    let end = std.bytes.find_byte(b, from + 2, b.len(), quote)
+    if end == b.len() || end == from + 2 { fail Unusual {} }
+    at = end + 1
+    to_text(b[from + 2..end])
+}
+
+/// Past white space and comments.
+priv fn misc(b: [u8], from: u64) -> u64 fails { Unusual } requires from <= b.len() ensures { r => r <= b.len() } {
+    let at = from
+    loop {
+        while class_at(b, at) == 2 { at += 1 }
+        if byte_at(b, at) != '<' || byte_at(b, at + 1) != '!' { return at }
+        at = comment_end(b, at)?
+    }
+}
+
+/// Past the comment at `at`, a `<!`.
+priv fn comment_end(b: [u8], at: u64) -> u64 fails { Unusual } requires at < b.len() ensures { r => r > at && r <= b.len() } {
+    if !std.bytes.starts_with(b[at..], b"<!--") { fail Unusual {} }
+    let end = std.bytes.find(b, at + 4, b.len(), b"--")
+    if byte_at(b, end + 2) != '>' { fail Unusual {} }
+    end + 3
+}
+
+/// Reads the name at `at` and past it, and answers its place in `names`.
+@inline
+priv fn Scan.name(mut s: Scan, b: [u8], mut at: u64) -> u64 fails { Unusual } requires at <= b.len() {
+    let from = at
+    while class_at(b, at) == 1 { at += 1 }
+    let len = at - from
+    let head = head_of(b, from, len)
+    let slot = name_slot(head, len)
+    loop {
+        let k = s.slots[slot].to_u64()
+        if k == 0 { break }
+        let w = s.names[k - 1]
+        if w.head == head && w.len == len && (len <= 8 || same_tail(b, w.at.to_u64(), from, len)) { return k - 1 }
+        slot = (slot + 1) % 1024
+    }
+    s.add_name(b, from, len, head, slot)?
+}
+
+/// The first eight bytes of the `len` from `at` on, with zeros for those a shorter name lacks.
+@inline
+priv fn head_of(b: [u8], at: u64, len: u64) -> u64 {
+    if b.len() >= 8 && at <= b.len() - 8 {
+        let word = std.bytes.load_u64_le(b, at)
+        return if len >= 8 { word } else { word & ((1 << (len * 8)) - 1) }
+    }
+    let word: u64 = 0
+    for k in 0..std.num.min<u64>(len, 8) { word |= byte_at(b, at + k).to_u64() << (k * 8) }
+    word
+}
+
+@inline
+priv fn name_slot(head: u64, len: u64) -> u64 ensures { r => r < 1024 } { (head ^ len).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 54 }
+
+/// Whether two names of the same length have the same bytes after the first eight.
+priv fn same_tail(b: [u8], one: u64, two: u64, len: u64) -> bool {
+    for k in 8..len { if byte_at(b, one + k) != byte_at(b, two + k) { return false } }
+    true
+}
+
+/// Takes in a name that has not been seen before.
+priv fn Scan.add_name(mut s: Scan, b: [u8], at: u64, len: u64, head: u64, slot: u64) -> u64 fails { Unusual } requires slot < 1024 && at <= b.len() && len <= b.len() - at {
+    if len == 0 || len > MAX_NAME || s.names.len() == MAX_NAMES { fail Unusual {} }
+    let name = b[at..at + len]
+    let colon = std.bytes.find_byte(name, 0, len, ':')
+    if !starts_name(name[0]) { fail Unusual {} }
+    if colon < len && (colon + 1 == len || !starts_name(name[colon + 1]) || std.bytes.find_byte(name, colon + 1, len, ':') < len) { fail Unusual {} }
+    let declares = std.bytes.eq(name[..colon], b"xmlns")
+    s.names.push(Written { at: at.to_u32(), len: len.to_u32(), head, colon: colon.to_u32(), declares })
+    s.slots[slot] = s.names.len().to_u16()
+    s.names.len() - 1
+}
+
+priv fn starts_name(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' }
+
+/// What name `id` stands for with the bindings of this moment.
+@inline
+priv fn Scan.known(mut s: Scan, b: [u8], id: u64) -> Written fails { Unusual } requires id < s.names.len() {
+    if s.names[id].known != s.bindings { s.look_up(b, id)? }
+    s.names[id]
+}
+
+priv fn Scan.look_up(mut s: Scan, b: [u8], id: u64) fails { Unusual } requires id < s.names.len() {
+    let w = s.names[id]
+    let from = w.at.to_u64()
+    let end = from + w.len.to_u64()
+    if w.colon == w.len {
+        let name = to_text(b[from..end])
+        w.tag = name_of(s.prefix(b, b[from..from]) ?? "", name)
+        w.attribute = name_of("", name)
+    } else {
+        let colon = from + w.colon.to_u64()
+        let .Some(prefix) = s.prefix(b, b[from..colon]) else { fail Unusual {} }
+        w.tag = name_of(prefix, to_text(b[colon + 1..end]))
+        w.attribute = w.tag
+    }
+    w.known = s.bindings
+    s.names[id] = w
+}
+
+/// What mammoth calls the namespace that `written` is bound to: `?` for one it does not know.
+priv fn Scan.prefix(s: Scan, b: [u8], written: [u8]) -> Option<str> {
+    if std.bytes.eq(written, b"xml") { return .Some("?") }
+    let i = s.scopes.len()
+    while i > 0 {
+        i -= 1
+        let at = s.scopes[i].at.to_u64()
+        if std.bytes.eq(b[at..at + s.scopes[i].len.to_u64()], written) { return .Some(s.scopes[i].prefix.clone()) }
+    }
+    .None
+}
+
+/// Binds a prefix, as an attribute whose name starts with `xmlns` says.
+priv fn Scan.declare(mut s: Scan, b: [u8], id: u64, value: [u8]) fails { Unusual } requires id < s.names.len() {
+    let w = s.names[id]
+    let end = w.at.to_u64() + w.len.to_u64()
+    let from = std.num.min<u64>(w.at.to_u64() + w.colon.to_u64() + 1, end)
+    let prefix = b[from..end]
+    let uri = to_text(value)
+    let refused = std.bytes.eq(prefix, b"xml") || std.bytes.eq(prefix, b"xmlns") || uri.contains(" ") || uri.starts_with("http://www.w3.org/XML/1998/namespace") || uri.starts_with("http://www.w3.org/2000/xmlns/")
+    if refused || (uri == "" && !prefix.is_empty()) { fail Unusual {} }
+    let meaning = if uri == "" { "" } else { ns_prefix(uri) ?? "?" }
+    // Pictures say again what is known.
+    if s.prefix(b, prefix) == .Some(meaning.clone()) { return }
+    s.scopes.push(Binding { at: from.to_u32(), len: prefix.len().to_u32(), prefix: meaning })
+    s.numbered += 1
+    s.bindings = s.numbered
+}
+
+priv fn to_text(b: [u8]) -> str { std.text.from_utf8_lossy(b) }
+
+/// Reads the start tag at `from`, and past it.
+priv fn Scan.start_tag(mut s: Scan, b: [u8], from: u64) -> u64 fails { Unusual } requires from < b.len() {
+    if s.text is .Some(_) { fail Unusual {} }
+    let at = from + 1
+    let written = s.name(b, mut at)?
+    s.tags += 1
+    s.raw.clear()
+    let scopes = s.scopes.len().to_u32()
+    let bindings = s.bindings
+    let empty = false
+    loop {
+        let c = byte_at(b, at)
+        if c == '>' { break }
+        if c == '/' {
+            at += 1
+            empty = true
+            if byte_at(b, at) == '>' { break }
+            fail Unusual {}
+        }
+        if class_at(b, at) != 2 { fail Unusual {} }
+        while class_at(b, at) == 2 { at += 1 }
+        if byte_at(b, at) == '>' || byte_at(b, at) == '/' { continue }
+        let id = s.name(b, mut at)?
+        // An attribute may come once.
+        if s.names[id].used == s.tags { fail Unusual {} }
+        s.names[id].used = s.tags
+        let quote = byte_at(b, at + 1)
+        if byte_at(b, at) != '=' || (quote != '"' && quote != '\'') { fail Unusual {} }
+        at += 2
+        let value = at
+        let raw = false
+        while at < b.len() && b[at] != quote {
+            let v = b[at]
+            if v == '<' { fail Unusual {} }
+            if v == '&' {
+                let .Some(_) = reference(b, at) else { fail Unusual {} }
+                raw = true
+            } else if v < ' ' {
+                raw = true
+            }
+            at += 1
+        }
+        if at == b.len() { fail Unusual {} }
+        if s.names[id].declares {
+            if raw { fail Unusual {} }
+            s.declare(b, id, b[value..at])?
+        } else {
+            s.raw.push(Raw { written: id.to_u32(), at: value.to_u32(), len: (at - value).to_u32(), raw })
+        }
+        at += 1
+    }
+    at += 1
+    let name = s.known(b, written)?.tag
+    let outside = s.open.len() > 0 && s.open[s.open.len() - 1].node == LEFT_OUT
+    let left_out = outside || (name is .Other | .Math | .MathPara && !s.open.is_empty())
+    let first = s.out.attrs.len()
+    for k in 0..s.raw.len() {
+        let a = s.raw[k]
+        let known = s.known(b, a.written.to_u64())?.attribute
+        if known is .Other || left_out || holds_text(name) { continue }
+        s.out.attrs.push(Attr { name: known, raw: a.raw, at: a.at, len: a.len })
+    }
+    if name is .Math | .MathPara && (!outside || s.math > 0) {
+        if s.open.is_empty() { fail Unusual {} }
+        // Only an `oMathPara` has other equations in it.
+        if s.math > (if name is .Math && s.open[s.open.len() - 1].name is .MathPara { 1 } else { 0 }) { fail Unusual {} }
+        s.math += 1
+    }
+    let node = if left_out { LEFT_OUT } else { open_node(mut s.out, name, first).to_u32() }
+    s.open.push(Open { written: written.to_u32(), name, node, from: from.to_u32(), scopes, bindings })
+    if empty { s.close(b, at)? } else if !left_out && holds_text(name) { s.text = .Some(node.to_u64()) }
+    at
+}
+
+/// Reads the end tag at `from`, and past it.
+priv fn Scan.end_tag(mut s: Scan, b: [u8], from: u64) -> u64 fails { Unusual } requires s.open.len() > 0 ensures { r => r <= b.len() } {
+    let w = s.names[s.open[s.open.len() - 1].written.to_u64()]
+    let at = from + 2
+    let len = w.len.to_u64()
+    if head_of(b, at, len) != w.head || (len > 8 && !same_tail(b, w.at.to_u64(), at, len)) { fail Unusual {} }
+    at += len
+    while class_at(b, at) == 2 { at += 1 }
+    if byte_at(b, at) != '>' { fail Unusual {} }
+    s.text = .None
+    s.close(b, at + 1)?
+    at + 1
+}
+
+/// Closes the innermost element, which ends at `at`.
+priv fn Scan.close(mut s: Scan, b: [u8], at: u64) fails { Unusual } requires s.open.len() > 0 {
+    let e = s.open[s.open.len() - 1]
+    s.open.truncate(s.open.len() - 1)
+    if s.bindings != e.bindings {
+        s.scopes.truncate(e.scopes.to_u64())
+        s.bindings = e.bindings
+    }
+    if e.node != LEFT_OUT {
+        close_node(mut s.out, e.node.to_u64())
+    } else if s.math > 0 && e.name is .Math | .MathPara {
+        s.math -= 1
+        if e.name is .Math { s.equations.push((e.from.to_u64(), at)) }
+        if s.math == 0 { s.add_equations(b, e.name is .MathPara)? }
+    }
+}
+
+/// Adds the equations read since the last time: in a paragraph of their own, or as one run.
+priv fn Scan.add_equations(mut s: Scan, b: [u8], block: bool) fails { Unusual } {
+    let paragraph: Option<u64> = if block { .Some(open_node(mut s.out, .WP, s.out.attrs.len())) } else { .None }
+    for (from, to) in s.equations {
+        let latex = markitdown.docxmath.element_latex(b[from..to]) catch { _ => fail Unusual {} }
+        let run = open_node(mut s.out, .WR, s.out.attrs.len())
+        let text = open_node(mut s.out, .WT, s.out.attrs.len())
+        let start = s.added.len()
+        let dollars: [u8] = if block { b"$$" } else { b"$" }
+        s.added.push_bytes(dollars)
+        s.added.push_bytes(latex)
+        s.added.push_bytes(dollars)
+        s.out.nodes[text].at = (b.len() + start).to_u32()
+        s.out.nodes[text].len = (s.added.len() - start).to_u32()
+        close_node(mut s.out, text)
+        close_node(mut s.out, run)
+    }
+    s.equations.clear()
+    if paragraph is .Some(id) { close_node(mut s.out, id) }
+}

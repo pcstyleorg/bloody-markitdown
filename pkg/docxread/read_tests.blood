@@ -1,15 +1,17 @@
 namespace markitdown.docxread
 
-test "a package without a main document fails as mammoth does" {
-    let got = try read([])
-    assert got is .Err(markitdown.core.Error.Failed { kind: "OSError", message: "Could not find main document part. Are you sure this is a valid .docx file?" })
+priv fn package_of(parts: Vec<(str, str)>) -> Vec<u8> fails { zip.Error } {
+    let w = zip.Archive.new()
+    for part in parts { w.put(part.0, std.bytes.of_str(part.1), .Deflated)? }
+    w.to_bytes()
 }
 
-test "parts given in memory read without relationships or content types" {
-    let doc = std.bytes.of_str("<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p><w:r><w:t>hi</w:t></w:r></w:p></w:body></w:document>")
-    let parts: Vec<Part> = [Part { name: "word/document.xml", data: doc }, Part { name: "mammoth/style-map", data: std.bytes.of_str("p => h1") }]
-    let read_doc = read(parts)?
-    assert read_doc.children.len() == 1
-    assert dump_text(parts) == "Document\n  Paragraph style_id=None style_name=None numbering=None alignment=None\n    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None\n      Text \"hi\"\nNotes\nComments\nStyleMap \"p => h1\"\n"
-    assert read_embedded_style_map(parts)? == Option.Some("p => h1")
+test "a package without a main document fails as mammoth does" {
+    assert dump_text(package_of([])?)? == "ERROR OSError \"Could not find main document part. Are you sure this is a valid .docx file?\"\n"
+}
+
+test "a package reads without relationships or content types" {
+    let doc = "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p><w:r><w:t>hi</w:t></w:r></w:p></w:body></w:document>"
+    let package = package_of([("word/document.xml", doc), ("mammoth/style-map", "p => h1")])?
+    assert dump_text(package)? == "Document\n  Paragraph style_id=None style_name=None numbering=None alignment=None\n    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None\n      Text \"hi\"\nNotes\nComments\nStyleMap \"p => h1\"\n"
 }

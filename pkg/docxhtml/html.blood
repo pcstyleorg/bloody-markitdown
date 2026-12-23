@@ -4,39 +4,123 @@ namespace markitdown.docxhtml
 /// prints them in, and the order that makes `==` compare them the way Python compares dicts.
 @derive(Eq, Show)
 priv struct Tag {
-    names: Vec<str>
+    name: str
+    /// Other names of an element that this one may go into.
+    other_names: Vec<str> = []
     attrs: Vec<(str, str)> = []
     collapsible: bool = false
     separator: Option<str> = .None
 }
 
-/// `mammoth.html.nodes`: a text node, an element, or the marker that keeps an element that would
-/// otherwise be dropped as empty.
-@derive(Show)
-priv enum Node {
-    Text(str)
-    Element(HtmlElement)
-    ForceWrite
+/// Writes the HTML that mammoth's `html.write(html.collapse(html.strip_empty(nodes)))` makes,
+/// without building the nodes. An element is written when the first thing in it is, so one that
+/// stays empty leaves no trace. It is closed when something else comes after it, so a collapsible
+/// element can still go on in the one before it.
+priv struct Writer {
+    out: std.text.Builder = std.text.Builder.new()
+    /// The elements around the place that is being written, outermost first.
+    path: Vec<Tag> = []
+    /// How many of them are written.
+    written: u64 = 0
+    /// The elements without an end tag so far. Those from `written` on are finished.
+    open: Vec<OpenTag> = []
+    /// The last start tag still lacks its `>`.
+    unfinished: bool = false
+    /// How many texts, void elements and marks were written.
+    leaves: u64 = 0
+    /// The most elements that `path` may have. One more is left out, and `too_deep` says so.
+    limit: u64
+    too_deep: bool = false
 }
 
-/// `depth` counts the elements on the longest path down from this one, itself included.
-@derive(Show)
-priv struct HtmlElement { tag: Tag, children: Vec<Node>, depth: u64 }
+priv struct OpenTag { name: str, attrs: Vec<(str, str)> }
 
-priv fn new_element(move tag: Tag, move children: Vec<Node>) -> Node {
-    let depth = nodes_depth(children) + 1
-    Node.Element(HtmlElement { tag, children, depth })
+/// Goes into an element, which `leave` ends.
+priv fn enter(mut w: Writer, move tag: Tag) {
+    if w.path.len() >= w.limit { w.too_deep = true } else { w.path.push(tag) }
 }
 
-/// The depth of the deepest element in `nodes`, or 0.
-priv fn nodes_depth(nodes: [Node]) -> u64 {
-    let depth: u64 = 0
-    for node in nodes {
-        if node is .Element(e) {
-            if e.depth > depth { depth = e.depth }
+/// Goes back to where `depth` elements are around. An element like `br` is written without
+/// anything in it.
+priv fn leave(mut w: Writer, depth: u64) {
+    if w.written < w.path.len() && depth < w.path.len() && is_void(w.path[w.path.len() - 1].name) { write_path(mut w) }
+    w.path.truncate(depth)
+    if w.written > depth { w.written = depth }
+}
+
+/// Like `leave`, for elements that nothing was visited in.
+priv fn forget(mut w: Writer, depth: u64) { w.path.truncate(depth) }
+
+/// Writes a text. An empty one does not count.
+priv fn write_text(mut w: Writer, text: str) {
+    if text.is_empty() { return }
+    mark(mut w)
+    push_escaped(mut w.out, text)
+}
+
+/// `html.force_write`: keeps the elements around it, even if nothing else is in them.
+priv fn mark(mut w: Writer) {
+    write_path(mut w)
+    end_to(mut w, w.path.len())
+    finish_tag(mut w)
+}
+
+priv fn is_void(name: str) -> bool { name == "br" || name == "hr" || name == "img" || name == "input" }
+
+/// Writes the start tags of the elements around that are not written yet. A collapsible one goes on
+/// in the element before it when that one's name is among its names and their attributes are equal.
+priv fn write_path(mut w: Writer) {
+    w.leaves += 1
+    while w.written < w.path.len() {
+        let i = w.written
+        w.written += 1
+        if w.open.len() > i && goes_on(w.open[i], w.path[i]) {
+            if w.path[i].separator is .Some(separator) {
+                end_to(mut w, i + 1)
+                finish_tag(mut w)
+                push_escaped(mut w.out, separator)
+            }
+            continue
         }
+        end_to(mut w, i)
+        finish_tag(mut w)
+        let name = w.path[i].name.clone()
+        let attrs = std.mem.take(mut w.path[i].attrs)
+        w.out.push_byte('<')
+        w.out.push_str(name)
+        for a in attrs {
+            w.out.push_byte(' ')
+            w.out.push_str(a.0)
+            w.out.push_str("=\"")
+            push_escaped(mut w.out, a.1)
+            w.out.push_byte('"')
+        }
+        w.unfinished = true
+        w.open.push(OpenTag { name, attrs })
     }
-    depth
+}
+
+priv fn goes_on(last: OpenTag, next: Tag) -> bool { next.collapsible && (next.name == last.name || next.other_names.contains(last.name)) && next.attrs == last.attrs }
+
+priv fn finish_tag(mut w: Writer) {
+    if w.unfinished { w.out.push_byte('>') }
+    w.unfinished = false
+}
+
+/// Writes end tags until `depth` elements are open.
+priv fn end_to(mut w: Writer, depth: u64) {
+    while w.open.len() > depth {
+        let last = w.open.len() - 1
+        if w.unfinished {
+            w.out.push_str(" />")
+            w.unfinished = false
+        } else {
+            w.out.push_str("</")
+            w.out.push_str(w.open[last].name)
+            w.out.push_byte('>')
+        }
+        w.open.truncate(last)
+    }
 }
 
 /// `attrs[name] = value` on a sorted attribute list.
@@ -66,114 +150,6 @@ priv fn get_attr(attrs: [(str, str)], name: str) -> Option<str> {
         if a.0 == name { return .Some(a.1.clone()) }
     }
     .None
-}
-
-/// `html.element(name, attrs, children)`: not collapsible.
-priv fn element(name: str, move attrs: Vec<(str, str)>, move children: Vec<Node>) -> Node {
-    new_element(Tag { names: [name.clone()], attrs }, children)
-}
-
-/// `html.collapsible_element(name, attrs, children)`.
-priv fn collapsible_element(name: str, move attrs: Vec<(str, str)>, move children: Vec<Node>) -> Node {
-    new_element(Tag { names: [name.clone()], attrs, collapsible: true }, children)
-}
-
-priv fn is_void(e: HtmlElement) -> bool {
-    if !e.children.is_empty() { return false }
-    let name = e.tag.names[0]
-    name == "br" || name == "hr" || name == "img" || name == "input"
-}
-
-/// `html.strip_empty`: empty text goes, and so does an element left without children unless it
-/// is void. Whether it is void is decided before its children are stripped, as mammoth does.
-priv fn strip_empty(move nodes: Vec<Node>) -> Vec<Node> {
-    let out: Vec<Node> = []
-    for node in move nodes {
-        match move node {
-            .Text(t) => {
-                if !t.is_empty() { out.push(Node.Text(t)) }
-            },
-            .ForceWrite => out.push(Node.ForceWrite),
-            .Element(e) => {
-                let void = is_void(e)
-                let children = strip_empty(e.children)
-                if !children.is_empty() || void {
-                    out.push(new_element(e.tag, children))
-                }
-            },
-        }
-    }
-    out
-}
-
-/// `html.collapse`: a collapsible element merges into the element before it when that one's
-/// first tag name is among its names and their attributes are equal.
-priv fn collapse(move nodes: Vec<Node>) -> Vec<Node> {
-    let collapsed: Vec<Node> = []
-    for node in move nodes { collapsing_add(mut collapsed, node) }
-    collapsed
-}
-
-priv fn collapse_node(move node: Node) -> Node {
-    match move node {
-        .Element(e) => new_element(e.tag, collapse(e.children)),
-        .Text(t) => Node.Text(t),
-        .ForceWrite => Node.ForceWrite,
-    }
-}
-
-priv fn collapsing_add(mut collapsed: Vec<Node>, move added: Node) {
-    let node = collapse_node(added)
-    if !can_collapse(collapsed, node) {
-        collapsed.push(node)
-        return
-    }
-    let last = collapsed.pop() catch { NotFound { .. } => return }
-    let .Element(into) = last else { return }
-    let .Element(from) = node else { return }
-    let children = into.children
-    if from.tag.separator is .Some(sep) { children.push(Node.Text(sep.clone())) }
-    for child in move from.children { collapsing_add(mut children, child) }
-    collapsed.push(new_element(into.tag, children))
-}
-
-priv fn can_collapse(collapsed: Vec<Node>, node: Node) -> bool {
-    if collapsed.is_empty() { return false }
-    let .Element(last) = collapsed[collapsed.len() - 1] else { return false }
-    let .Element(next) = node else { return false }
-    if !next.tag.collapsible { return false }
-    next.tag.names.contains(last.tag.names[0]) && last.tag.attrs == next.tag.attrs
-}
-
-/// `html.write` with mammoth's `HtmlWriter`.
-priv fn write_html(nodes: [Node], mut out: std.text.Builder) {
-    for node in nodes {
-        match node {
-            .Text(t) => push_escaped(mut out, t),
-            .ForceWrite => {},
-            .Element(e) => {
-                let name = e.tag.names[0]
-                out.push_byte('<')
-                out.push_str(name)
-                for a in e.tag.attrs {
-                    out.push_byte(' ')
-                    out.push_str(a.0)
-                    out.push_str("=\"")
-                    push_escaped(mut out, a.1)
-                    out.push_byte('"')
-                }
-                if is_void(e) {
-                    out.push_str(" />")
-                } else {
-                    out.push_byte('>')
-                    write_html(e.children, mut out)
-                    out.push_str("</")
-                    out.push_str(name)
-                    out.push_byte('>')
-                }
-            },
-        }
-    }
 }
 
 /// `xml.sax.saxutils.escape(text, {'"': "&quot;"})`.

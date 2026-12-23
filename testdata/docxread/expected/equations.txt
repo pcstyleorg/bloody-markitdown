@@ -3,11 +3,18 @@ Document
     Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
       Text "For "
     Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Text "$m=1$"
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
       Text ","
   Paragraph style_id=None style_name=None numbering=None alignment=None
+    Paragraph style_id=None style_name=None numbering=None alignment=None
+      Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+        Text "$$sin⁡θ=\\frac{mλ}{a}=\\frac{(1)\\left(550×10^{-6} mm\\right)}{2.5 mm}=2.2×10^{-4}$$"
   Paragraph style_id=None style_name=None numbering=None alignment=None
     Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
       Text "The angle is "
+    Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+      Text "$θ=sin^{-1}⁡\\left(2.2×10^{-4}\\right)=2.2×10^{-4}rad$"
     Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
       Text "."
     Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
@@ -16,6 +23,9 @@ Document
     Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
       Text "From Eq. 36.1.3,"
   Paragraph style_id=None style_name=None numbering=None alignment=None
+    Paragraph style_id=None style_name=None numbering=None alignment=None
+      Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
+        Text "$$\\frac{a}{λ}=\\frac{m}{sin⁡θ}=\\frac{1}{sin⁡45.0^{∘}}=1.41.$$"
 Notes
 Comments
 StyleMap None

@@ -1,4 +1,5 @@
-"""Dump mammoth's document tree in the text form docxread's Blood dumper prints.
+"""Dump the document tree mammoth reads when markitdown calls it, after markitdown's
+`pre_process_docx`, in the text form docxread's Blood dumper prints.
 
 Usage: python dump.py IN.docx OUT.txt [IN OUT ...]  (writes testdata/docxread/expected)
 Runs under the upstream venv (mammoth 1.13.1).
@@ -7,6 +8,7 @@ import sys
 
 import mammoth.docx
 from mammoth import documents
+from markitdown.converter_utils.docx.pre_process import pre_process_docx
 
 
 def q(s):
@@ -102,7 +104,7 @@ def dump_document(path):
     out = []
     with open(path, "rb") as f:
         try:
-            doc = mammoth.docx.read(f).value
+            doc = mammoth.docx.read(pre_process_docx(f)).value
         except Exception as e:
             return "ERROR %s %s\n" % (type(e).__name__, q(str(e)))
         return dump_tree(doc, path, out)

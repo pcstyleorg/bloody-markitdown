@@ -434,7 +434,7 @@ build("no_main_document", "", doc=True, remove=("word/document.xml",))
 build("no_body", "", raw_document=ROOT_OPEN + "</w:document>")
 build("no_root_rels", p(r(t("no package rels"))), remove=("_rels/.rels", "[Content_Types].xml"))
 build("bad_rels", p(r(t("x"))), parts={"word/_rels/document.xml.rels": '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="a" Type="t"/></Relationships>'})
-build("bad_content_types", p(r(t("x"))), parts={"[Content_Types].xml": '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default ContentType="x"/></Types>'})
+build("bad_content_types", p(r('<w:pict><v:imagedata xmlns:v="urn:schemas-microsoft-com:vml" r:id="rIdI1"/></w:pict>')), rels=rel("rIdI1", "image", "media/image1.png"), parts={"[Content_Types].xml": '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default ContentType="x"/></Types>'})
 build("strict", "", raw_document=(
     '<?xml version="1.0"?><w:document xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main" xmlns:r="http://purl.oclc.org/ooxml/officeDocument/relationships">'
     "<w:body><w:p><w:pPr><w:pStyle w:val='Heading1'/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t>strict text</w:t></w:r></w:p>"

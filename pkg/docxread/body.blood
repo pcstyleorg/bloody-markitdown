@@ -1,7 +1,7 @@
 namespace markitdown.docxread
 
 /// One part being read: its XML and its relationships.
-priv struct Px { tree: XTree, rels: Rels }
+priv struct Px { tree: Tree, rels: Rels }
 
 /// An open complex field on `body_xml`'s stack: `Begin` holds its `w:fldChar` element, the rest
 /// what `parse_instr_text` made of the instruction (`Unknown` is Python's `None`).
@@ -16,7 +16,7 @@ priv enum Field {
 priv struct State {
     fields: Vec<Field> = []
     instr: str = ""
-    /// The children of deleted paragraphs, waiting for the next paragraph.
+    /// The deleted paragraphs, whose children wait for the next paragraph.
     deleted: Vec<u64> = []
     /// The Python frames the elements being read would take; see `MAX_BODY_COST`.
     cost: u64 = 0
@@ -30,24 +30,23 @@ priv const MAX_BODY_COST: u64 = 976
 /// enclosing paragraph puts after itself.
 priv struct RR { elements: Vec<Element> = [], extra: Vec<Element> = [] }
 
-priv fn part_xml(env: Env, name: str) -> Px fails { markitdown.core.Error } {
-    let rels = pkg_rels(env.pkg, rels_path_for(name))?
-    let tree = pkg_xml(env.pkg, name)?
-    Px { tree, rels }
+/// Reads the part `name` and its relationships, if there is such a part.
+priv fn part_xml(pkg: Pkg, name: str, mut budget: markitdown.core.Budget) -> Option<Px> fails { markitdown.core.Error } {
+    let .Some(tree) = pkg_xml(pkg, name, mut budget)? else { return .None }
+    .Some(Px { tree, rels: pkg_rels(pkg, rels_path_for(name), mut budget)? })
 }
 
 /// `notes_xml._read_notes`. Notes go into a dict keyed by kind and id, so a repeated key keeps
 /// its first place and its last body. `index` holds the place of each note in `notes`.
-priv fn read_notes(env: Env, name: str, kind: NoteKind, mut notes: Vec<Note>, mut index: Map<str, u64>) fails { markitdown.core.Error } requires index.len() == notes.len() {
-    let px = part_xml(env, name)?
+priv fn read_notes(env: Env, px: Px, kind: NoteKind, mut notes: Vec<Note>, mut index: Map<str, u64>) fails { markitdown.core.Error } requires index.len() == notes.len() {
     let t = px.tree
-    let tag = if kind is .Footnote { "w:footnote" } else { "w:endnote" }
+    let tag: Name = if kind is .Footnote { .WFootnote } else { .WEndnote }
     let s = State {}
-    for id in x_children(t, .Some(t.root), tag) {
-        let note_type = x_attr(t, .Some(id), "w:type")
+    for id in children(t, 0, tag) {
+        let note_type = attr(t, .Some(id), .WType)
         if note_type is .Some(v) && (v == "continuationSeparator" || v == "separator") { continue }
-        let body = read_all(env, px, mut s, x_kids(px.tree, id))?.elements
-        let note_id = required(t, id, "w:id")?
+        let body = read_all(env, px, mut s, id)?.elements
+        let note_id = required(t, id, .WId)?
         let key = "${if kind is .Footnote { "f" } else { "e" }}:$note_id"
         let note = Note { key: NoteKey { kind, id: note_id }, body }
         if index.lookup(key) is .Some(at) {
@@ -60,44 +59,44 @@ priv fn read_notes(env: Env, name: str, kind: NoteKind, mut notes: Vec<Note>, mu
 }
 
 /// `comments_xml.read_comments_xml_element`.
-priv fn read_comments(env: Env, name: str) -> Vec<Comment> fails { markitdown.core.Error } {
-    let px = part_xml(env, name)?
+priv fn read_comments(env: Env, px: Px) -> Vec<Comment> fails { markitdown.core.Error } {
     let t = px.tree
     let s = State {}
     let out: Vec<Comment> = []
-    for id in x_children(t, .Some(t.root), "w:comment") {
-        let body = read_all(env, px, mut s, x_kids(px.tree, id))?.elements
-        let comment_id = required(t, id, "w:id")?
+    for id in children(t, 0, .WComment) {
+        let body = read_all(env, px, mut s, id)?.elements
+        let comment_id = required(t, id, .WId)?
         out.push(Comment {
             id: comment_id
             body
-            author_name: optional_attr(t, id, "w:author")
-            author_initials: optional_attr(t, id, "w:initials")
+            author_name: optional_attr(t, id, .WAuthor)
+            author_initials: optional_attr(t, id, .WInitials)
         })
     }
     out
 }
 
 /// `element.attributes.get(name, "").strip() or None`.
-priv fn optional_attr(t: XTree, id: u64, name: str) -> Option<str> {
-    let raw = x_attr(t, .Some(id), name) ?? ""
+priv fn optional_attr(t: Tree, id: u64, name: Name) -> Option<str> {
+    let raw = attr(t, .Some(id), name) ?? ""
     let v = markitdown.core.strip(raw).to_owned()
     if v == "" { .None } else { .Some(v) }
 }
 
-/// `_read_xml_elements`: reads the elements among `ids`, skipping text.
-priv fn read_all(env: Env, px: Px, mut s: State, ids: [u64]) -> RR fails { markitdown.core.Error } {
+/// `read_child_elements`.
+priv fn read_all(env: Env, px: Px, mut s: State, id: u64) -> RR fails { markitdown.core.Error } {
     let out = RR {}
-    for id in ids {
-        if !is_text(px.tree, id) { read_node(env, px, mut s, id, mut out)? }
-    }
+    read_into(env, px, mut s, id, mut out)?
     out
 }
 
-/// `read_child_elements`, also for the null element.
-priv fn read_children(env: Env, px: Px, mut s: State, id: Option<u64>) -> RR fails { markitdown.core.Error } {
-    let .Some(i) = id else { return RR {} }
-    read_all(env, px, mut s, x_kids(px.tree, i))?
+/// Adds what the children of an element make to `out`.
+priv fn read_into(env: Env, px: Px, mut s: State, id: u64, mut out: RR) fails { markitdown.core.Error } {
+    let at = id + 1
+    while at < px.tree.nodes[id].end {
+        read_node(env, px, mut s, at, mut out)?
+        at = px.tree.nodes[at].end.to_u64()
+    }
 }
 
 priv fn rr_append(mut out: RR, move r: RR) {
@@ -107,7 +106,7 @@ priv fn rr_append(mut out: RR, move r: RR) {
 
 /// `body_xml`'s `read`: dispatches one element to its handler and appends what it makes.
 priv fn read_node(env: Env, px: Px, mut s: State, id: u64, mut out: RR) fails { markitdown.core.Error } {
-    let cost: u64 = if x_name(px.tree, id) == "w:sdt" { 5 } else { 4 }
+    let cost: u64 = if px.tree.nodes[id].name is .WSdt { 5 } else { 4 }
     if s.cost + cost > MAX_BODY_COST { fail recursion_error() }
     s.cost += cost
     dispatch(env, px, mut s, id, mut out)?
@@ -116,63 +115,59 @@ priv fn read_node(env: Env, px: Px, mut s: State, id: u64, mut out: RR) fails { 
 
 priv fn dispatch(env: Env, px: Px, mut s: State, id: u64, mut out: RR) fails { markitdown.core.Error } {
     let t = px.tree
-    let name = x_name(t, id).to_owned()
-    match name {
-        "w:t" => out.elements.push(.Text(x_text(t, id))),
-        "w:r" => read_run(env, px, mut s, id, mut out)?,
-        "w:p" => read_paragraph(env, px, mut s, id, mut out)?,
-        "w:fldChar" => read_fld_char(px, mut s, id, mut out),
-        "w:instrText" => s.instr.push(x_text(t, id)),
-        "w:tab" => out.elements.push(.Tab),
-        "w:noBreakHyphen" => out.elements.push(.Text("\u{2011}")),
-        "w:softHyphen" => out.elements.push(.Text("\u{ad}")),
-        "w:sym" => read_symbol(t, id, mut out)?,
-        "w:tbl" => read_table(env, px, mut s, id, mut out)?,
-        "w:tr" => {
-            let props = x_child(t, .Some(id), "w:trPr")
-            if x_child(t, props, "w:del") is .Some(_) { return }
-            let is_header = x_child(t, props, "w:tblHeader").is_some()
-            let kids = read_all(env, px, mut s, x_kids(t, id))?
+    match t.nodes[id].name {
+        .WT => out.elements.push(.Text(text_in(t, id))),
+        .WR => read_run(env, px, mut s, id, mut out)?,
+        .WP => read_paragraph(env, px, mut s, id, mut out)?,
+        .WFldChar => read_fld_char(px, mut s, id, mut out),
+        .WInstrText => s.instr.push(text_in(t, id)),
+        .WTab => out.elements.push(.Tab),
+        .WNoBreakHyphen => out.elements.push(.Text("\u{2011}")),
+        .WSoftHyphen => out.elements.push(.Text("\u{ad}")),
+        .WSym => read_symbol(t, id, mut out)?,
+        .WTbl => read_table(env, px, mut s, id, mut out)?,
+        .WTr => {
+            let props = child(t, .Some(id), .WTrPr)
+            if child(t, props, .WDel) is .Some(_) { return }
+            let is_header = child(t, props, .WTblHeader).is_some()
+            let kids = read_all(env, px, mut s, id)?
             out.elements.push(.Row(TableRow { children: kids.elements, is_header }))
             out.extra.append_move(move kids.extra)
         },
-        "w:tc" => {
-            let props = x_child(t, .Some(id), "w:tcPr")
-            let colspan: u64 = match x_attr(t, x_child(t, props, "w:gridSpan"), "w:val") {
+        .WTc => {
+            let props = child(t, .Some(id), .WTcPr)
+            let colspan: u64 = match attr(t, child(t, props, .WGridSpan), .WVal) {
                 .None => 1,
                 .Some(g) => {
                     let .Some(v) = py_int(g, 10) else { fail int_error(g, 10) }
                     if v < 0 { 0 } else { v.to_u64() }
                 },
             }
-            let kids = read_all(env, px, mut s, x_kids(t, id))?
-            let vmerge = match x_child(t, props, "w:vMerge") {
+            let kids = read_all(env, px, mut s, id)?
+            let vmerge = match child(t, props, .WVMerge) {
                 .None => false,
                 .Some(v) => {
-                    let val = x_attr(t, .Some(v), "w:val") ?? ""
+                    let val = attr(t, .Some(v), .WVal) ?? ""
                     val == "continue" || val == ""
                 },
             }
             out.elements.push(.Cell(TableCell { children: kids.elements, colspan, rowspan: 1, vmerge }))
             out.extra.append_move(move kids.extra)
         },
-        "w:customXml" | "w:ins" | "w:moveFromRangeEnd" | "w:moveFromRangeStart" | "w:moveTo" | "w:moveToRangeEnd" | "w:moveToRangeStart" | "w:object" | "w:smartTag" | "w:drawing" | "v:group" | "v:rect" | "v:roundrect" | "v:shape" | "v:textbox" | "w:txbxContent" => {
-            let kids = read_all(env, px, mut s, x_kids(t, id))?
-            rr_append(mut out, move kids)
-        },
-        "w:pict" => {
-            let kids = read_all(env, px, mut s, x_kids(t, id))?
+        .WCustomXml | .WIns | .WMoveFromRangeEnd | .WMoveFromRangeStart | .WMoveTo | .WMoveToRangeEnd | .WMoveToRangeStart | .WObject | .WSmartTag | .WDrawing | .VGroup | .VRect | .VRoundrect | .VShape | .VTextbox | .WTxbxContent => read_into(env, px, mut s, id, mut out)?,
+        .WPict => {
+            let kids = read_all(env, px, mut s, id)?
             out.extra.append_move(move kids.extra)
             out.extra.append_move(move kids.elements)
         },
-        "w:hyperlink" => read_hyperlink(env, px, mut s, id, mut out)?,
-        "w:bookmarkStart" => {
-            let bookmark = x_attr(t, .Some(id), "w:name")
+        .WHyperlink => read_hyperlink(env, px, mut s, id, mut out)?,
+        .WBookmarkStart => {
+            let bookmark = attr(t, .Some(id), .WName)
             if bookmark is .Some(b) && b == "_GoBack" { return }
             out.elements.push(.Bookmark(bookmark ?? "None"))
         },
-        "w:br" => {
-            let kind = x_attr(t, .Some(id), "w:type") ?? ""
+        .WBr => {
+            let kind = attr(t, .Some(id), .WType) ?? ""
             match kind {
                 "" | "textWrapping" => out.elements.push(.Break(.Line)),
                 "page" => out.elements.push(.Break(.Page)),
@@ -180,28 +175,25 @@ priv fn dispatch(env: Env, px: Px, mut s: State, id: u64, mut out: RR) fails { m
                 _ => {},
             }
         },
-        "wp:inline" | "wp:anchor" => read_inline(env, px, id, mut out)?,
-        "v:imagedata" => {
-            let .Some(rid) = x_attr(t, .Some(id), "r:id") else { return }
-            let title = x_attr(t, .Some(id), "o:title")
-            out.elements.push(.Image(embedded_image(env, rels_target(px.rels, rid)?, title)))
+        .WpInline | .WpAnchor => read_inline(env, px, id, mut out)?,
+        .VImagedata => {
+            let .Some(rid) = attr(t, .Some(id), .RId) else { return }
+            // mammoth asks for `o:title`, but its names have no such prefix.
+            out.elements.push(.Image(embedded_image(env, rels_target(px.rels, rid)?, .None)))
         },
-        "w:footnoteReference" => out.elements.push(.NoteReference(NoteKey { kind: .Footnote, id: required(t, id, "w:id")? })),
-        "w:endnoteReference" => out.elements.push(.NoteReference(NoteKey { kind: .Endnote, id: required(t, id, "w:id")? })),
-        "w:commentReference" => out.elements.push(.CommentReference(required(t, id, "w:id")?)),
-        "mc:AlternateContent" => {
-            let kids = read_children(env, px, mut s, x_child(t, .Some(id), "mc:Fallback"))?
-            rr_append(mut out, move kids)
-        },
-        "w:sdt" => read_sdt(env, px, mut s, id, mut out)?,
+        .WFootnoteReference => out.elements.push(.NoteReference(NoteKey { kind: .Footnote, id: required(t, id, .WId)? })),
+        .WEndnoteReference => out.elements.push(.NoteReference(NoteKey { kind: .Endnote, id: required(t, id, .WId)? })),
+        .WCommentReference => out.elements.push(.CommentReference(required(t, id, .WId)?)),
+        .McAlternateContent => { if child(t, .Some(id), .McFallback) is .Some(fallback) { read_into(env, px, mut s, fallback, mut out)? } },
+        .WSdt => read_sdt(env, px, mut s, id, mut out)?,
         _ => {},
     }
 }
 
 /// `w:b`, `w:i` and the like: present and not `false` or `0`.
-priv fn bool_el(t: XTree, id: Option<u64>) -> bool {
+priv fn bool_el(t: Tree, id: Option<u64>) -> bool {
     if id is .None { return false }
-    bool_value(x_attr(t, id, "w:val"))
+    bool_value(attr(t, id, .WVal))
 }
 
 priv fn bool_value(v: Option<str>) -> bool {
@@ -212,8 +204,8 @@ priv fn bool_value(v: Option<str>) -> bool {
 }
 
 /// `_read_style`: the style id named by `tag`, and that style's name.
-priv fn read_style(t: XTree, props: Option<u64>, tag: str, styles: Map<str, Option<str>>) -> (Option<str>, Option<str>) {
-    let style_id = x_attr(t, x_child(t, props, tag), "w:val")
+priv fn read_style(t: Tree, props: Option<u64>, tag: Name, styles: Map<str, Option<str>>) -> (Option<str>, Option<str>) {
+    let style_id = attr(t, child(t, props, tag), .WVal)
     let name: Option<str> = match style_id {
         .Some(sid) => styles.lookup(sid) ?? .None,
         .None => .None,
@@ -223,29 +215,29 @@ priv fn read_style(t: XTree, props: Option<u64>, tag: str, styles: Map<str, Opti
 
 priv fn read_run(env: Env, px: Px, mut s: State, id: u64, mut out: RR) fails { markitdown.core.Error } {
     let t = px.tree
-    let props = x_child(t, .Some(id), "w:rPr")
-    let vertical_alignment: VerticalAlignment = match x_attr(t, x_child(t, props, "w:vertAlign"), "w:val") ?? "" {
+    let props = child(t, .Some(id), .WRPr)
+    let vertical_alignment: VerticalAlignment = match attr(t, child(t, props, .WVertAlign), .WVal) ?? "" {
         "superscript" => .Superscript,
         "subscript" => .Subscript,
         _ => .Baseline,
     }
-    let font = x_attr(t, x_child(t, props, "w:rFonts"), "w:ascii")
-    let is_bold = bool_el(t, x_child(t, props, "w:b"))
-    let is_italic = bool_el(t, x_child(t, props, "w:i"))
-    let underline = x_child(t, props, "w:u")
-    let is_underline = underline.is_some() && match x_attr(t, underline, "w:val") {
+    let font = attr(t, child(t, props, .WRFonts), .WAscii)
+    let is_bold = bool_el(t, child(t, props, .WB))
+    let is_italic = bool_el(t, child(t, props, .WI))
+    let underline = child(t, props, .WU)
+    let is_underline = underline.is_some() && match attr(t, underline, .WVal) {
         .Some(v) => v != "false" && v != "0" && v != "none",
         .None => false,
     }
-    let is_strikethrough = bool_el(t, x_child(t, props, "w:strike"))
-    let is_all_caps = bool_el(t, x_child(t, props, "w:caps"))
-    let is_small_caps = bool_el(t, x_child(t, props, "w:smallCaps"))
-    let highlight: Option<str> = match x_attr(t, x_child(t, props, "w:highlight"), "w:val") {
+    let is_strikethrough = bool_el(t, child(t, props, .WStrike))
+    let is_all_caps = bool_el(t, child(t, props, .WCaps))
+    let is_small_caps = bool_el(t, child(t, props, .WSmallCaps))
+    let highlight: Option<str> = match attr(t, child(t, props, .WHighlight), .WVal) {
         .Some(v) if v != "" && v != "none" => .Some(v),
         _ => .None,
     }
-    let (style_id, style_name) = read_style(t, props, "w:rStyle", env.styles.character)
-    let kids = read_all(env, px, mut s, x_kids(t, id))?
+    let (style_id, style_name) = read_style(t, props, .WRStyle, env.styles.character)
+    let kids = read_all(env, px, mut s, id)?
     let children = kids.elements
     let k = s.fields.len()
     while k > 0 {
@@ -274,25 +266,25 @@ priv fn read_run(env: Env, px: Px, mut s: State, id: u64, mut out: RR) fails { m
 
 priv fn read_paragraph(env: Env, px: Px, mut s: State, id: u64, mut out: RR) fails { markitdown.core.Error } {
     let t = px.tree
-    let props = x_child(t, .Some(id), "w:pPr")
-    if x_child(t, x_child(t, props, "w:rPr"), "w:del") is .Some(_) {
-        for c in x_kids(t, id) { s.deleted.push(c) }
+    let props = child(t, .Some(id), .WPPr)
+    if child(t, child(t, props, .WRPr), .WDel) is .Some(_) {
+        s.deleted.push(id)
         return
     }
-    let alignment = x_attr(t, x_child(t, props, "w:jc"), "w:val")
-    let ids: Vec<u64> = std.mem.take(mut s.deleted)
-    for c in x_kids(t, id) { ids.push(c) }
-    let (style_id, style_name) = read_style(t, props, "w:pStyle", env.styles.paragraph)
-    let kids = read_all(env, px, mut s, ids)?
-    let numbering = read_numbering_properties(env, t, style_id, x_child(t, props, "w:numPr"))?
+    let alignment = attr(t, child(t, props, .WJc), .WVal)
+    let (style_id, style_name) = read_style(t, props, .WPStyle, env.styles.paragraph)
+    let kids = RR {}
+    for deleted in std.mem.take(mut s.deleted) { read_into(env, px, mut s, deleted, mut kids)? }
+    read_into(env, px, mut s, id, mut kids)?
+    let numbering = read_numbering_properties(env, t, style_id, child(t, props, .WNumPr))?
     out.elements.push(.Paragraph(Paragraph { children: kids.elements, style_id, style_name, numbering, alignment }))
     out.elements.append_move(move kids.extra)
 }
 
 /// `_read_numbering_properties`.
-priv fn read_numbering_properties(env: Env, t: XTree, style_id: Option<str>, num_pr: Option<u64>) -> Option<NumberingLevel> fails { markitdown.core.Error } {
-    let num_id = x_attr(t, x_child(t, num_pr, "w:numId"), "w:val")
-    let level = x_attr(t, x_child(t, num_pr, "w:ilvl"), "w:val")
+priv fn read_numbering_properties(env: Env, t: Tree, style_id: Option<str>, num_pr: Option<u64>) -> Option<NumberingLevel> fails { markitdown.core.Error } {
+    let num_id = attr(t, child(t, num_pr, .WNumId), .WVal)
+    let level = attr(t, child(t, num_pr, .WIlvl), .WVal)
     if num_id is .Some(_) && level is .Some(l) { return find_level(env.numbering, num_id, l)? }
     if style_id is .Some(sid) {
         if env.numbering.by_pstyle.get_view(sid) is .Some(found) { return .Some(found.to_owned()) }
@@ -303,7 +295,7 @@ priv fn read_numbering_properties(env: Env, t: XTree, style_id: Option<str>, num
 
 priv fn read_fld_char(px: Px, mut s: State, id: u64, mut out: RR) {
     let t = px.tree
-    match x_attr(t, .Some(id), "w:fldCharType") ?? "" {
+    match attr(t, .Some(id), .WFldCharType) ?? "" {
         "begin" => {
             s.fields.push(.Begin(id))
             s.instr = ""
@@ -326,7 +318,7 @@ priv fn read_fld_char(px: Px, mut s: State, id: u64, mut out: RR) {
 }
 
 /// `parse_instr_text`: a `HYPERLINK` or `FORMCHECKBOX` field instruction.
-priv fn parse_instr_text(t: XTree, instr: str, fld: Option<u64>) -> Field {
+priv fn parse_instr_text(t: Tree, instr: str, fld: Option<u64>) -> Field {
     let cs: Vec<u32> = []
     for c: u32 in instr.chars() { cs.push(c) }
     if hyperlink_instr(cs) is .Some((location, is_anchor)) {
@@ -334,9 +326,9 @@ priv fn parse_instr_text(t: XTree, instr: str, fld: Option<u64>) -> Field {
     }
     let p = skip_spaces(cs, 0)
     if starts_with_at(cs, p, "FORMCHECKBOX") {
-        let checkbox = x_child(t, x_child(t, fld, "w:ffData"), "w:checkBox")
-        let checked_el = x_child(t, checkbox, "w:checked")
-        let checked = if checked_el is .None { bool_el(t, x_child(t, checkbox, "w:default")) } else { bool_el(t, checked_el) }
+        let checkbox = child(t, child(t, fld, .WFfData), .WCheckBox)
+        let checked_el = child(t, checkbox, .WChecked)
+        let checked = if checked_el is .None { bool_el(t, child(t, checkbox, .WDefault)) } else { bool_el(t, checked_el) }
         return .Check(checked)
     }
     .Unknown
@@ -404,10 +396,16 @@ priv fn location_at(cs: Vec<u32>, pos: u64) -> Option<str> {
     .Some(chars_str(cs, pos, e))
 }
 
+/// The text of a character in one of the symbol fonts mammoth knows, or `""` when it does not know
+/// the character.
+pub fn symbol_text(font: str, code: u32) -> str {
+    if dingbat(.Some(font.clone()), code.to_i64()) is .Some(c) { char_str(c) } else { "" }
+}
+
 /// `symbol`: a `w:sym` character in a symbol font, through mammoth's dingbat table.
-priv fn read_symbol(t: XTree, id: u64, mut out: RR) fails { markitdown.core.Error } {
-    let font = x_attr(t, .Some(id), "w:font")
-    let .Some(code_text) = x_attr(t, .Some(id), "w:char") else {
+priv fn read_symbol(t: Tree, id: u64, mut out: RR) fails { markitdown.core.Error } {
+    let font = attr(t, .Some(id), .WFont)
+    let .Some(code_text) = attr(t, .Some(id), .WChar) else {
         fail markitdown.core.failed("TypeError", "int() can't convert non-string with explicit base")
     }
     let .Some(code) = py_int(code_text, 16) else { fail int_error(code_text, 16) }
@@ -429,9 +427,9 @@ priv fn read_symbol(t: XTree, id: u64, mut out: RR) fails { markitdown.core.Erro
 
 priv fn read_table(env: Env, px: Px, mut s: State, id: u64, mut out: RR) fails { markitdown.core.Error } {
     let t = px.tree
-    let props = x_child(t, .Some(id), "w:tblPr")
-    let (style_id, style_name) = read_style(t, props, "w:tblStyle", env.styles.table)
-    let kids = read_all(env, px, mut s, x_kids(t, id))?
+    let props = child(t, .Some(id), .WTblPr)
+    let (style_id, style_name) = read_style(t, props, .WTblStyle, env.styles.table)
+    let kids = read_all(env, px, mut s, id)?
     let children = calculate_row_spans(move kids.elements)
     out.elements.push(.Table(Table { children, style_id, style_name }))
     out.extra.append_move(move kids.extra)
@@ -442,12 +440,15 @@ priv struct GridRow { is_header: bool, cells: Vec<TableCell> }
 /// `calculate_row_spans`: folds vertically merged cells into the cell above. A table holding
 /// anything but rows of cells keeps every cell.
 priv fn calculate_row_spans(move rows: Vec<Element>) -> Vec<Element> {
+    let merges = false
     for r in rows {
         let .Row(row) = r else { return rows }
         for c in row.children {
-            if !(c is .Cell(_)) { return rows }
+            let .Cell(cell) = c else { return rows }
+            merges = merges || cell.vmerge
         }
     }
+    if !merges { return rows }
     let grid: Vec<GridRow> = []
     for r in move rows {
         if r is .Row(row) {
@@ -485,13 +486,13 @@ priv fn calculate_row_spans(move rows: Vec<Element>) -> Vec<Element> {
 
 priv fn read_hyperlink(env: Env, px: Px, mut s: State, id: u64, mut out: RR) fails { markitdown.core.Error } {
     let t = px.tree
-    let rid = x_attr(t, .Some(id), "r:id")
-    let anchor = x_attr(t, .Some(id), "w:anchor")
-    let target_frame: Option<str> = match x_attr(t, .Some(id), "w:tgtFrame") {
+    let rid = attr(t, .Some(id), .RId)
+    let anchor = attr(t, .Some(id), .WAnchor)
+    let target_frame: Option<str> = match attr(t, .Some(id), .WTgtFrame) {
         .Some(v) if v != "" => .Some(v),
         _ => .None,
     }
-    let kids = read_all(env, px, mut s, x_kids(t, id))?
+    let kids = read_all(env, px, mut s, id)?
     if rid is .Some(r) {
         let href = rels_target(px.rels, r)?
         if anchor is .Some(a) { href = replace_fragment(href, a) }
@@ -515,16 +516,16 @@ priv fn replace_fragment(uri: str, fragment: str) -> str {
 /// `inline`: a DrawingML picture (`wp:inline` or `wp:anchor`).
 priv fn read_inline(env: Env, px: Px, id: u64, mut out: RR) fails { markitdown.core.Error } {
     let t = px.tree
-    let doc_pr = x_child(t, .Some(id), "wp:docPr")
-    let descr = x_attr(t, doc_pr, "descr")
-    let alt_text = if markitdown.core.strip(descr ?? "") != "" { descr } else { x_attr(t, doc_pr, "title") }
-    let link_id = x_attr(t, x_child(t, doc_pr, "a:hlinkClick"), "r:id") ?? ""
+    let doc_pr = child(t, .Some(id), .WpDocPr)
+    let descr = attr(t, doc_pr, .Descr)
+    let alt_text = if markitdown.core.strip(descr ?? "") != "" { descr } else { attr(t, doc_pr, .Title) }
+    let link_id = attr(t, child(t, doc_pr, .AHlinkClick), .RId) ?? ""
     let href: Option<str> = if link_id != "" { .Some(rels_target(px.rels, link_id)?) } else { .None }
-    for g in x_children(t, .Some(id), "a:graphic") {
-        for d in x_children(t, .Some(g), "a:graphicData") {
-            for p in x_children(t, .Some(d), "pic:pic") {
-                for f in x_children(t, .Some(p), "pic:blipFill") {
-                    for b in x_children(t, .Some(f), "a:blip") {
+    for g in children(t, id, .AGraphic) {
+        for d in children(t, g, .AGraphicData) {
+            for p in children(t, d, .PicPic) {
+                for f in children(t, p, .PicBlipFill) {
+                    for b in children(t, f, .ABlip) {
                         read_blip(env, px, b, alt_text, href, mut out)?
                     }
                 }
@@ -535,9 +536,9 @@ priv fn read_inline(env: Env, px: Px, id: u64, mut out: RR) fails { markitdown.c
 
 priv fn read_blip(env: Env, px: Px, id: u64, alt_text: Option<str>, href: Option<str>, mut out: RR) fails { markitdown.core.Error } {
     let t = px.tree
-    let image = if x_attr(t, .Some(id), "r:embed") is .Some(e) {
+    let image = if attr(t, .Some(id), .REmbed) is .Some(e) {
         embedded_image(env, rels_target(px.rels, e)?, alt_text)
-    } else if x_attr(t, .Some(id), "r:link") is .Some(l) {
+    } else if attr(t, .Some(id), .RLink) is .Some(l) {
         let path = rels_target(px.rels, l)?
         Image {
             alt_text: alt_text.clone()
@@ -559,8 +560,8 @@ priv fn read_blip(env: Env, px: Px, id: u64, alt_text: Option<str>, href: Option
 priv fn embedded_image(env: Env, target: str, alt_text: Option<str>) -> Image {
     let path = if target.starts_with("/") { target[1..] } else { "word/$target" }
     let content_type = ctype_find(env.ctypes, path)
-    match pkg_bytes(env.pkg, path) {
-        .Some(data) => Image { alt_text: alt_text.clone(), content_type, data },
+    match env.pkg.index.lookup(path) {
+        .Some(i) => Image { alt_text: alt_text.clone(), content_type, member: .Some(i) },
         .None => Image {
             alt_text: alt_text.clone()
             content_type
@@ -572,14 +573,14 @@ priv fn embedded_image(env: Env, target: str, alt_text: Option<str>) -> Image {
 /// `read_sdt`: a content control. A checkbox control replaces its first text with the box.
 priv fn read_sdt(env: Env, px: Px, mut s: State, id: u64, mut out: RR) fails { markitdown.core.Error } {
     let t = px.tree
-    let kids = read_children(env, px, mut s, x_child(t, .Some(id), "w:sdtContent"))?
-    let checkbox = x_child(t, x_child(t, .Some(id), "w:sdtPr"), "wordml:checkbox")
+    let kids = if child(t, .Some(id), .WSdtContent) is .Some(content) { read_all(env, px, mut s, content)? } else { RR {} }
+    let checkbox = child(t, child(t, .Some(id), .WSdtPr), .WordmlCheckbox)
     if checkbox is .None {
         rr_append(mut out, move kids)
         return
     }
-    let checked_el = x_child(t, checkbox, "wordml:checked")
-    let checked = checked_el.is_some() && bool_value(x_attr(t, checked_el, "wordml:val"))
+    let checked_el = child(t, checkbox, .WordmlChecked)
+    let checked = checked_el.is_some() && bool_value(attr(t, checked_el, .WordmlVal))
     let done = false
     let replaced = replace_first_text(move kids.elements, checked, mut done)
     if done {

@@ -1,0 +1,114 @@
+namespace markitdown.docxread
+
+/// The elements and attributes this package looks for. All others read as `Other`. `Math` and
+/// `MathPara` are Office Math's `oMath` and `oMathPara` in any namespace.
+@derive(Copy, Eq)
+priv enum Name {
+    Other, WAbstractNum, WAbstractNumId, WAnchor, WAscii, WAuthor, WB, WBody, WBookmarkStart, WBr, WCaps, WChar, WCheckBox, WChecked,
+    WComment, WCommentReference, WCustomXml, WDefault, WDel, WDocument, WDrawing, WEndnote, WEndnoteReference, WFfData, WFldChar, WFldCharType, WFont,
+    WFootnote, WFootnoteReference, WGridSpan, WHighlight, WHyperlink, WI, WId, WIlvl, WInitials, WIns, WInstrText, WJc, WLvl,
+    WMoveFromRangeEnd, WMoveFromRangeStart, WMoveTo, WMoveToRangeEnd, WMoveToRangeStart, WName, WNoBreakHyphen, WNum, WNumFmt, WNumId,
+    WNumPr, WNumStyleLink, WObject, WP, WPPr, WPStyle, WPict, WR, WRFonts, WRPr, WRStyle, WSdt, WSdtContent, WSdtPr, WSmallCaps, WSmartTag,
+    WSoftHyphen, WStrike, WStyle, WStyleId, WSym, WT, WTab, WTbl, WTblHeader, WTblPr, WTblStyle, WTc, WTcPr, WTgtFrame, WTr, WTrPr,
+    WTxbxContent, WType, WU, WVMerge, WVal, WVertAlign, REmbed, RId, RLink, WpAnchor, WpDocPr, WpInline, ABlip, AGraphic, AGraphicData,
+    AHlinkClick, PicBlipFill, PicPic, VGroup, VImagedata, VRect, VRoundrect, VShape, VTextbox, McAlternateContent, McFallback,
+    WordmlCheckbox, WordmlChecked, WordmlVal, CtDefault, CtOverride, RelRelationship, ContentType, Extension, Id, PartName, Target, Type,
+    Descr, Title, Math, MathPara
+}
+
+/// The names as mammoth writes them (`mammoth/docx/xmlparser.py`), with its own prefixes.
+priv const NAMES: [(str, Name); 121] = [
+    ("w:abstractNum", .WAbstractNum), ("w:abstractNumId", .WAbstractNumId), ("w:anchor", .WAnchor), ("w:ascii", .WAscii),
+    ("w:author", .WAuthor), ("w:b", .WB), ("w:body", .WBody), ("w:bookmarkStart", .WBookmarkStart), ("w:br", .WBr), ("w:caps", .WCaps),
+    ("w:char", .WChar), ("w:checkBox", .WCheckBox), ("w:checked", .WChecked), ("w:comment", .WComment),
+    ("w:commentReference", .WCommentReference), ("w:customXml", .WCustomXml), ("w:default", .WDefault), ("w:del", .WDel),
+    ("w:document", .WDocument), ("w:drawing", .WDrawing), ("w:endnote", .WEndnote), ("w:endnoteReference", .WEndnoteReference),
+    ("w:ffData", .WFfData),
+    ("w:fldChar", .WFldChar), ("w:fldCharType", .WFldCharType), ("w:font", .WFont), ("w:footnote", .WFootnote),
+    ("w:footnoteReference", .WFootnoteReference), ("w:gridSpan", .WGridSpan), ("w:highlight", .WHighlight), ("w:hyperlink", .WHyperlink),
+    ("w:i", .WI), ("w:id", .WId), ("w:ilvl", .WIlvl), ("w:initials", .WInitials), ("w:ins", .WIns), ("w:instrText", .WInstrText),
+    ("w:jc", .WJc), ("w:lvl", .WLvl), ("w:moveFromRangeEnd", .WMoveFromRangeEnd), ("w:moveFromRangeStart", .WMoveFromRangeStart),
+    ("w:moveTo", .WMoveTo), ("w:moveToRangeEnd", .WMoveToRangeEnd), ("w:moveToRangeStart", .WMoveToRangeStart), ("w:name", .WName),
+    ("w:noBreakHyphen", .WNoBreakHyphen), ("w:num", .WNum), ("w:numFmt", .WNumFmt), ("w:numId", .WNumId), ("w:numPr", .WNumPr),
+    ("w:numStyleLink", .WNumStyleLink), ("w:object", .WObject), ("w:p", .WP), ("w:pPr", .WPPr), ("w:pStyle", .WPStyle), ("w:pict", .WPict),
+    ("w:r", .WR), ("w:rFonts", .WRFonts), ("w:rPr", .WRPr), ("w:rStyle", .WRStyle), ("w:sdt", .WSdt), ("w:sdtContent", .WSdtContent),
+    ("w:sdtPr", .WSdtPr), ("w:smallCaps", .WSmallCaps), ("w:smartTag", .WSmartTag), ("w:softHyphen", .WSoftHyphen), ("w:strike", .WStrike),
+    ("w:style", .WStyle), ("w:styleId", .WStyleId), ("w:sym", .WSym), ("w:t", .WT), ("w:tab", .WTab), ("w:tbl", .WTbl),
+    ("w:tblHeader", .WTblHeader), ("w:tblPr", .WTblPr), ("w:tblStyle", .WTblStyle), ("w:tc", .WTc), ("w:tcPr", .WTcPr),
+    ("w:tgtFrame", .WTgtFrame), ("w:tr", .WTr), ("w:trPr", .WTrPr), ("w:txbxContent", .WTxbxContent), ("w:type", .WType), ("w:u", .WU),
+    ("w:vMerge", .WVMerge), ("w:val", .WVal), ("w:vertAlign", .WVertAlign), ("r:embed", .REmbed), ("r:id", .RId), ("r:link", .RLink),
+    ("wp:anchor", .WpAnchor), ("wp:docPr", .WpDocPr), ("wp:inline", .WpInline), ("a:blip", .ABlip), ("a:graphic", .AGraphic),
+    ("a:graphicData", .AGraphicData), ("a:hlinkClick", .AHlinkClick), ("pic:blipFill", .PicBlipFill), ("pic:pic", .PicPic),
+    ("v:group", .VGroup), ("v:imagedata", .VImagedata), ("v:rect", .VRect), ("v:roundrect", .VRoundrect), ("v:shape", .VShape),
+    ("v:textbox", .VTextbox), ("mc:AlternateContent", .McAlternateContent), ("mc:Fallback", .McFallback),
+    ("wordml:checkbox", .WordmlCheckbox), ("wordml:checked", .WordmlChecked), ("wordml:val", .WordmlVal),
+    ("content-types:Default", .CtDefault), ("content-types:Override", .CtOverride), ("relationships:Relationship", .RelRelationship),
+    ("ContentType", .ContentType), ("Extension", .Extension), ("Id", .Id), ("PartName", .PartName), ("Target", .Target), ("Type", .Type),
+    ("descr", .Descr), ("title", .Title),
+]
+
+/// A hash table over `NAMES`: places in it, counted from 1.
+priv const NAME_SLOTS: [u8; 512] = name_slots()
+
+priv fn name_slots() -> [u8; 512] {
+    let slots = [0u8; 512]
+    for k in 0..NAMES.len() {
+        let at = name_hash(NAMES[k].0)
+        while slots[at] != 0 { at = (at + 1) % 512 }
+        slots[at] = (k + 1).to_u8()
+    }
+    slots
+}
+
+priv fn name_hash(s: str) -> u64 ensures { r => r < 512 } {
+    let h: u64 = 0
+    for i in 0..s.len() { h = (h * 31 + s.byte(i).to_u64()) & 0xFFFF_FFFF }
+    (h ^ h >> 9) % 512
+}
+
+/// The name `local` in the namespace that mammoth gives `prefix`, which is `""` for none.
+priv fn name_of(prefix: str, local: view str) -> Name {
+    if local == "oMath" { return .Math }
+    if local == "oMathPara" { return .MathPara }
+    let whole = if prefix == "" { local.to_owned() } else { "$prefix:$local" }
+    // Double strikethrough is written as strikethrough, as `pre_process_docx` does.
+    if whole == "w:dstrike" { return .WStrike }
+    let at = name_hash(whole)
+    while NAME_SLOTS[at] != 0 {
+        let row = NAME_SLOTS[at].to_u64() - 1
+        if NAMES[row].0 == whole { return NAMES[row].1 }
+        at = (at + 1) % 512
+    }
+    .Other
+}
+
+/// A name as mammoth's messages show it.
+priv fn name_text(name: Name) -> str {
+    for row in NAMES {
+        if row.1 == name { return row.0.clone() }
+    }
+    ""
+}
+
+/// The prefix mammoth gives each namespace (`office_xml._namespaces`).
+priv fn ns_prefix(uri: str) -> Option<str> {
+    match uri {
+        "http://schemas.openxmlformats.org/wordprocessingml/2006/main" => .Some("w"),
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships" => .Some("r"),
+        "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" => .Some("wp"),
+        "http://schemas.openxmlformats.org/drawingml/2006/main" => .Some("a"),
+        "http://schemas.openxmlformats.org/drawingml/2006/picture" => .Some("pic"),
+        "http://purl.oclc.org/ooxml/wordprocessingml/main" => .Some("w"),
+        "http://purl.oclc.org/ooxml/officeDocument/relationships" => .Some("r"),
+        "http://purl.oclc.org/ooxml/drawingml/wordprocessingDrawing" => .Some("wp"),
+        "http://purl.oclc.org/ooxml/drawingml/main" => .Some("a"),
+        "http://purl.oclc.org/ooxml/drawingml/picture" => .Some("pic"),
+        "http://schemas.openxmlformats.org/package/2006/content-types" => .Some("content-types"),
+        "http://schemas.openxmlformats.org/package/2006/relationships" => .Some("relationships"),
+        "http://schemas.openxmlformats.org/markup-compatibility/2006" => .Some("mc"),
+        "urn:schemas-microsoft-com:vml" => .Some("v"),
+        "urn:schemas-microsoft-com:office:word" => .Some("office-word"),
+        "http://schemas.microsoft.com/office/word/2010/wordml" => .Some("wordml"),
+        _ => .None,
+    }
+}

@@ -1,0 +1,255 @@
+namespace markitdown.docxhtml
+
+// Mammoth makes a tree, takes out what is empty, joins what may be joined and writes the rest.
+// `Writer` does all of it at once, so the tree says what it has to write.
+
+/// `mammoth.html.nodes`: a text node, an element, or the marker that keeps an element that would
+/// otherwise be dropped as empty.
+@derive(Show)
+priv enum Node {
+    Text(str)
+    Element(HtmlElement)
+    ForceWrite
+}
+
+@derive(Show)
+priv struct HtmlElement { tag: Tag, children: Vec<Node> }
+
+/// `html.strip_empty`: empty text goes, and so does an element left without children unless it
+/// is void. Whether it is void is decided before its children are stripped, as mammoth does.
+priv fn strip_empty(move nodes: Vec<Node>) -> Vec<Node> {
+    let out: Vec<Node> = []
+    for node in move nodes {
+        match move node {
+            .Text(t) => {
+                if !t.is_empty() { out.push(Node.Text(t)) }
+            },
+            .ForceWrite => out.push(Node.ForceWrite),
+            .Element(e) => {
+                let void = (e.children.is_empty() && is_void(e.tag.name))
+                let children = strip_empty(e.children)
+                if !children.is_empty() || void {
+                    out.push(Node.Element(HtmlElement { tag: e.tag, children }))
+                }
+            },
+        }
+    }
+    out
+}
+
+/// `html.collapse`: a collapsible element merges into the element before it when that one's
+/// first tag name is among its names and their attributes are equal.
+priv fn collapse(move nodes: Vec<Node>) -> Vec<Node> {
+    let collapsed: Vec<Node> = []
+    for node in move nodes { collapsing_add(mut collapsed, node) }
+    collapsed
+}
+
+priv fn collapse_node(move node: Node) -> Node {
+    match move node {
+        .Element(e) => Node.Element(HtmlElement { tag: e.tag, children: collapse(e.children) }),
+        .Text(t) => Node.Text(t),
+        .ForceWrite => Node.ForceWrite,
+    }
+}
+
+priv fn collapsing_add(mut collapsed: Vec<Node>, move added: Node) {
+    let node = collapse_node(added)
+    if !can_collapse(collapsed, node) {
+        collapsed.push(node)
+        return
+    }
+    let last = collapsed.pop() catch { NotFound { .. } => return }
+    let .Element(into) = last else { return }
+    let .Element(from) = node else { return }
+    let children = into.children
+    if from.tag.separator is .Some(sep) { children.push(Node.Text(sep.clone())) }
+    for child in move from.children { collapsing_add(mut children, child) }
+    collapsed.push(Node.Element(HtmlElement { tag: into.tag, children }))
+}
+
+priv fn can_collapse(collapsed: Vec<Node>, node: Node) -> bool {
+    if collapsed.is_empty() { return false }
+    let .Element(last) = collapsed[collapsed.len() - 1] else { return false }
+    let .Element(next) = node else { return false }
+    if !next.tag.collapsible { return false }
+    (next.tag.name == last.tag.name || next.tag.other_names.contains(last.tag.name)) && last.tag.attrs == next.tag.attrs
+}
+
+/// `html.write` with mammoth's `HtmlWriter`.
+priv fn write_html(nodes: [Node], mut out: std.text.Builder) {
+    for node in nodes {
+        match node {
+            .Text(t) => push_escaped(mut out, t),
+            .ForceWrite => {},
+            .Element(e) => {
+                let name = e.tag.name
+                out.push_byte('<')
+                out.push_str(name)
+                for a in e.tag.attrs {
+                    out.push_byte(' ')
+                    out.push_str(a.0)
+                    out.push_str("=\"")
+                    push_escaped(mut out, a.1)
+                    out.push_byte('"')
+                }
+                if (e.children.is_empty() && is_void(e.tag.name)) {
+                    out.push_str(" />")
+                } else {
+                    out.push_byte('>')
+                    write_html(e.children, mut out)
+                    out.push_str("</")
+                    out.push_str(name)
+                    out.push_byte('>')
+                }
+            },
+        }
+    }
+}
+
+
+/// Gives the tree to a `Writer`, as `visit` does with a document.
+priv fn give(mut w: Writer, nodes: [Node]) {
+    for node in nodes {
+        match node {
+            .Text(t) => write_text(mut w, t),
+            .ForceWrite => mark(mut w),
+            .Element(e) => {
+                let depth = w.path.len()
+                enter(mut w, e.tag.clone())
+                give(mut w, e.children)
+                leave(mut w, depth)
+            },
+        }
+    }
+}
+
+priv fn draw_nodes(mut t: std.Tape, depth: u64) -> Vec<Node> {
+    let out: Vec<Node> = []
+    for _ in 0..t.pick(5) {
+        match t.pick(6) {
+            0 => out.push(Node.Text(if t.pick(3) == 0 { "" } else { "a&b" })),
+            1 => if t.pick(3) == 0 { out.push(Node.ForceWrite) },
+            2 => out.push(Node.Element(HtmlElement { tag: Tag { name: if t.pick(2) == 0 { "br" } else { "img" }, collapsible: t.pick(3) == 0 }, children: [] })),
+            _ => {
+                let attrs: Vec<(str, str)> = if t.pick(4) == 0 { [("id", "\"${t.pick(2)}")] } else { [] }
+                let separator: Option<str> = if t.pick(6) == 0 { .Some("<") } else { .None }
+                let tag = Tag { name: if t.pick(2) == 0 { "b" } else { "ul" }, attrs, collapsible: t.pick(4) > 0, separator }
+                // The tree joins the children of an element before that joins the one before it, so
+                // more names could give another result there. The lists of the rules have one child.
+                let children = if depth == 0 { [] } else { draw_nodes(mut t, depth - 1) }
+                out.push(Node.Element(HtmlElement { tag, children }))
+            },
+        }
+    }
+    out
+}
+
+test "a drawn tree is written as mammoth writes it" {
+    verify.property(.{ name: "writer", seed: 3, trials: 3000 }) { mut t =>
+        let nodes = draw_nodes(mut t, 5)
+        let w = Writer { limit: 9 }
+        give(mut w, nodes)
+        end_to(mut w, 0)
+        let want = std.text.Builder.new()
+        write_html(collapse(strip_empty(nodes)), mut want)
+        w.out.to_str() == want.finish()
+    }
+}
+
+/// The style map mammoth adds after the caller's (`mammoth/options.py`).
+const DEFAULT_STYLE_MAP: str = """
+    p.Heading1 => h1:fresh
+    p.Heading2 => h2:fresh
+    p.Heading3 => h3:fresh
+    p.Heading4 => h4:fresh
+    p.Heading5 => h5:fresh
+    p.Heading6 => h6:fresh
+    p[style-name='Heading 1'] => h1:fresh
+    p[style-name='Heading 2'] => h2:fresh
+    p[style-name='Heading 3'] => h3:fresh
+    p[style-name='Heading 4'] => h4:fresh
+    p[style-name='Heading 5'] => h5:fresh
+    p[style-name='Heading 6'] => h6:fresh
+    p[style-name='heading 1'] => h1:fresh
+    p[style-name='heading 2'] => h2:fresh
+    p[style-name='heading 3'] => h3:fresh
+    p[style-name='heading 4'] => h4:fresh
+    p[style-name='heading 5'] => h5:fresh
+    p[style-name='heading 6'] => h6:fresh
+
+    # Apple Pages
+    p.Heading => h1:fresh
+    p[style-name='Heading'] => h1:fresh
+
+    r[style-name='Strong'] => strong
+
+    p[style-name='footnote text'] => p:fresh
+    r[style-name='footnote reference'] =>
+    p[style-name='endnote text'] => p:fresh
+    r[style-name='endnote reference'] =>
+    p[style-name='annotation text'] => p:fresh
+    r[style-name='annotation reference'] =>
+
+    # LibreOffice
+    p[style-name='Footnote'] => p:fresh
+    r[style-name='Footnote anchor'] =>
+    p[style-name='Endnote'] => p:fresh
+    r[style-name='Endnote anchor'] =>
+
+    p:unordered-list(1) => ul > li:fresh
+    p:unordered-list(2) => ul|ol > li > ul > li:fresh
+    p:unordered-list(3) => ul|ol > li > ul|ol > li > ul > li:fresh
+    p:unordered-list(4) => ul|ol > li > ul|ol > li > ul|ol > li > ul > li:fresh
+    p:unordered-list(5) => ul|ol > li > ul|ol > li > ul|ol > li > ul|ol > li > ul > li:fresh
+    p:ordered-list(1) => ol > li:fresh
+    p:ordered-list(2) => ul|ol > li > ol > li:fresh
+    p:ordered-list(3) => ul|ol > li > ul|ol > li > ol > li:fresh
+    p:ordered-list(4) => ul|ol > li > ul|ol > li > ul|ol > li > ol > li:fresh
+    p:ordered-list(5) => ul|ol > li > ul|ol > li > ul|ol > li > ul|ol > li > ol > li:fresh
+
+    r[style-name='Hyperlink'] =>
+
+    p[style-name='Normal'] => p:fresh
+
+    # Apple Pages
+    p.Body => p:fresh
+    p[style-name='Body'] => p:fresh
+    """
+
+
+test "a paragraph and a run go into what mammoth's style map says" {
+    let rules = read_style_map(DEFAULT_STYLE_MAP)
+    assert rules.len() == 45
+    let names: Vec<Option<str>> = [.None, .Some(""), .Some("Other"), .Some("heading 7"), .Some("heading 1x")]
+    let ids: Vec<Option<str>> = [.None, .Some("Heading7"), .Some("heading1"), .Some("Heading11"), .Some("Other")]
+    for rule in rules {
+        let (id, name) = match rule.matcher {
+            .Paragraph { style_id, style_name, .. } => (style_id.clone(), style_name.clone()),
+            .Run { style_id, style_name } => (style_id.clone(), style_name.clone()),
+            _ => (Option<str>.None, Option<NameMatcher>.None),
+        }
+        if id is .Some(_) { ids.push(id) }
+        if name is .Some(n) {
+            names.push(.Some(n.value.clone()))
+            names.push(.Some(std.text.ascii_upper_str(n.value)))
+        }
+    }
+    let numberings: Vec<Option<markitdown.docxread.NumberingLevel>> = [.None]
+    for level in ["0", "1", "2", "3", "4", "5", "-1", "10", "a", ""] {
+        for is_ordered in [false, true] { numberings.push(.Some(markitdown.docxread.NumberingLevel { level_index: level.clone(), is_ordered })) }
+    }
+    for style_id in ids {
+        for style_name in names {
+            for numbering in numberings {
+                let p = markitdown.docxread.Paragraph { children: [], style_id: style_id.clone(), style_name: style_name.clone(), numbering: numbering.clone() }
+                let w = Writer { limit: 99 }
+                enter_paragraph(mut w, p)
+                assert HtmlPath.Elements(w.path) == (if find_paragraph(rules, p) is .Some(i) { rules[i].path.clone() } else { HtmlPath.Elements([plain_tag("p", [])]) })
+            }
+            let r = markitdown.docxread.Run { children: [], style_id: style_id.clone(), style_name: style_name.clone() }
+            let strong = find_run(rules, r) is .Some(i) && rules[i].path != HtmlPath.Elements([])
+            assert is_strong(r) == strong
+        }
+    }
+}

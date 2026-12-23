@@ -18,8 +18,6 @@ priv struct Reader {
     anchor: u64 = 0
     /// The next section end.
     section: u64 = 0
-    /// What the characters of the symbol fonts met so far stand for.
-    symbols: Vec<(str, Vec<str>)> = []
 }
 
 /// How deep tables may be nested. Deeper ones are read as part of the last level.
@@ -254,7 +252,7 @@ priv fn read_char(mut r: Reader, mut text: Text, c: u32, cp: u64, props: CharPro
     if props.deleted { return }
     if props.special {
         if props.symbol is .Some((font, code)) {
-            push_text(mut text, symbol(mut r, r.doc.fonts.get_cloned(font) ?? "", code))
+            push_text(mut text, symbol(r.doc.fonts.get_cloned(font) ?? "", code))
             return
         }
         if c == 1 {
@@ -280,7 +278,7 @@ priv fn read_char(mut r: Reader, mut text: Text, c: u32, cp: u64, props: CharPro
         0x1E => push_unit(mut text, 0x2011),
         0x1F => push_unit(mut text, 0xAD),
         _ => if c >= 0xF020 && c <= 0xF0FF {
-            push_text(mut text, symbol(mut r, r.doc.fonts.get_cloned(props.font) ?? "", c))
+            push_text(mut text, symbol(r.doc.fonts.get_cloned(props.font) ?? "", c))
         } else if c >= 0x20 {
             push_unit(mut text, c)
         },
@@ -289,37 +287,10 @@ priv fn read_char(mut r: Reader, mut text: Text, c: u32, cp: u64, props: CharPro
 
 /// What character `code` of a symbol font stands for: nothing where mammoth knows the font but
 /// not the character, and itself in any other font.
-priv fn symbol(mut r: Reader, font: str, code: u32) -> str {
+priv fn symbol(font: str, code: u32) -> str {
     match font {
         "Symbol" | "Webdings" | "Wingdings" | "Wingdings 2" | "Wingdings 3" => {},
         _ => return std.text.from_scalar(code),
     }
-    let low = (code & 0xFF).to_u64()
-    for known in r.symbols {
-        if known.0 == font { return known.1[low].clone() }
-    }
-    let table = symbol_table(font)
-    let found = table[low].clone()
-    r.symbols.push((font.clone(), table))
-    found
-}
-
-/// The text for each of a symbol font's 256 characters. `docxread` keeps its table to itself, so
-/// this has it read a document with one paragraph for each character.
-priv fn symbol_table(font: str) -> Vec<str>
-    ensures { t => t.len() == 256 }
-{
-    let xml = std.text.Builder.new()
-    xml.push_str("<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>")
-    for code in 0u64..256 { xml.push_str("<w:p><w:r><w:sym w:font=\"$font\" w:char=\"F0${std.text.fmt_hex_u64(code, 2)}\"/></w:r></w:p>") }
-    xml.push_str("</w:body></w:document>")
-    let out: Vec<str> = Vec.filled(256, "")
-    let part = markitdown.docxread.Part { name: "word/document.xml", data: std.bytes.of_str(xml.finish()) }
-    let .Some(doc) = (try markitdown.docxread.read([part])).ok() else { return out }
-    for i in 0..std.num.min(doc.children.len(), 256) {
-        if doc.children[i] is .Paragraph(p) && p.children.len() == 1 && p.children[0] is .Run(run) && run.children.len() == 1 && run.children[0] is .Text(t) {
-            out[i] = t.clone()
-        }
-    }
-    out
+    markitdown.docxread.symbol_text(font, code & 0xFF)
 }

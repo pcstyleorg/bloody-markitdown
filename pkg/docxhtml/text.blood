@@ -35,7 +35,8 @@ priv fn py_upper(s: str) -> str {
 }
 
 priv fn push_special_upper(mut out: std.text.Builder, c: u32) -> bool {
-    if c < 0xDF { return false }
+    let listed = c is 0xDF | 0x149 | 0x1F0 | 0x390 | 0x3B0 | 0x587 || (c >= 0x1E96 && c <= 0x1FFC) || (c >= 0xFB00 && c <= 0xFB17)
+    if !listed { return false }
     for entry in SPECIAL_UPPER.split(" ") {
         let colon = entry.find(":") catch { NotFound { .. } => continue }
         if parse_hex(entry[..colon]) != c { continue }

@@ -3,13 +3,13 @@ Document
     Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
       Text "a\nb\nc\n d\x09e"
     Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
-      Image alt="line1 line2 line3 x y\nz\x09w" content_type="image/png" len=70 fnv=cfe0340b
+      Image alt="line1 line2 line3 x y z w" content_type="image/png" len=70 fnv=cfe0340b
   Paragraph style_id="Heading 1" style_name=None numbering=None alignment=None
     Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
       Text "x"
   Paragraph style_id=None style_name=None numbering=None alignment=None
     Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
-      Text ""
+      Text "cdata\n'\""
 Notes
 Comments
 StyleMap None

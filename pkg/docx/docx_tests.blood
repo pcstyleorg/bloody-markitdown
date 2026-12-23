@@ -53,20 +53,20 @@ test "local names that differ from the directory only in case are repaired" {
         let data = std.sys.Fs.read("testdata/files/test.docx")?
         let broken = upper_local_names(data)
         assert broken != data
-        assert fix_zip_filename_casing(broken) == data
-        let budget = markitdown.core.Budget.new()
-        let parts = pre_process_docx(broken, mut budget)?
-        assert parts.len() == 13
-        // Other bytes than case are not waved through.
-        assert fix_zip_filename_casing(b"PK\x05\x06") == b"PK\x05\x06".to_vec()
+        assert fix_zip_filename_casing(broken) == .Some(data.clone())
+        assert fix_zip_filename_casing(data) is .None
+        assert fix_zip_filename_casing(b"PK\x05\x06") is .None
     }
 }
 
 test "style maps join the caller's, the embedded one and the underline rule" {
-    let parts: Vec<markitdown.docxread.Part> = [markitdown.docxread.Part { name: "mammoth/style-map", data: std.bytes.of_str("u => em") }]
-    assert style_map(parts, markitdown.core.Options { style_map: .Some("u => strong") })? == "u => strong\nu => em\nu => u"
-    let none: Vec<markitdown.docxread.Part> = []
-    assert style_map(none, markitdown.core.Options { style_map: .Some("") })? == "u => u"
+    let budget = markitdown.core.Budget.new()
+    let w = zip.Archive.new()
+    w.put("mammoth/style-map", b"u => em", .Stored)?
+    let with_map = markitdown.archive.open(w.to_bytes(), mut budget)?
+    assert style_map(with_map, markitdown.core.Options { style_map: .Some("u => strong") }, mut budget)? == "u => strong\nu => em\nu => u"
+    let without = markitdown.archive.open(zip.Archive.new().to_bytes(), mut budget)?
+    assert style_map(without, markitdown.core.Options { style_map: .Some("") }, mut budget)? == "u => u"
 }
 
 priv fn ocr_like(data: [u8], info: markitdown.core.StreamInfo) -> Option<str> {

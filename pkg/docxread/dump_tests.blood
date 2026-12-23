@@ -1,27 +1,30 @@
 namespace markitdown.docxread
 
-/// The tree in the text form `testdata/docxread/dump.py` prints from mammoth. The fixtures in
+/// The tree in the text form `testdata/docxread/dump.py` prints from mammoth, which reads
+/// what `pre_process_docx` makes of a file. The fixtures in
 /// `testdata/docxread/docx` come from `testdata/docxread/gen.py` run with `SLIM=1`.
-priv fn dump_text(parts: Vec<Part>) -> str {
+priv fn dump_text(package: [u8]) -> str fails { markitdown.core.Error } {
+    let budget = markitdown.core.Budget.new()
+    let reader = markitdown.archive.open(package, mut budget)?
     let out = ""
-    let doc = read(parts) catch {
+    let doc = read(reader, mut budget) catch {
         markitdown.core.Error.Failed { kind, message } => return "ERROR $kind ${q(.Some(message))}\n",
         e => return "ERROR ${show(e)}\n",
     }
     out.push("Document\n")
-    for c in doc.children { dump_el(c, 1, mut out) }
+    for c in doc.children { dump_el(reader, c, 1, mut out) }
     out.push("Notes\n")
     for n in doc.notes {
         let kind = if n.key.kind is .Footnote { "footnote" } else { "endnote" }
         out.push("  Note $kind ${q(.Some(n.key.id.clone()))}\n")
-        for c in n.body { dump_el(c, 2, mut out) }
+        for c in n.body { dump_el(reader, c, 2, mut out) }
     }
     out.push("Comments\n")
     for c in doc.comments {
         out.push("  Comment ${q(.Some(c.id.clone()))} author=${q(c.author_name)} initials=${q(c.author_initials)}\n")
-        for e in c.body { dump_el(e, 2, mut out) }
+        for e in c.body { dump_el(reader, e, 2, mut out) }
     }
-    let map = read_embedded_style_map(parts) catch {
+    let map = read_embedded_style_map(reader, mut budget) catch {
         markitdown.core.Error.Failed { kind, message } => {
             out.push("StyleMap ERROR $kind ${q(.Some(message))}\n")
             return out
@@ -65,11 +68,11 @@ priv fn fnv(data: Vec<u8>) -> str {
     hex(h, 8)
 }
 
-priv fn dump_kids(children: Vec<Element>, depth: u64, mut out: str) {
-    for c in children { dump_el(c, depth + 1, mut out) }
+priv fn dump_kids(reader: markitdown.archive.Reader, children: Vec<Element>, depth: u64, mut out: str) {
+    for c in children { dump_el(reader, c, depth + 1, mut out) }
 }
 
-priv fn dump_el(e: Element, depth: u64, mut out: str) {
+priv fn dump_el(reader: markitdown.archive.Reader, e: Element, depth: u64, mut out: str) {
     for _ in 0..depth { out.push("  ") }
     match e {
         .Paragraph(p) => {
@@ -78,7 +81,7 @@ priv fn dump_el(e: Element, depth: u64, mut out: str) {
                 .None => "None",
             }
             out.push("Paragraph style_id=${q(p.style_id)} style_name=${q(p.style_name)} numbering=$num alignment=${q(p.alignment)}\n")
-            dump_kids(p.children, depth, mut out)
+            dump_kids(reader, p.children, depth, mut out)
         },
         .Run(r) => {
             let va = match r.vertical_alignment {
@@ -87,26 +90,26 @@ priv fn dump_el(e: Element, depth: u64, mut out: str) {
                 .Baseline => "baseline",
             }
             out.push("Run style_id=${q(r.style_id)} style_name=${q(r.style_name)} b=${b(r.is_bold)} i=${b(r.is_italic)} u=${b(r.is_underline)} s=${b(r.is_strikethrough)} caps=${b(r.is_all_caps)} smallcaps=${b(r.is_small_caps)} va=$va font=${q(r.font)} highlight=${q(r.highlight)}\n")
-            dump_kids(r.children, depth, mut out)
+            dump_kids(reader, r.children, depth, mut out)
         },
         .Text(t) => out.push("Text ${q(.Some(t.clone()))}\n"),
         .Tab => out.push("Tab\n"),
         .Hyperlink(h) => {
             out.push("Hyperlink href=${q(h.href)} anchor=${q(h.anchor)} target_frame=${q(h.target_frame)}\n")
-            dump_kids(h.children, depth, mut out)
+            dump_kids(reader, h.children, depth, mut out)
         },
         .Checkbox(c) => out.push("Checkbox ${b(c)}\n"),
         .Table(t) => {
             out.push("Table style_id=${q(t.style_id)} style_name=${q(t.style_name)}\n")
-            dump_kids(t.children, depth, mut out)
+            dump_kids(reader, t.children, depth, mut out)
         },
         .Row(r) => {
             out.push("Row header=${b(r.is_header)}\n")
-            dump_kids(r.children, depth, mut out)
+            dump_kids(reader, r.children, depth, mut out)
         },
         .Cell(c) => {
             out.push("Cell colspan=${c.colspan} rowspan=${c.rowspan}\n")
-            dump_kids(c.children, depth, mut out)
+            dump_kids(reader, c.children, depth, mut out)
         },
         .Break(k) => {
             let kind = match k {
@@ -119,7 +122,11 @@ priv fn dump_el(e: Element, depth: u64, mut out: str) {
         .Image(i) => {
             let got = match i.missing {
                 .Some(m) => "missing=${i.missing_error} ${q(.Some(m.clone()))}",
-                .None => "len=${i.data.len()} fnv=${fnv(i.data)}",
+                .None => {
+                    let budget = markitdown.core.Budget.new()
+                    let data: Vec<u8> = if i.member is .Some(k) { reader.read_at(k, mut budget) ?? [] } else { [] }
+                    "len=${data.len()} fnv=${fnv(data)}"
+                },
             }
             out.push("Image alt=${q(i.alt_text)} content_type=${q(i.content_type)} $got\n")
         },
@@ -132,30 +139,21 @@ priv fn dump_el(e: Element, depth: u64, mut out: str) {
     }
 }
 
-/// The parts of a .docx, in archive order.
-priv fn unzip(data: Vec<u8>) -> Vec<Part> fails { markitdown.core.Error } {
-    let budget = markitdown.core.Budget.new()
-    let r = markitdown.archive.open(data, mut budget)?
-    let parts: Vec<Part> = []
-    for i in 0..r.members.len() {
-        parts.push(Part { name: r.members[i].name.clone(), data: r.read_at(i, mut budget)? })
-    }
-    parts
-}
-
 test "every fixture reads to the tree mammoth reads" {
     provide { std.sys.Host } {
         let list = std.sys.Fs.read_text("testdata/docxread/list.txt")?
         let count: u64 = 0
+        let differ = ""
         for path in list.lines() {
             if path == "" { continue }
             let (_, file) = split_path(path)
             let stem: str = file[..file.len() - 5]
             let want = std.sys.Fs.read_text("testdata/docxread/expected/$stem.txt")?
-            let got = dump_text(unzip(std.sys.Fs.read(path)?)?)
-            assert got == want
+            let got = dump_text(std.sys.Fs.read(path)?)?
+            if got != want { differ.push("$path\n") }
             count += 1
         }
         assert count == 49
+        assert differ == ""
     }
 }
