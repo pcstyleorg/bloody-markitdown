@@ -13,17 +13,18 @@ pub fn flate_decode(data: [u8]) -> Vec<u8> fails { markitdown.core.Error } {
         let hint = std.num.min<u64>(data.len(), 16_777_216) * 4 + 4096
         let opts = std.compress.deflate.Options { max_out: MAX_DECODED, max_blocks: std.u64.MAX, size_hint: hint }
         let body = data[2..]
-        try {
+        let whole: Option<Vec<u8>> = try {
             let done = std.compress.deflate.inflate_consumed(body, opts, std.compress.deflate.WINDOW)?
-            if done.consumed + 4 <= body.len() {
-                let sum = std.bytes.load_u32_le(body, done.consumed).swap_bytes()
-                if sum == std.compress.deflate.adler32(done.bytes) { return move done.bytes }
-            }
+            if done.consumed + 4 <= body.len()
+                && std.bytes.load_u32_le(body, done.consumed).swap_bytes() == std.compress.deflate.adler32(done.bytes) {
+                .Some(move done.bytes)
+            } else { .None }
         } catch {
             std.compress.deflate.Error.OutputTooLarge => fail too_large(),
             std.compress.deflate.Error.Malformed | std.compress.deflate.Error.Truncated | std.compress.deflate.Error.ChecksumMismatch
-            | std.compress.deflate.Error.BlockLimit | std.compress.deflate.Error.UnsupportedDictionary => {},
+            | std.compress.deflate.Error.BlockLimit | std.compress.deflate.Error.UnsupportedDictionary => .None,
         }
+        if whole.take() is .Some(bytes) { return bytes }
     }
     inflate_damaged(data)?
 }
@@ -113,18 +114,17 @@ priv const LENGTH_ORDER: [u64; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 1
 priv fn inflate_damaged(data: [u8]) -> Vec<u8> fails { markitdown.core.Error } {
     let out: Vec<u8> = []
     let r = BitReader {}
-    try {
+    let keep: u64 = try {
         inflate_zlib(mut r, data, mut out)?
+        out.len()
     } catch {
         Stop.TooLarge => fail too_large(),
-        Stop.End => {},
-        Stop.Bad => {
-            // `r.at - 1` is the byte that zlib was reading.
-            if r.at + 2 < data.len() { return [] }
-            // Python loses what the call that raises had produced.
-            out.truncate(r.mark)
-        },
+        Stop.End => out.len(),
+        // `r.at - 1` is the byte that zlib was reading. Python loses what the call that raises had
+        // produced.
+        Stop.Bad => if r.at + 2 < data.len() { 0 } else { r.mark },
     }
+    out.truncate(keep)
     out
 }
 

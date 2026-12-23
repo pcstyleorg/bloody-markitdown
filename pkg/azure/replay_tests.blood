@@ -130,8 +130,8 @@ priv fn recorded_sleep_ns(v: PyVal) -> u64 {
 
 /// Replays `testdata/<name>.json` and returns `""`, or the first difference.
 priv fn replay(name: str) -> str needs { std.sys.Fs } {
-    let text = std.sys.Fs.read_text("pkg/azure/testdata/$name.json") catch { _ => return "cannot read $name" }
-    let v = py_from_json(std.json.Value.parse(text) catch { _ => return "bad json $name" })
+    let text = std.sys.Fs.read_text("pkg/azure/testdata/$name.json") catch { std.sys.IoError { .. } | std.Malformed { .. } => return "cannot read $name" }
+    let v = py_from_json(std.json.Value.parse(text) catch { std.json.Bad { .. } => return "bad json $name" })
     let ctor = py_value(v, "ctor")
     let data = td_bytes(v, "data_b64")
     let info = td_info(v)
@@ -242,8 +242,8 @@ test "Content Understanding sends the requests the SDK sends and formats the sam
 
 /// Formats `testdata/<name>.json`'s `result` and returns `""`, or the difference.
 priv fn llm_case(name: str) -> str needs { std.sys.Fs } {
-    let text = std.sys.Fs.read_text("pkg/azure/testdata/$name.json") catch { _ => return "cannot read $name" }
-    let v = py_from_json(std.json.Value.parse(text) catch { _ => return "bad json $name" })
+    let text = std.sys.Fs.read_text("pkg/azure/testdata/$name.json") catch { std.sys.IoError { .. } | std.Malformed { .. } => return "cannot read $name" }
+    let v = py_from_json(std.json.Value.parse(text) catch { std.json.Bad { .. } => return "bad json $name" })
     let got = to_llm_input(py_value(v, "result")) catch { e => return "$name: ${std.text.show(e)}" }
     let want = td_str(v, "markdown")
     if got != want { return "$name:\n$got\n!=\n$want" }

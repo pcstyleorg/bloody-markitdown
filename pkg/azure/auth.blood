@@ -134,7 +134,9 @@ priv fn identity_request(method: http.Method, url: str, headers: [Header], body:
     for h in headers { all.push(Header { name: h.name.clone(), value: h.value.clone() }) }
     all.push(Header { name: "User-Agent", value: IDENTITY_USER_AGENT })
     for h in all {
-        req = req.with_header(h.name, h.value) catch { _ => return .None }
+        req = req.with_header(h.name, h.value) catch {
+            http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => return .None,
+        }
     }
     if !body.is_empty() { req = req.with_bytes_body(std.bytes.of_str(body)) }
     let r = try http.Client.execute(req)
@@ -190,7 +192,7 @@ priv fn workload_token(scope: str) -> Attempt needs { http.Client, std.sys.Env, 
         return .Unavailable("WorkloadIdentityCredential authentication unavailable. The workload options are not fully configured. See the troubleshooting guide for more information: https://aka.ms/azsdk/python/identity/workloadidentitycredential/troubleshoot. Missing required arguments: ${std.text.join(missing, ", ")}.")
     }
     let path: str = file ?? ""
-    let jwt = std.sys.Fs.read_text(path) catch { _ => return .Failed("[Errno 2] No such file or directory: '$path'") }
+    let jwt = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } | std.Malformed { .. } => return .Failed("[Errno 2] No such file or directory: '$path'") }
     let body = form_encode([
         ("client_assertion", jwt), ("client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"),
         ("client_id", client ?? ""), ("grant_type", "client_credentials"), ("scope", scope.clone()),
@@ -288,7 +290,7 @@ priv fn which_az() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     for dir in path.split(":") {
         let d: str = if dir.is_empty() { "." } else { dir.clone() }
         let p = std.path.join(d, "az")
-        if std.sys.Fs.exists(p) catch { _ => false } { return .Some(p) }
+        if std.sys.Fs.exists(p) catch { std.sys.IoError { .. } => false } { return .Some(p) }
     }
     .None
 }
@@ -368,7 +370,7 @@ priv fn cli_token(scope: str) -> Attempt needs { std.sys.Env, std.sys.Fs, std.sy
 
 /// `parse_token`: the access token, when the output has one and a readable expiry.
 priv fn parse_cli_token(output: str) -> Option<str> {
-    let v = std.json.Value.parse(output) catch { _ => return .None }
+    let v = std.json.Value.parse(output) catch { std.json.Bad { .. } => return .None }
     let token = py_from_json(v)
     let .Some(access) = py_get(token, "accessToken") else { return .None }
     if py_get(token, "expires_on") is .Some(e) {
