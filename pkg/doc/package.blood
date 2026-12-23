@@ -1,0 +1,13 @@
+/// `markitdown.doc`: Word 97 to 2003 documents, which the original cannot read.
+Package {
+    name: "markitdown.doc"
+    src: "."
+    caps: []
+    test_caps: [.Fs]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+    deps: [
+        Dep { name: "markitdown.core" }
+        Dep { name: "markitdown.cfb" }
+        Dep { name: "markitdown.charset" }
+    ]
+}

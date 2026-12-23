@@ -1,0 +1,13 @@
+namespace markitdown.odf
+
+/// Whether the contents are one of OpenDocument text, spreadsheets and presentations. Names and MIME types are not looked at.
+pub fn accepts(data: [u8]) -> bool {
+    let _ = data
+    false
+}
+
+/// The document as Markdown.
+pub fn convert(data: [u8], mut budget: markitdown.core.Budget) -> markitdown.core.Converted fails { markitdown.core.Error } {
+    let _ = data
+    fail markitdown.core.failed("NotImplementedError", "")
+}

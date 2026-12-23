@@ -11,6 +11,8 @@ pub struct MarkItDown {
     /// Turns on the two extensions compiled into this package: RTF, and reading text in pictures
     /// with the vision model. Python plugins cannot be loaded into a native program.
     pub enable_plugins: bool = false
+    /// Reads the formats that this port knows and the original does not.
+    pub enable_added: bool = true
     pub archive_limits: markitdown.core.ArchiveLimits = markitdown.core.ArchiveLimits {}
     pub pdf_limits: markitdown.core.PdfLimits = markitdown.core.PdfLimits {}
     pub ocr_limits: markitdown.ocr.Limits = markitdown.ocr.Limits {}

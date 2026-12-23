@@ -67,6 +67,18 @@ priv fn convert_guessed(
             }
         }
     }
+    for c in added(md) {
+        if !accepts(c, md, data, hint) { continue }
+        let tried = try run_converter(c, md, data, hint, opts, mut budget)
+        match move tried {
+            .Ok(found) => return normalized(move found),
+            .Err(markitdown.core.Error.Limit(message)) => fail markitdown.core.Error.Limit(message.clone()),
+            .Err(e) => {
+                attempts += 1
+                report.push(attempt_line(c, e))
+            },
+        }
+    }
     if attempts > 0 { fail markitdown.core.Error.AllFailed("File conversion failed after $attempts attempts:\n$report") }
     fail markitdown.core.Error.Unsupported(NO_CONVERTER)
 }
