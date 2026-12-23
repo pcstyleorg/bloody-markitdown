@@ -7,6 +7,7 @@ Package {
     deps: [
         Dep { name: "markitdown.core" }
         Dep { name: "markitdown.archive" }
+        Dep { name: "markitdown.cfb" }
         Dep { name: "markitdown.azure", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "markitdown.charset" }
         Dep { name: "markitdown.doc" }

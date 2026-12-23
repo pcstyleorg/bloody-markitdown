@@ -69,3 +69,17 @@ test "the charset sample ends after a split character, and only then" {
         assert charset_sample(data).len() == 65_536
     }
 }
+
+test "files without a name are told by their bytes" {
+    provide { std.sys.SystemFs } {
+        for name in ["test.pdf", "test.docx", "test.xlsx", "test.pptx", "test.xls", "test.epub", "test.jpg", "test_blog.html"] {
+            assert extension_of(std.sys.Fs.read("testdata/files/$name")?) == .Some(markitdown.core.splitext(name))
+        }
+        for name in ["test_files.zip", "test_outlook_msg.msg", "test.json", "test_rss.xml", "random.bin"] {
+            assert extension_of(std.sys.Fs.read("testdata/files/$name")?) is .None
+        }
+    }
+    assert extension_of(b"\xEF\xBB\xBF \n<!DOCTYPE HTML PUBLIC>") == .Some(".html")
+    assert extension_of(b"<HTML lang=en>") == .Some(".html")
+    assert extension_of(b"<htmlx>") is .None && extension_of(b"<html") is .None && extension_of(b"") is .None
+}

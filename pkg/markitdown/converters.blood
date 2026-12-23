@@ -58,8 +58,8 @@ priv fn registered(md: MarkItDown) -> Vec<Converter> {
     out
 }
 
-/// The converters for formats the original cannot read. They are tried after everything in
-/// `registered` has declined or failed, so they never change what the original's converters answer.
+/// The converters for formats the original cannot read. They are tried when the name calls for nothing
+/// in `registered`, and again after everything there has declined or failed.
 priv fn added(md: MarkItDown) -> Vec<Converter> {
     if !md.enable_builtins { return [] }
     [.OpenDocument, .Doc, .Ppt, .Xlsb, .Tar, .Compressed, .Picture, .Sound]

@@ -42,6 +42,13 @@ priv fn convert_guessed(
             .Ok(found) => return normalized(move found),
             .Err(e) => early = .Some(e),
         }
+    } else if settled_by_content(converters, md, data, hint) is .Some(settled) {
+        let tried = try run_converter(settled.converter, md, data, settled.info, opts, mut budget)
+        match move tried {
+            .Ok(found) => return normalized(move found),
+            .Err(markitdown.core.Error.Limit(message)) => fail markitdown.core.Error.Limit(message.clone()),
+            .Err(_) => {},
+        }
     }
     let guesses = guess_stream_info(data, hint)
     let unknown = markitdown.core.StreamInfo {}

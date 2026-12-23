@@ -70,6 +70,50 @@ priv fn settled_by_extension(converters: Vec<Converter>, md: MarkItDown, data: [
     .Some(Settled { converter: first, info })
 }
 
+/// The converter that the bytes call for, when the name calls for none. Its format starts with bytes
+/// that nothing else does, so the slow look at the content can wait. That sometimes takes a file for
+/// something else, such as a workbook for the ZIP file it is kept in, and then the original converts it
+/// differently or not at all.
+priv fn settled_by_content(converters: Vec<Converter>, md: MarkItDown, data: [u8], base: markitdown.core.StreamInfo) -> Option<Settled> {
+    if first_to_accept(converters, md, data, guess_from_name(base)) is .Some(_) { return .None }
+    if first_to_accept(added(md), md, data, base) is .Some(converter) { return .Some(Settled { converter, info: base.clone() }) }
+    settled_by_extension(converters, md, data, markitdown.core.StreamInfo { extension: .Some(extension_of(data)?), ..base.clone() })
+}
+
+/// The extension that goes with the first bytes of the data, or with the parts it is made of.
+priv fn extension_of(data: [u8]) -> Option<str> {
+    if data.starts_with(b"%PDF-") { return .Some(".pdf") }
+    if data.starts_with(b"\x89PNG\r\n\x1A\n") { return .Some(".png") }
+    if data.starts_with(b"\xFF\xD8\xFF") { return .Some(".jpg") }
+    if data.starts_with(b"PK\x03\x04") {
+        let members = (try markitdown.archive.directory(data)).ok()?
+        for m in members {
+            match m.name {
+                "word/document.xml" => return .Some(".docx"),
+                "xl/workbook.xml" => return .Some(".xlsx"),
+                "ppt/presentation.xml" => return .Some(".pptx"),
+                "META-INF/container.xml" => return .Some(".epub"),
+                _ => {},
+            }
+        }
+        return .None
+    }
+    if markitdown.cfb.is_cfb(data) {
+        let file = (try markitdown.cfb.open(data)).ok()?
+        for name in ["Workbook", "Book"] {
+            if file.find(name) is .Some(entry) && entry.is_stream { return .Some(".xls") }
+        }
+        return .None
+    }
+    let start = if data.starts_with(b"\xEF\xBB\xBF") { 3 } else { 0 }
+    while start < data.len() && (data[start] == ' ' || (data[start] >= 9 && data[start] <= 13)) { start += 1 }
+    for tag in ["<!doctype html", "<html"] {
+        let end = start + tag.len()
+        if end < data.len() && std.text.ascii_lower_str(std.text.from_utf8_lossy(data[start..end])) == tag && (data[end] == '>' || data[end] <= ' ') { return .Some(".html") }
+    }
+    .None
+}
+
 /// Whether text is UTF-8 beyond doubt. Of the charsets that also look like it, UTF-16 has NUL
 /// bytes, ISO-2022 has escapes, and HZ has `~{`, which are left to detection.
 priv fn is_plain_utf8(data: [u8]) -> bool {
