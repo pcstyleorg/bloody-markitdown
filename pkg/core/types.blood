@@ -91,6 +91,9 @@ pub struct Options {
     pub keep_data_uris: bool = false
     /// Extra mammoth style map rules for `.docx`.
     pub style_map: Option<str> = .None
+    /// An `exiftool` that reads the metadata of every picture, sound and movie. `""` turns metadata
+    /// off. Without one, this program reads it, and asks an `exiftool` on `PATH` only about files it
+    /// does not fully understand.
     pub exiftool_path: Option<str> = .None
     pub llm_prompt: Option<str> = .None
     /// Raise instead of falling back to plain text for HTML nested too deeply.

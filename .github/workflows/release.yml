@@ -1,4 +1,4 @@
-# Pushing a tag such as v0.2.0 builds the programs for every system, runs each package on that
+# Pushing a tag such as v0.3.0 builds the programs for every system, runs each package on that
 # system, and publishes them as a GitHub release if all of that passes. A manual run does the same
 # without publishing. The tag has to match `markitdown.VERSION`.
 name: Release

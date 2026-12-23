@@ -1,6 +1,6 @@
 # MarkItDown in Blood
 
-A port of [microsoft/markitdown](https://github.com/microsoft/markitdown) 0.1.10 (commit 3ad018d) to [Blood](https://github.com/anomalyco/blood) 0.0.19. The goal is the same Markdown, byte for byte, as the original gives for the same input. It also reads some formats that the original refuses.
+A port of [microsoft/markitdown](https://github.com/microsoft/markitdown) 0.1.10 (commit 3ad018d) to [Blood](https://github.com/anomalyco/blood) 0.0.19. The goal is the Markdown the original gives, as fast as possible. A difference is fine when it makes the port faster or the output better, and README.md lists it. It also reads some formats that the original refuses.
 
 ## Layout
 
@@ -16,9 +16,10 @@ A port of [microsoft/markitdown](https://github.com/microsoft/markitdown) 0.1.10
 - An ordinary Python exception becomes `fail markitdown.core.failed("<Python exception name>", "<its message>")`. A resource limit becomes `fail budget.exceeded(...)`, which stops the whole conversion.
 - Input is untrusted. No input may trap the program: check bounds, sizes and arithmetic before using them, and bound recursion.
 - Tests assert output that the original produced. Get it by running the original, not by reasoning about it. For an added format, convert the file to one the original reads, for example with LibreOffice, and run the original on that.
+- Threads must not change the result: take their answers in order, and stop at the same limit as one thread would. Ask `Tasks.width()` only when there is work for more than one thread, because its first answer costs as much as a small file.
 - A parser of untrusted bytes also gets a `verify.property` test in `*_props_tests.blood`, with a right answer that does not come from the parser. Plant a bug in the parser to see the test fail.
 - Give functions contracts (`requires`, `ensures`) wherever they say something: an index is in range, a cursor stays between its bounds, a node exists. They replace doc comments and let the compiler drop checks. A broken contract traps, so state only what the callers guarantee for every input. What comes from the input itself is checked in the code and fails with an error. Leave a contract out when it would repeat the type or the body, or scan data in a hot function. `blood profile markitdown.<name> --prove` counts the checks that are left.
-- A format that the original refuses goes in `added` in `pkg/markitdown/converters.blood`. Those converters run after all of the original's have declined or failed, so the output of what the original can read stays the same, except that a ZIP file also shows its members in these formats. Recognize the format from its contents, and write the Markdown that the closest original converter would.
+- A format that the original refuses goes in `added` in `pkg/markitdown/converters.blood`. Those converters run when the name calls for none of the original's, and again after all of the original's have declined or failed. Recognize the format from its contents, and write the Markdown that the closest original converter would.
 
 ## Commands
 

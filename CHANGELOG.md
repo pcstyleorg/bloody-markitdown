@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.3.0
+
+About four times faster than 0.2.0 on the 133 benchmark files, and about 340 times faster than the original.
+
+Faster:
+
+- PDF pages, slides, large sheets, and the members of ZIP and tar files are shared among up to eight threads.
+- Word, Excel, PowerPoint and HTML files are read straight from their bytes, and only the parts that show.
+- The metadata of pictures and audio is read without starting `exiftool`, which took most of the time for them. An `exiftool` named by the option or by `EXIFTOOL_PATH` is still used for every file, and one on `PATH` only for files that hold something unknown.
+- Most files without a known name are told by their first bytes instead of the file-type model.
+
+Changed:
+
+- ZIP files show their members in the formats that only this port reads.
+- Pictures and audio show their metadata without `exiftool` installed. `EXIFTOOL_PATH=` turns it off.
+- Damage in a part of a Word or PowerPoint file that does not show no longer stops the conversion.
+- Some UTF-8 files that were read in another charset, or refused, now convert properly.
+- The limit on the characters of a PDF counts a document without forms once instead of twice.
+
 ## 0.2.0
 
 New formats, all of which the original refuses:

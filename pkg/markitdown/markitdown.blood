@@ -1,7 +1,7 @@
 namespace markitdown
 
 /// This port's own version. It follows version 0.1.10 of the original.
-pub const VERSION: str = "0.2.0"
+pub const VERSION: str = "0.3.0"
 
 /// The arguments of `MarkItDown(...)`. The vision model is not one of them: provide a
 /// `markitdown.core.Llm` layer around the call, or `Llm.None` to go without.

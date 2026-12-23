@@ -1,6 +1,6 @@
 # MarkItDown in Blood
 
-[MarkItDown](https://github.com/microsoft/markitdown) turns files into Markdown. This is a port of version 0.1.10 (commit 3ad018d) from Python to [Blood](https://github.com/anomalyco/blood) 0.0.19. It builds two native programs that need no Python, and aims to print the same Markdown as the original, byte for byte.
+[MarkItDown](https://github.com/microsoft/markitdown) turns files into Markdown. This is a port of version 0.1.10 (commit 3ad018d) from Python to [Blood](https://github.com/anomalyco/blood) 0.0.19. It builds two native programs that need no Python, and prints the same Markdown as the original for nearly every file. [Differences](#differences-from-the-original) lists the exceptions.
 
 It reads PDF, Word, PowerPoint, Excel (`.xlsx` and `.xls`), Outlook messages, EPUB, HTML, Wikipedia, Bing and YouTube pages, RSS and Atom, CSV, Jupyter notebooks, images, audio, ZIP files and plain text.
 
@@ -12,7 +12,7 @@ It also reads formats that the original refuses:
 - `.tar` archives, and anything compressed with gzip, bzip2 or xz
 - GIF, WebP, TIFF, BMP, HEIC and AVIF pictures, and FLAC, Ogg, AAC, AIFF and WMA audio
 
-Those are tried only when all of the original's converters have declined or failed, so they change nothing about the documents it can read. The exception is a ZIP file that holds such formats: the original leaves them out, and this port shows them.
+Inside a ZIP file, the original leaves such formats out, and this port shows them.
 
 ## Download
 
@@ -27,7 +27,7 @@ The [latest release](https://github.com/pcstyleorg/bloody-markitdown/releases/la
 
 The x86_64 programs need a processor with AVX2, such as an Intel Haswell, an AMD Zen or anything newer. The programs are not signed, so macOS blocks them if a browser downloaded them. Allow them with `xattr -d com.apple.quarantine markitdown markitdown-mcp`.
 
-As with the original, audio other than WAV needs `ffmpeg`, and the metadata of pictures and audio needs `exiftool`.
+As with the original, audio other than WAV needs `ffmpeg`. The metadata of pictures and audio needs nothing: the port reads it itself, and asks an installed `exiftool` only about files that hold something it does not know.
 
 ## Build
 
@@ -81,16 +81,26 @@ Median times on a 16-core Linux machine, for 98 public files of ten formats and 
 
 | | Original | Port | Speedup |
 |---|---|---|---|
-| Public files | 1,010 ms | 3.0 ms | 343x |
-| `testdata/files` | 1,014 ms | 4.5 ms | 223x |
-| All 133, one after another | 144.7 s | 1.6 s | 91x |
-| The same, with the original already loaded in Python | 13.1 s | 1.6 s | 8.2x |
+| Public files | 1,000 ms | 2.1 ms | 477x |
+| `testdata/files` | 1,045 ms | 2.9 ms | 366x |
+| All 133, one after another | 144.5 s | 0.42 s | 340x |
+| The same, with the original already loaded in Python | 12.7 s | 0.42 s | 30x |
 
-Most of the difference is the second that Python takes to load the original. The port's times include starting the program, and even so an already loaded original was faster on only 6 of the 133 files. Pictures gain only about 6x, since both programs wait for `exiftool`.
+Most of the difference is the second that Python takes to load the original. The port's times include starting the program, and even so it was faster than an already loaded original on all 133 files.
 
-The median peak memory was 164 MB for the original and 7.6 MB for the port. A Word file with 12 MB of XML in it took the original 24 s and 821 MB, and the port 0.5 s and 97 MB.
+The median peak memory was 164 MB for the original and 7.0 MB for the port. A Word file with 12 MB of XML in it took the original 24 s and 821 MB, and the port 0.1 s and 60 MB.
 
 ## Differences from the original
+
+Damage and guesses:
+
+- Only the parts of a Word or PowerPoint file that show are read. Damage elsewhere, which makes the original fail, goes unnoticed.
+- A file is told by its name or its first bytes where they settle it, and by the original's file-type model otherwise. Text that is valid UTF-8 is read as UTF-8. The original sometimes takes such a file for another type or charset.
+- The limit on the characters of a PDF counts a document without forms once. The original counts it twice.
+
+Metadata:
+
+- Without `exiftool`, the original shows no metadata of pictures and audio, and the port does. `EXIFTOOL_PATH=` turns it off.
 
 Added formats:
 
@@ -118,7 +128,7 @@ Documents:
 - File extensions map to MIME types through Python's built-in table; `/etc/mime.types` is not read.
 - The original's command prints xlrd's notices about an odd `.xls` file, such as `WARNING *** file size`, ahead of the Markdown. The port leaves them out.
 - A sheet of more than 20,000,000 cells, or a workbook whose cells repeat shared strings to more than 512 MiB, fails with `MemoryError`.
-- Damaged files give the original's output or its error message, as far as thousands of randomly damaged ones can show. The rest differ in the wording of an error. XML in an encoding Blood has no table for, such as VISCII or EUC-TW, counts as unsupported.
+- Of 1,360 randomly damaged files, 1,266 gave the original's output or error message, 83 converted where the original fails, and 11 failed with another message. XML in an encoding Blood has no table for, such as VISCII or EUC-TW, counts as unsupported.
 
 ## Test
 
@@ -138,7 +148,7 @@ Every push runs all of this on Linux and macOS, and `compare.sh` on Windows and 
 
 ## Release
 
-Set `markitdown.VERSION`, add a section for it to `CHANGELOG.md`, and push a tag such as `v0.2.0`. `.github/workflows/release.yml` then builds the packages, runs each on its own system, and publishes them if every output matches.
+Set `markitdown.VERSION`, add a section for it to `CHANGELOG.md`, and push a tag such as `v0.3.0`. `.github/workflows/release.yml` then builds the packages, runs each on its own system, and publishes them if every output matches.
 
 ## Licenses
 
