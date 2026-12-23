@@ -62,10 +62,10 @@ pub fn bias8(data: [u8], b: i64) -> Vec<u8> {
     out
 }
 
-/// `audioop.tomono(data, width, 1, 1)`: the sum of each left and right sample, clipped. A frame
-/// cut short at the end is dropped; CPython reads past the buffer there.
+/// `audioop.tomono(data, width, 1, 1)`: the sum of each left and right sample, clipped.
 pub fn tomono(data: [u8], width: u64) -> Vec<u8> fails { AudioopError } {
     check_params(data.len(), width)?
+    if data.len() / width % 2 != 0 { fail AudioopError { message: "not a whole number of frames" } }
     let max: i64 = match width {
         1 => 127,
         2 => 32_767,
@@ -75,7 +75,7 @@ pub fn tomono(data: [u8], width: u64) -> Vec<u8> fails { AudioopError } {
     let min = 0 - max - 1
     let out = std.bytes.Bytes.with_capacity(data.len() / 2)
     let at: u64 = 0
-    while at + 2 * width <= data.len() {
+    while at < data.len() {
         let v = get_raw(data, width, at) + get_raw(data, width, at + width)
         put_raw(mut out, width, std.num.clamp(v, min, max))
         at += 2 * width

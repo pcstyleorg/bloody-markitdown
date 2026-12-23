@@ -46,8 +46,7 @@ pub fn audio_from_file(data: [u8]) -> AudioData fails { markitdown.core.Error } 
 }
 
 /// The checks `AudioFile.__enter__`, `AudioFileStream.read` and `AudioData` make on frames read
-/// from a WAV header, and the stereo downmix, which runs even on no data. A last stereo frame
-/// cut short is dropped.
+/// from a WAV header, and the stereo downmix, which runs even on no data.
 pub fn audio_from_channels(channels: u64, width: u64, rate: u64, data: [u8]) -> AudioData fails { markitdown.core.Error } {
     if channels < 1 || channels > 2 { fail markitdown.core.failed("AssertionError", "Audio must be mono or stereo") }
     if rate == 0 { fail markitdown.core.failed("ZeroDivisionError", "float division by zero") }

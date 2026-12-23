@@ -30,5 +30,6 @@ test "audioop conversions match CPython's" {
 
 test "audioop refuses what CPython refuses, with its words" {
     assert (try tomono(SAMPLES[0..3], 2)) == .Err(AudioopError { message: "not a whole number of frames" })
+    assert (try tomono(SAMPLES[0..6], 2)) == .Err(AudioopError { message: "not a whole number of frames" })
     assert (try tomono(SAMPLES, 5)) == .Err(AudioopError { message: "Size should be 1, 2, 3 or 4" })
 }
