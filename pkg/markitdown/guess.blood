@@ -39,28 +39,52 @@ priv fn guess_from_name(base: markitdown.core.StreamInfo) -> markitdown.core.Str
     enhanced
 }
 
-/// The converter that comes first whatever the content looks like. There is one when `base` has
-/// only an extension, and the converter for it does not read what the content would add to the
-/// first guess: a charset, or another MIME type that goes with the extension. The slow look at the
-/// content can then wait until this converter has failed.
-priv fn settled_by_extension(converters: Vec<Converter>, md: MarkItDown, data: [u8], base: markitdown.core.StreamInfo) -> Option<Converter> {
+/// A converter, and the guess it runs with.
+priv struct Settled { converter: Converter, info: markitdown.core.StreamInfo }
+
+/// The converter that comes first whatever the content looks like, or `.None` when the content can
+/// matter. The content would add two things to the first guess: another MIME type that goes with
+/// the extension, and a charset. This holds when neither changes which converter comes first or
+/// what it reads, so the slow look at the content can wait until that converter has failed.
+priv fn settled_by_extension(converters: Vec<Converter>, md: MarkItDown, data: [u8], base: markitdown.core.StreamInfo) -> Option<Settled> {
     let .Some(extension) = base.extension else { return .None }
     if base.mimetype is .Some(_) || base.charset is .Some(_) { return .None }
-    let named = guess_from_name(base)
-    let .Some(first) = first_to_accept(converters, md, data, named) else { return .None }
-    if !ignores_charset(first) { return .None }
+    let info = guess_from_name(base)
+    let .Some(first) = first_to_accept(converters, md, data, info) else { return .None }
     for mime in markitdown.sniff.mime_types_of(without_dots(extension)) {
-        if named.mimetype == .Some(mime.clone()) { continue }
-        if !ignores_mimetype(first) { return .None }
-        let other = markitdown.core.StreamInfo { mimetype: .Some(mime.clone()), ..named.clone() }
-        if first_to_accept(converters, md, data, other) != .Some(first) { return .None }
+        if info.mimetype == .Some(mime.clone()) { continue }
+        let other = markitdown.core.StreamInfo { mimetype: .Some(mime.clone()), ..info.clone() }
+        if reads_mimetype(first) || first_to_accept(converters, md, data, other) != .Some(first) { return .None }
     }
-    .Some(first)
+    if reads_charset(first) {
+        // Up to this length the charset is guessed from all of the data, as the converters do.
+        if data.len() > CHARSET_SAMPLE { return .None }
+        if markitdown.charset.detect(data) is .Some(found) {
+            info.charset = .Some(normalize_charset(found.charset))
+            if !reads_alike(first, data, found.text, info) { return .None }
+        }
+    }
+    .Some(Settled { converter: first, info })
 }
 
 priv fn first_to_accept(converters: Vec<Converter>, md: MarkItDown, data: [u8], info: markitdown.core.StreamInfo) -> Option<Converter> {
     for c in converters { if accepts(c, md, data, info) { return .Some(c) } }
     .None
+}
+
+/// Whether `c` is first and reads the same text with the charset in `info` and without one.
+/// `detected` is what charset detection decodes the data to.
+priv fn reads_alike(c: Converter, data: [u8], detected: str, info: markitdown.core.StreamInfo) -> bool {
+    let .Some(text) = (try markitdown.charset.decode(data, info.charset ?? "")).ok() else { return false }
+    // Of the converters before the last, only this one looks at the charset to accept.
+    let notebook = markitdown.text.accepts_ipynb(data, info)
+    if notebook != markitdown.text.accepts_ipynb(data, markitdown.core.StreamInfo { charset: .None, ..info.clone() }) { return false }
+    match c {
+        .Text | .Csv => text == detected,
+        .Ipynb => (try markitdown.charset.decode(data, "utf-8")).ok() == .Some(text),
+        .Html => markitdown.html.decode_page(data, info.charset) == markitdown.html.decode_page(data, .None),
+        _ => false,
+    }
 }
 
 /// Whether what the content looks like agrees with everything `base` says.

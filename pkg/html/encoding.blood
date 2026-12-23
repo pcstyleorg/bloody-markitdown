@@ -4,7 +4,7 @@ namespace markitdown.html
 /// turns out to be. Then the first of these that reads every byte wins: `known`, the byte order
 /// mark, the charset the page declares, the detected one, UTF-8, windows-1252. When none does, the
 /// first one Python knows decodes with replacement characters.
-priv fn decode_page(data: [u8], known: Option<str>) -> str {
+pub fn decode_page(data: [u8], known: Option<str>) -> str {
     let mark = byte_order_mark(data)
     let body = data[mark.len..]
     let names: Vec<str> = []

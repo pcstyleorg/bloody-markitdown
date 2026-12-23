@@ -36,8 +36,8 @@ priv fn convert_guessed(
 ) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error } {
     let converters = registered(md)
     let early: Option<markitdown.core.Error> = .None
-    if settled_by_extension(converters, md, data, hint) is .Some(c) {
-        let tried = try run_converter(c, md, data, guess_from_name(hint), opts, mut budget)
+    if settled_by_extension(converters, md, data, hint) is .Some(settled) {
+        let tried = try run_converter(settled.converter, md, data, settled.info, opts, mut budget)
         match move tried {
             .Ok(found) => return normalized(found),
             .Err(e) => early = .Some(e),

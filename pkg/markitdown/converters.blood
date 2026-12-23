@@ -83,18 +83,18 @@ priv fn converter_name(c: Converter) -> str {
     }
 }
 
-/// Whether `run_converter` gives the same for every charset in `info`.
-priv fn ignores_charset(c: Converter) -> bool {
+/// Whether what `run_converter` answers can depend on the charset in `info`.
+priv fn reads_charset(c: Converter) -> bool {
     match c {
-        .Image | .Audio => true,
-        _ => ignores_mimetype(c),
+        .Docx | .Xlsx | .Xls | .Pptx | .Pdf | .Epub | .Msg | .Zip | .Rss | .Image | .Audio | .Ocr(_) => false,
+        _ => true,
     }
 }
 
-/// Whether `run_converter` gives the same for every charset and MIME type in `info`.
-priv fn ignores_mimetype(c: Converter) -> bool {
+/// Whether what `run_converter` answers can depend on the MIME type in `info`.
+priv fn reads_mimetype(c: Converter) -> bool {
     match c {
-        .Docx | .Xlsx | .Xls | .Pptx | .Pdf | .Epub | .Msg | .Zip | .Ocr(_) => true,
+        .Image | .Audio | .DocIntel | .Understanding => true,
         _ => false,
     }
 }
