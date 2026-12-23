@@ -58,6 +58,17 @@ pub fn Sheet.to_html(s: Sheet) -> str { s.try_to_html() ?? "" }
 /// The most cells a frame may have. Far fewer already exhaust the original's memory.
 const MAX_CELLS: u64 = 20_000_000
 
+/// The most text a workbook's cells may take from its table of shared strings. A string counts for
+/// every cell that names it, since each cell here holds a copy, where Python's cells hold one.
+const MAX_SHARED_TEXT: u64 = 536_870_912
+
+/// A shared string for one more cell. `used` counts the bytes the workbook's cells took so far.
+pub fn shared_text(s: str, mut used: u64) -> str fails { markitdown.core.Error } {
+    if s.len() > MAX_SHARED_TEXT - used { fail markitdown.core.failed("MemoryError", "more than 512 MiB of text in cells") }
+    used += s.len()
+    s.clone()
+}
+
 /// `to_html`, failing as pandas does: a header that starts with a byte order mark and an
 /// unclosed quote, header integers that stop being distinct as floats, an integer too large for a
 /// float in a numeric column, or a frame too large for memory.

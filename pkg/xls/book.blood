@@ -192,6 +192,8 @@ priv struct Book {
     extern_types: Vec<u8> = []
     extern_names: Map<u64, str> = Map.new()
     names: Vec<Name> = []
+    /// The bytes of shared strings in the workbook's cells.
+    shared: u64 = 0
 }
 
 priv fn new_book(move mem: Vec<u8>, base: u64) -> Book {

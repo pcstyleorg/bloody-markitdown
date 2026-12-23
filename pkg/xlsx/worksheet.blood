@@ -176,8 +176,9 @@ priv struct Rows {
     width: u64 = 0
 }
 
-/// The rows pandas gets from a worksheet: `OpenpyxlReader.get_sheet_data`.
-priv fn read_rows(c: Context, data: [u8]) -> Vec<Vec<markitdown.sheet.Cell>> fails { markitdown.core.Error } {
+/// The rows pandas gets from a worksheet: `OpenpyxlReader.get_sheet_data`. `shared` counts the
+/// bytes of shared strings in the workbook's cells.
+priv fn read_rows(c: Context, data: [u8], mut shared: u64) -> Vec<Vec<markitdown.sheet.Cell>> fails { markitdown.core.Error } {
     let out = Rows {}
     let stream = new_stream(data)?
     let r = new_recorder()
@@ -186,7 +187,7 @@ priv fn read_rows(c: Context, data: [u8]) -> Vec<Vec<markitdown.sheet.Cell>> fai
         if e is .End { break }
         if record(mut r, move e, HANDLED) is .Some(id) {
             if r.doc.nodes[id].uri == "" && names_one_of(HANDLED, r.doc.nodes[id].local) {
-                if r.doc.nodes[id].local == "row" { read_row(c, r.doc, id, mut out)? } else { check_property(c.schema, r.doc, id)? }
+                if r.doc.nodes[id].local == "row" { read_row(c, r.doc, id, mut out, mut shared)? } else { check_property(c.schema, r.doc, id)? }
                 forget(mut r, id)
             }
         }
@@ -223,7 +224,7 @@ priv fn whole_text(n: Whole) -> str {
 }
 
 /// `parse_row`, then what `_cells_by_row`, `_get_row` and pandas do with the row.
-priv fn read_row(c: Context, d: markitdown.xmldom.Doc, id: u64, mut out: Rows) fails { markitdown.core.Error } {
+priv fn read_row(c: Context, d: markitdown.xmldom.Doc, id: u64, mut out: Rows, mut shared: u64) fails { markitdown.core.Error } {
     if attribute(d, id, "r") is .Some(r) { out.current = row_number(r)? } else { out.current = out.current.saturating_add(1) }
     let row: Vec<markitdown.sheet.Cell> = []
     let column: u64 = 0
@@ -233,7 +234,7 @@ priv fn read_row(c: Context, d: markitdown.xmldom.Doc, id: u64, mut out: Rows) f
     while at is .Some(e) {
         at = d.nodes[e].next
         if !(d.nodes[e].kind is .Element) { continue }
-        cells.push(read_cell(c, d, e, mut column)?)
+        cells.push(read_cell(c, d, e, mut column, mut shared)?)
         columns.push(column)
     }
     // Rows that go backwards are dropped.
@@ -287,7 +288,7 @@ priv fn float_error(text: str) -> markitdown.core.Error { value_error("could not
 
 /// `parse_cell` and pandas' `_convert_cell`. `column` is the previous cell's column on the way
 /// in, and this one's on the way out.
-priv fn read_cell(c: Context, d: markitdown.xmldom.Doc, id: u64, mut column: u64) -> markitdown.sheet.Cell fails { markitdown.core.Error } {
+priv fn read_cell(c: Context, d: markitdown.xmldom.Doc, id: u64, mut column: u64, mut shared: u64) -> markitdown.sheet.Cell fails { markitdown.core.Error } {
     let kind = attribute(d, id, "t") ?? "n"
     let style = Whole.Small(0)
     if attribute(d, id, "s") is .Some(s) {
@@ -311,7 +312,7 @@ priv fn read_cell(c: Context, d: markitdown.xmldom.Doc, id: u64, mut column: u64
         "n" => number_cell(c, v, style)?,
         "s" => {
             let .Some(n) = parse_int(v) else { fail int_error(v) }
-            .Str(c.strings[python_index(n, c.strings.len())?].clone())
+            .Str(markitdown.sheet.shared_text(c.strings[python_index(n, c.strings.len())?], mut shared)?)
         },
         "b" => {
             let .Some(n) = parse_int(v) else { fail int_error(v) }

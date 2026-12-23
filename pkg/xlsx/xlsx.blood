@@ -8,9 +8,9 @@ pub fn accepts(data: [u8], info: markitdown.core.StreamInfo) -> bool {
 
 /// `XlsxConverter.convert`: a heading and a table for every worksheet, hidden ones included.
 ///
-/// Known differences from the original: what charts on chartsheets hold is not checked, parts
-/// compressed with bzip2 or LZMA cannot be read, and a sheet that spans more than 20,000,000 cells
-/// fails with `MemoryError`.
+/// Known differences from the original: what charts on chartsheets hold is not checked, and a sheet
+/// that spans more than 20,000,000 cells, or cells that repeat shared strings to more than 512 MiB,
+/// fail with `MemoryError`.
 pub fn convert(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options, mut budget: markitdown.core.Budget) -> markitdown.core.Converted fails { markitdown.core.Error } {
     let book = read_tables(data, info, mut budget)?
     let out = ""
@@ -73,12 +73,13 @@ priv fn read_excel(data: [u8], filename: str, mut budget: markitdown.core.Budget
     let book = open_workbook(data, filename, mut budget)?
     let out: Vec<Table> = []
     let seen: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    let shared: u64 = 0
     for part in book.sheets {
         let .Worksheet { name, path } = part else { continue }
         // Of sheets with the same name, pandas reads the first.
         if seen.contains(name) { continue }
         seen.insert(name.clone(), true)
-        let rows = read_rows(book.context, read_part(book.package, path, mut budget)?)?
+        let rows = read_rows(book.context, read_part(book.package, path, mut budget)?, mut shared)?
         let sheet = markitdown.sheet.Sheet { name: name.clone(), rows }
         out.push(Table { name: name.clone(), html: sheet.try_to_html()? })
     }

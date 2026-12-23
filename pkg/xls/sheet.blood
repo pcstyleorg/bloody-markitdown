@@ -184,7 +184,7 @@ priv fn read_sheet(mut b: Book, mut sh: XSheet) fails { markitdown.core.Error } 
             let n = b.sst.len().to_i64()
             let j = if idx < 0 { idx + n } else { idx }
             if j < 0 || j >= n { fail list_index() }
-            let s = b.sst[j.to_u64()].clone()
+            let s = markitdown.sheet.shared_text(b.sst[j.to_u64()], mut b.shared)?
             put_cell(mut b, mut sh, u16_at(data, 0).to_u64(), u16_at(data, 2).to_u64(), XL_CELL_TEXT, .Text(s), u16_at(data, 4).to_u64())?
         } else if rc == XL_LABEL {
             need(data, 0, 6)?
