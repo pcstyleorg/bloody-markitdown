@@ -261,3 +261,17 @@ test "to_llm_input formats every recorded result as the SDK does" {
         }
     }
 }
+
+priv fn llm_of(json: str) -> str {
+    let v = py_from_json(std.json.Value.parse(json) catch { std.json.Bad { .. } => return "bad json" })
+    to_llm_input(v) catch { e => std.text.show(e) }
+}
+
+test "to_llm_input reads page numbers and offsets past 64 bits as Python does" {
+    assert llm_of("{\"contents\": [{\"kind\": \"document\", \"mimeType\": \"a\", \"startPageNumber\": 9223372036854775807, \"markdown\": \"one<!-- PageBreak -->two\"}]}") == "---\nmimeType: a\n---\n<!-- InputPageNumber: 9223372036854775807 -->\n\none\n\n<!-- InputPageNumber: 9223372036854775808 -->\n\ntwo"
+    assert llm_of("{\"contents\": [{\"kind\": \"document\", \"mimeType\": \"a\", \"markdown\": \"abcdef\", \"segments\": [{\"segmentId\": \"s\", \"span\": {\"offset\": 9223372036854775807, \"length\": 5}, \"startPageNumber\": 1}]}]}") == "---\nmimeType: a\n---"
+    assert llm_of("{\"contents\": [{\"kind\": \"document\", \"mimeType\": \"a\", \"markdown\": \"abcdef\", \"segments\": [{\"segmentId\": \"s\", \"span\": {\"offset\": 2, \"length\": 9223372036854775807}, \"startPageNumber\": 1}]}]}") == "---\nmimeType: a\n---\n<!-- InputPageNumber: 1 -->\n\ncdef"
+    assert llm_of("{\"contents\": [{\"kind\": \"document\", \"mimeType\": \"a\", \"markdown\": \"abcdef\", \"segments\": [{\"segmentId\": \"s\", \"span\": {\"offset\": -9223372036854775808, \"length\": -9223372036854775808}, \"startPageNumber\": 1}]}]}") == "---\nmimeType: a\n---"
+    assert llm_of("{\"contents\": [{\"kind\": \"document\", \"mimeType\": \"a\", \"pages\": [{\"pageNumber\": 9223372036854775807}, {\"pageNumber\": 9223372036854775807}]}]}") == "---\nmimeType: a\npages: 9223372036854775807, 9223372036854775807\n---"
+    assert llm_of("{\"contents\": [{\"kind\": \"document\", \"mimeType\": \"a\", \"pages\": [{\"pageNumber\": 9223372036854775806}, {\"pageNumber\": 9223372036854775807}, {\"pageNumber\": 9223372036854775807}]}]}") == "---\nmimeType: a\npages: 9223372036854775806-9223372036854775807, 9223372036854775807\n---"
+}

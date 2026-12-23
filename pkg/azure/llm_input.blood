@@ -78,7 +78,8 @@ priv fn renderable_contents(contents: Vec<PyVal>) -> Vec<PyVal> {
             if py_truthy(markdown) && py_truthy(span) {
                 let offset = py_int_or(py_value(span, "offset"), 0)
                 let length = py_int_or(py_value(span, "length"), 0)
-                md = .Str(py_slice(py_str(markdown), offset, offset + length))
+                // Python's sum does not overflow; a saturated one cuts the slice at the same place.
+                md = .Str(py_slice(py_str(markdown), offset, std.i64.saturating_add(offset, length)))
             }
             let keys: Vec<str> = ["kind", "mimeType", "startPageNumber", "endPageNumber", "markdown", "category"]
             let vals: Vec<PyVal> = [
@@ -243,7 +244,7 @@ priv fn compress_pages(nums: Vec<i64>) -> PyVal requires nums.len() > 0 {
     let prev = nums[0]
     for i in 1..nums.len() {
         let n = nums[i]
-        if n == prev + 1 {
+        if prev < std.i64.MAX && n == prev + 1 {
             prev = n
         } else {
             ranges.push(if start == prev { "$start" } else { "$start-$prev" })
@@ -435,7 +436,9 @@ priv fn markers_from_breaks(markdown: str, c: PyVal) -> str {
     for i in 0..chunks.len() {
         let text = markitdown.core.strip(chunks[i])
         if !text.is_empty() {
-            parts.push("$PAGE_MARKER_PREFIX ${start_page + i.to_i64()} -->\n\n$text")
+            // Python's page numbers do not overflow.
+            let page: str = if start_page >= 0 { "${start_page.to_u64() + i}" } else { "${start_page + i.to_i64()}" }
+            parts.push("$PAGE_MARKER_PREFIX $page -->\n\n$text")
         }
     }
     std.text.join(parts, "\n\n")
