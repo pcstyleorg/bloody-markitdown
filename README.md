@@ -4,16 +4,37 @@
 
 It reads PDF, Word, PowerPoint, Excel (`.xlsx` and `.xls`), Outlook messages, EPUB, HTML, Wikipedia, Bing and YouTube pages, RSS and Atom, CSV, Jupyter notebooks, images, audio, ZIP files and plain text.
 
+## Download
+
+The [latest release](https://github.com/pcstyleorg/bloody-markitdown/releases/latest) has both programs, `markitdown` and `markitdown-mcp`, for three systems:
+
+| System | File | Needs |
+|---|---|---|
+| Linux | `markitdown-linux-x86_64.tar.gz` | glibc 2.34 or newer, as in Ubuntu 22.04, Debian 12 and RHEL 9 |
+| macOS | `markitdown-macos-arm64.tar.gz` | Apple silicon and macOS 15 or newer |
+| Windows | `markitdown-windows-x86_64.zip` | 64-bit Windows 10 or newer |
+
+The Linux and Windows programs need a processor with AVX2, such as an Intel Haswell, an AMD Zen or anything newer. The programs are not signed, so macOS blocks them if a browser downloaded them. Allow them with `xattr -d com.apple.quarantine markitdown markitdown-mcp`.
+
+As with the original, audio other than WAV needs `ffmpeg`, and the metadata of pictures and audio needs `exiftool`.
+
 ## Build
 
 You need Blood 0.0.19 and Clang 16 or newer.
 
 ```sh
+blood pkg fetch
 blood build markitdown.cli.main -o build/markitdown
 blood build markitdown.mcp.main -o build/markitdown-mcp
 ```
 
 `./release.sh` builds the same two programs with a profile of the files in `testdata`. They take about a fifth less memory and 5 to 15% less time. It also needs `llvm-profdata`, which is part of LLVM.
+
+Blood 0.0.19 has no Windows release, so the Windows programs are built on Linux. `windows-sdk.sh` downloads Microsoft's import libraries for that, which means accepting [their license](https://go.microsoft.com/fwlink/?LinkId=2086102):
+
+```sh
+LIB=$(./windows-sdk.sh ~/.cache/windows-sdk) ./release.sh x86_64-pc-windows-msvc
+```
 
 ## Use
 
@@ -68,7 +89,7 @@ Network:
 - HTTPS works with TLS 1.3 only. Blood's TLS is pre-alpha and unaudited, so do not send secrets through it.
 - Proxies, cookies and host names outside ASCII are not supported, and requests carry `User-Agent: blood`.
 - Downloads and files other than PDF are limited to 256 MiB. A part of a workbook, or all parts of a presentation, may unpack to at most 1 GiB.
-- Azure Document Intelligence and Content Understanding were tested against recorded requests, never against the live services. Signing in with a certificate, a username or some kinds of managed identity is not ported.
+- Azure Document Intelligence and Content Understanding were tested against recorded requests, never against the live services. Signing in with a certificate, a username or some kinds of managed identity is not ported. On Windows, signing in through the Azure CLI does not work either.
 
 Documents:
 
@@ -82,11 +103,16 @@ Documents:
 ## Test
 
 ```sh
+blood lint
 blood test
 testdata/compare.sh
 ```
 
 `compare.sh` converts every file in `testdata/files` with the built program and compares the result with what the original printed. `testdata/generate.py` writes those expected files.
+
+The tests named `*_props_tests.blood` and `damaged_tests.blood` use Blood's `verify` package. They check rules over drawn input, for example that a changed byte in a ZIP file never gives wrong contents and that no damaged file traps the program. Blood's compiler also proves bounds and arithmetic checks as it builds, and leaves the ones it cannot prove in the program. `blood profile pkg/archive --prove` lists both kinds.
+
+Every push runs all of this on Linux and macOS, and `compare.sh` on Windows.
 
 ## Licenses
 
