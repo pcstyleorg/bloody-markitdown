@@ -40,7 +40,7 @@ priv fn byte_set(data: [u8]) -> ByteSet {
     set
 }
 
-priv fn ByteSet.has(set: ByteSet, b: u64) -> bool { set.bits[b >> 6] >> (b & 63) & 1 == 1 }
+priv fn ByteSet.has(set: ByteSet, b: u64) -> bool requires b < 256 { set.bits[b >> 6] >> (b & 63) & 1 == 1 }
 
 /// Whether the codec has a character for each of these bytes.
 priv fn knows_bytes(decoded: Decoded, bytes: ByteSet) -> bool {
@@ -126,14 +126,14 @@ priv fn decoded_text(decoded: Decoded, data: [u8]) -> str {
 }
 
 /// The character of each byte in a single-byte codec.
-priv fn codec_table(candidate: u64) -> Vec<u32> {
+priv fn codec_table(candidate: u64) -> Vec<u32> requires candidate < CANDIDATES.len() {
     let bytes: Vec<u8> = [b.to_u8() for b in 0..256]
     let chars = scalars(decode_lossy(bytes, CANDIDATES[candidate].name))
     [if b < chars.len() { chars[b] } else { NO_CHAR } for b in 0..256]
 }
 
 /// Decodes the data without its signature, which is `skip` bytes long.
-priv fn decode_payload(data: [u8], candidate: u64, skip: u64) -> Option<str> {
+priv fn decode_payload(data: [u8], candidate: u64, skip: u64) -> Option<str> requires candidate < CANDIDATES.len() && skip <= data.len() {
     if candidate == TRY_UTF_8 { return (try std.text.from_utf8_slice(data[skip..])).ok() }
     let name = CANDIDATES[candidate].name
     // These two read the signature to learn the byte order.
@@ -149,7 +149,8 @@ priv fn decode_payload(data: [u8], candidate: u64, skip: u64) -> Option<str> {
 
 /// Measures up to six chunks of the data and answers which of `probes` they are; `.None` when a
 /// chunk has a byte the codec does not know. It stops early once the codec is out.
-priv fn sample(data: [u8], candidate: u64, skip: u64, decoded: Decoded, chars: u64, mut probes: Vec<Probe>) -> Option<Vec<u64>> {
+priv fn sample(data: [u8], candidate: u64, skip: u64, decoded: Decoded, chars: u64, mut probes: Vec<Probe>) -> Option<Vec<u64>>
+    requires candidate < CANDIDATES.len() && skip <= data.len() {
     let size = data.len()
     let short = size <= 5 * CHUNK_BYTES
     let step = if short { size } else { size / 5 }
@@ -226,7 +227,8 @@ priv fn skip_chars(bytes: [u8], at: u64, count: u64) -> u64 {
 
 /// Decodes `data[from..end]`, starting up to three bytes earlier if the text has no such start:
 /// then `from` is inside a character.
-priv fn aligned_chunk(data: [u8], candidate: u64, signature: [u8], from: u64, end: u64, text: str) -> str {
+priv fn aligned_chunk(data: [u8], candidate: u64, signature: [u8], from: u64, end: u64, text: str) -> str
+    requires candidate < CANDIDATES.len() && from <= end && end <= data.len() {
     let chunk = decode_piece(data[from..end], candidate, signature)
     if candidate == TRY_UTF_8 || from == 0 || text.is_empty() { return chunk }
     let near = (from.to_f64() / data.len().to_f64() * text.len().to_f64()).to_u64()
@@ -239,7 +241,7 @@ priv fn aligned_chunk(data: [u8], candidate: u64, signature: [u8], from: u64, en
 }
 
 /// Decodes a piece of the data, leaving out what is not a character.
-priv fn decode_piece(piece: [u8], candidate: u64, signature: [u8]) -> str {
+priv fn decode_piece(piece: [u8], candidate: u64, signature: [u8]) -> str requires candidate < CANDIDATES.len() {
     let bytes: Vec<u8> = Vec.with_capacity(signature.len() + piece.len())
     bytes.push_bytes(signature)
     bytes.push_bytes(piece)

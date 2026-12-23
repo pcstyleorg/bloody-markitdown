@@ -126,7 +126,7 @@ priv struct Dec {
 
 /// Python's handling of a decoding error over `data[start..end]`: replace and ignore record it
 /// and go on; strict keeps the `UnicodeDecodeError` message. Answers whether to stop.
-priv fn report(mut d: Dec, data: [u8], start: u64, end: u64, reason: str) -> bool {
+priv fn report(mut d: Dec, data: [u8], start: u64, end: u64, reason: str) -> bool requires start < end && end <= data.len() {
     match d.mode {
         .Replace => {
             let _ = d.out.push_scalar(0xFFFD)
@@ -211,7 +211,7 @@ priv fn b64(c: u8) -> u32 {
     if c == '+' { 62 } else { 63 }
 }
 
-priv fn fixed3(s: str, at: u64) -> u32 {
+priv fn fixed3(s: str, at: u64) -> u32 requires at <= s.len() && s.len() - at >= 3 {
     (b64(s.byte(at)) << 12) | (b64(s.byte(at + 1)) << 6) | b64(s.byte(at + 2))
 }
 
@@ -385,7 +385,7 @@ priv fn utf8(data: [u8], mut d: Dec) {
 
 /// CPython's `PyUnicode_DecodeUTF16Stateful`. `order` is 0 to read a byte order mark (little
 /// endian without one), -1 for little endian, 1 for big endian.
-priv fn utf16(data: [u8], mut d: Dec, order: i64) {
+priv fn utf16(data: [u8], mut d: Dec, order: i64) requires order >= -1 && order <= 1 {
     let n = data.len()
     let q: u64 = 0
     let bo = order
@@ -427,7 +427,7 @@ priv fn utf16(data: [u8], mut d: Dec, order: i64) {
     }
 }
 
-priv fn unit16(data: [u8], at: u64, le: bool) -> u32 {
+priv fn unit16(data: [u8], at: u64, le: bool) -> u32 requires at <= data.len() && data.len() - at >= 2 {
     if le {
         (data[at + 1].to_u32() << 8) | data[at].to_u32()
     } else {
@@ -436,7 +436,7 @@ priv fn unit16(data: [u8], at: u64, le: bool) -> u32 {
 }
 
 /// CPython's `PyUnicode_DecodeUTF32Stateful`, with `order` as for `utf16`.
-priv fn utf32(data: [u8], mut d: Dec, order: i64) {
+priv fn utf32(data: [u8], mut d: Dec, order: i64) requires order >= -1 && order <= 1 {
     let n = data.len()
     let q: u64 = 0
     let bo = order
@@ -469,7 +469,7 @@ priv fn utf32(data: [u8], mut d: Dec, order: i64) {
     }
 }
 
-priv fn unit32(data: [u8], at: u64, le: bool) -> u32 {
+priv fn unit32(data: [u8], at: u64, le: bool) -> u32 requires at <= data.len() && data.len() - at >= 4 {
     if le {
         (data[at + 3].to_u32() << 24) | (data[at + 2].to_u32() << 16) | (data[at + 1].to_u32() << 8) | data[at].to_u32()
     } else {

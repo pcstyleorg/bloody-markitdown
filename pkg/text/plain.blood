@@ -44,7 +44,7 @@ priv fn utf8_ignore(data: [u8]) -> str {
 }
 
 /// The length of the well-formed UTF-8 sequence at `i`, or 0.
-priv fn utf8_seq_len(d: [u8], i: u64) -> u64 {
+priv fn utf8_seq_len(d: [u8], i: u64) -> u64 requires i < d.len() {
     let n = d.len()
     let b = d[i]
     if b < 0x80 { return 1 }
