@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.1
+
+Faster, mostly for large files:
+
+- Large Word documents are read on several threads. One with 12 MB of XML takes 57 ms instead of 109, and 42 MB of memory instead of 60.
+- Workbooks with thousands of unnamed or repeated columns take half the time.
+- On Linux, large blocks of memory use huge pages. A workbook that makes 100 MB of Markdown takes a quarter less time.
+- PDF pages with much drawing take up to a quarter less processor time.
+
 ## 0.3.0
 
 About four times faster than 0.2.0 on the 133 benchmark files, and about 340 times faster than the original.

@@ -88,7 +88,7 @@ Median times on a 16-core Linux machine, for 98 public files of ten formats and 
 
 Most of the difference is the second that Python takes to load the original. The port's times include starting the program, and even so it was faster than an already loaded original on all 133 files.
 
-The median peak memory was 164 MB for the original and 7.0 MB for the port. A Word file with 12 MB of XML in it took the original 24 s and 821 MB, and the port 0.1 s and 60 MB.
+The median peak memory was 164 MB for the original and 7.0 MB for the port. A Word file with 12 MB of XML in it took the original 24 s and 821 MB, and the port 0.06 s and 42 MB.
 
 ## Differences from the original
 
