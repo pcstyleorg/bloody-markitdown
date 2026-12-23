@@ -50,7 +50,7 @@ priv fn without_backslashes(path: str) -> str {
 }
 
 /// Whether a drive letter and its colon are at `at`.
-priv fn has_drive(path: str, at: u64) -> bool {
+priv fn has_drive(path: str, at: u64) -> bool requires at <= 1 {
     path.len() >= at + 2 && is_ascii_alpha(path.byte(at)) && path.byte(at + 1) == ':'
 }
 
@@ -183,7 +183,7 @@ pub fn DataChunks.next(mut c: DataChunks, uri: str) -> Option<Vec<u8>> fails { E
 }
 
 /// The byte offset `n` characters after `from`, or the end.
-priv fn advance_chars(s: str, from: u64, n: u64) -> u64 {
+priv fn advance_chars(s: str, from: u64, n: u64) -> u64 requires from <= s.len() ensures { r => from <= r && r <= s.len() } {
     let at = from
     let seen: u64 = 0
     let bs: [u8] = s
@@ -197,7 +197,7 @@ priv fn advance_chars(s: str, from: u64, n: u64) -> u64 {
 }
 
 /// The byte offset `n` characters before `end`, but not before `floor`.
-priv fn back_chars(s: str, end: u64, n: u64, floor: u64) -> u64 {
+priv fn back_chars(s: str, end: u64, n: u64, floor: u64) -> u64 requires floor <= end && end <= s.len() ensures { r => floor <= r && r <= end } {
     let at = end
     let left = n
     while left > 0 && at > floor {
@@ -209,7 +209,7 @@ priv fn back_chars(s: str, end: u64, n: u64, floor: u64) -> u64 {
 }
 
 /// `uri[from:end].encode("ascii")`: fails as Python's `UnicodeEncodeError` with its message.
-priv fn check_ascii(uri: str, from: u64, end: u64) fails { Error } {
+priv fn check_ascii(uri: str, from: u64, end: u64) fails { Error } requires from <= end && end <= uri.len() {
     let bs: [u8] = uri
     let i = from
     let pos: u64 = 0

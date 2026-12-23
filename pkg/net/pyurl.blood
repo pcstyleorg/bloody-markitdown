@@ -170,7 +170,7 @@ priv fn is_ipvfuture(host: str) -> bool {
 
 priv fn is_hex(b: u8) -> bool { is_ascii_digit(b) || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F') }
 
-priv fn hex_value(b: u8) -> u8 {
+priv fn hex_value(b: u8) -> u8 requires is_hex(b) ensures { r => r < 16 } {
     if is_ascii_digit(b) { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else { b - 'A' + 10 }
 }
 
@@ -434,7 +434,7 @@ priv fn py_char_escape(c: u32) -> str {
     out.finish()
 }
 
-priv fn push_hex(mut out: std.text.Builder, c: u32, width: u32) {
+priv fn push_hex(mut out: std.text.Builder, c: u32, width: u32) requires width <= 8 {
     let digits = "0123456789abcdef"
     let shift: u32 = width * 4
     while shift > 0 {

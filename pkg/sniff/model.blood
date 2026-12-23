@@ -26,7 +26,7 @@ priv const MEAN: f32 = 0.001953125
 priv const EPSILON: f32 = 0.000001
 
 /// Replaces `out` with the floats of a generated constant, as bytes: `std.simd` loads them from there.
-priv fn load_weights(text: str, floats: u64, mut out: std.bytes.Bytes) {
+priv fn load_weights(text: str, floats: u64, mut out: std.bytes.Bytes) requires floats <= HIDDEN * DENSE_COLS {
     out.resize(floats * 4, 0)
     let n = std.enc.base64_decode_into(text, .Standard, mut out.slice_mut(0, floats * 4)) catch { std.Malformed { .. } => 0 }
     // Holds for the generated constants whatever the input was.
@@ -59,7 +59,7 @@ priv struct Input {
 }
 
 /// Embeds the tokens and normalizes each column over its rows.
-priv fn embed(tokens: [u16]) -> Input {
+priv fn embed(tokens: [u16]) -> Input requires tokens.len() == TOKENS {
     let table = weights(EMBEDDING, 257 * EMBED)
     let out = Input { parts: Vec.with_capacity(TOKENS), entry: std.Vec.filled<u64>(TOKENS, 0), starts: [0; 5] }
     let count: u64 = 0
@@ -83,7 +83,7 @@ priv fn embed(tokens: [u16]) -> Input {
 /// The mean of each of a place's 64 columns, and the inverse of its deviation. The rows are added
 /// one after the other as onnxruntime adds them: a column that is nearly constant has a variance
 /// of the size of the rounding error, so the order shows in the score.
-priv fn column_norms(table: [u8], tokens: [u16], place: u64) -> ([f32; 64], [f32; 64]) {
+priv fn column_norms(table: [u8], tokens: [u16], place: u64) -> ([f32; 64], [f32; 64]) requires tokens.len() == TOKENS && place < PLACES {
     let means = [0.0f32; 64]
     let inverses = [0.0f32; 64]
     for block in 0..EMBED / 8 {
@@ -104,14 +104,14 @@ priv fn column_norms(table: [u8], tokens: [u16], place: u64) -> ([f32; 64], [f32
     (means, inverses)
 }
 
-priv fn float_at(bytes: [u8], i: u64) -> f32 {
+priv fn float_at(bytes: [u8], i: u64) -> f32 requires i < bytes.len() / 4 {
     std.f32.from_bits(std.bytes.load_u32_le(bytes, i * 4))
 }
 
 /// Multiplies the entries of every place with 16 outputs' weights for one row of the window, and
 /// leaves 16 sums for each entry in `products`. `w` has 16 weights for each of the row's columns.
 @overflow(wrap)
-priv fn multiply(input: Input, w: [u8], mut products: [f32]) {
+priv fn multiply(input: Input, w: [u8], mut products: [f32]) requires w.len() == COLS * PANEL * 4 {
     let zero = std.simd.f32x8.splat(0.0)
     for place in 0..PLACES {
         let weights = w[place * EMBED * PANEL * 4..(place + 1) * EMBED * PANEL * 4]
@@ -184,9 +184,13 @@ priv fn store_pair(a: simd<f32, 8>, b: simd<f32, 8>, mut out: [f32], at: u64) {
 }
 
 /// Eight lanes of every row's sum over its four entries, scaled, added to the windows it is in.
+/// `sums` starts at zero.
 @overflow(wrap)
-priv fn convolve_panel(input: Input, w: [u8], scale: [u8], bias: [u8], mut products: [f32], mut sums: [f32], mut low: [f32], mut high: [f32]) {
-    sums.fill(0.0)
+priv fn convolve_panel(input: Input, w: [u8], scale: [u8], bias: [u8], mut products: [f32], mut sums: [f32], mut low: [f32], mut high: [f32])
+    requires w.len() == WINDOW * PANEL * 4 && scale.len() == ROWS * 4 && bias.len() == ROWS * 4 && input.entry.len() == TOKENS
+        && sums.len() == (LAST_WINDOW + 1) * PANEL && low.len() == PANEL && high.len() == PANEL {
+    // A view keeps its length known across the calls below that take `mut`.
+    let entry = input.entry.view_of()
     for step in 0..STEPS {
         let weights = w[step * COLS * PANEL * 4..(step + 1) * COLS * PANEL * 4]
         multiply(input, weights, mut products)
@@ -197,7 +201,7 @@ priv fn convolve_panel(input: Input, w: [u8], scale: [u8], bias: [u8], mut produ
             for k in 0..COLS { total = total + std.simd.f32x8.load(weights, k * 64 + half * 32) }
             for first in 0..=LAST_WINDOW {
                 let row = first + step
-                let e = input.entry[row * PLACES..row * PLACES + PLACES]
+                let e = entry[row * PLACES..row * PLACES + PLACES]
                 let p01 = std.simd.f32x8.load_slice(products, e[0] * PANEL + lane) + std.simd.f32x8.load_slice(products, e[1] * PANEL + lane)
                 let p23 = std.simd.f32x8.load_slice(products, e[2] * PANEL + lane) + std.simd.f32x8.load_slice(products, e[3] * PANEL + lane)
                 let sum = std.simd.f32x8.fma(p01 + p23, std.simd.f32x8.splat(float_at(scale, row)), std.simd.f32x8.load_slice(sums, first * PANEL + lane))
@@ -231,6 +235,7 @@ priv fn convolve(input: Input) -> [f32; 512] {
     let high = [0.0f32; 16]
     for panel in 0..HIDDEN / PANEL {
         load_weights(conv_weights(panel), WINDOW * PANEL, mut w)
+        sums.items.fill(0.0)
         convolve_panel(input, w, row_scale, row_bias, mut products, mut sums, mut low, mut high)
         for i in 0..PANEL {
             // The activation falls and then rises, so its maximum is at one of the extremes.
@@ -288,8 +293,8 @@ priv fn logits(h: [f32; 512]) -> [f32; 216] {
     out
 }
 
-/// The most likely label's index and its probability. `tokens` holds 2048 values up to 256.
-priv fn infer(tokens: [u16]) -> (u64, f32) {
+/// The most likely label's index and its probability. Each token is at most 256.
+priv fn infer(tokens: [u16]) -> (u64, f32) requires tokens.len() == TOKENS {
     let h = convolve(embed(tokens))
     normalize(mut h)
     let out = logits(h)
