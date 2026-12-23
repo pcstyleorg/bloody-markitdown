@@ -89,7 +89,10 @@ priv fn find_non_digit(s: [u8], i: u64) -> u64 {
 }
 
 /// Python's `bytes.strip()`, as a range of `s[from..to]`.
-priv fn strip_range(s: [u8], from: u64, to: u64) -> (u64, u64) {
+priv fn strip_range(s: [u8], from: u64, to: u64) -> (u64, u64)
+    requires from <= to && to <= s.len()
+    ensures { r => from <= r.0 && r.0 <= r.1 && r.1 <= to }
+{
     let a = from
     let b = to
     while a < b && is_space(s[a]) { a += 1 }
@@ -138,7 +141,9 @@ pub fn Lexer.next(mut l: Lexer, src: [u8]) -> Option<Token> fails { markitdown.c
 }
 
 /// One step in the bytes that were read last.
-priv fn advance(mut l: Lexer, src: [u8]) -> Option<Token> fails { markitdown.core.Error } {
+priv fn advance(mut l: Lexer, src: [u8]) -> Option<Token> fails { markitdown.core.Error }
+    requires l.buf_start <= l.at && l.at < l.buf_end && l.buf_end <= src.len()
+{
     let (i, token) = l.step(src[l.buf_start..l.buf_end], l.at - l.buf_start)?
     l.at = l.buf_start + i
     move token
@@ -187,7 +192,9 @@ pub fn Lexer.next_line(mut l: Lexer, src: [u8]) -> Option<(u64, u64)> {
 
 /// One call of the current parsing function on `s` from `i`: where it stopped, and the token it
 /// completed.
-priv fn Lexer.step(mut l: Lexer, s: [u8], i: u64) -> (u64, Option<Token>) fails { markitdown.core.Error } {
+priv fn Lexer.step(mut l: Lexer, s: [u8], i: u64) -> (u64, Option<Token>) fails { markitdown.core.Error }
+    requires i < s.len()
+{
     match l.state {
         .Main => l.step_main(s, i)?,
         .Comment => {
@@ -264,7 +271,9 @@ priv fn Lexer.step(mut l: Lexer, s: [u8], i: u64) -> (u64, Option<Token>) fails 
     }
 }
 
-priv fn Lexer.step_main(mut l: Lexer, s: [u8], i: u64) -> (u64, Option<Token>) fails { markitdown.core.Error } {
+priv fn Lexer.step_main(mut l: Lexer, s: [u8], i: u64) -> (u64, Option<Token>) fails { markitdown.core.Error }
+    requires i < s.len()
+{
     let j = i
     while j < s.len() && (is_space(s[j]) || s[j] == 0) { j += 1 }
     if j >= s.len() { return (j, .None) }
@@ -303,7 +312,7 @@ priv fn Lexer.step_main(mut l: Lexer, s: [u8], i: u64) -> (u64, Option<Token>) f
     (j + 1, .None)
 }
 
-priv fn Lexer.step_literal(mut l: Lexer, s: [u8], i: u64) -> (u64, Option<Token>) {
+priv fn Lexer.step_literal(mut l: Lexer, s: [u8], i: u64) -> (u64, Option<Token>) requires i < s.len() {
     let j = find_delimiter(s, i)
     if j >= s.len() {
         l.cur.push_bytes(s[i..j])
@@ -322,7 +331,7 @@ priv fn Lexer.step_literal(mut l: Lexer, s: [u8], i: u64) -> (u64, Option<Token>
     (j, .Some(.Name(name_text(l.cur))))
 }
 
-priv fn Lexer.step_string(mut l: Lexer, s: [u8], i: u64) -> (u64, Option<Token>) {
+priv fn Lexer.step_string(mut l: Lexer, s: [u8], i: u64) -> (u64, Option<Token>) requires i < s.len() {
     let j = i
     while j < s.len() && s[j] != '(' && s[j] != ')' && s[j] != '\\' { j += 1 }
     l.cur.push_bytes(s[i..j])
@@ -349,7 +358,9 @@ priv fn Lexer.step_string(mut l: Lexer, s: [u8], i: u64) -> (u64, Option<Token>)
 }
 
 /// `_parse_string_1`.
-priv fn Lexer.step_escape(mut l: Lexer, s: [u8], i: u64) -> (u64, Option<Token>) fails { markitdown.core.Error } {
+priv fn Lexer.step_escape(mut l: Lexer, s: [u8], i: u64) -> (u64, Option<Token>) fails { markitdown.core.Error }
+    requires i < s.len() && l.digits <= 3 && l.value < 512
+{
     let c = s[i]
     if c >= '0' && c <= '7' && l.digits < 3 {
         l.digits += 1
@@ -382,7 +393,7 @@ priv fn Lexer.step_escape(mut l: Lexer, s: [u8], i: u64) -> (u64, Option<Token>)
 }
 
 /// The digits of `text` after an optional sign, or `.None` when Python's `int` refuses them.
-priv fn int_token(text: [u8]) -> Option<Token> {
+priv fn int_token(text: [u8]) -> Option<Token> requires text.len() > 0 {
     let from: u64 = if text[0] == '-' || text[0] == '+' { 1 } else { 0 }
     if from == text.len() || text.len() - from > MAX_INT_DIGITS { return .None }
     let acc: u64 = 0
@@ -396,7 +407,7 @@ priv fn int_token(text: [u8]) -> Option<Token> {
 }
 
 /// The number without a plus sign and leading zeros. It is not zero.
-priv fn big_token(text: [u8]) -> Token {
+priv fn big_token(text: [u8]) -> Token requires text.len() > 0 {
     let from: u64 = if text[0] == '-' || text[0] == '+' { 1 } else { 0 }
     while from + 1 < text.len() && text[from] == '0' { from += 1 }
     let digits = std.bytes.to_str(text[from..]) ?? ""

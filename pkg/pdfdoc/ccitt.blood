@@ -166,7 +166,9 @@ priv fn Fax.flush_line(mut f: Fax) -> Flow fails { markitdown.core.Error } {
 
 /// The first place at or after `from` where the line above changes to a pixel for which
 /// `(pixel == color) == same`, or the width.
-priv fn Fax.find_change(f: Fax, from: u64, same: bool) -> u64 fails { markitdown.core.Error } {
+priv fn Fax.find_change(f: Fax, from: u64, same: bool) -> u64 fails { markitdown.core.Error }
+    requires f.above.len() == f.width
+{
     if f.width == 0 { fail py_error("IndexError", "array index out of range") }
     let x = from
     while x < f.width {
@@ -203,7 +205,9 @@ priv fn Fax.pass(mut f: Fax) fails { markitdown.core.Error } {
 }
 
 /// `_do_horizontal`.
-priv fn Fax.horizontal(mut f: Fax) {
+priv fn Fax.horizontal(mut f: Fax)
+    requires f.line.len() == f.width
+{
     let x = std.num.max<i64>(0, f.pos).to_u64()
     let mid = x + std.num.min<u64>(f.run1, f.width - x)
     let end = mid + std.num.min<u64>(f.run2, f.width - mid)

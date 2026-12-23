@@ -35,7 +35,9 @@ priv fn sub_word(w: u32) -> u32 {
 }
 
 /// The key schedule for encryption.
-priv fn Aes.new(key: [u8]) -> Aes fails { markitdown.core.Error } {
+priv fn Aes.new(key: [u8]) -> Aes fails { markitdown.core.Error }
+    ensures { k => k.rounds >= 10 && k.rounds <= 14 && k.keys.len() == 4 * (k.rounds + 1) }
+{
     let n = key.len()
     if n == 64 { fail py_error("ValueError", "Only 128, 192, and 256 bit keys are allowed for this AES mode") }
     if n != 16 && n != 24 && n != 32 { fail py_error("ValueError", "Invalid key size (${n * 8}) for AES.") }
@@ -75,12 +77,15 @@ priv fn last_column(a: u32, b: u32, c: u32, d: u32, box: [u8; 256]) -> u32 {
         | (box[(c >> 8 & 255).to_u64()].to_u32() << 8) | box[(d & 255).to_u64()].to_u32()
 }
 
-priv fn load_block(d: [u8], at: u64) -> [u32; 4] {
+priv fn load_block(d: [u8], at: u64) -> [u32; 4] requires d.len() >= 16 && at <= d.len() - 16 {
     [std.bytes.load_u32_be(d, at), std.bytes.load_u32_be(d, at + 4), std.bytes.load_u32_be(d, at + 8), std.bytes.load_u32_be(d, at + 12)]
 }
 
-/// `data` encrypted; its length is a multiple of 16 and `iv` has 16 bytes.
-priv fn aes_cbc_encrypt(key: [u8], iv: [u8], data: [u8]) -> Vec<u8> fails { markitdown.core.Error } {
+/// `data` encrypted.
+priv fn aes_cbc_encrypt(key: [u8], iv: [u8], data: [u8]) -> Vec<u8> fails { markitdown.core.Error }
+    requires iv.len() == 16 && data.len() % 16 == 0
+    ensures { r => r.len() == data.len() }
+{
     let k = Aes.new(key)?
     let out: Vec<u8> = Vec.with_capacity(data.len())
     let prev = load_block(iv, 0)
@@ -100,7 +105,9 @@ priv fn aes_cbc_encrypt(key: [u8], iv: [u8], data: [u8]) -> Vec<u8> fails { mark
 }
 
 /// `Cipher(AES(key), CBC(iv)).decryptor().update(data)`: a last block that is not whole is left out.
-priv fn aes_cbc_decrypt(key: [u8], iv: [u8], data: [u8]) -> Vec<u8> fails { markitdown.core.Error } {
+priv fn aes_cbc_decrypt(key: [u8], iv: [u8], data: [u8]) -> Vec<u8> fails { markitdown.core.Error }
+    ensures { r => r.len() == data.len() / 16 * 16 }
+{
     let k = Aes.new(key)?
     if iv.len() != 16 { fail py_error("ValueError", "Invalid IV size (${iv.len()}) for CBC.") }
     // The equivalent inverse cipher needs InvMixColumns of the inner round keys.

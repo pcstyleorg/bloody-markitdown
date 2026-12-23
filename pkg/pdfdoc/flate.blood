@@ -46,9 +46,9 @@ priv enum Stop { Bad, End, TooLarge }
 @derive(Copy)
 priv struct BitReader { at: u64 = 0, hold: u64 = 0, count: u64 = 0, written: u64 = 0, mark: u64 = 0 }
 
-/// zlib's `NEEDBITS` and `DROPBITS`: the next `n` bits, `n` at most 32. It reads a byte only when it
+/// zlib's `NEEDBITS` and `DROPBITS`: the next `n` bits. It reads a byte only when it
 /// needs one, because the byte at which an error shows decides whether the output is kept.
-priv fn BitReader.bits(mut r: BitReader, data: [u8], n: u64) -> u64 fails { Stop } {
+priv fn BitReader.bits(mut r: BitReader, data: [u8], n: u64) -> u64 fails { Stop } requires n <= 32 {
     while r.count < n {
         if r.at >= data.len() { fail .End }
         r.hold = r.hold | (data[r.at].to_u64() << r.count)
@@ -89,7 +89,7 @@ priv fn huffman(lengths: [u64], strict: bool) -> Huffman fails { Stop } {
 }
 
 /// The next symbol. A code that is not assigned takes one bit and is an error.
-priv fn BitReader.symbol(mut r: BitReader, data: [u8], h: Huffman) -> u64 fails { Stop } {
+priv fn BitReader.symbol(mut r: BitReader, data: [u8], h: Huffman) -> u64 fails { Stop } requires h.longest <= 15 {
     let code: u64 = 0
     let first: u64 = 0
     let index: u64 = 0
