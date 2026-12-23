@@ -57,8 +57,9 @@ priv fn help_text(specs: Vec<Spec>, columns: u64) -> str {
     out
 }
 
-/// `textwrap.wrap(text, width)` for the help texts: ASCII words with one space between them.
-priv fn wrap(text: str, width: u64) -> Vec<str> {
+/// `textwrap.wrap(text, width)` for the help texts: ASCII words with one space between them. With
+/// no width, a long word would be cut to nothing forever.
+priv fn wrap(text: str, width: u64) -> Vec<str> requires width > 0 {
     let lines: Vec<str> = []
     let chunks = split_chunks(text)
     chunks.reverse()
@@ -106,7 +107,7 @@ priv fn split_chunks(text: str) -> Vec<str> {
 
 /// Whether a line may break after the hyphen at `i`: two letters, or a letter, a hyphen and a
 /// letter, must stand on both sides of it.
-priv fn breaks_after(text: str, i: u64) -> bool {
+priv fn breaks_after(text: str, i: u64) -> bool requires i < text.len() {
     if text.byte(i) != '-' || !letter_at(text, i + 1) || i == 0 || !letter_at(text, i - 1) { return false }
     let before = i >= 2 && (letter_at(text, i - 2) || (i >= 3 && text.byte(i - 2) == '-' && letter_at(text, i - 3)))
     let after = letter_at(text, i + 2) || (i + 2 < text.len() && text.byte(i + 2) == '-' && letter_at(text, i + 3))
