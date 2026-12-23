@@ -295,14 +295,7 @@ priv fn flattened_text(doc: markitdown.xmldom.Doc, element: u64, tag: str, atom_
         let (v, is_markup) = atom_content(doc, element, tag)
         value = v
         if value is .Some(markup) && is_markup && !markup.is_empty() {
-            let dom = markitdown.html.try_parse(markup)?
-            for block in dom.find_all(markitdown.html.ROOT, TEXT_BREAK_ELEMENTS) {
-                let before = dom.new_text("\n")
-                dom.insert_before(block, before)
-                let after = dom.new_text("\n")
-                dom.append(block, after)
-            }
-            value = .Some(dom.get_text(markitdown.html.ROOT, "", false))
+            value = .Some(broken_text(markitdown.html.read(markup)?))
         }
     } else {
         value = data_by_tag(doc, element, tag, .Text)
@@ -316,6 +309,32 @@ priv fn flattened_text(doc: markitdown.xmldom.Doc, element: u64, tag: str, atom_
         out.push(part)
     }
     if out.is_empty() { .None } else { .Some(out) }
+}
+
+/// `get_text()` with a line break before each element of `TEXT_BREAK_ELEMENTS` and at its end.
+priv fn broken_text(page: markitdown.html.Page) -> str {
+    let out = std.bytes.Bytes.new()
+    let top = markitdown.html.TOP
+    let at = page.nodes[top].first
+    while at != 0 {
+        let node = page.nodes[at]
+        if node.kind is .Text | .Cdata { out.push_bytes(page.text(at)) }
+        if node.kind is .Element && is_text_break(page.name(at)) { out.push_byte('\n') }
+        if node.first != 0 {
+            at = node.first
+            continue
+        }
+        loop {
+            if page.nodes[at].kind is .Element && is_text_break(page.name(at)) { out.push_byte('\n') }
+            if page.nodes[at].next != 0 {
+                at = page.nodes[at].next
+                break
+            }
+            at = page.nodes[at].parent
+            if at == top { break }
+        }
+    }
+    std.text.from_utf8_lossy(out)
 }
 
 /// Joins the rendered body fields with blank lines, skipping empty ones, and adds the body to
@@ -380,23 +399,21 @@ priv fn parse_atom(doc: markitdown.xmldom.Doc, url: str, opts: markitdown.core.O
 
 /// `_parse_content`: item HTML through the HTML parser and markdownify. Content nested too deeply
 /// for markdownify falls back to its plain text unless `opts.strict`; any other failure but a
-/// resource limit gives the content back unchanged. Differs: `htmlmd.convert_node` counts the
-/// Python frames of the HTML converter, so the fallback starts at 492 nested tags where the
-/// original's command line starts it at 488 for feed content.
+/// resource limit gives the content back unchanged.
 priv fn parse_content(content: str, base_url: str, opts: markitdown.core.Options, trace: bool) -> str fails { markitdown.core.Error } {
     if trace { return "[[$base_url|$content]]" }
-    let dom = markitdown.html.try_parse(content) catch {
+    let page = markitdown.html.read(content) catch {
         markitdown.core.Error.Failed { .. } => return content.clone(),
         _ => ?,
     }
-    resolve_content_links(mut dom, base_url)
-    let rendered = try markitdown.htmlmd.convert_node(dom, markitdown.html.ROOT, opts)
+    resolve_content_links(mut page, base_url)
+    let rendered = try markitdown.htmlmd.convert_node(page, markitdown.html.TOP, opts)
     match rendered {
         .Ok(md) => md,
         .Err(e) => match e {
             .Failed { kind, .. } if kind == "RecursionError" => {
                 if opts.strict { fail e }
-                dom.get_text(markitdown.html.ROOT, "\n", true)
+                page.get_text(markitdown.html.TOP, "\n", true)
             },
             .Limit(_) => fail e,
             _ => content.clone(),
@@ -432,26 +449,31 @@ priv fn field_base_url(doc: markitdown.xmldom.Doc, element: u64, tag: str, docum
 /// `_resolve_content_links`: resolves `a href`, `img src` and `img data-src`, keeping the
 /// `xml:base` scopes of inline XHTML. An empty `src` stays empty so markdownify can fall back to
 /// `data-src`.
-priv fn resolve_content_links(mut dom: markitdown.html.Dom, base_url: str) {
-    let stack: Vec<(u64, str)> = [(markitdown.html.ROOT, base_url.clone())]
-    while (try stack.pop()).ok() is .Some(top) {
+priv fn resolve_content_links(mut page: markitdown.html.Page, base_url: str) {
+    let stack: Vec<(u32, str)> = [(markitdown.html.TOP, base_url.clone())]
+    while stack.try_pop() is .Some(top) {
         let (id, inherited) = top
-        let current = match dom.attr(id, "xml:base") {
+        let current = match page.attr(id, "xml:base") {
             .Some(o) => resolve_url(inherited, o),
             .None => inherited.clone(),
         }
-        let name = dom.nodes[id].name.clone()
-        if dom.nodes[id].kind is .Element && (name == "a" || name == "img") {
-            let attrs: [str; 2] = if name == "a" { ["href", ""] } else { ["src", "data-src"] }
-            for attr in attrs {
-                if attr.is_empty() { continue }
-                if dom.attr(id, attr) is .Some(reference) {
-                    if !reference.is_empty() || attr == "href" { dom.set_attr(id, attr, resolve_url(current, reference)) }
-                }
-            }
+        match page.nodes[id].tag {
+            .A => resolve_attr(mut page, id, "href", current),
+            .Img => {
+                resolve_attr(mut page, id, "src", current)
+                resolve_attr(mut page, id, "data-src", current)
+            },
+            _ => {},
         }
-        for c in dom.children(id) {
-            if dom.nodes[c].kind is .Element { stack.push((c, current.clone())) }
+        let child = page.nodes[id].first
+        while child != 0 {
+            if page.nodes[child].kind is .Element { stack.push((child, current.clone())) }
+            child = page.nodes[child].next
         }
     }
+}
+
+priv fn resolve_attr(mut page: markitdown.html.Page, id: u32, name: str, base: str) requires id < page.nodes.len() && page.nodes[id].kind is .Element {
+    let .Some(reference) = page.attr(id, name) else { return }
+    if !reference.is_empty() || name == "href" { page.set_attr(id, name, resolve_url(base, reference)) }
 }

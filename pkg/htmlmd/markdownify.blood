@@ -1,563 +1,769 @@
 /// markdownify 1.2.4 as MarkItDown's `_CustomMarkdownify` configures and overrides it: ATX headings,
 /// `*` for emphasis, `*` and `_` escaped and nothing else, no wrapping, no header inference.
+///
+/// There is one output. Every element's text is written at its end, and when the element closes its
+/// conversion edits that text where it is. The original makes a new string for each element.
 namespace markitdown.htmlmd
 
-/// Python's recursion limit. The original stops converting when it needs more stack frames than
-/// this, so the port counts the frames the original would have open.
-const RECURSION_LIMIT: u64 = 1000
+/// How deeply elements can nest. The original runs out of Python's stack a little before this, and
+/// some conversions go over the whole text of an element, so that depth costs time.
+const MAX_DEPTH: u64 = 500
 
 /// What the conversions ask about `parent_tags`, the names of the tags around a node up to the one
-/// the conversion started at.
+/// the conversion started at: whether one is `pre`, whether one is `li`, `_noformat` for `pre`,
+/// `code`, `kbd` and `samp`, and `_inline` for headings and table cells.
+const IN_PRE: u8 = 1
+const IN_ITEM: u8 = 2
+const NO_FORMAT: u8 = 4
+const IN_LINE: u8 = 8
+
+/// An element whose children are being converted.
 @derive(Copy)
-priv struct Parents {
-    pre: bool = false
-    li: bool = false
-    /// `_noformat`: inside `pre`, `code`, `kbd` or `samp`.
-    noformat: bool = false
-    /// `_inline`: inside a heading or a table cell.
-    inline: bool = false
+priv struct Level {
+    id: u32
+    /// The child that comes next, or 0.
+    child: u32
+    /// Where the text of the element starts in the output.
+    start: u64
+    /// How many newlines at the end of the output came after the last child's content.
+    trailing: u64 = 0
+    /// How many children so far were called `li`.
+    items: u64 = 0
+    /// How many `ul` elements are around the children, up to the top of the page.
+    lists: u64
+    /// The tags around the element, and with it the ones around its children.
+    around: u8
+    inner: u8
 }
 
-/// What stays the same for a whole conversion.
+/// What stays the same for a whole conversion, and its output.
 priv struct Run {
     keep_data_uris: bool
     /// Whether the conversion started somewhere below a `<pre>`.
     below_pre: bool
-    /// The first tag to finish. See `call_error`.
-    first_tag: Option<str> = .None
-    /// For each ordered list, the item converted last and how many items come before it. Counting
-    /// from the start for every item would take minutes on a list of 100,000.
-    counted: Map<u64, (u64, u64)> = Map.new<u64, (u64, u64)>()
+    out: std.bytes.Bytes
+    /// Room to put something together before it goes into `out`.
+    spare: std.bytes.Bytes
 }
 
-/// Converts `id` and everything below it. `frame` is the number of Python stack frames open when
-/// the original calls `process_tag` on it.
-priv fn render(dom: markitdown.html.Dom, id: u64, opts: markitdown.core.Options, frame: u64) -> str fails { markitdown.core.Error } requires id < dom.nodes.len() && frame <= RECURSION_LIMIT {
-    let run = Run { keep_data_uris: opts.keep_data_uris, below_pre: has_ancestor(dom, id, "pre") }
-    process_tag(dom, id, mut run, Parents {}, frame)?
-}
-
-/// `process_tag`. The recursion stops at about 500 levels, where the original's does.
-priv fn process_tag(dom: markitdown.html.Dom, id: u64, mut run: Run, parents: Parents, frame: u64) -> str fails { markitdown.core.Error } requires id < dom.nodes.len() && frame <= RECURSION_LIMIT {
-    // The least any tag needs. Checked before going deeper; the exact need is checked after.
-    if frame + 3 > RECURSION_LIMIT { fail recursion_error() }
-    let name = tag_name(dom, id)
-    let inner = Parents {
-        pre: parents.pre || name == "pre"
-        li: parents.li || name == "li"
-        noformat: parents.noformat || name == "pre" || name == "code" || name == "kbd" || name == "samp"
-        inline: parents.inline || name == "td" || name == "th" || is_heading(name)
+/// Converts `id` and everything below it.
+priv fn render(page: markitdown.html.Page, id: u32, opts: markitdown.core.Options) -> std.bytes.Bytes fails { markitdown.core.Error } requires id < page.nodes.len() {
+    let run = Run { keep_data_uris: opts.keep_data_uris, below_pre: false, out: std.bytes.Bytes.with_capacity(page.nodes.len() * 8), spare: std.bytes.Bytes.new() }
+    let lists: u64 = 0
+    let above = page.nodes[id].parent
+    while above != 0 {
+        if page.nodes[above].tag is .Pre { run.below_pre = true }
+        if page.nodes[above].tag is .Ul { lists += 1 }
+        above = page.nodes[above].parent
     }
-    let in_pre = inner.pre || run.below_pre
-
-    let out = std.text.Builder.new()
-    // How many newlines at the end of `out` came after the last child's content.
-    let trailing: u64 = 0
-    let at = dom.nodes[id].first_child
-    while at is .Some(child) {
-        at = dom.nodes[child].next
-        let is_tag = dom.nodes[child].kind is .Element
-        if !is_tag && can_ignore(dom, child) { continue }
-        let text = if is_tag { process_tag(dom, child, mut run, inner, frame + 2)? } else { process_text(dom, child, inner, frame + 2)? }
-        if text.is_empty() { continue }
-        if in_pre {
-            out.push_str(text)
+    let levels: Vec<Level> = [opened(id, page.nodes[id], 0, 0, lists)]
+    levels[0].items = items_before(page, id)
+    loop {
+        let top = levels.len() - 1
+        let child = levels[top].child
+        if child == 0 {
+            let start = levels[top].start
+            // The items before this one are counted where the item itself is.
+            let before = if top == 0 { levels[0].items } else { std.num.max(levels[top - 1].items, 1) - 1 }
+            convert_tag(page, levels[top].id, levels[top].around, start, before, levels[top].lists, mut run)?
+            if top == 0 { return run.out }
+            levels.truncate(top)
+            join(mut run.out, start, mut levels[top - 1].trailing, run.below_pre || levels[top - 1].inner & IN_PRE != 0)
             continue
         }
-        // Where one child ends in newlines and the next starts with some, keep the longer run, but
-        // no more than two. A child that is all newlines counts as leading only.
-        let lead = text.skip_bytes(0, { b => b == '\n' })
-        let end = text.rskip_bytes(text.len(), { b => b == '\n' })
-        let newlines = lead
-        if trailing > 0 && lead > 0 {
-            out.truncate(out.len() - trailing)
-            newlines = std.num.min(2, std.num.max(trailing, lead))
+        let node = page.nodes[child]
+        levels[top].child = node.next
+        let inner = levels[top].inner
+        let start = run.out.len()
+        if node.kind is .Element {
+            if node.tag is .Li { levels[top].items += 1 }
+            if node.first != 0 {
+                if levels.len() > MAX_DEPTH { fail markitdown.core.failed("RecursionError", "maximum recursion depth exceeded") }
+                let around_child = levels[top].lists
+                levels.push(opened(child, node, inner, start, around_child))
+                continue
+            }
+            convert_tag(page, child, inner, start, 0, 0, mut run)?
+        } else {
+            push_text(mut run.out, page, node, child, inner)
         }
-        for _ in 0..newlines { out.push_byte('\n') }
-        out.push_str(text[lead..])
-        trailing = if end > lead { text.len() - end } else { 0 }
-    }
-
-    if frame + frames_below(dom, id, name, parents, run.below_pre) > RECURSION_LIMIT { fail recursion_error() }
-    convert_tag(dom, id, name, out.finish(), mut run, parents)?
-}
-
-/// How many more stack frames the original opens to finish a tag after its children. Nearly all of
-/// it is spent in BeautifulSoup's `find_*` methods, which go deeper when a candidate matches. A link
-/// needs one more than this says, which makes no difference because `frame` is always even.
-priv fn frames_below(dom: markitdown.html.Dom, id: u64, name: str, parents: Parents, below_pre: bool) -> u64 {
-    let find_parent: u64 = if parents.pre || below_pre { 9 } else { 7 }
-    match name {
-        "pre" => 3,
-        "tr" => if prev_element(dom, id) is .Some(_) { 11 } else { 9 },
-        "video" => if !parents.inline && (dom.attr(id, "src") ?? "").is_empty() && dom.find(id, "source") is .Some(_) { 11 } else { find_parent },
-        _ => find_parent,
+        join(mut run.out, start, mut levels[top].trailing, run.below_pre || inner & IN_PRE != 0)
     }
 }
 
-priv fn recursion_error() -> markitdown.core.Error { markitdown.core.failed("RecursionError", "maximum recursion depth exceeded") }
-
-/// `_can_ignore`, for nodes that are not tags: comments, and whitespace next to the inner or outer
-/// edge of a block.
-priv fn can_ignore(dom: markitdown.html.Dom, id: u64) -> bool requires id < dom.nodes.len() {
-    let node: view markitdown.html.Node = dom.nodes[id]
-    if node.kind is .Comment | .Doctype { return true }
-    if !is_blank(node.text) { return false }
-    (is_block(dom, node.parent) && (is_falsy(dom, node.prev) || is_falsy(dom, node.next)))
-        || is_block_or_pre(dom, node.prev)
-        || is_block_or_pre(dom, node.next)
+priv fn opened(id: u32, node: markitdown.html.Item, around: u8, start: u64, lists: u64) -> Level {
+    let adds: u8 = match node.tag {
+        .Pre => IN_PRE | NO_FORMAT,
+        .Code | .Kbd | .Samp => NO_FORMAT,
+        .Li => IN_ITEM,
+        .Td | .Th => IN_LINE,
+        _ => if node.is_heading() { IN_LINE } else { 0 },
+    }
+    Level { id, child: node.first, start, lists: if node.tag is .Ul { lists + 1 } else { lists }, around, inner: around | adds }
 }
 
-/// `process_text`.
-priv fn process_text(dom: markitdown.html.Dom, id: u64, parents: Parents, frame: u64) -> str fails { markitdown.core.Error } requires id < dom.nodes.len() && frame <= RECURSION_LIMIT {
-    let node: view markitdown.html.Node = dom.nodes[id]
-    let alone = is_falsy(dom, node.prev) && is_falsy(dom, node.next)
-    if frame + (if alone { 2 } else { 3 }) > RECURSION_LIMIT { fail recursion_error() }
+/// How many `li` elements come before `id` among its siblings.
+priv fn items_before(page: markitdown.html.Page, id: u32) -> u64 requires id < page.nodes.len() {
+    let n: u64 = 0
+    let at = page.nodes[id].prev
+    while at != 0 {
+        if page.nodes[at].tag is .Li { n += 1 }
+        at = page.nodes[at].prev
+    }
+    n
+}
 
-    let text = normalize_text(node.text, !parents.pre, !parents.noformat, '\n')
-    let in_block = is_block(dom, node.parent)
-    if is_block_or_pre(dom, node.prev) || (in_block && is_falsy(dom, node.prev)) {
-        text = text[text.skip_bytes(0, { b => is_ascii_blank(b) })..].clone()
+/// Joins what a child wrote from `start` on to what came before it: where one ends in newlines and
+/// the next starts with some, the longer run stays, but no more than two. A child that is all
+/// newlines counts as leading only.
+priv fn join(mut out: std.bytes.Bytes, start: u64, mut trailing: u64, in_pre: bool) requires start <= out.len() {
+    let n = out.len()
+    if n == start || in_pre { return }
+    let text = out.view_of()
+    let from = start
+    while from < n && text[from] == '\n' { from += 1 }
+    let end = n
+    while end > from && text[end - 1] == '\n' { end -= 1 }
+    let lead = from - start
+    if trailing > 0 && lead > 0 {
+        let extra = trailing + lead - std.num.min(2, std.num.max(trailing, lead))
+        if extra > 0 && extra <= from {
+            out.copy_within(from - extra, from, n - from)
+            out.truncate(n - extra)
+        }
     }
-    if is_block_or_pre(dom, node.next) || (in_block && is_falsy(dom, node.next)) {
-        text = markitdown.core.rstrip(text).to_owned()
+    trailing = if end > from { n - end } else { 0 }
+}
+
+/// `_can_ignore` and `process_text`, for nodes that are not tags: comments go, and so does
+/// whitespace next to the inner or outer edge of a block.
+priv fn push_text(mut out: std.bytes.Bytes, page: markitdown.html.Page, node: markitdown.html.Item, id: u32, parents: u8) requires id < page.nodes.len() {
+    if node.kind is .Comment | .Doctype { return }
+    let text = page.text(id)
+    let in_block = page.nodes[node.parent].block
+    let starts = in_block && is_falsy(page, node.prev)
+    let ends = in_block && is_falsy(page, node.next)
+    let after_block = is_block_or_pre(page, node.prev)
+    let before_block = is_block_or_pre(page, node.next)
+    if (starts || ends || after_block || before_block) && is_blank(text) { return }
+    if starts || after_block {
+        let from: u64 = 0
+        while from < text.len() && is_ascii_blank(text[from]) { from += 1 }
+        text = text[from..]
     }
-    text
+    if ends || before_block { text = text[..markitdown.core.space_suffix(text, 0)] }
+    if parents & IN_PRE != 0 {
+        out.push_bytes(text)
+        return
+    }
+    let at: u64 = 0
+    while at < text.len() {
+        let piece = next_piece(text, at, parents & NO_FORMAT == 0, '\n')
+        out.push_bytes(text[at..piece.end])
+        if is_escaped(piece.then) { out.push_byte('\\') }
+        if piece.then != 0 { out.push_byte(piece.then) }
+        at = piece.next
+    }
 }
 
 /// Writes what `text` reads as in the only text node of a table cell. It has to come without
 /// whitespace at either end.
-pub fn push_cell_text(mut out: std.text.Builder, text: str) { push_normalized(mut out, text, true, true, ' ') }
-
-priv fn normalize_text(text: str, collapse: bool, escape: bool, line_end: std.text.Ascii) -> str {
-    let out = std.text.Builder.with_capacity(text.len())
-    push_normalized(mut out, text, collapse, escape, line_end)
-    out.finish()
+pub fn push_cell_text(mut out: std.text.Builder, text: str) {
+    let at: u64 = 0
+    while at < text.len() {
+        let piece = next_piece(text, at, true, ' ')
+        out.push_str(text[at..piece.end])
+        if is_escaped(piece.then) { out.push_byte('\\') }
+        if piece.then != 0 && piece.then < 128 { out.push_byte(piece.then) }
+        at = piece.next
+    }
 }
 
-/// With `collapse`, turns each run of spaces, tabs and line ends into one `line_end` if it has a
-/// line end and one space if not. With `escape`, puts a backslash before `*` and `_`.
-priv fn push_normalized(mut out: std.text.Builder, text: str, collapse: bool, escape: bool, line_end: std.text.Ascii) {
-    let b: [u8] = text
-    // What is written so far. Text that stays as it is goes out in one piece.
-    let from: u64 = 0
-    let i: u64 = 0
-    while i < b.len() {
+/// Text that stays as it is up to `end`, where to go on, and the byte to write between, or 0. That is
+/// whitespace, or a character that needs a backslash before it.
+@derive(Copy)
+priv struct Piece { end: u64, next: u64, then: u8 }
+
+priv fn is_escaped(c: u8) -> bool { c == '*' || c == '_' }
+
+/// Turns each run of spaces, tabs and line ends into one `line_end` if it has a line end and one
+/// space if not. With `escape`, puts a backslash before `*` and `_`.
+priv fn next_piece(b: [u8], from: u64, escape: bool, line_end: u8) -> Piece requires from < b.len() ensures { r => r.end >= from && r.end <= b.len() && r.next > from && r.next <= b.len() } {
+    let i = from
+    loop {
+        i = next_stop(b, i, escape)
+        if i == b.len() { return Piece { end: i, next: i, then: 0 } }
         let c = b[i]
-        if c > '_' || (c > '*' && c < '_') || (c == ' ' && (i + 1 == b.len() || b[i + 1] > ' ')) {
-            i += 1
-        } else if c == '*' || c == '_' {
-            if escape {
-                out.push_str(text[from..i])
-                out.push_byte('\\')
-                from = i
-            }
-            i += 1
-        } else if collapse && is_ascii_blank(c) {
-            out.push_str(text[from..i])
+        if escape && is_escaped(c) { return Piece { end: i, next: i + 1, then: c } }
+        if is_ascii_blank(c) {
             let lines = false
+            let end = i
             while i < b.len() && is_ascii_blank(b[i]) {
                 if b[i] == '\n' || b[i] == '\r' { lines = true }
                 i += 1
             }
-            if lines { out.push_ascii(line_end) } else { out.push_byte(' ') }
-            from = i
-        } else {
-            i += 1
+            return Piece { end, next: i, then: if lines { line_end } else { ' ' } }
         }
+        i += 1
     }
-    out.push_str(text[from..])
+}
+
+/// The first place from `from` on that may not stay as it is: a control character, two spaces, or,
+/// with `escape`, a character to escape.
+priv fn next_stop(b: [u8], from: u64, escape: bool) -> u64 requires from <= b.len() ensures { r => r >= from && r <= b.len() } {
+    let i = from
+    // Each round looks at 31 bytes and the one after them.
+    while b.len() - i >= 32 {
+        let v = std.simd.u8x32.load(b, i)
+        let low = std.simd.u8x32.in_range(v, 0, ' ').bitmask()
+        let space = (v == ' ').bitmask()
+        let stops = (low & ~space) | (space & (low >> 1))
+        if escape { stops |= ((v == '*') | (v == '_')).bitmask() }
+        stops &= 0x7FFF_FFFF
+        if stops != 0 { return i + stops.trailing_zeros().to_u64() }
+        i += 31
+    }
+    while i < b.len() {
+        let c = b[i]
+        if c < ' ' || (escape && (c == '*' || c == '_')) || (c == ' ' && i + 1 < b.len() && b[i + 1] <= ' ') { return i }
+        i += 1
+    }
+    i
 }
 
 priv fn is_ascii_blank(b: u8) -> bool { b == ' ' || b == '\t' || b == '\r' || b == '\n' }
 
 /// Python's `s.strip() == ""`.
-priv fn is_blank(s: str) -> bool {
-    for c in s.chars() {
-        if !markitdown.core.is_py_space(c) { return false }
-    }
-    true
+priv fn is_blank(text: [u8]) -> bool { markitdown.core.space_prefix(text) == text.len() }
+
+// The tree, as the original asks about it. Node 0, which stands for a missing one, is no element.
+
+/// `not el`: true for a missing node, and also for an empty string such as the comment `<!---->`.
+priv fn is_falsy(page: markitdown.html.Page, id: u32) -> bool requires id < page.nodes.len() {
+    id == 0 || (!(page.nodes[id].kind is .Element) && page.text(id).is_empty())
 }
 
-// The tree, as the original asks about it.
-
-priv fn tag_name(dom: markitdown.html.Dom, id: u64) -> str requires id < dom.nodes.len() {
-    if dom.nodes[id].kind is .Document { "[document]" } else { dom.nodes[id].name.clone() }
+/// `should_remove_whitespace_outside`.
+priv fn is_block_or_pre(page: markitdown.html.Page, id: u32) -> bool requires id < page.nodes.len() {
+    page.nodes[id].block || page.nodes[id].tag is .Pre
 }
 
-/// The name of the parent, or `""` for a node without one.
-priv fn parent_name(dom: markitdown.html.Dom, id: u64) -> str requires id < dom.nodes.len() {
-    if dom.nodes[id].parent is .Some(p) { tag_name(dom, p) } else { "" }
-}
-
-priv fn has_ancestor(dom: markitdown.html.Dom, id: u64, name: str) -> bool requires id < dom.nodes.len() {
-    let at = dom.nodes[id].parent
-    while at is .Some(p) {
-        if dom.is_element(p, name) { return true }
-        at = dom.nodes[p].parent
+/// Whether an element comes before `id` among its siblings.
+priv fn follows_element(page: markitdown.html.Page, id: u32) -> bool requires id < page.nodes.len() {
+    let at = page.nodes[id].prev
+    while at != 0 {
+        if page.nodes[at].kind is .Element { return true }
+        at = page.nodes[at].prev
     }
     false
 }
 
-/// `not el`: true for a missing node, and also for an empty string such as the comment `<!---->`.
-priv fn is_falsy(dom: markitdown.html.Dom, id: Option<u64>) -> bool {
-    let .Some(n) = id else { return true }
-    !(dom.nodes[n].kind is .Element | .Document) && dom.nodes[n].text.is_empty()
+// Edits at the end of the output, which is the text of one element from `start` on.
+
+/// Python's `strip()`: cuts the end, and answers how many bytes to drop at the start.
+priv fn strip(mut out: std.bytes.Bytes, start: u64) -> u64 requires start <= out.len() ensures { r => start + r <= out.len() } {
+    out.truncate(markitdown.core.space_suffix(out, start))
+    markitdown.core.space_prefix(out.view_of()[start..])
 }
 
-/// The regular expression `h\d+`, matched at the start of the name only.
-priv fn is_heading(name: str) -> bool {
-    name.len() > 1 && name.starts_with("h") && decimal_value(std.text.decode_char(name, 1).c) is .Some(_)
+/// `strip`, of ASCII whitespace only.
+priv fn strip_ascii(mut out: std.bytes.Bytes, start: u64) -> u64 requires start <= out.len() ensures { r => start + r <= out.len() } {
+    let end = out.len()
+    while end > start && is_ascii_blank(out.byte(end - 1)) { end -= 1 }
+    out.truncate(end)
+    let from = start
+    while from < end && is_ascii_blank(out.byte(from)) { from += 1 }
+    from - start
 }
 
-/// `should_remove_whitespace_inside`.
-priv fn is_block(dom: markitdown.html.Dom, id: Option<u64>) -> bool {
-    let .Some(n) = id else { return false }
-    if !(dom.nodes[n].kind is .Element) { return false }
-    let name: view str = dom.nodes[n].name
-    match name {
-        "p" | "blockquote" | "article" | "div" | "section" | "ol" | "ul" | "li" | "dl" | "dt" | "dd" => true,
-        "table" | "thead" | "tbody" | "tfoot" | "tr" | "td" | "th" => true,
-        _ => is_heading(name),
+/// Puts `head` in place of the first `drop` bytes.
+priv fn replace_head(mut out: std.bytes.Bytes, start: u64, drop: u64, head: [u8]) requires start <= out.len() && drop <= out.len() - start {
+    let n = out.len()
+    let rest = n - start - drop
+    if head.len() > drop { out.resize(n + head.len() - drop, 0) }
+    if head.len() != drop { out.copy_within(start + head.len(), start + drop, rest) }
+    out.truncate(start + head.len() + rest)
+    out.copy_from_slice(start, head, 0, head.len())
+}
+
+/// Puts `head` in place of the first `drop` bytes, and `tail` at the end.
+priv fn enclose(mut out: std.bytes.Bytes, start: u64, drop: u64, head: str, tail: str) requires start <= out.len() && drop <= out.len() - start {
+    replace_head(mut out, start, drop, head)
+    out.push_str(tail)
+}
+
+/// Puts `head` in place of the first `drop` bytes, `prefix` before every line after the first, and
+/// `blank` in place of such a line that is empty.
+priv fn indent(mut run: Run, start: u64, drop: u64, head: [u8], prefix: [u8], blank: str) requires start <= run.out.len() && drop <= run.out.len() - start {
+    let n = run.out.len()
+    let line = std.bytes.find_byte(run.out, start + drop, n, '\n')
+    if line < n {
+        run.spare.clear()
+        run.spare.push_bytes(run.out.view_of()[line..])
+        run.out.truncate(line)
+        let rest = run.spare.view_of()
+        let at: u64 = 0
+        while at < rest.len() {
+            run.out.push_byte('\n')
+            let end = std.bytes.find_byte(rest, at + 1, rest.len(), '\n')
+            if end == at + 1 {
+                run.out.push_str(blank)
+            } else {
+                run.out.push_bytes(prefix)
+                run.out.push_bytes(rest[at + 1..end])
+            }
+            at = end
+        }
     }
+    replace_head(mut run.out, start, drop, head)
 }
 
-/// `should_remove_whitespace_outside`.
-priv fn is_block_or_pre(dom: markitdown.html.Dom, id: Option<u64>) -> bool {
-    let .Some(n) = id else { return false }
-    is_block(dom, id) || dom.is_element(n, "pre")
-}
-
-priv fn prev_element(dom: markitdown.html.Dom, id: u64) -> Option<u64> requires id < dom.nodes.len() {
-    let at = dom.nodes[id].prev
-    while at is .Some(n) {
-        if dom.nodes[n].kind is .Element { return at }
-        at = dom.nodes[n].prev
+/// `re_all_whitespace.sub(' ', text)`.
+priv fn collapse(mut out: std.bytes.Bytes, start: u64) requires start <= out.len() {
+    let n = out.len()
+    let to = next_stop(out, start, false)
+    let at = to
+    while at < n {
+        let piece = next_piece(out, at, false, ' ')
+        out.copy_within(to, at, piece.end - at)
+        to += piece.end - at
+        at = piece.next
+        if piece.then != 0 {
+            out.set(to, piece.then)
+            to += 1
+        }
     }
-    .None
+    out.truncate(to)
 }
 
 // Conversions of one tag, given its converted content.
 
-/// `get_conv_fn` and the function it finds.
-priv fn convert_tag(dom: markitdown.html.Dom, id: u64, name: str, move text: str, mut run: Run, parents: Parents) -> str fails { markitdown.core.Error } requires id < dom.nodes.len() {
-    if call_error(name, run.first_tag) is .Some(message) { fail markitdown.core.failed("TypeError", message) }
-    if run.first_tag is .None { run.first_tag = .Some(name.clone()) }
-    match name {
-        "[document]" => text.trim_bytes({ b => b == '\n' }),
-        "a" => convert_a(dom, id, text, run.below_pre || parents.pre),
-        "b" | "strong" => mark_up(move text, "**", "**", parents),
-        "em" | "i" => mark_up(move text, "*", "*", parents),
-        "del" | "s" | "strike" => mark_up(move text, "~~", "~~", parents),
-        "sub" | "sup" => mark_up(move text, "", "", parents),
-        "u" => if is_blank(text) { text } else { mark_up(move text, "<u>", "</u>", Parents {}) },
-        "blockquote" => convert_blockquote(text, parents),
-        "br" => if !parents.inline { "  \n$text" } else if text.is_empty() { " " } else { "$text " },
-        "caption" => "${markitdown.core.strip(text)}\n\n",
-        "code" | "kbd" | "samp" => convert_code(move text, parents),
-        "dd" => convert_dd(text, parents),
-        "div" | "article" | "section" | "dl" => convert_div(markitdown.core.strip(text), parents),
-        "dt" => convert_dt(text, parents),
-        "figcaption" | "table" => "\n\n${markitdown.core.strip(text)}\n\n",
-        "hr" => "\n\n---\n\n",
-        "img" => convert_img(dom, id, run.keep_data_uris),
-        "input" => convert_input(dom, id),
-        "li" => convert_li(dom, id, text, mut run)?,
-        "p" => convert_div(text.trim_bytes({ b => is_ascii_blank(b) }), parents),
-        "pre" => convert_pre(text),
-        "q" => "\"$text\"",
-        "script" | "style" => "",
-        "td" | "th" => convert_cell(dom, id, text)?,
-        "tr" => convert_tr(dom, id, text)?,
-        "ul" | "ol" | "list" => convert_list(dom, id, text, parents),
-        "video" => convert_video(dom, id, move text, parents),
-        _ => if is_heading(name) { convert_heading(name, move text, parents)? } else { text },
-    }
-}
-
-/// The original looks conversions up as attributes called `convert_<tag>`, so a few tag names reach
-/// attributes that were not meant for tags, and calling those raises `TypeError`. `fn_cache` is
-/// the dictionary of conversions looked up so far, which counts as missing while it is empty.
-priv fn call_error(name: str, first_tag: Option<str>) -> Option<str> {
-    match name {
-        "hn" => .Some("_CustomMarkdownify.convert_hn() missing 1 required positional argument: 'text'"),
-        "soup" => .Some("_CustomMarkdownify.convert_soup() got an unexpected keyword argument 'parent_tags'"),
-        "fn_cache" | "fn-cache" | "fn:cache" | "fn[cache" | "fn]cache" => {
-            if first_tag is .None || first_tag == .Some(name.clone()) { .None } else { .Some("'dict' object is not callable") }
+/// `get_conv_fn` and the function it finds. `before` is how many `li` elements come before this one.
+///
+/// Differs: the original looks conversions up as attributes called `convert_<tag>`, so `<hn>`,
+/// `<soup>` and `<fn-cache>` reach methods that were not meant for tags and stop the conversion.
+/// Here they are tags without a conversion.
+/// `lists` is how many `ul` elements are around it.
+priv fn convert_tag(page: markitdown.html.Page, id: u32, parents: u8, start: u64, before: u64, lists: u64, mut run: Run) fails { markitdown.core.Error } requires id < page.nodes.len() && start <= run.out.len() {
+    let node = page.nodes[id]
+    match node.tag {
+        .A => convert_a(page, id, mut run, start, run.below_pre || parents & IN_PRE != 0),
+        .B | .Strong => mark_up(mut run.out, start, "**", "**", parents),
+        .Em | .I => mark_up(mut run.out, start, "*", "*", parents),
+        .Del | .S | .Strike => mark_up(mut run.out, start, "~~", "~~", parents),
+        .Sub | .Sup => mark_up(mut run.out, start, "", "", parents),
+        .U => if !is_blank(run.out.view_of()[start..]) { mark_up(mut run.out, start, "<u>", "</u>", 0) },
+        .Blockquote => convert_blockquote(mut run, start, parents),
+        .Br => if parents & IN_LINE != 0 { run.out.push_byte(' ') } else { replace_head(mut run.out, start, 0, "  \n") },
+        .Caption => {
+            let drop = strip(mut run.out, start)
+            enclose(mut run.out, start, drop, "", "\n\n")
         },
-        _ => .None,
+        .Code | .Kbd | .Samp => convert_code(mut run.out, start, parents),
+        .Dd => convert_dd(mut run, start, parents),
+        .Div | .Article | .Section | .Dl => {
+            let drop = strip(mut run.out, start)
+            convert_div(mut run.out, start, drop, parents)
+        },
+        .Dt => convert_dt(mut run.out, start, parents),
+        .Figcaption | .Table => {
+            let drop = strip(mut run.out, start)
+            enclose(mut run.out, start, drop, "\n\n", "\n\n")
+        },
+        .Hr => {
+            run.out.truncate(start)
+            run.out.push_str("\n\n---\n\n")
+        },
+        .Img => {
+            run.out.truncate(start)
+            push_img(mut run, page.text(id))
+        },
+        .Input => {
+            run.out.truncate(start)
+            if (page.attr(id, "type") ?? "") == "checkbox" { run.out.push_str(if page.attr(id, "checked") is .Some(_) { "[x] " } else { "[ ] " }) }
+        },
+        .Li => convert_li(page, id, mut run, start, before, lists)?,
+        .P => {
+            let drop = strip_ascii(mut run.out, start)
+            convert_div(mut run.out, start, drop, parents)
+        },
+        .Pre => convert_pre(mut run.out, start),
+        .Q => enclose(mut run.out, start, 0, "\"", "\""),
+        .Script | .Style => run.out.truncate(start),
+        .Td | .Th => convert_cell(page, id, mut run.out, start)?,
+        .Tr => convert_tr(page, id, mut run, start)?,
+        .Ul | .Ol | .List => convert_list(page, id, mut run.out, start, parents),
+        .Video => convert_video(page, id, mut run.out, start, parents),
+        _ => if node.kind is .Document {
+            let end = run.out.len()
+            while end > start && run.out.byte(end - 1) == '\n' { end -= 1 }
+            run.out.truncate(end)
+            let drop: u64 = 0
+            while start + drop < end && run.out.byte(start + drop) == '\n' { drop += 1 }
+            replace_head(mut run.out, start, drop, "")
+        } else if node.is_heading() {
+            convert_heading(page.text(id), mut run.out, start, parents)
+        },
     }
 }
 
-/// `chomp`: moves a space at either end of the text out of the markup around it.
-priv struct Chomped { prefix: str, text: str, suffix: str }
-
-priv fn chomp(text: str) -> Chomped {
-    Chomped {
-        prefix: if text.starts_with(" ") { " " } else { "" }
-        text: markitdown.core.strip(text).to_owned()
-        suffix: if text.ends_with(" ") { " " } else { "" }
+/// `abstract_inline_conversion`. `chomp` moves a space at either end of the text out of the markup
+/// around it.
+priv fn mark_up(mut out: std.bytes.Bytes, start: u64, open: str, close: str, parents: u8) requires start <= out.len() {
+    if parents & NO_FORMAT != 0 || out.len() == start { return }
+    let after = out.byte(out.len() - 1) == ' '
+    let drop = strip(mut out, start)
+    if out.len() == start + drop {
+        out.truncate(start)
+        return
     }
+    wrap_chomped(mut out, start, drop, open)
+    out.push_str(close)
+    if after { out.push_byte(' ') }
 }
 
-/// `abstract_inline_conversion`.
-priv fn mark_up(move text: str, open: str, close: str, parents: Parents) -> str {
-    if parents.noformat { return text }
-    let c = chomp(text)
-    if c.text.is_empty() { "" } else { "${c.prefix}$open${c.text}$close${c.suffix}" }
+/// Puts `open` in place of the first `drop` bytes, which are whitespace, but keeps a space there.
+priv fn wrap_chomped(mut out: std.bytes.Bytes, start: u64, drop: u64, open: str) requires start < out.len() && drop <= out.len() - start {
+    if drop > 0 && out.byte(start) == ' ' { replace_head(mut out, start + 1, drop - 1, open) } else { replace_head(mut out, start, drop, open) }
 }
 
-/// Puts `prefix` before every line, or `blank` in place of an empty one.
-priv fn prefix_lines(text: str, prefix: str, blank: str) -> str {
-    let out = std.text.Builder.with_capacity(text.len())
-    let first = true
-    for line in text.split("\n") {
-        if !first { out.push_byte('\n') }
-        first = false
-        if line.is_empty() {
-            out.push_str(blank)
-        } else {
-            out.push_str(prefix)
-            out.push_str(line)
-        }
-    }
-    out.finish()
-}
+/// The value of an attribute that is missing.
+const NO_ATTR: markitdown.html.AttrSpan = markitdown.html.AttrSpan { name: 0, name_end: 0, value: 0, value_end: 0 }
 
-priv fn quoted_title(dom: markitdown.html.Dom, id: u64) -> str {
-    let title = dom.attr(id, "title") ?? ""
-    if title.is_empty() { "" } else { " \"${title.replace("\"", "\\\"")}\"" }
+priv fn push_title(mut out: std.bytes.Bytes, tag: [u8], title: markitdown.html.AttrSpan) {
+    if title.value == title.value_end { return }
+    out.push_str(" \"")
+    out.push_str(title.read(tag).replace("\"", "\\\""))
+    out.push_byte('"')
 }
 
 /// Unlike most inline tags, a link is still written inside `<code>`; only `<pre>` stops it.
-priv fn convert_a(dom: markitdown.html.Dom, id: u64, text: str, in_pre: bool) -> str {
-    let c = chomp(text)
-    if c.text.is_empty() || in_pre { return c.text }
-    let href = dom.attr(id, "href") ?? ""
-    if !href.is_empty() {
-        let .Some(cleaned) = clean_href(href) else { return "${c.prefix}${c.text}${c.suffix}" }
-        href = cleaned
+priv fn convert_a(page: markitdown.html.Page, id: u32, mut run: Run, start: u64, in_pre: bool) requires id < page.nodes.len() && start <= run.out.len() {
+    if run.out.len() == start { return }
+    let after = run.out.byte(run.out.len() - 1) == ' '
+    let drop = strip(mut run.out, start)
+    let tag = page.text(id)
+    let href = NO_ATTR
+    let title = NO_ATTR
+    let at: u64 = 0
+    if !in_pre && run.out.len() > start + drop {
+        while markitdown.html.next_attr(tag, mut at) is .Some(a) {
+            if a.is_called(tag, "href") { href = a } else if a.is_called(tag, "title") { title = a }
+        }
     }
-    if href.is_empty() { return c.text }
-    let title = quoted_title(dom, id)
-    if title.is_empty() && c.text.replace("\\_", "_") == href { return "<$href>" }
-    "${c.prefix}[${c.text}]($href$title)${c.suffix}"
+    if href.value == href.value_end {
+        replace_head(mut run.out, start, drop, "")
+        return
+    }
+    let raw = tag[href.value..href.value_end]
+    run.spare.clear()
+    if is_clean_href(raw) {
+        run.spare.push_bytes(raw)
+    } else if clean_href(href.read(tag)) is .Some(cleaned) {
+        if cleaned.is_empty() {
+            replace_head(mut run.out, start, drop, "")
+            return
+        }
+        run.spare.push_str(cleaned)
+    } else {
+        wrap_chomped(mut run.out, start, drop, "")
+        if after { run.out.push_byte(' ') }
+        return
+    }
+    if title.value == title.value_end && is_unescaped(run.out.view_of()[start + drop..], run.spare) {
+        run.out.truncate(start)
+        run.out.push_byte('<')
+        run.out.push_bytes(run.spare)
+        run.out.push_byte('>')
+        return
+    }
+    wrap_chomped(mut run.out, start, drop, "[")
+    run.out.push_str("](")
+    run.out.push_bytes(run.spare)
+    push_title(mut run.out, tag, title)
+    run.out.push_byte(')')
+    if after { run.out.push_byte(' ') }
 }
 
-priv fn convert_blockquote(text: str, parents: Parents) -> str {
-    let trimmed = text.trim_bytes({ b => is_ascii_blank(b) })
-    if parents.inline { return " $trimmed " }
-    if trimmed.is_empty() { return "\n" }
-    "\n${prefix_lines(trimmed, "> ", ">")}\n\n"
+/// Whether `text` with each `\_` read as `_` is `plain`.
+priv fn is_unescaped(text: [u8], plain: [u8]) -> bool {
+    if text.len() < plain.len() { return false }
+    let at: u64 = 0
+    for c in plain {
+        if at + 1 < text.len() && text[at] == '\\' && text[at + 1] == '_' { at += 1 }
+        if at >= text.len() || text[at] != c { return false }
+        at += 1
+    }
+    at == text.len()
 }
 
-priv fn convert_code(move text: str, parents: Parents) -> str {
-    if parents.noformat { return text }
-    let c = chomp(text)
-    if c.text.is_empty() { return "" }
+priv fn convert_blockquote(mut run: Run, start: u64, parents: u8) requires start <= run.out.len() {
+    let drop = strip_ascii(mut run.out, start)
+    if parents & IN_LINE != 0 {
+        enclose(mut run.out, start, drop, " ", " ")
+    } else if run.out.len() == start + drop {
+        enclose(mut run.out, start, drop, "", "\n")
+    } else {
+        indent(mut run, start, drop, "\n> ", "> ", ">")
+        run.out.push_str("\n\n")
+    }
+}
+
+priv fn convert_code(mut out: std.bytes.Bytes, start: u64, parents: u8) requires start <= out.len() {
+    if parents & NO_FORMAT != 0 { return }
     // The delimiter is one backtick longer than the longest run inside.
     let longest: u64 = 0
-    let at: u64 = 0
-    while at < c.text.len() {
-        let end = c.text.skip_bytes(at, { b => b == '`' })
+    let text = out.view_of()
+    let at = std.bytes.find_byte(text, start, text.len(), '`')
+    while at < text.len() {
+        let end = at + 1
+        while end < text.len() && text[end] == '`' { end += 1 }
         longest = std.num.max(longest, end - at)
-        at = end + 1
+        at = std.bytes.find_byte(text, end, text.len(), '`')
     }
-    let ticks = std.text.repeat("`", longest + 1)
-    let pad = if longest > 0 { " " } else { "" }
-    "${c.prefix}$ticks$pad${c.text}$pad$ticks${c.suffix}"
+    if longest == 0 {
+        mark_up(mut out, start, "`", "`", parents)
+    } else {
+        let ticks = std.text.repeat("`", longest + 1)
+        mark_up(mut out, start, "$ticks ", " $ticks", parents)
+    }
 }
 
 /// `convert_div`, and `convert_p` too: they differ in what they strip, which the caller has done.
-priv fn convert_div(trimmed: str, parents: Parents) -> str {
-    if parents.inline { " $trimmed " } else if trimmed.is_empty() { "" } else { "\n\n$trimmed\n\n" }
-}
-
-priv fn convert_dd(text: str, parents: Parents) -> str {
-    let trimmed = markitdown.core.strip(text)
-    if parents.inline { return " $trimmed " }
-    if trimmed.is_empty() { return "\n" }
-    ":${prefix_lines(trimmed, "    ", "")[1..]}\n"
-}
-
-priv fn convert_dt(text: str, parents: Parents) -> str {
-    let term = spaces_collapsed(markitdown.core.strip(text))
-    if parents.inline { " $term " } else if term.is_empty() { "\n" } else { "\n\n$term\n" }
-}
-
-/// `re_all_whitespace.sub(' ', text)`.
-priv fn spaces_collapsed(text: str) -> str { normalize_text(text, true, false, ' ') }
-
-priv fn convert_heading(name: str, move text: str, parents: Parents) -> str fails { markitdown.core.Error } {
-    let end: u64 = 1
-    while end < name.len() {
-        let d = std.text.decode_char(name, end)
-        if decimal_value(d.c) is .None { break }
-        end += d.len
+priv fn convert_div(mut out: std.bytes.Bytes, start: u64, drop: u64, parents: u8) requires start <= out.len() && drop <= out.len() - start {
+    if parents & IN_LINE != 0 {
+        enclose(mut out, start, drop, " ", " ")
+    } else if out.len() == start + drop {
+        out.truncate(start)
+    } else {
+        enclose(mut out, start, drop, "\n\n", "\n\n")
     }
-    let level = clamped_int(name[1..end], 6)?
-    if parents.inline { return text }
-    "\n\n${std.text.repeat("#", level)} ${spaces_collapsed(markitdown.core.strip(text))}\n\n"
+}
+
+priv fn convert_dd(mut run: Run, start: u64, parents: u8) requires start <= run.out.len() {
+    let drop = strip(mut run.out, start)
+    if parents & IN_LINE != 0 {
+        enclose(mut run.out, start, drop, " ", " ")
+        return
+    }
+    if run.out.len() == start + drop { run.out.truncate(start) } else { indent(mut run, start, drop, ":   ", "    ", "") }
+    run.out.push_byte('\n')
+}
+
+priv fn convert_dt(mut out: std.bytes.Bytes, start: u64, parents: u8) requires start <= out.len() {
+    let drop = strip(mut out, start)
+    collapse(mut out, start + drop)
+    if parents & IN_LINE != 0 {
+        enclose(mut out, start, drop, " ", " ")
+    } else if out.len() == start + drop {
+        enclose(mut out, start, drop, "", "\n")
+    } else {
+        enclose(mut out, start, drop, "\n\n", "\n")
+    }
+}
+
+/// The regular expression `h(\d+)` gives the level, which is at least 1 and at most 6.
+priv fn convert_heading(tag: [u8], mut out: std.bytes.Bytes, start: u64, parents: u8) requires start <= out.len() {
+    if parents & IN_LINE != 0 { return }
+    let level: u64 = 0
+    let at: u64 = 1
+    while at < tag.len() && level < 6 && std.text.is_ascii_digit(tag[at]) {
+        level = level * 10 + (tag[at] - '0').to_u64()
+        at += 1
+    }
+    let drop = strip(mut out, start)
+    collapse(mut out, start + drop)
+    out.push_str("\n\n")
+    replace_head(mut out, start, drop, "\n\n${std.text.repeat("#", std.num.clamp(level, 1, 6))} ")
 }
 
 /// Images are written as images even in headings and table cells. A `data:` URI gives way to
 /// `data-src`, and is otherwise cut at its first comma, unless `keep_data_uris` is set.
-priv fn convert_img(dom: markitdown.html.Dom, id: u64, keep_data_uris: bool) -> str {
-    let alt = (dom.attr(id, "alt") ?? "").replace("\n", " ")
-    let src = dom.attr(id, "src") ?? ""
-    let lazy = dom.attr(id, "data-src") ?? ""
-    if !lazy.is_empty() && (src.is_empty() || (is_data_uri(src) && !keep_data_uris)) { src = lazy }
-    if is_data_uri(src) && !keep_data_uris { src = "${src[..src.find(",") ?? src.len()]}..." }
-    "![$alt]($src${quoted_title(dom, id)})"
+priv fn push_img(mut run: Run, tag: [u8]) requires tag.len() > 0 {
+    let alt = NO_ATTR
+    let src = NO_ATTR
+    let lazy = NO_ATTR
+    let title = NO_ATTR
+    let at: u64 = 0
+    while markitdown.html.next_attr(tag, mut at) is .Some(a) {
+        if a.is_called(tag, "alt") { alt = a }
+        if a.is_called(tag, "src") { src = a }
+        if a.is_called(tag, "data-src") { lazy = a }
+        if a.is_called(tag, "title") { title = a }
+    }
+    run.out.push_str("![")
+    run.out.push_str(alt.read(tag).replace("\n", " "))
+    run.out.push_str("](")
+    let url = src.read(tag)
+    if lazy.value < lazy.value_end && (url.is_empty() || (is_data_uri(url) && !run.keep_data_uris)) { url = lazy.read(tag) }
+    if is_data_uri(url) && !run.keep_data_uris {
+        run.out.push_str(url[..url.find(",") ?? url.len()])
+        run.out.push_str("...")
+    } else {
+        run.out.push_str(url)
+    }
+    push_title(mut run.out, tag, title)
+    run.out.push_byte(')')
 }
 
 priv fn is_data_uri(src: str) -> bool {
     src.len() >= 5 && src.is_char_boundary(5) && std.text.eq_ignore_ascii_case(src[..5], "data:")
 }
 
-priv fn convert_input(dom: markitdown.html.Dom, id: u64) -> str {
-    if (dom.attr(id, "type") ?? "") != "checkbox" { return "" }
-    if dom.attr(id, "checked") is .Some(_) { "[x] " } else { "[ ] " }
-}
-
 /// `convert_list`. The next sibling with content decides whether a blank line follows.
-priv fn convert_list(dom: markitdown.html.Dom, id: u64, text: str, parents: Parents) -> str requires id < dom.nodes.len() {
-    if parents.li { return "\n${markitdown.core.rstrip(text)}" }
-    let at = dom.nodes[id].next
-    while at is .Some(n) {
-        let node: view markitdown.html.Node = dom.nodes[n]
+priv fn convert_list(page: markitdown.html.Page, id: u32, mut out: std.bytes.Bytes, start: u64, parents: u8) requires id < page.nodes.len() && start <= out.len() {
+    if parents & IN_ITEM != 0 {
+        out.truncate(markitdown.core.space_suffix(out, start))
+        replace_head(mut out, start, 0, "\n")
+        return
+    }
+    let at = page.nodes[id].next
+    let last = true
+    while at != 0 {
+        let node = page.nodes[at]
         if node.kind is .Element {
-            if node.name == "ul" || node.name == "ol" { break }
-            return "\n\n$text\n"
+            last = node.tag is .Ul | .Ol
+            break
         }
-        if !(node.kind is .Comment | .Doctype) && !is_blank(node.text) { return "\n\n$text\n" }
+        if !(node.kind is .Comment | .Doctype) && !is_blank(page.text(at)) {
+            last = false
+            break
+        }
         at = node.next
     }
-    "\n\n$text"
+    enclose(mut out, start, 0, "\n\n", if last { "" } else { "\n" })
 }
 
-priv fn convert_li(dom: markitdown.html.Dom, id: u64, text: str, mut run: Run) -> str fails { markitdown.core.Error } requires id < dom.nodes.len() {
-    let trimmed = markitdown.core.strip(text)
-    if trimmed.is_empty() { return "\n" }
-    let bullet = ""
-    if parent_name(dom, id) == "ol" {
-        let list = dom.nodes[id].parent ?? 0
-        let known = run.counted.get_cloned(list)
-        let before: u64 = 0
-        let at = dom.nodes[id].prev
-        while at is .Some(n) {
-            if dom.is_element(n, "li") { before += 1 }
-            if known is .Some(last) && last.0 == n {
-                before += last.1
-                break
-            }
-            at = dom.nodes[n].prev
-        }
-        run.counted.insert(list, (id, before))
-        let start = if dom.nodes[id].parent is .Some(p) { dom.attr(p, "start") ?? "" } else { "" }
-        bullet = "${add_to_int(if is_numeric(start) { start } else { "1" }, before)?}. "
+/// `convert_li`. The bullet follows the number of lists around the item.
+priv fn convert_li(page: markitdown.html.Page, id: u32, mut run: Run, start: u64, before: u64, lists: u64) fails { markitdown.core.Error } requires id < page.nodes.len() && start <= run.out.len() {
+    let drop = strip(mut run.out, start)
+    if run.out.len() == start + drop {
+        run.out.truncate(start)
+        run.out.push_byte('\n')
+        return
+    }
+    let list = page.nodes[id].parent
+    if page.nodes[list].tag is .Ol {
+        let first = page.attr(list, "start") ?? ""
+        let bullet = "${add_to_int(if is_numeric(first) { first } else { "1" }, before)?}. "
+        indent(mut run, start, drop, bullet, std.text.repeat(" ", bullet.len()), "")
     } else {
-        // The bullet follows the number of lists around the item, up to the top of the page.
-        let depth: u64 = 0
-        let at = dom.nodes[id].parent
-        while at is .Some(p) {
-            if dom.is_element(p, "ul") { depth += 1 }
-            at = dom.nodes[p].parent
-        }
-        bullet = match depth % 3 {
+        let bullet = match lists % 3 {
             1 => "* ",
             2 => "+ ",
             _ => "- ",
         }
+        indent(mut run, start, drop, bullet, "  ", "")
     }
-    let width = bullet.len()
-    "$bullet${prefix_lines(trimmed, std.text.repeat(" ", width), "")[width..]}\n"
+    run.out.push_byte('\n')
 }
 
 /// `convert_pre`, with `strip_pre`: blank lines go from the start, spaces and newlines from the end.
-priv fn convert_pre(text: str) -> str {
-    if text.is_empty() { return "" }
-    let blank = text.skip_bytes(0, { b => b == ' ' || b == '\n' })
-    let from = (text[..blank].rfind("\n") catch { NotFound { .. } => return fenced(text) }) + 1
-    fenced(text[from..])
+priv fn convert_pre(mut out: std.bytes.Bytes, start: u64) requires start <= out.len() {
+    if out.len() == start { return }
+    let text = out.view_of()[start..]
+    let drop: u64 = 0
+    let at: u64 = 0
+    while at < text.len() && (text[at] == ' ' || text[at] == '\n') {
+        at += 1
+        if text[at - 1] == '\n' { drop = at }
+    }
+    let end = text.len()
+    while end > drop && (text[end - 1] == ' ' || text[end - 1] == '\n') { end -= 1 }
+    out.truncate(start + end)
+    enclose(mut out, start, drop, "\n\n```\n", "\n```\n\n")
 }
 
-priv fn fenced(code: str) -> str { "\n\n```\n${code[..code.rskip_bytes(code.len(), { b => b == ' ' || b == '\n' })]}\n```\n\n" }
-
 /// The columns a cell covers.
-priv fn colspan(dom: markitdown.html.Dom, id: u64) -> u64 fails { markitdown.core.Error } {
-    let span = dom.attr(id, "colspan") ?? ""
+priv fn colspan(page: markitdown.html.Page, id: u32) -> u64 fails { markitdown.core.Error } requires id < page.nodes.len() {
+    let span = page.attr(id, "colspan") ?? ""
     if is_digits(span) { clamped_int(span, 1000)? } else { 1 }
 }
 
-priv fn convert_cell(dom: markitdown.html.Dom, id: u64, text: str) -> str fails { markitdown.core.Error } {
-    let trimmed = markitdown.core.strip(text).to_owned()
-    " ${trimmed.replace("\n", " ")}${std.text.repeat(" |", colspan(dom, id)?)}"
+priv fn convert_cell(page: markitdown.html.Page, id: u32, mut out: std.bytes.Bytes, start: u64) fails { markitdown.core.Error } requires id < page.nodes.len() && start <= out.len() {
+    let drop = strip(mut out, start)
+    replace_head(mut out, start, drop, " ")
+    let n = out.len()
+    let at = std.bytes.find_byte(out, start, n, '\n')
+    while at < n {
+        out.set(at, ' ')
+        at = std.bytes.find_byte(out, at, n, '\n')
+    }
+    for _ in 0..colspan(page, id)? { out.push_str(" |") }
 }
 
 /// Writes the line that makes a row a header: below it if it is one, or below an empty row above it
 /// if the table starts without one.
-priv fn convert_tr(dom: markitdown.html.Dom, id: u64, text: str) -> str fails { markitdown.core.Error } requires id < dom.nodes.len() {
-    let row = "|$text\n"
-    if prev_element(dom, id) is .Some(_) { return row }
-
+priv fn convert_tr(page: markitdown.html.Page, id: u32, mut run: Run, start: u64) fails { markitdown.core.Error } requires id < page.nodes.len() && start <= run.out.len() {
+    if follows_element(page, id) {
+        enclose(mut run.out, start, 0, "|", "\n")
+        return
+    }
     let only_headers = true
     let columns: u64 = 0
-    for cell in dom.find_all(id, ["td", "th"]) {
-        if dom.nodes[cell].name != "th" { only_headers = false }
-        columns += colspan(dom, cell)?
+    let cell = page.next_in(id, id)
+    while cell != 0 {
+        if page.nodes[cell].tag is .Td | .Th {
+            if page.nodes[cell].tag is .Td { only_headers = false }
+            columns += colspan(page, cell)?
+        }
+        cell = page.next_in(cell, id)
     }
-    let rule = table_line("---", columns)
-    let parent = parent_name(dom, id)
-    if only_headers || (parent == "thead" && is_only_row(dom, id)) { return "$row$rule" }
-    if parent == "tbody" && !starts_table(dom, id) { return row }
-    "${table_line("", columns)}$rule$row"
+    let parent = page.nodes[id].parent
+    let above = page.nodes[parent].tag
+    if only_headers || (above is .Thead && is_only_row(page, id)) {
+        enclose(mut run.out, start, 0, "|", "\n")
+        push_table_line(mut run.out, "---", columns)
+    } else if above is .Tbody && follows_element(page, parent) && page.find(page.nodes[parent].parent, .Thead) != 0 {
+        enclose(mut run.out, start, 0, "|", "\n")
+    } else {
+        run.spare.clear()
+        push_table_line(mut run.spare, "", columns)
+        push_table_line(mut run.spare, "---", columns)
+        run.spare.push_byte('|')
+        replace_head(mut run.out, start, 0, run.spare)
+        run.out.push_byte('\n')
+    }
 }
 
 /// Whether the `<thead>` around a row has no other row, however deeply nested.
-priv fn is_only_row(dom: markitdown.html.Dom, id: u64) -> bool requires id < dom.nodes.len() {
-    let .Some(head) = dom.nodes[id].parent else { return false }
-    let at = dom.next_in(head, head)
-    while at is .Some(n) {
-        if n != id && dom.is_element(n, "tr") { return false }
-        at = dom.next_in(n, head)
+priv fn is_only_row(page: markitdown.html.Page, id: u32) -> bool requires id < page.nodes.len() {
+    let head = page.nodes[id].parent
+    let at = page.next_in(head, head)
+    while at != 0 {
+        if at != id && page.nodes[at].tag is .Tr { return false }
+        at = page.next_in(at, head)
     }
     true
 }
 
-/// Whether the `<tbody>` around a row comes first, or in a table without a `<thead>`.
-priv fn starts_table(dom: markitdown.html.Dom, id: u64) -> bool requires id < dom.nodes.len() {
-    let .Some(body) = dom.nodes[id].parent else { return false }
-    let .Some(table) = dom.nodes[body].parent else { return true }
-    prev_element(dom, body) is .None || dom.find(table, "thead") is .None
-}
-
 /// `'| ' + ' | '.join([cell] * columns) + ' |\n'`.
-priv fn table_line(cell: str, columns: u64) -> str {
-    let out = std.text.Builder.new()
+priv fn push_table_line(mut out: std.bytes.Bytes, cell: str, columns: u64) {
     out.push_str("| ")
     for i in 0..columns {
         if i > 0 { out.push_str(" | ") }
         out.push_str(cell)
     }
     out.push_str(" |\n")
-    out.finish()
 }
 
-priv fn convert_video(dom: markitdown.html.Dom, id: u64, move text: str, parents: Parents) -> str {
-    if parents.inline { return text }
-    let src = dom.attr(id, "src") ?? ""
-    if src.is_empty() {
-        for source in dom.find_all(id, ["source"]) {
-            if dom.attr(source, "src") is .Some(first) {
-                src = first
-                break
-            }
+priv fn convert_video(page: markitdown.html.Page, id: u32, mut out: std.bytes.Bytes, start: u64, parents: u8) requires id < page.nodes.len() && start <= out.len() {
+    if parents & IN_LINE != 0 { return }
+    let src = page.attr(id, "src") ?? ""
+    let at = if src.is_empty() { page.next_in(id, id) } else { 0 }
+    while at != 0 {
+        if page.nodes[at].tag is .Source && page.attr(at, "src") is .Some(first) {
+            src = first
+            break
         }
+        at = page.next_in(at, id)
     }
-    let poster = dom.attr(id, "poster") ?? ""
-    if !src.is_empty() && !poster.is_empty() { return "[![$text]($poster)]($src)" }
-    if !src.is_empty() { return "[$text]($src)" }
-    if !poster.is_empty() { return "![$text]($poster)" }
-    text
+    let poster = page.attr(id, "poster") ?? ""
+    if !src.is_empty() && !poster.is_empty() {
+        enclose(mut out, start, 0, "[![", "]($poster)]($src)")
+    } else if !src.is_empty() {
+        enclose(mut out, start, 0, "[", "]($src)")
+    } else if !poster.is_empty() {
+        enclose(mut out, start, 0, "![", "]($poster)")
+    }
 }

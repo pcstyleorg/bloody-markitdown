@@ -12,23 +12,24 @@ pub fn is_py_space(c: u32) -> bool {
     }
 }
 
-/// The byte offset of the first character that is not whitespace, or the length.
-priv fn space_prefix(s: str) -> u64 ensures { r => r <= s.len() } {
+/// The byte offset of the first character that is not whitespace, or the length, in UTF-8 text.
+pub fn space_prefix(text: [u8]) -> u64 ensures { r => r <= text.len() } {
     let at: u64 = 0
-    while at < s.len() {
-        let d = std.text.decode_char(s, at)
-        if !is_py_space(d.c) { return at }
-        at += d.len
+    while at < text.len() {
+        let end = at + 1
+        while end < text.len() && end < at + 4 && text[end] & 0xC0 == 0x80 { end += 1 }
+        if !is_py_space(scalar(text[at..end])) { return at }
+        at = end
     }
     at
 }
 
 /// The byte offset after the last character that is not whitespace, or `from`, in UTF-8 text.
-priv fn space_suffix(text: [u8], from: u64) -> u64 {
+pub fn space_suffix(text: [u8], from: u64) -> u64 requires from <= text.len() ensures { r => r >= from && r <= text.len() } {
     let end = text.len()
     while end > from {
         let start = end - 1
-        while start > from && text[start] & 0xC0 == 0x80 { start -= 1 }
+        while start > from && end - start < 4 && text[start] & 0xC0 == 0x80 { start -= 1 }
         if !is_py_space(scalar(text[start..end])) { return end }
         end = start
     }

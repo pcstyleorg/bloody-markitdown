@@ -40,7 +40,7 @@ priv fn push_node(mut out: std.text.Builder, d: Dom, id: u64) requires id < d.no
         .Document => {},
         .Element => {
             let empty = d.nodes[id].first_child is .None
-            let void = empty && void_index(d.nodes[id].name) is .Some(_)
+            let void = empty && is_void_name(d.nodes[id].name)
             push_start_tag(mut out, d.nodes[id], void)
             if empty && !void { push_end_tag(mut out, d, id) }
         },
