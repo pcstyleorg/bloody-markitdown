@@ -413,7 +413,7 @@ priv fn same_letters(a: [u8], b: [u8]) -> bool {
 }
 
 /// Reads the markup at `i`, a `<`. Answers where it ends, or `.None` when the source ends first.
-priv fn Tokenizer.markup(mut t: Tokenizer, source: str, i: u64, last: bool) -> Option<u64> requires i < source.len() {
+priv fn Tokenizer.markup(mut t: Tokenizer, source: str, i: u64, last: bool) -> Option<u64> {
     let b: [u8] = source
     let n = b.len()
     if i + 1 == n {

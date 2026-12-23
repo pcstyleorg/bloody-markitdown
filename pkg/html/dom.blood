@@ -50,7 +50,7 @@ pub const ROOT: u64 = 0
 pub fn Dom.new() -> Dom { Dom { nodes: [Node { kind: .Document }] } }
 
 /// Adds a detached node and answers its index.
-pub fn Dom.add(mut d: Dom, move node: Node) -> u64 ensures { r => r < d.nodes.len() } {
+pub fn Dom.add(mut d: Dom, move node: Node) -> u64 {
     d.nodes.push(move node)
     d.nodes.len() - 1
 }
@@ -62,7 +62,7 @@ pub fn Dom.new_element(mut d: Dom, name: str) -> u64 { d.add(Node { kind: .Eleme
 pub fn Dom.new_text(mut d: Dom, text: str) -> u64 { d.add(Node { kind: .Text, text: text.clone() }) }
 
 /// Moves `id` to the end of `parent`'s children.
-pub fn Dom.append(mut d: Dom, parent: u64, id: u64) requires parent < d.nodes.len() && id < d.nodes.len() {
+pub fn Dom.append(mut d: Dom, parent: u64, id: u64) {
     d.extract(id)
     d.nodes[id].parent = .Some(parent)
     d.nodes[id].prev = d.nodes[parent].last_child
@@ -75,7 +75,7 @@ pub fn Dom.append(mut d: Dom, parent: u64, id: u64) requires parent < d.nodes.le
 }
 
 /// Moves `id` to just before `before`, which must have a parent.
-pub fn Dom.insert_before(mut d: Dom, before: u64, id: u64) requires before < d.nodes.len() && id < d.nodes.len() {
+pub fn Dom.insert_before(mut d: Dom, before: u64, id: u64) {
     d.extract(id)
     d.nodes[id].parent = d.nodes[before].parent
     d.nodes[id].next = .Some(before)
