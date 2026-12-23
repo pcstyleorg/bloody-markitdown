@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Writes `tables.blood` from the codecs of the running Python, which must be 3.12.
 
-    /home/user/workspace/upstream/venv/bin/python -I pkg/charset/generate.py
+    python -I pkg/charset/generate.py
 
 Every table is read back from Python's own decoders, never from a mapping file, so the port
 decodes what Python decodes. The multibyte tables mirror the charsets CPython's

@@ -98,7 +98,7 @@ priv fn walk_deck(data: [u8], opts: markitdown.core.Options, mut budget: markitd
         let d = pkg.docs[doc_of(pkg, slide)]
         let tree = sp_tree(d)?
         let title = title_elm(d, tree)?
-        walk_shapes(pkg, slide, tree, true, title, opts, mut budget, mut pieces, 0)?
+        walk_shapes(pkg, slide, tree, true, title, opts, mut pieces, 0)?
         pieces.push(.Strip)
         notes(pkg, slide, mut pieces)?
     }
@@ -108,13 +108,13 @@ priv fn walk_deck(data: [u8], opts: markitdown.core.Options, mut budget: markitd
 priv const MAX_GROUP_DEPTH: u64 = 300
 
 /// `get_shape_content` for each shape of `tree`, in position order.
-priv fn walk_shapes(pkg: Package, slide: u64, tree: u64, top_level: bool, title: Option<u64>, opts: markitdown.core.Options, mut budget: markitdown.core.Budget, mut pieces: Vec<Piece>, depth: u64) fails { markitdown.core.Error } {
+priv fn walk_shapes(pkg: Package, slide: u64, tree: u64, top_level: bool, title: Option<u64>, opts: markitdown.core.Options, mut pieces: Vec<Piece>, depth: u64) fails { markitdown.core.Error } {
     if depth > MAX_GROUP_DEPTH { fail py("RecursionError", "maximum recursion depth exceeded") }
     let d = pkg.docs[doc_of(pkg, slide)]
     for s in sorted_shapes(pkg, slide, tree, top_level)? {
         let st = shape_type(d, s.e, s.cls)?
         if is_picture(pkg, slide, s.e, s.cls, st) {
-            pieces.push(.Picture(picture_info(pkg, slide, s.e, s.cls, mut budget)?))
+            pieces.push(.Picture(picture_info(pkg, slide, s.e, s.cls)))
         }
         if st is .Table { pieces.push(.Text(table_markdown(d, s.e, opts)?)) }
         if s.cls is .Frame && st is .Chart {
@@ -128,7 +128,7 @@ priv fn walk_shapes(pkg: Package, slide: u64, tree: u64, top_level: bool, title:
                 pieces.push(.Text("$text\n"))
             }
         }
-        if st is .Group { walk_shapes(pkg, slide, s.e, false, title, opts, mut budget, mut pieces, depth + 1)? }
+        if st is .Group { walk_shapes(pkg, slide, s.e, false, title, opts, mut pieces, depth + 1)? }
     }
 }
 
@@ -199,7 +199,7 @@ priv fn is_picture(pkg: Package, slide: u64, e: u64, cls: Cls, st: ShapeType) ->
 }
 
 /// `_get_image_info`, plus the names `_convert_picture_to_markdown` reads.
-priv fn picture_info(pkg: Package, slide: u64, e: u64, cls: Cls, mut budget: markitdown.core.Budget) -> Pic fails { markitdown.core.Error } {
+priv fn picture_info(pkg: Package, slide: u64, e: u64, cls: Cls) -> Pic {
     let d = pkg.docs[doc_of(pkg, slide)]
     let pic = Pic { blob: .None, content_type: .None, filename: .None, descr: shape_descr(d, e), name: try shape_name(d, e) }
     if cls is .PhPicture | .Picture {
