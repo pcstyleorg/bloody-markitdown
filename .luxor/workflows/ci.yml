@@ -1,0 +1,46 @@
+# Runs on Luxor CI, which reads this directory. Luxor has no Windows machines, so Windows is in
+# .github/workflows/windows.yml.
+name: CI
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Linux
+            runner: luxor-ubuntu-large-8c-16g
+            install: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang lld ffmpeg
+          - platform: macOS
+            runner: luxor-macos-26-half
+            install: brew install ffmpeg
+    steps:
+      - uses: actions/checkout@v4
+      # The audio converters run ffprobe and ffmpeg, as the original does.
+      - name: Install Clang and FFmpeg
+        run: ${{ matrix.install }}
+      - name: Install Blood
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.19/tools/install/install.sh |
+            sh -s -- --version 0.0.19
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
+      - run: blood check
+      - run: blood lint
+      - run: blood test
+      - name: Build
+        run: |
+          blood build markitdown.cli.main -o build/markitdown
+          blood build markitdown.mcp.main -o build/markitdown-mcp
+      - name: Compare with the original's output
+        run: testdata/compare.sh

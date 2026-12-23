@@ -1,0 +1,68 @@
+# Blood 0.0.19 has no Windows release, so Linux builds the programs and Windows runs them. Linux and
+# macOS are in .luxor/workflows/ci.yml.
+name: Windows
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build for Windows
+    runs-on: luxor-ubuntu-large-8c-16g
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Clang
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang lld
+      - name: Install Blood
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.19/tools/install/install.sh |
+            sh -s -- --version 0.0.19
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/windows-sdk
+          key: windows-sdk-${{ hashFiles('windows-sdk.sh') }}
+      - name: Build
+        run: |
+          LIB=$(./windows-sdk.sh ~/.cache/windows-sdk)
+          export LIB
+          blood build markitdown.cli.main --target x86_64-pc-windows-msvc -o build/markitdown.exe
+          blood build markitdown.mcp.main --target x86_64-pc-windows-msvc -o build/markitdown-mcp.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: build/*.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  compare:
+    name: Compare on Windows
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+          path: build
+      - name: Install FFmpeg
+        run: choco install ffmpeg --no-progress -y
+      - name: Compare with the original's output
+        run: testdata/compare.sh build/markitdown.exe
+      - name: Convert by path and by file URI
+        run: |
+          file="$PWD/testdata/files/test.docx"
+          build/markitdown.exe "$(cygpath -w "$file")" -o build/by-path.md
+          build/markitdown.exe "file:///$(cygpath -m "$file")" -o build/by-uri.md
+          cmp testdata/expected/test.docx.md build/by-path.md
+          cmp testdata/expected/test.docx.md build/by-uri.md
