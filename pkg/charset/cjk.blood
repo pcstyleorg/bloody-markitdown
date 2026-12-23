@@ -81,6 +81,13 @@ priv fn cjk(data: [u8], name: str, mut d: Dec) -> bool {
     let n = data.len()
     let s: u64 = 0
     while s < n {
+        let plain = plain_end(data, s, kind, st)
+        if plain > s {
+            // Never malformed: it is ASCII.
+            let _ = try d.out.push_utf8(data[s..plain])
+            s = plain
+            continue
+        }
         let r: i64 = match kind {
             .ShiftJis => shift_jis(data, s, mut d),
             .Cp932 => cp932(data, s, mut d),
@@ -114,6 +121,26 @@ priv fn cjk(data: [u8], name: str, mut d: Dec) -> bool {
         s += size
     }
     true
+}
+
+/// Where the ASCII bytes from `s` end that the codec takes for themselves and that leave its state
+/// as it is.
+priv fn plain_end(data: [u8], s: u64, kind: Mb, st: MbState) -> u64 {
+    let at = s
+    match kind {
+        // JIS X 0201 has a yen sign and an overline.
+        .ShiftJis2004 => while at < data.len() && data[at] < 0x80 && data[at] != 0x5C && data[at] != 0x7E { at += 1 },
+        .Hz => {
+            if st.gb_mode { return s }
+            while at < data.len() && data[at] < 0x80 && data[at] != '~' { at += 1 }
+        },
+        .Iso2022 => {
+            if st.through || st.shifted || st.g0 != 'B' { return s }
+            while at < data.len() && data[at] < 0x80 && data[at] != ESC && data[at] != SO && data[at] != SI { at += 1 }
+        },
+        _ => return std.bytes.find_non_ascii(data, s, data.len()),
+    }
+    at
 }
 
 // --- tables ------------------------------------------------------------------------------------
