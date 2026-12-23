@@ -112,7 +112,7 @@ priv fn group_objects(glyphs: [Glyph]) -> Vec<Line> {
     lines
 }
 
-priv fn new_line(glyphs: [Glyph], from: u64, to: u64) -> Line {
+priv fn new_line(glyphs: [Glyph], from: u64, to: u64) -> Line requires from < to && to <= glyphs.len() {
     let bbox = empty_bbox()
     for i in from..to { bbox = union(bbox, glyphs[i].bbox) }
     Line { from, to, bbox }
@@ -124,7 +124,7 @@ priv fn space_before(end: f64, b: markitdown.pdfinterp.Box) -> bool {
     end < b.x0 - 0.1 * py_max(b.x1 - b.x0, b.y1 - b.y0)
 }
 
-priv fn glyph_text(page: markitdown.pdfinterp.Page, g: Glyph) -> view str {
+priv fn glyph_text(page: markitdown.pdfinterp.Page, g: Glyph) -> view str requires g.item < page.items.len() {
     match page.items[g.item] {
         .Char(c) => c.text,
         _ => "",
@@ -132,7 +132,7 @@ priv fn glyph_text(page: markitdown.pdfinterp.Page, g: Glyph) -> view str {
 }
 
 /// The line's text and the line end that `LTTextLine.analyze` adds.
-priv fn push_line(mut out: std.text.Builder, page: markitdown.pdfinterp.Page, glyphs: [Glyph], line: Line) {
+priv fn push_line(mut out: std.text.Builder, page: markitdown.pdfinterp.Page, glyphs: [Glyph], line: Line) requires line.from <= line.to && line.to <= glyphs.len() {
     let end = INF
     for i in line.from..line.to {
         if space_before(end, glyphs[i].bbox) { out.push_byte(' ') }
@@ -144,7 +144,7 @@ priv fn push_line(mut out: std.text.Builder, page: markitdown.pdfinterp.Page, gl
 
 /// `LTTextLine.is_empty`: no width, no height, or nothing but whitespace. A line whose text is
 /// `""` is not empty, as `"".isspace()` is false.
-priv fn is_empty(page: markitdown.pdfinterp.Page, glyphs: [Glyph], line: Line) -> bool {
+priv fn is_empty(page: markitdown.pdfinterp.Page, glyphs: [Glyph], line: Line) -> bool requires line.from <= line.to && line.to <= glyphs.len() {
     let b = line.bbox
     if b.x1 - b.x0 <= 0.0 || b.y1 - b.y0 <= 0.0 { return true }
     let end = INF
@@ -168,7 +168,7 @@ priv struct Hit { y: u64, x: u64, line: u32 }
 /// `me` of the same height that are aligned with it, `me` included, in the order in which
 /// `Plane.find` yields them. It walks the cells row by row, and each cell in the order of
 /// insertion.
-priv fn find_neighbors(page: markitdown.pdfinterp.Box, grid: Grid, lines: [Line], me: markitdown.pdfinterp.Box, mut hits: Vec<Hit>) {
+priv fn find_neighbors(page: markitdown.pdfinterp.Box, grid: Grid, lines: [Line], me: markitdown.pdfinterp.Box, mut hits: Vec<Hit>) requires grid.nx >= 1 && grid.ny >= 1 {
     hits.clear()
     let height = me.y1 - me.y0
     let d = 0.5 * height

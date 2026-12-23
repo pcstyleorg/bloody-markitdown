@@ -75,7 +75,7 @@ const MAX_BATCHES: u64 = 16_777_216
 
 /// Looks up the partners that follow `row.last`, at most `most` of them. `found` is only here to
 /// be used again.
-priv fn Row.fill(mut row: Row, me: Obj, partners: [Obj], most: u64, mut found: Vec<Near>) {
+priv fn Row.fill(mut row: Row, me: Obj, partners: [Obj], most: u64, mut found: Vec<Near>) requires row.size >= 1 && most >= 1 && most <= MAX_BATCHES + 1 {
     let size = std.num.min(row.size, most)
     row.size = size * 4
     row.at = 0
@@ -135,7 +135,7 @@ priv fn Merger.add(mut m: Merger, bbox: markitdown.pdfinterp.Box) {
 /// Where the object is in `live`, or where it would be.
 priv fn Merger.position(m: Merger, id: u32) -> u64 { m.live.view_of().partition_point { o => o.id < id } }
 
-priv fn Merger.remove(mut m: Merger, id: u32) {
+priv fn Merger.remove(mut m: Merger, id: u32) requires id < m.objs.len() && id < m.rows.len() {
     let at = m.position(id)
     m.live[at].alive = false
     m.objs[id].alive = false
@@ -148,7 +148,7 @@ priv fn Merger.remove(mut m: Merger, id: u32) {
 }
 
 /// The nearest partner of `id` not handed out yet that is still on the plane.
-priv fn Merger.next(mut m: Merger, id: u32) -> Option<Near> {
+priv fn Merger.next(mut m: Merger, id: u32) -> Option<Near> requires id < m.objs.len() && id < m.rows.len() && m.boxes >= 1 {
     loop {
         while m.rows[id].at < m.rows[id].batch.len() {
             let near = m.rows[id].batch[m.rows[id].at]
@@ -164,7 +164,7 @@ priv fn Merger.next(mut m: Merger, id: u32) -> Option<Near> {
 }
 
 /// `isany`: whether `Plane.find` finds a third object in the box around `a` and `b`.
-priv fn Merger.is_any(mut m: Merger, a: u32, b: u32) -> bool {
+priv fn Merger.is_any(mut m: Merger, a: u32, b: u32) -> bool requires a < m.objs.len() && b < m.objs.len() && a < m.rows.len() && m.grid.nx >= 1 && m.grid.ny >= 1 {
     let q = union(m.objs[a].bbox, m.objs[b].bbox)
     if !on_page(m.page, q) { return false }
     // Mostly it is the one found for the pair before.
@@ -261,7 +261,7 @@ priv fn push_pop(mut heap: std.BinaryHeap<Pair>, p: Pair) -> Option<Pair> {
 
 /// The row's next pair. A first reading that is over is followed by a pair of the object with
 /// itself, ahead of all other pairs of second readings.
-priv fn Merger.next_pair(mut m: Merger, id: u32, skip: bool) -> Option<Pair> {
+priv fn Merger.next_pair(mut m: Merger, id: u32, skip: bool) -> Option<Pair> requires id < m.objs.len() && id < m.rows.len() && m.boxes >= 1 {
     match m.next(id) {
         .Some(near) => .Some(Pair { skip, d: near.d, a: id, b: near.id }),
         .None => if skip { .None } else { .Some(Pair { skip: true, d: std.f64.NEG_INFINITY, a: id, b: id }) },

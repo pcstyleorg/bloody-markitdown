@@ -168,7 +168,7 @@ priv fn intersections(edges: Vec<Edge>) -> Vec<Point> {
 }
 
 /// Puts `p` among the points from `column` on, which are sorted by `top`.
-priv fn add_point(mut points: Vec<Point>, column: u64, move p: Point) {
+priv fn add_point(mut points: Vec<Point>, column: u64, move p: Point) requires column <= points.len() {
     let at = points.len()
     while at > column && points[at - 1].top > p.top { at -= 1 }
     if at > column && points[at - 1].top == p.top {
@@ -206,7 +206,7 @@ priv fn cells(points: Vec<Point>) -> Vec<Cell> {
 }
 
 /// `across` lists the points by row, and `points[i]` is at `across[at]`.
-priv fn smallest_cell(points: Vec<Point>, across: Vec<u64>, at: u64, i: u64) -> Option<Cell> {
+priv fn smallest_cell(points: Vec<Point>, across: Vec<u64>, at: u64, i: u64) -> Option<Cell> requires i < points.len() && at < across.len() && across.len() == points.len() {
     for below in i + 1..points.len() {
         if points[below].x != points[i].x { break }
         if !connected(points[i].vertical, points[below].vertical) { continue }
@@ -269,7 +269,7 @@ priv fn tables(points: Vec<Point>, cells: Vec<Cell>) -> Vec<Vec<BBox>> {
 }
 
 /// The least `(top, x0)` of a group's cells.
-priv fn first_corner(cells: Vec<BBox>) -> (f64, f64) {
+priv fn first_corner(cells: Vec<BBox>) -> (f64, f64) requires cells.len() >= 1 {
     let top = cells[0].top
     let x0 = cells[0].x0
     for c in cells {
@@ -281,8 +281,8 @@ priv fn first_corner(cells: Vec<BBox>) -> (f64, f64) {
     (top, x0)
 }
 
-/// `Table.rows`, for a table that has cells.
-priv fn table(cells: Vec<BBox>) -> Table {
+/// `Table.rows`.
+priv fn table(cells: Vec<BBox>) -> Table requires cells.len() >= 1 {
     let sorted = cells.clone()
     sorted.sort_by { a, b => a.top.cmp(b.top).then(a.x0.cmp(b.x0)) }
     let columns = cells.map { c => c.x0 }
@@ -297,8 +297,8 @@ priv fn table(cells: Vec<BBox>) -> Table {
     Table { bbox: around(cells), cells: cells.clone(), rows }
 }
 
-/// The box around boxes, of which there is at least one.
-priv fn around(cells: Vec<BBox>) -> BBox {
+/// The box around boxes.
+priv fn around(cells: Vec<BBox>) -> BBox requires cells.len() >= 1 {
     let b = cells[0]
     for c in cells {
         if c.x0 < b.x0 { b.x0 = c.x0 }

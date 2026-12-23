@@ -262,7 +262,7 @@ pub fn form_content(words: [markitdown.pdfplumb.Word], page_width: f64, mut budg
 }
 
 /// `"| " + " | ".join(cell.ljust(width)) + " |"`.
-priv fn table_line(cells: [str], widths: [u64]) -> str {
+priv fn table_line(cells: [str], widths: [u64]) -> str requires cells.len() == widths.len() {
     let padded: Vec<str> = []
     for c in 0..cells.len() { padded.push(ljust(cells[c], widths[c])) }
     "| ${std.text.join(padded, " | ")} |"
@@ -270,7 +270,7 @@ priv fn table_line(cells: [str], widths: [u64]) -> str {
 
 /// `extract_cells`: each word goes to the first column that ends more than 20 points after it
 /// starts, or to the last column.
-priv fn cells(row: Row, words: [markitdown.pdfplumb.Word], columns: [f64]) -> Vec<str> {
+priv fn cells(row: Row, words: [markitdown.pdfplumb.Word], columns: [f64]) -> Vec<str> requires columns.len() >= 1 ensures { r => r.len() == columns.len() } {
     let num_cols = columns.len()
     let out: Vec<str> = ["" for _ in 0..num_cols]
     for i in row.words {
@@ -383,7 +383,7 @@ pub fn to_markdown_table(table: [Vec<Option<str>>], include_separator: bool) -> 
 }
 
 /// `"|" + "|".join(cell.ljust(width)) + "|"`, as many cells as `widths`.
-priv fn plain_line(cells: [str], widths: [u64]) -> str {
+priv fn plain_line(cells: [str], widths: [u64]) -> str requires widths.len() <= cells.len() {
     let padded: Vec<str> = []
     for c in 0..widths.len() { padded.push(ljust(cells[c], widths[c])) }
     "|${std.text.join(padded, "|")}|"

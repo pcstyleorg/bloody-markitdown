@@ -52,15 +52,15 @@ priv struct Grid {
 @derive(Copy)
 priv struct Span { x0: u64, x1: u64, y0: u64, y1: u64 }
 
-/// How many buckets of the mean box's size fit in `length`, at most `most`.
-priv fn side(length: f64, total: f64, count: u64, most: u64) -> u64 {
+/// How many buckets of the mean box's size fit in `length`.
+priv fn side(length: f64, total: f64, count: u64, most: u64) -> u64 requires most >= 1 && most <= MAX_SIDE ensures { r => r >= 1 && r <= most } {
     let fit = length * count.to_f64() / total
     // Also catches NaN, from boxes without a size.
     if !(fit < most.to_f64()) { most } else if fit < 1.0 { 1 } else { fit.to_u64() }
 }
 
 /// An empty grid with bucket sizes suited to `boxes`.
-priv fn new_grid(page: markitdown.pdfinterp.Box, boxes: [markitdown.pdfinterp.Box]) -> Grid {
+priv fn new_grid(page: markitdown.pdfinterp.Box, boxes: [markitdown.pdfinterp.Box]) -> Grid ensures { r => r.nx >= 1 && r.nx <= MAX_SIDE && r.ny >= 1 && r.ny <= MAX_SIDE && r.buckets.len() == r.nx * r.ny } {
     let area = markitdown.pdfinterp.Box { x0: page.x1, y0: page.y1, x1: page.x0, y1: page.y0 }
     let widths: f64 = 0.0
     let heights: f64 = 0.0
@@ -84,13 +84,13 @@ priv fn new_grid(page: markitdown.pdfinterp.Box, boxes: [markitdown.pdfinterp.Bo
 /// The bucket along one axis, clamped to the grid. It never decreases as `at` grows, so boxes
 /// that overlap always share a bucket.
 @inline
-priv fn bucket(at: f64, origin: f64, per_point: f64, count: u64) -> u64 {
+priv fn bucket(at: f64, origin: f64, per_point: f64, count: u64) -> u64 requires count >= 1 ensures { r => r < count } {
     let b = ((at - origin) * per_point).to_u64()
     if b < count { b } else { count - 1 }
 }
 
 @inline
-priv fn span(g: Grid, b: markitdown.pdfinterp.Box) -> Span {
+priv fn span(g: Grid, b: markitdown.pdfinterp.Box) -> Span requires g.nx >= 1 && g.ny >= 1 ensures { r => r.x0 < g.nx && r.x1 < g.nx && r.y0 < g.ny && r.y1 < g.ny } {
     Span {
         x0: bucket(b.x0, g.x0, g.sx, g.nx)
         x1: bucket(b.x1, g.x0, g.sx, g.nx)
@@ -99,7 +99,7 @@ priv fn span(g: Grid, b: markitdown.pdfinterp.Box) -> Span {
     }
 }
 
-priv fn insert(mut g: Grid, id: u32, b: markitdown.pdfinterp.Box) {
+priv fn insert(mut g: Grid, id: u32, b: markitdown.pdfinterp.Box) requires g.nx >= 1 && g.ny >= 1 {
     let s = span(g, b)
     for y in s.y0..=s.y1 {
         for x in s.x0..=s.x1 { g.buckets[y * g.nx + x].push(id) }

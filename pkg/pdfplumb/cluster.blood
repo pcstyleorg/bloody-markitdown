@@ -2,7 +2,7 @@ namespace markitdown.pdfplumb
 
 /// `make_cluster_dict`: the cluster each value belongs to. Clusters are numbered from the lowest,
 /// and a value joins the one below it when the gap is at most `tolerance`.
-priv fn cluster_ids(values: Vec<f64>, tolerance: f64) -> Vec<u64> {
+priv fn cluster_ids(values: Vec<f64>, tolerance: f64) -> Vec<u64> ensures { r => r.len() == values.len() } {
     let order = Vec.from_fn(values.len(), { i => i })
     order.sort_by { a, b => values[a].cmp(values[b]) }
     let ids: Vec<u64> = Vec.filled(values.len(), 0)
