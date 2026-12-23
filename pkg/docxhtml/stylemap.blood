@@ -155,7 +155,7 @@ priv fn ident_len(s: str, at: u64) -> u64 {
     end - at
 }
 
-priv fn symbol_len(s: str, at: u64) -> u64 {
+priv fn symbol_len(s: str, at: u64) -> u64 requires at < s.len() {
     let c = s.byte(at)
     let next: u8 = if at + 1 < s.len() { s.byte(at + 1) } else { 0 }
     match c {
@@ -167,7 +167,7 @@ priv fn symbol_len(s: str, at: u64) -> u64 {
 }
 
 /// The length of the string at `at`, and whether it is closed; `(0, false)` if none starts there.
-priv fn string_len(s: str, at: u64) -> (u64, bool) {
+priv fn string_len(s: str, at: u64) -> (u64, bool) requires at < s.len() {
     if s.byte(at) != '\'' { return (0, false) }
     let end = at + 1
     while end < s.len() {
@@ -216,19 +216,19 @@ priv fn tokenise(s: str) -> Vec<Token> {
     tokens
 }
 
-// The parser (`styles/parser/*.py`). The token list always ends with `End`, which nothing
-// consumes, so the index stays in range.
+// The parser (`styles/parser/*.py`). The token list always ends with `End`, which only the
+// last step of a mapping consumes, so every method starts with `at` in range.
 
 priv struct Tokens { tokens: Vec<Token>, at: u64 = 0 }
 
-priv fn Tokens.is_next(t: Tokens, kind: Kind, value: str) -> bool {
+priv fn Tokens.is_next(t: Tokens, kind: Kind, value: str) -> bool requires t.at < t.tokens.len() {
     let token = t.tokens[t.at]
     token.kind == kind && token.value == value
 }
 
-priv fn Tokens.is_next_kind(t: Tokens, kind: Kind) -> bool { t.tokens[t.at].kind == kind }
+priv fn Tokens.is_next_kind(t: Tokens, kind: Kind) -> bool requires t.at < t.tokens.len() { t.tokens[t.at].kind == kind }
 
-priv fn Tokens.try_skip(mut t: Tokens, kind: Kind, value: str) -> bool {
+priv fn Tokens.try_skip(mut t: Tokens, kind: Kind, value: str) -> bool requires t.at < t.tokens.len() {
     if t.is_next(kind, value) {
         t.at += 1
         true
@@ -237,23 +237,23 @@ priv fn Tokens.try_skip(mut t: Tokens, kind: Kind, value: str) -> bool {
     }
 }
 
-priv fn Tokens.skip(mut t: Tokens, kind: Kind, value: str) fails { LineParse } {
+priv fn Tokens.skip(mut t: Tokens, kind: Kind, value: str) fails { LineParse } requires t.at < t.tokens.len() {
     if !t.try_skip(kind, value) { fail LineParse {} }
 }
 
-priv fn Tokens.skip_kind(mut t: Tokens, kind: Kind) fails { LineParse } {
+priv fn Tokens.skip_kind(mut t: Tokens, kind: Kind) fails { LineParse } requires t.at < t.tokens.len() {
     if !t.is_next_kind(kind) { fail LineParse {} }
     t.at += 1
 }
 
-priv fn Tokens.next_value(mut t: Tokens, kind: Kind) -> str fails { LineParse } {
+priv fn Tokens.next_value(mut t: Tokens, kind: Kind) -> str fails { LineParse } requires t.at < t.tokens.len() {
     if !t.is_next_kind(kind) { fail LineParse {} }
     t.at += 1
     t.tokens[t.at - 1].value.clone()
 }
 
 /// `try_skip_many(((WHITESPACE, None), (SYMBOL, ">")))`.
-priv fn Tokens.try_skip_child(mut t: Tokens) -> bool {
+priv fn Tokens.try_skip_child(mut t: Tokens) -> bool requires t.at < t.tokens.len() {
     if t.is_next_kind(.Whitespace) && t.at + 1 < t.tokens.len() {
         let next = t.tokens[t.at + 1]
         if next.kind == .Symbol && next.value == ">" {
@@ -265,7 +265,7 @@ priv fn Tokens.try_skip_child(mut t: Tokens) -> bool {
 }
 
 /// `try_skip_many(((SYMBOL, ":"), (IDENTIFIER, word)))`.
-priv fn Tokens.try_skip_modifier(mut t: Tokens, word: str) -> bool {
+priv fn Tokens.try_skip_modifier(mut t: Tokens, word: str) -> bool requires t.at < t.tokens.len() {
     if t.is_next(.Symbol, ":") && t.at + 1 < t.tokens.len() {
         let next = t.tokens[t.at + 1]
         if next.kind == .Identifier && next.value == word {
@@ -325,7 +325,7 @@ priv fn parse_style_mapping(mut t: Tokens) -> Style fails { LineParse } {
     Style { matcher, path }
 }
 
-priv fn Tokens.try_skip_kind(mut t: Tokens, kind: Kind) -> bool {
+priv fn Tokens.try_skip_kind(mut t: Tokens, kind: Kind) -> bool requires t.at < t.tokens.len() {
     if t.is_next_kind(kind) {
         t.at += 1
         true

@@ -37,8 +37,8 @@ priv fn part_xml(env: Env, name: str) -> Px fails { markitdown.core.Error } {
 }
 
 /// `notes_xml._read_notes`. Notes go into a dict keyed by kind and id, so a repeated key keeps
-/// its first place and its last body.
-priv fn read_notes(env: Env, name: str, kind: NoteKind, mut notes: Vec<Note>, mut index: Map<str, u64>) fails { markitdown.core.Error } {
+/// its first place and its last body. `index` holds the place of each note in `notes`.
+priv fn read_notes(env: Env, name: str, kind: NoteKind, mut notes: Vec<Note>, mut index: Map<str, u64>) fails { markitdown.core.Error } requires index.len() == notes.len() {
     let px = part_xml(env, name)?
     let t = px.tree
     let tag = if kind is .Footnote { "w:footnote" } else { "w:endnote" }
@@ -342,22 +342,22 @@ priv fn parse_instr_text(t: XTree, instr: str, fld: Option<u64>) -> Field {
     .Unknown
 }
 
-priv fn skip_spaces(cs: Vec<u32>, from: u64) -> u64 {
+priv fn skip_spaces(cs: Vec<u32>, from: u64) -> u64 requires from <= cs.len() ensures { r => from <= r && r <= cs.len() } {
     let p = from
     while p < cs.len() && markitdown.core.is_py_space(cs[p]) { p += 1 }
     p
 }
 
-priv fn starts_with_at(cs: Vec<u32>, at: u64, word: str) -> bool {
+priv fn starts_with_at(cs: Vec<u32>, at: u64, word: str) -> bool requires at <= cs.len() {
     let bytes = std.bytes.of_str(word)
-    if at + bytes.len() > cs.len() { return false }
+    if bytes.len() > cs.len() - at { return false }
     for i in 0..bytes.len() {
         if cs[at + i] != bytes[i].to_u32() { return false }
     }
     true
 }
 
-priv fn chars_str(cs: Vec<u32>, from: u64, to: u64) -> str {
+priv fn chars_str(cs: Vec<u32>, from: u64, to: u64) -> str requires from <= to && to <= cs.len() {
     let b = std.bytes.Bytes.new()
     for i in from..to { push_char(mut b, cs[i]) }
     std.text.from_utf8_lossy(b.view_of())

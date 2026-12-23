@@ -75,7 +75,7 @@ priv fn visit_document<E>(
 }
 
 /// `document.notes.resolve(reference)`: the last note with that key, as a dict keeps it.
-priv fn find_note(doc: markitdown.docxread.Document, key: markitdown.docxread.NoteKey) -> u64 fails { markitdown.core.Error } {
+priv fn find_note(doc: markitdown.docxread.Document, key: markitdown.docxread.NoteKey) -> u64 fails { markitdown.core.Error } ensures { r => r < doc.notes.len() } {
     let i = doc.notes.len()
     while i > 0 {
         i -= 1
@@ -216,7 +216,7 @@ priv fn visit<E>(
 }
 
 /// `self._comments[comment_id]`: the last comment with that id, as a dict keeps it.
-priv fn find_comment(doc: markitdown.docxread.Document, id: str) -> u64 fails { markitdown.core.Error } {
+priv fn find_comment(doc: markitdown.docxread.Document, id: str) -> u64 fails { markitdown.core.Error } ensures { r => r < doc.comments.len() } {
     let i = doc.comments.len()
     while i > 0 {
         i -= 1
