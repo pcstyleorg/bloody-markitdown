@@ -1,0 +1,241 @@
+namespace markitdown.archive
+
+// Tar files as Python's `tarfile` reads them: ustar, the GNU long names, and the pax `path` and
+// `size`. Where `tarfile` takes a damaged header after the first member for the end of the archive,
+// this fails, because the members after it would be missing.
+
+priv const BLOCK: u64 = 512
+
+/// A regular file in a tar archive. Its contents are the `size` bytes at `start`, and `open_tar`
+/// has checked that they are there.
+@derive(Eq, Show)
+pub struct TarMember {
+    pub name: str
+    pub start: u64
+    pub size: u64
+}
+
+/// What the extension headers in front of a member say about it. The first one to say a thing wins.
+priv struct TarExtra {
+    /// Whether there was one, so that a member has to follow.
+    pending: bool = false
+    name: Option<str> = .None
+    size: Option<u64> = .None
+    /// The contents have holes, and a map of them that this does not read.
+    sparse: bool = false
+}
+
+priv fn bad_tar(message: str) -> markitdown.core.Error { markitdown.core.failed("ReadError", message) }
+
+/// Whether the contents start with a tar header, which its checksum tells.
+pub fn is_tar(data: [u8]) -> bool { data.len() >= BLOCK && has_checksum(data[..BLOCK]) }
+
+/// Reads the headers, and charges the members, skipped ones too, and one level of nesting to
+/// `budget`. Links, devices, directories and files with holes are left out. Call `close` when
+/// done with the archive.
+pub fn open_tar(data: [u8], mut budget: markitdown.core.Budget) -> Vec<TarMember> fails { markitdown.core.Error } {
+    enter(mut budget)?
+    let members: Vec<TarMember> = []
+    let extra = TarExtra {}
+    let at: u64 = 0
+    while at < data.len() {
+        if data.len() - at < BLOCK { fail bad_tar("truncated header") }
+        let header = data[at..at + BLOCK]
+        if is_blank(header) {
+            if extra.pending { fail bad_tar("end of file header") }
+            break
+        }
+        if !has_checksum(header) { fail bad_tar("bad checksum") }
+        let kind = header[156]
+        let size = tar_number(header[124..136])?
+        at += BLOCK
+        match kind {
+            // GNU: the next member's name, or its link's target.
+            'L' | 'K' => {
+                let body = tar_body(data, at, size)?
+                if kind == 'L' && extra.name is .None { extra.name = .Some(tar_text(body)) }
+                extra.pending = true
+                at += round_up(size)
+                continue
+            },
+            'x' | 'X' => {
+                read_pax(tar_body(data, at, size)?, mut extra)?
+                extra.pending = true
+                at += round_up(size)
+                continue
+            },
+            // Defaults for all members. No program writes a `path` or a `size` here.
+            'g' => {
+                read_pax(tar_body(data, at, size)?, mut TarExtra {})?
+                at += round_up(size)
+                continue
+            },
+            // An old GNU file with holes: more of its map may follow the header.
+            'S' => {
+                let more = header[482] != 0
+                while more {
+                    if data.len() - at < BLOCK { fail bad_tar("unexpected end of data") }
+                    more = data[at + 504] != 0
+                    at += BLOCK
+                }
+            },
+            _ => {},
+        }
+        budget.archive_entries = budget.archive_entries.saturating_add(1)
+        if budget.archive_entries > budget.archive.max_entries { fail budget.exceeded(TOO_MANY) }
+        // Links, devices and directories have no contents, whatever their size says.
+        if kind >= '1' && kind <= '6' {
+            extra = TarExtra {}
+            continue
+        }
+        size = extra.size ?? size
+        let _ = tar_body(data, at, size)?
+        let name = extra.name.clone() ?? header_name(header)
+        // In the oldest archives a directory is a file whose name ends in a slash.
+        let is_file = kind == '0' || kind == '7' || (kind == 0 && !(extra.name is .None && name.ends_with("/")))
+        if is_file && !extra.sparse { members.push(TarMember { name, start: at, size }) }
+        extra = TarExtra {}
+        at += round_up(size)
+    }
+    if extra.pending { fail bad_tar("empty header") }
+    budget.archive_depth += 1
+    members
+}
+
+/// Checks the member against the limits, and charges it to `budget`. `paid` says that the archive
+/// came out of `decompress`, which has charged for all of it.
+pub fn TarMember.charge(m: TarMember, paid: bool, mut budget: markitdown.core.Budget) fails { markitdown.core.Error } {
+    budget.check()?
+    if m.size > budget.archive.max_member_bytes { fail budget.exceeded("Archive member size limit exceeded: ${py_repr(m.name)}") }
+    if !paid { spend(m.size, mut budget)? }
+}
+
+/// The size in whole blocks.
+priv fn round_up(size: u64) -> u64
+    requires size <= 0x7FFF_FFFF_FFFF_FFFF
+    ensures { r => r >= size && r - size < BLOCK }
+{
+    (size + (BLOCK - 1)) / BLOCK * BLOCK
+}
+
+/// The `size` bytes at `at`, after checking that all their blocks are there.
+priv fn tar_body(data: [u8], at: u64, size: u64) -> [u8] fails { markitdown.core.Error }
+    requires at <= data.len()
+    ensures { r => r.len() == size }
+{
+    let left = data.len() - at
+    if size > left || round_up(size) > left { fail bad_tar("unexpected end of data") }
+    data[at..at + size]
+}
+
+priv fn is_blank(block: [u8]) -> bool {
+    for b in block { if b != 0 { return false } }
+    true
+}
+
+/// Whether the sum of the header's bytes is the one it holds. Some old programs added them up as
+/// signed numbers.
+priv fn has_checksum(header: [u8]) -> bool
+    requires header.len() == BLOCK
+{
+    let .Some(stored) = (try tar_number(header[148..156])).ok() else { return false }
+    let sum: u64 = 0
+    let high: u64 = 0
+    for i in 0..BLOCK {
+        let b: u8 = if i >= 148 && i < 156 { ' ' } else { header[i] }
+        sum += b.to_u64()
+        if b >= 0x80 { high += 256 }
+    }
+    stored == sum || (high <= sum && stored == sum - high)
+}
+
+/// `nti`: a number in octal, or after a byte 0x80 in binary. Negative ones fail, as no size or
+/// checksum is one.
+priv fn tar_number(field: [u8]) -> u64 fails { markitdown.core.Error }
+    requires field.len() == 8 || field.len() == 12
+    ensures { r => r <= 0x7FFF_FFFF_FFFF_FFFF }
+{
+    let n: u64 = 0
+    if field[0] == 0x80 {
+        for b in field[1..] {
+            if n >> 55 != 0 { fail bad_tar("invalid header") }
+            n = (n << 8) | b.to_u64()
+        }
+        return n
+    }
+    let ended = false
+    let digits = false
+    for b in field {
+        if b == 0 { break }
+        if b == ' ' {
+            ended = digits
+            continue
+        }
+        if ended || b < '0' || b > '7' { fail bad_tar("invalid header") }
+        digits = true
+        n = n * 8 + (b - '0').to_u64()
+    }
+    n
+}
+
+/// `nts`: text up to its first NUL.
+priv fn tar_text(field: [u8]) -> str {
+    let end: u64 = 0
+    while end < field.len() && field[end] != 0 { end += 1 }
+    std.text.from_utf8_lossy(field[..end])
+}
+
+/// The name in the header itself. Only POSIX headers have a first part apart; GNU keeps times there.
+priv fn header_name(header: [u8]) -> str
+    requires header.len() == BLOCK
+{
+    let name = tar_text(header[..100])
+    if !header[257..].starts_with(b"ustar\x00") || header[345] == 0 { return name }
+    let prefix = tar_text(header[345..500])
+    "$prefix/$name"
+}
+
+/// `_proc_pax`: records of the form `<length> <key>=<value>\n`, where the length counts all of it.
+priv fn read_pax(body: [u8], mut extra: TarExtra) fails { markitdown.core.Error } {
+    let path: Option<str> = .None
+    let size: Option<u64> = .None
+    let at: u64 = 0
+    while at < body.len() && body[at] != 0 {
+        let digits = at
+        let record = decimal(body, mut digits)
+        if digits == at || digits >= body.len() || body[digits] != ' ' || record > body.len() - at { fail bad_tar("invalid header") }
+        let end = at + record
+        let key_end = digits + 1
+        while key_end < end && body[key_end] != '=' { key_end += 1 }
+        if key_end >= end || key_end == digits + 1 || body[end - 1] != '\n' { fail bad_tar("invalid header") }
+        let key = body[digits + 1..key_end]
+        let value = body[key_end + 1..end - 1]
+        if key.eq(b"path") {
+            let length = value.len()
+            while length > 0 && value[length - 1] == '/' { length -= 1 }
+            path = .Some(std.text.from_utf8_lossy(value[..length]))
+        } else if key.eq(b"size") {
+            let used: u64 = 0
+            size = .Some(decimal(value, mut used))
+            if used == 0 || used != value.len() { fail bad_tar("invalid header") }
+        } else if key.starts_with(b"GNU.sparse.") {
+            extra.sparse = true
+        }
+        at = end
+    }
+    if extra.name is .None { extra.name = path }
+    if extra.size is .None { extra.size = size }
+}
+
+/// The digits at `at`, which moves past them. A number that is too large stays at the largest.
+priv fn decimal(d: [u8], mut at: u64) -> u64
+    requires at <= d.len()
+    ensures { _ => at <= d.len() }
+{
+    let n: u64 = 0
+    while at < d.len() && d[at] >= '0' && d[at] <= '9' {
+        n = n.saturating_mul(10).saturating_add((d[at] - '0').to_u64())
+        at += 1
+    }
+    n
+}

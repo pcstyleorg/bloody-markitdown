@@ -1,0 +1,84 @@
+namespace markitdown.archive
+
+// The formats that compress a single file. Each reader checks what Python's `gzip`, `bz2` and
+// `lzma` check, and fails with the exception that reading such a file with them raises.
+
+/// The output would pass the most a reader was allowed to write.
+@derive(Copy, Eq, Show)
+priv struct Full {}
+
+priv const GZIP_CRC: u8 = 2
+priv const GZIP_EXTRA: u8 = 4
+priv const GZIP_NAME: u8 = 8
+priv const GZIP_COMMENT: u8 = 16
+
+priv fn cut_short() -> markitdown.core.Error {
+    markitdown.core.failed("EOFError", "Compressed file ended before the end-of-stream marker was reached")
+}
+
+/// Where the byte after the next NUL is, or the end of `data`.
+priv fn past_nul(data: [u8], from: u64) -> u64
+    requires from <= data.len()
+    ensures { r => r >= from && r <= data.len() }
+{
+    for i in from..data.len() {
+        if data[i] == 0 { return i + 1 }
+    }
+    data.len()
+}
+
+/// `_read_gzip_header`: where the compressed data of the member at `start` begins.
+priv fn gzip_header(data: [u8], start: u64) -> u64 fails { markitdown.core.Error }
+    requires start <= data.len()
+    ensures { r => r > start && r <= data.len() }
+{
+    let n = data.len()
+    let magic = data[start..std.num.min<u64>(start + 2, n)]
+    if magic.len() < 2 || magic[0] != 0x1F || magic[1] != 0x8B {
+        fail markitdown.core.failed("BadGzipFile", "Not a gzipped file (${py_bytes_repr(magic)})")
+    }
+    if n - start < 10 { fail cut_short() }
+    if data[start + 2] != 8 { fail markitdown.core.failed("BadGzipFile", "Unknown compression method") }
+    let flags = data[start + 3]
+    let at = start + 10
+    if flags & GZIP_EXTRA != 0 {
+        if n - at < 2 { fail cut_short() }
+        let size = le16(data, at).to_u64()
+        at += 2
+        if n - at < size { fail cut_short() }
+        at += size
+    }
+    if flags & GZIP_NAME != 0 { at = past_nul(data, at) }
+    if flags & GZIP_COMMENT != 0 { at = past_nul(data, at) }
+    if flags & GZIP_CRC != 0 {
+        if n - at < 2 { fail cut_short() }
+        at += 2
+    }
+    at
+}
+
+/// `gzip.open(data).read()` onto the end of `out`, which may grow to `max` bytes.
+priv fn gunzip(data: [u8], max: u64, mut out: Vec<u8>) fails { markitdown.core.Error, Full }
+    requires out.len() <= max
+{
+    let z = inflater_new()
+    let at: u64 = 0
+    while at < data.len() {
+        let start = out.len()
+        z_restart(mut z, gzip_header(data, at)?, start)
+        let stop = z_run(mut z, data, data.len(), max - start, mut out) catch {
+            ZError { message } => fail markitdown.core.failed("error", "Error -3 while decompressing data: $message"),
+        }
+        if stop is .OutputFull { fail Full {} }
+        if stop is .NeedInput { fail cut_short() }
+        at = z_taken(z)
+        if data.len() - at < 8 { fail cut_short() }
+        let crc = std.hash.crc32(out.view_of()[start..])
+        let stored = le32(data, at)
+        if stored != crc { fail markitdown.core.failed("BadGzipFile", "CRC check failed 0x${hex(stored.to_u64())} != 0x${hex(crc.to_u64())}") }
+        if le32(data, at + 4) != (out.len() - start).to_u32() { fail markitdown.core.failed("BadGzipFile", "Incorrect length of data produced") }
+        at += 8
+        // Zeros may fill the space between members and after the last one.
+        while at < data.len() && data[at] == 0 { at += 1 }
+    }
+}

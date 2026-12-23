@@ -1,0 +1,82 @@
+namespace markitdown
+
+// testdata/archive/tree.md is what the original prints for tree.zip. The tar files there called
+// tree hold the same members.
+
+priv fn named(name: str) -> markitdown.core.StreamInfo {
+    markitdown.core.StreamInfo { extension: .Some(markitdown.core.splitext(name)), filename: .Some(name.clone()) }
+}
+
+test "a tar file prints what a ZIP file of the same members does" {
+    provide { std.sys.Host } {
+        let md = MarkItDown.new()
+        let want = std.sys.Fs.read_text("testdata/archive/tree.md")?
+        assert convert_alone(md, std.sys.Fs.read("testdata/archive/tree.zip")?, named("tree.zip"))? == want
+        for name in ["tree.tgz", "tree.tar.xz"] {
+            let got = convert_alone(md, std.sys.Fs.read("testdata/archive/$name")?, named(name))?
+            assert got == want.replace("Content from the zip file `tree.zip`", "Content from the tar file `$name`")
+        }
+        assert convert_alone(md, std.sys.Fs.read("testdata/archive/tree.tgz")?, markitdown.core.StreamInfo {})?.starts_with("Content from the tar file `(unknown)`:\n\n## File: docs/page.html\n\n# Title\n")
+    }
+}
+
+test "archives and compressed files in a tar are read, and a damaged one is left out" {
+    provide { std.sys.Host } {
+        let page = "## File: page.html.gz\n\n# Title\n\nSome **words**."
+        let table = "## File: deep.tar\n\nContent from the tar file `deep.tar`:\n\n## File: table.csv.xz\n\n| name | note |\n| --- | --- |\n| za鄴單 | a, b |"
+        let data = std.sys.Fs.read("testdata/archive/nested.tar.bz2")?
+        assert convert_alone(MarkItDown.new(), data, named("nested.tar.bz2"))? == "Content from the tar file `nested.tar.bz2`:\n\n$page\n\n$table"
+        // The original reads none of this, so nothing may read it where only its formats are on.
+        assert (try convert_alone(MarkItDown { enable_added: false }, data, named("nested.tar.bz2"))) is .Err(markitdown.core.Error.Unsupported(_))
+        let zip = zipped([("nested.tar.bz2", data), ("a.txt", b"a")])?
+        assert convert_alone(MarkItDown.new(), zip, archive_info("o.zip"))? == "Content from the zip file `o.zip`:\n\n## File: a.txt\n\na"
+    }
+}
+
+test "a compressed file is known by its name without the last extension" {
+    let info = markitdown.core.StreamInfo {
+        mimetype: .Some("application/gzip")
+        extension: .Some(".gz")
+        charset: .Some("cp1250")
+        filename: .Some("report.pdf.gz")
+        local_path: .Some("a.gz/report.pdf.gz")
+        url: .Some("https://x.org/report.pdf.gz?raw=1")
+    }
+    assert inner_info(info) == markitdown.core.StreamInfo {
+        extension: .Some(".pdf")
+        charset: .Some("cp1250")
+        filename: .Some("report.pdf")
+        local_path: .Some("a.gz/report.pdf")
+        url: .Some("https://x.org/report.pdf.gz?raw=1")
+    }
+    assert inner_info(markitdown.core.StreamInfo { extension: .Some(".gz") }) == markitdown.core.StreamInfo {}
+    assert inner_info(named("notes")) == named("notes")
+}
+
+test "a bomb and files packed too deep stop at the limit" {
+    provide { std.sys.Host } {
+        let bomb = std.compress.gzip.compress(Vec.filled<u8>(8_000_000, 0))
+        let limit = "Archive compression ratio limit exceeded: 'a.txt.gz'"
+        assert (try convert_alone(MarkItDown.new(), bomb, named("a.txt.gz"))) == .Err(markitdown.core.Error.Limit(limit))
+        let unknown = markitdown.core.StreamInfo {}
+        let deep: Vec<u8> = b"hello"
+        for _ in 0..16 { deep = std.compress.gzip.compress(deep) }
+        assert convert_alone(MarkItDown.new(), deep, unknown)? == "hello"
+        deep = std.compress.gzip.compress(deep)
+        assert (try convert_alone(MarkItDown.new(), deep, unknown)) == .Err(markitdown.core.Error.Limit("Archive nesting depth limit exceeded"))
+    }
+}
+
+test "damaged tar and compressed files convert or fail" {
+    provide { std.sys.Host } {
+        for name in ["tree.tgz", "tree.tar.xz", "nested.tar.bz2", "gnu.tar.gz"] {
+            let packed = std.sys.Fs.read("testdata/archive/$name")?
+            let tar = markitdown.archive.decompress(packed, name, mut markitdown.core.Budget.new())?
+            verify.property(.{ name: name.clone(), seed: 7, trials: 15 }) { mut t =>
+                let data = if t.pick(4) == 0 { damage(mut t, packed) } else { damage(mut t, tar) }
+                let _ = (try convert_alone(MarkItDown.new(), data, named(name))).is_ok()
+                true
+            }
+        }
+    }
+}

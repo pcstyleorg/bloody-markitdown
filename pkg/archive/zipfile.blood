@@ -67,7 +67,10 @@ pub fn Reader.read_plain(r: Reader, i: u64, max_bytes: u64, mut budget: markitdo
 
 /// `zlib.decompressobj(-15).decompress(packed, MAX_STEP)`: keeps the first `keep` bytes in `out`,
 /// and answers whether the stream ended. Damage after them still counts.
-priv fn inflate_whole(packed: [u8], keep: u64, mut out: Vec<u8>) -> bool fails { markitdown.core.Error } {
+priv fn inflate_whole(packed: [u8], keep: u64, mut out: Vec<u8>) -> bool fails { markitdown.core.Error }
+    requires out.len() <= keep
+    ensures { _ => out.len() <= keep }
+{
     let z = inflater_new()
     let window: Vec<u8> = []
     let produced: u64 = 0

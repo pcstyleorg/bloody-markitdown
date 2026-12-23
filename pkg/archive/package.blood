@@ -1,5 +1,6 @@
 /// `markitdown.archive`: ZIP reading, both as MarkItDown does it, charging every member to the
 /// conversion's budget, and as Python's `zipfile` does it.
+/// Also tar files, and single files compressed with gzip, bzip2 or xz, which MarkItDown refuses.
 Package {
     name: "markitdown.archive"
     src: "."

@@ -1,0 +1,290 @@
+/// Properties of the compressed formats and of tar, over files that these tests write themselves.
+namespace markitdown.archive
+
+priv fn put_le(mut out: Vec<u8>, value: u64, bytes: u64) {
+    for i in 0..bytes { out.push((value >> (i * 8)).to_u8()) }
+}
+
+/// A few kilobytes at most, with repeats in it.
+priv fn drawn(mut t: std.Tape) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..t.pick(4) {
+        let piece = t.bytes(40)
+        for _ in 0..t.pick(30) + 1 { out.push_bytes(piece) }
+    }
+    out
+}
+
+/// Reads as `decompress` does with the usual limits, `.None` for a failure.
+priv fn unpacked(data: [u8]) -> Option<Vec<u8>> {
+    let b = markitdown.core.Budget.new()
+    let read = try decompress(data, "", mut b)
+    if read is .Ok(got) { .Some(got.clone()) } else { .None }
+}
+
+/// A gzip member of stored blocks, with the optional parts that `flags` asks for.
+priv fn stored_gzip(mut t: std.Tape, data: [u8]) -> Vec<u8> {
+    let flags = t.pick(32)
+    let out: Vec<u8> = [0x1F, 0x8B, 8, flags.to_u8()]
+    for _ in 0..6 { out.push(t.draw<u8>()) }
+    if flags & 4 != 0 {
+        let extra = t.bytes(20)
+        put_le(mut out, extra.len(), 2)
+        out.push_bytes(extra)
+    }
+    if flags & 8 != 0 { out.push_bytes(b"a name\x00") }
+    if flags & 16 != 0 { out.push_bytes(b"\x00") }
+    if flags & 2 != 0 { put_le(mut out, t.pick(65_536), 2) }
+    let at: u64 = 0
+    loop {
+        let size = std.num.min<u64>(t.pick(3000), data.len() - at)
+        // The bits of a stored block's header after the first three do not matter.
+        out.push((t.pick(32) * 8 + (if at + size == data.len() { 1 } else { 0 })).to_u8())
+        put_le(mut out, size, 2)
+        put_le(mut out, 65_535 - size, 2)
+        out.push_bytes(data[at..at + size])
+        at += size
+        if at == data.len() { break }
+    }
+    put_le(mut out, std.hash.crc32(data).to_u64(), 4)
+    put_le(mut out, data.len(), 4)
+    out
+}
+
+priv fn slow_crc64(data: [u8]) -> u64 {
+    let c = std.u64.MAX
+    for b in data {
+        c = c ^ b.to_u64()
+        for _ in 0..8 { c = if c & 1 == 1 { (c >> 1) ^ 0xC96C_5795_D787_0F42 } else { c >> 1 } }
+    }
+    ~c
+}
+
+priv fn put_number(mut out: Vec<u8>, value: u64) {
+    let left = value
+    while left >= 128 {
+        out.push((left & 127).to_u8() | 128)
+        left = left >> 7
+    }
+    out.push(left.to_u8())
+}
+
+priv fn pad(mut out: Vec<u8>) { while out.len() % 4 != 0 { out.push(0) } }
+
+/// An xz stream whose LZMA2 chunks are all stored, in as many blocks as are drawn.
+priv fn stored_xz(mut t: std.Tape, data: [u8], check: u8) -> Vec<u8> {
+    let out: Vec<u8> = b"\xFD7zXZ\x00"
+    let flags: Vec<u8> = [0, check]
+    out.push_bytes(flags)
+    put_le(mut out, std.hash.crc32(flags).to_u64(), 4)
+    let index: Vec<u8> = []
+    let blocks: u64 = 0
+    let at: u64 = 0
+    while at < data.len() {
+        let end = at + std.num.min<u64>(t.pick(4000) + 1, data.len() - at)
+        let body: Vec<u8> = []
+        let first = true
+        let from = at
+        while from < end {
+            let size = std.num.min<u64>(t.pick(2000) + 1, end - from)
+            body.push(if first || t.pick(4) == 0 { 1 } else { 2 })
+            body.push(((size - 1) >> 8).to_u8())
+            body.push(((size - 1) & 0xFF).to_u8())
+            body.push_bytes(data[from..from + size])
+            from += size
+            first = false
+        }
+        body.push(0)
+        let sized = t.bool()
+        let header: Vec<u8> = [0, if sized { 0xC0 } else { 0 }]
+        if sized {
+            put_number(mut header, body.len())
+            put_number(mut header, end - at)
+        }
+        header.push_bytes([0x21, 1, t.pick(41).to_u8()])
+        pad(mut header)
+        for _ in 0..t.pick(3) * 4 { header.push(0) }
+        header[0] = (header.len() / 4).to_u8()
+        put_le(mut header, std.hash.crc32(header).to_u64(), 4)
+        let unpadded = header.len() + body.len()
+        out.push_bytes(header)
+        out.push_bytes(body)
+        pad(mut out)
+        let piece = data[at..end]
+        let before = out.len()
+        match check {
+            1 => put_le(mut out, std.hash.crc32(piece).to_u64(), 4),
+            4 => put_le(mut out, slow_crc64(piece), 8),
+            10 => out.push_bytes(std.crypto.sha256(piece)),
+            // No program knows this check, so nothing looks at it.
+            7 => for _ in 0..16 { out.push(t.draw<u8>()) },
+            _ => {},
+        }
+        put_number(mut index, unpadded + out.len() - before)
+        put_number(mut index, end - at)
+        blocks += 1
+        at = end
+    }
+    let tail: Vec<u8> = [0]
+    put_number(mut tail, blocks)
+    tail.push_bytes(index)
+    pad(mut tail)
+    put_le(mut tail, std.hash.crc32(tail).to_u64(), 4)
+    out.push_bytes(tail)
+    let footer: Vec<u8> = []
+    put_le(mut footer, tail.len() / 4 - 1, 4)
+    footer.push_bytes(flags)
+    put_le(mut out, std.hash.crc32(footer).to_u64(), 4)
+    out.push_bytes(footer)
+    out.push_bytes(b"YZ")
+    out
+}
+
+test "stored gzip members read back, and a changed byte never gives other contents" {
+    verify.property(.{ name: "gzip", seed: 5, trials: 300 }) { mut t =>
+        let plain: Vec<u8> = []
+        let file: Vec<u8> = []
+        for _ in 0..t.pick(3) + 1 {
+            let data = drawn(mut t)
+            file.push_bytes(stored_gzip(mut t, data))
+            for _ in 0..t.pick(3) { file.push(0) }
+            plain.push_bytes(data)
+        }
+        let whole = unpacked(file) == .Some(plain.clone())
+        file[t.pick(file.len())] ^= t.pick(255).to_u8() + 1
+        let got = unpacked(file)
+        whole && (got is .None || got == .Some(plain))
+    }
+}
+
+test "stored xz blocks read back, and a changed byte or a cut end never gives other contents" {
+    let checks: [u8; 5] = [1, 4, 10, 0, 7]
+    verify.property(.{ name: "xz", seed: 6, trials: 300 }) { mut t =>
+        let plain: Vec<u8> = []
+        let file: Vec<u8> = []
+        for _ in 0..t.pick(3) + 1 {
+            let data = drawn(mut t)
+            file.push_bytes(stored_xz(mut t, data, checks[t.pick(5)]))
+            for _ in 0..t.pick(3) * 4 { file.push(0) }
+            plain.push_bytes(data)
+        }
+        let data = drawn(mut t)
+        let one = stored_xz(mut t, data, checks[t.pick(3)])
+        let cut = unpacked(one[..t.pick(one.len() - 1) + 1])
+        one[t.pick(one.len())] ^= t.pick(255).to_u8() + 1
+        unpacked(file) == .Some(plain) && cut is .None && unpacked(one) is .None
+    }
+}
+
+/// Three texts, and what Python's `gzip`, `bz2` and `lzma` make of them.
+priv fn streams() -> Vec<(Vec<u8>, [str; 3])> {
+    [
+        (b"", ["1f8b08000000000002ff03000000000000000000", "425a683917724538509000000000", "fd377a585a000004e6d6b446000000001cdf44211fb6f37d010000000004595a"]),
+        (std.bytes.of_str(std.text.repeat("banana ", 9)), ["1f8b08000000000002ff4b4acc03428524322900ac243fc63f000000", "425a683931415926535994255bfe000016110040003001200030cd340a547a7a323468c8e17724538509094255bfe0", "fd377a585a000004e6d6b4460200210116000000742fe5a3e0003e000c5d0031184a2bfebcd3eaf0a60000006c8f8f20fa301c3b0001283fbc36bdcb1fb6f37d010000000004595a"]),
+        (std.bytes.of_str(std.text.repeat("a", 300)), ["1f8b08000000000002ff4b4c1c05c40200091997892c010000", "425a6839314159265359a74ae11b0000029100802020000008200020aa6d4198c5478bb9229c284853a5708d80", "fd377a585a000004e6d6b4460200210116000000742fe5a3e0012b00085d0030effbb7bfee000000db4e9b051b3a964c000124ac02000000e129b640b1c467fb020000000004595a"]),
+    ]
+}
+
+test "streams in any order read as their texts in that order" {
+    verify.property(.{ name: "streams", seed: 7, trials: 200 }) { mut t =>
+        let texts = streams()
+        let kind = t.pick(3)
+        let plain: Vec<u8> = []
+        let file: Vec<u8> = []
+        for _ in 0..t.pick(5) + 1 {
+            let (text, packed) = texts[t.pick(3)]
+            plain.push_bytes(text)
+            file.push_bytes(std.enc.hex_decode_vec(packed[kind]) ?? [])
+        }
+        unpacked(file) == .Some(plain)
+    }
+}
+
+priv fn put_octal(mut block: Vec<u8>, at: u64, digits: u64, value: u64) {
+    for i in 0..digits { block[at + digits - 1 - i] = '0' + ((value >> (i * 3)) & 7).to_u8() }
+}
+
+/// A header and the contents after it, filled up to whole blocks.
+priv fn put_member(mut out: Vec<u8>, name: str, kind: u8, data: [u8], size: u64) {
+    let block: Vec<u8> = []
+    block.resize_u8(512, 0)
+    let bytes = std.bytes.of_str(name)
+    for i in 0..std.num.min<u64>(bytes.len(), 100) { block[i] = bytes[i] }
+    put_octal(mut block, 124, 11, size)
+    for i in 148..156 { block[i] = ' ' }
+    block[156] = kind
+    let sum: u64 = 0
+    for b in block { sum += b.to_u64() }
+    put_octal(mut block, 148, 6, sum)
+    block[154] = 0
+    out.push_bytes(block)
+    out.push_bytes(data)
+    while out.len() % 512 != 0 { out.push(0) }
+}
+
+priv fn pax_record(key: str, value: str) -> str {
+    let rest = " $key=$value\n"
+    let size = rest.len() + 1
+    while rest.len() + "$size".len() != size { size += 1 }
+    "$size$rest"
+}
+
+test "drawn tar files give their members, and a changed header never adds or renames one" {
+    verify.property(.{ name: "tar", seed: 8, trials: 300 }) { mut t =>
+        let want: Vec<(str, Vec<u8>)> = []
+        let file: Vec<u8> = []
+        let headers: Vec<u64> = []
+        for i in 0..t.pick(5) + 1 {
+            let data = t.bytes(1200)
+            let name = std.text.repeat("n", t.pick(200) + 1)
+            name.push("$i.txt")
+            headers.push(file.len())
+            match t.pick(6) {
+                // Things without contents, whatever they say their size is.
+                0 => {
+                    put_member(mut file, name, '1' + t.pick(6).to_u8(), [], t.pick(2000))
+                    continue
+                },
+                1 => {
+                    put_member(mut file, "././@LongLink", 'L', std.bytes.of_str("$name\u{0}"), name.len() + 1)
+                    put_member(mut file, "short", '0', data, data.len())
+                },
+                2 => {
+                    // The header itself says 0, as it does for a size of 8 GB and more.
+                    let records = pax_record("mtime", "1.5")
+                    records.push(pax_record("path", name))
+                    records.push(pax_record("size", "${data.len()}"))
+                    put_member(mut file, "PaxHeaders/x", 'x', std.bytes.of_str(records), records.len())
+                    put_member(mut file, "short", '0', data, 0)
+                },
+                3 => {
+                    // A default for all members, and a kind that nothing knows.
+                    put_member(mut file, "g", 'g', std.bytes.of_str(pax_record("comment", "x")), 13)
+                    put_member(mut file, "other", 'V', data, data.len())
+                    continue
+                },
+                _ => {
+                    name = "$i.txt"
+                    put_member(mut file, name, if t.bool() { '0' } else { 0 }, data, data.len())
+                },
+            }
+            want.push((name, data))
+        }
+        for _ in 0..1024 { file.push(0) }
+        let ok = true
+        let b = markitdown.core.Budget.new()
+        let read = try open_tar(file, mut b)
+        if read is .Ok(members) {
+            ok = members.len() == want.len()
+            for i in 0..std.num.min<u64>(members.len(), want.len()) {
+                let m = members[i]
+                ok = ok && m.name == want[i].0 && file[m.start..m.start + m.size].eq(want[i].1)
+            }
+        } else { ok = false }
+        // The checksum finds any one changed byte of a header.
+        let header = headers[t.pick(headers.len())]
+        file[header + t.pick(148)] ^= t.pick(255).to_u8() + 1
+        let again = markitdown.core.Budget.new()
+        ok && (try open_tar(file, mut again)) is .Err(_)
+    }
+}

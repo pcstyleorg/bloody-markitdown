@@ -51,7 +51,9 @@ priv fn decode_utf8(data: [u8]) -> str fails { markitdown.core.Error } {
     std.text.from_utf8_lossy(data)
 }
 
-priv fn utf8_error(data: [u8], start: u64, end: u64, reason: str) -> markitdown.core.Error {
+priv fn utf8_error(data: [u8], start: u64, end: u64, reason: str) -> markitdown.core.Error
+    requires start <= end && end < data.len()
+{
     let m = "'utf-8' codec can't decode "
     if start == end {
         m.push("byte 0x")
@@ -63,19 +65,26 @@ priv fn utf8_error(data: [u8], start: u64, end: u64, reason: str) -> markitdown.
     markitdown.core.failed("UnicodeDecodeError", m)
 }
 
-priv fn hex_digit(v: u64) -> str {
+priv fn hex_digit(v: u64) -> str
+    requires v < 16
+    ensures { s => s.len() == 1 }
+{
     let c: u32 = if v < 10 { '0' + v.to_u32() } else { 'a' + v.to_u32() - 10 }
     std.text.from_scalar(c)
 }
 
-priv fn hex2(b: u8) -> str {
+priv fn hex2(b: u8) -> str
+    ensures { s => s.len() == 2 }
+{
     let s = hex_digit((b >> 4).to_u64())
     s.push(hex_digit((b & 15).to_u64()))
     s
 }
 
 /// `'%x' % v`.
-priv fn hex(v: u64) -> str {
+priv fn hex(v: u64) -> str
+    ensures { s => s.len() >= 1 && s.len() <= 16 }
+{
     if v == 0 { return "0" }
     let digits: Vec<str> = []
     let x = v
