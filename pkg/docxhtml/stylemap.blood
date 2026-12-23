@@ -32,75 +32,41 @@ priv enum HtmlPath {
 @derive(Eq, Show)
 priv struct Style { matcher: Matcher, path: HtmlPath }
 
-/// The style map mammoth adds after the caller's (`mammoth/options.py`).
-const DEFAULT_STYLE_MAP: str = """
-    p.Heading1 => h1:fresh
-    p.Heading2 => h2:fresh
-    p.Heading3 => h3:fresh
-    p.Heading4 => h4:fresh
-    p.Heading5 => h5:fresh
-    p.Heading6 => h6:fresh
-    p[style-name='Heading 1'] => h1:fresh
-    p[style-name='Heading 2'] => h2:fresh
-    p[style-name='Heading 3'] => h3:fresh
-    p[style-name='Heading 4'] => h4:fresh
-    p[style-name='Heading 5'] => h5:fresh
-    p[style-name='Heading 6'] => h6:fresh
-    p[style-name='heading 1'] => h1:fresh
-    p[style-name='heading 2'] => h2:fresh
-    p[style-name='heading 3'] => h3:fresh
-    p[style-name='heading 4'] => h4:fresh
-    p[style-name='heading 5'] => h5:fresh
-    p[style-name='heading 6'] => h6:fresh
-
-    # Apple Pages
-    p.Heading => h1:fresh
-    p[style-name='Heading'] => h1:fresh
-
-    r[style-name='Strong'] => strong
-
-    p[style-name='footnote text'] => p:fresh
-    r[style-name='footnote reference'] =>
-    p[style-name='endnote text'] => p:fresh
-    r[style-name='endnote reference'] =>
-    p[style-name='annotation text'] => p:fresh
-    r[style-name='annotation reference'] =>
-
-    # LibreOffice
-    p[style-name='Footnote'] => p:fresh
-    r[style-name='Footnote anchor'] =>
-    p[style-name='Endnote'] => p:fresh
-    r[style-name='Endnote anchor'] =>
-
-    p:unordered-list(1) => ul > li:fresh
-    p:unordered-list(2) => ul|ol > li > ul > li:fresh
-    p:unordered-list(3) => ul|ol > li > ul|ol > li > ul > li:fresh
-    p:unordered-list(4) => ul|ol > li > ul|ol > li > ul|ol > li > ul > li:fresh
-    p:unordered-list(5) => ul|ol > li > ul|ol > li > ul|ol > li > ul|ol > li > ul > li:fresh
-    p:ordered-list(1) => ol > li:fresh
-    p:ordered-list(2) => ul|ol > li > ol > li:fresh
-    p:ordered-list(3) => ul|ol > li > ul|ol > li > ol > li:fresh
-    p:ordered-list(4) => ul|ol > li > ul|ol > li > ul|ol > li > ol > li:fresh
-    p:ordered-list(5) => ul|ol > li > ul|ol > li > ul|ol > li > ul|ol > li > ol > li:fresh
-
-    r[style-name='Hyperlink'] =>
-
-    p[style-name='Normal'] => p:fresh
-
-    # Apple Pages
-    p.Body => p:fresh
-    p[style-name='Body'] => p:fresh
-    """
-
-/// `options.read_options`: the caller's rules, then the default ones. Lines mammoth does not
-/// understand are left out; mammoth records a warning for each, which no output shows.
-priv fn style_rules(style_map: str) -> Vec<Style> {
-    let rules = read_style_map(style_map)
-    rules.append_move(read_style_map(DEFAULT_STYLE_MAP))
-    rules
+/// Goes into the elements that mammoth's own rules (`mammoth/options.py`) give a paragraph.
+priv fn enter_paragraph(mut w: Writer, p: markitdown.docxread.Paragraph) {
+    let id = p.style_id ?? ""
+    let name = if p.style_name is .Some(n) { py_upper(n) } else { "" }
+    let level: u8 = heading_level(id, "Heading") ?? heading_level(name, "HEADING ") ?? if id == "Heading" || name == "HEADING" { '1' } else { 0 }
+    if level > 0 {
+        enter(mut w, plain_tag("h${char_str(level.to_u32())}", []))
+        return
+    }
+    let note = name is "FOOTNOTE TEXT" | "ENDNOTE TEXT" | "ANNOTATION TEXT" | "FOOTNOTE" | "ENDNOTE"
+    if !note && p.numbering is .Some(n) && n.level_index.len() == 1 && n.level_index >= "0" && n.level_index <= "4" {
+        // A list goes on in the item before it, of whatever kind the lists around it are.
+        for _ in '0'..n.level_index.byte(0) {
+            enter(mut w, Tag { name: "ul", other_names: ["ol"], collapsible: true })
+            enter(mut w, loose_tag("li", []))
+        }
+        enter(mut w, loose_tag(if n.is_ordered { "ol" } else { "ul" }, []))
+        enter(mut w, plain_tag("li", []))
+        return
+    }
+    enter(mut w, plain_tag("p", []))
 }
 
-/// `options._read_style_map`.
+/// The digit, if `text` is `before` and a digit from 1 to 6.
+priv fn heading_level(text: str, before: str) -> Option<u8> {
+    if text.len() != before.len() + 1 || !text.starts_with(before) { return .None }
+    let digit = text.byte(before.len())
+    if digit >= '1' && digit <= '6' { .Some(digit) } else { .None }
+}
+
+/// Whether mammoth's own rules make a run strong. They give no other run an element.
+priv fn is_strong(r: markitdown.docxread.Run) -> bool { r.style_name is .Some(name) && py_upper(name) == "STRONG" }
+
+/// `options._read_style_map`. Lines mammoth does not understand are left out; it records a warning
+/// for each, which no output shows.
 priv fn read_style_map(text: str) -> Vec<Style> {
     let out: Vec<Style> = []
     for raw in text.split("\n") {
@@ -445,8 +411,9 @@ priv fn parse_html_path(mut t: Tokens) -> HtmlPath fails { LineParse } {
 }
 
 priv fn parse_element(mut t: Tokens) -> Tag fails { LineParse } {
-    let names: Vec<str> = [parse_identifier(mut t)?]
-    while t.try_skip(.Symbol, "|") { names.push(parse_identifier(mut t)?) }
+    let name = parse_identifier(mut t)?
+    let other_names: Vec<str> = []
+    while t.try_skip(.Symbol, "|") { other_names.push(parse_identifier(mut t)?) }
     let attrs: Vec<(str, str)> = []
     loop {
         if t.is_next(.Symbol, "[") {
@@ -475,5 +442,5 @@ priv fn parse_element(mut t: Tokens) -> Tag fails { LineParse } {
         separator = .Some(parse_string(mut t)?)
         t.skip(.Symbol, ")")?
     }
-    Tag { names, attrs, collapsible: !fresh, separator }
+    Tag { name, other_names, attrs, collapsible: !fresh, separator }
 }

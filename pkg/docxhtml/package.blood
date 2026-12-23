@@ -3,6 +3,7 @@ Package {
     name: "markitdown.docxhtml"
     src: "."
     caps: []
+    test_deps: [Dep { name: "verify", source: .Blood }]
     deps: [
         Dep { name: "markitdown.core" }
         Dep { name: "markitdown.docxread" }
