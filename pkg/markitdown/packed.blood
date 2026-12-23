@@ -1,7 +1,6 @@
 namespace markitdown
 
-/// Converts a tar file as `convert_zip` does a ZIP file. The original reads neither tar files nor
-/// what is in them, so the formats that this port adds stay on for the members.
+/// Converts a tar file as `convert_zip` does a ZIP file.
 priv fn convert_tar(
     md: MarkItDown,
     data: [u8],

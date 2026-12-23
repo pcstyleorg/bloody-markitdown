@@ -1,8 +1,8 @@
 namespace markitdown
 
 /// `ZipConverter.convert`: every member that some converter reads, under its own heading. Members
-/// that nothing reads are left out, and so are the formats that the original does not know, which
-/// keeps the output the same as its own. Members and nested archives spend the same `budget`.
+/// that nothing reads are left out. Unlike the original, this also shows members in the formats that
+/// only this port reads. Members and nested archives spend the same `budget`.
 ///
 /// This lives beside the dispatcher because the two call each other.
 priv fn convert_zip(
@@ -29,7 +29,6 @@ priv fn convert_members(
     mut budget: markitdown.core.Budget,
     mut out: std.text.Builder,
 ) needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error } {
-    let original = MarkItDown { enable_added: false, ..md.clone() }
     for i in 0..archive.members.len() {
         budget.check()?
         let member = archive.members[i]
@@ -40,7 +39,7 @@ priv fn convert_members(
             filename: .Some(markitdown.core.basename(member.name).clone())
         }
         let bytes = archive.read_at(i, mut budget)?
-        let converted = convert_shared(original, bytes, info, opts, mut budget) catch {
+        let converted = convert_shared(md, bytes, info, opts, mut budget) catch {
             markitdown.core.Error.Unsupported(_) | markitdown.core.Error.AllFailed(_) => continue,
             e => fail e,
         }

@@ -25,3 +25,11 @@ Content from the zip file `inner.zip`:
 ## File: in.txt
 
 inside
+
+## File: t.tar.gz
+
+Content from the tar file `t.tar.gz`:
+
+## File: no.txt
+
+no

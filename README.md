@@ -12,7 +12,7 @@ It also reads formats that the original refuses:
 - `.tar` archives, and anything compressed with gzip, bzip2 or xz
 - GIF, WebP, TIFF, BMP, HEIC and AVIF pictures, and FLAC, Ogg, AAC, AIFF and WMA audio
 
-Those are tried only when all of the original's converters have declined or failed, so they change nothing about the files it can read. For the same reason they are off inside ZIP files, where the original skips them.
+Those are tried only when all of the original's converters have declined or failed, so they change nothing about the documents it can read. The exception is a ZIP file that holds such formats: the original leaves them out, and this port shows them.
 
 ## Download
 

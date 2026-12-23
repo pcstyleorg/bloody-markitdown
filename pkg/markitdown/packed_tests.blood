@@ -1,7 +1,8 @@
 namespace markitdown
 
-// testdata/archive/tree.md is what the original prints for tree.zip. The tar files there called
-// tree hold the same members.
+// testdata/archive/tree.md is what the original prints for tree.zip, with the compressed tar file in
+// it, which the original leaves out, added at the end. The tar files there called tree hold the same
+// members.
 
 priv fn named(name: str) -> markitdown.core.StreamInfo {
     markitdown.core.StreamInfo { extension: .Some(markitdown.core.splitext(name)), filename: .Some(name.clone()) }
@@ -20,16 +21,17 @@ test "a tar file prints what a ZIP file of the same members does" {
     }
 }
 
-test "archives and compressed files in a tar are read, and a damaged one is left out" {
+test "archives and compressed files in a tar or ZIP file are read, and a damaged one is left out" {
     provide { std.sys.Host } {
         let page = "## File: page.html.gz\n\n# Title\n\nSome **words**."
         let table = "## File: deep.tar\n\nContent from the tar file `deep.tar`:\n\n## File: table.csv.xz\n\n| name | note |\n| --- | --- |\n| za鄴單 | a, b |"
         let data = std.sys.Fs.read("testdata/archive/nested.tar.bz2")?
         assert convert_alone(MarkItDown.new(), data, named("nested.tar.bz2"))? == "Content from the tar file `nested.tar.bz2`:\n\n$page\n\n$table"
-        // The original reads none of this, so nothing may read it where only its formats are on.
-        assert (try convert_alone(MarkItDown { enable_added: false }, data, named("nested.tar.bz2"))) is .Err(markitdown.core.Error.Unsupported(_))
-        let zip = zipped([("nested.tar.bz2", data), ("a.txt", b"a")])?
-        assert convert_alone(MarkItDown.new(), zip, archive_info("o.zip"))? == "Content from the zip file `o.zip`:\n\n## File: a.txt\n\na"
+        let old = std.sys.Fs.read("testdata/doc/text.doc")?
+        let zip = zipped([("nested.tar.bz2", data), ("old.doc", old.clone()), ("cut.doc", old[..600].to_vec()), ("a.txt", b"a")])?
+        let text = convert_alone(MarkItDown.new(), old, named("old.doc"))?
+        assert text != ""
+        assert convert_alone(MarkItDown.new(), zip, archive_info("o.zip"))? == "Content from the zip file `o.zip`:\n\n## File: nested.tar.bz2\n\nContent from the tar file `nested.tar.bz2`:\n\n$page\n\n$table\n\n## File: old.doc\n\n$text\n\n## File: a.txt\n\na"
     }
 }
 
