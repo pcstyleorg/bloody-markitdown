@@ -49,8 +49,8 @@ priv fn header_labels(move row: Vec<Val>, height: u64, sheet: str) -> Vec<str> f
 /// a label that is no longer unique. (Where as many neighbours merged as the frame has rows,
 /// pandas prints whole columns as lists instead; this fails there too.)
 priv fn check_merged(names: Vec<Val>, labels: Vec<str>, height: u64, sheet: str) fails { markitdown.core.Error } {
-    let runs: std.BTreeMap<str, u64> = std.BTreeMap.new()
-    for label in labels { runs.insert(label.clone(), (runs.get_cloned(label) ?? 0) + 1) }
+    let runs: Map<str, u64> = Map.new()
+    for label in labels { runs.insert(label.clone(), (runs.lookup(label) ?? 0) + 1) }
     if runs.len() == labels.len() { return }
     let sorted = true
     let last = std.f64.NEG_INFINITY
@@ -66,7 +66,7 @@ priv fn check_merged(names: Vec<Val>, labels: Vec<str>, height: u64, sheet: str)
     }
     if !sorted { fail markitdown.core.failed("TypeError", "only integer scalar arrays can be converted to a scalar index (sheet: $sheet)") }
     for label in labels {
-        let run = runs.get_cloned(label) ?? 1
+        let run = runs.lookup(label) ?? 1
         if run > 1 { fail markitdown.core.failed("ValueError", "Length of values ($run) does not match length of index ($height) (sheet: $sheet)") }
     }
 }
@@ -104,17 +104,17 @@ priv fn mangle_dupe_names(move names: Vec<Val>, unnamed: Vec<bool>) -> Vec<Val> 
         if unnamed[i] { order.push(i) }
     }
     // How often each name stands in the row now, for `col in names`.
-    let present: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let present: Map<str, u64> = Map.new()
     for v in names {
         let key = hash_key(v)
-        let n = present.get_cloned(key) ?? 0
+        let n = present.lookup(key) ?? 0
         present.insert(key, n + 1)
     }
-    let counts: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let counts: Map<str, u64> = Map.new()
     for i in order {
         let old_key = hash_key(names[i])
         let key = old_key.clone()
-        let count = counts.get_cloned(key) ?? 0
+        let count = counts.lookup(key) ?? 0
         if count > 0 {
             let old = py_str(names[i])
             let text = ""
@@ -122,10 +122,10 @@ priv fn mangle_dupe_names(move names: Vec<Val>, unnamed: Vec<bool>) -> Vec<Val> 
                 counts.insert(old_key.clone(), count + 1)
                 text = "$old.$count"
                 key = "s$text"
-                count = if (present.get_cloned(key) ?? 0) > 0 { count + 1 } else { counts.get_cloned(key) ?? 0 }
+                count = if (present.lookup(key) ?? 0) > 0 { count + 1 } else { counts.lookup(key) ?? 0 }
             }
-            present.insert(old_key.clone(), (present.get_cloned(old_key) ?? 1) - 1)
-            present.insert(key.clone(), (present.get_cloned(key) ?? 0) + 1)
+            present.insert(old_key.clone(), (present.lookup(old_key) ?? 1) - 1)
+            present.insert(key.clone(), (present.lookup(key) ?? 0) + 1)
             names[i] = .Str(text)
         }
         counts.insert(move key, count + 1)
