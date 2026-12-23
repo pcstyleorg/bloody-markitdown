@@ -84,8 +84,9 @@ pub struct TableCell {
     pub vmerge: bool = false
 }
 
-/// An embedded picture. `data` is empty and `missing` holds the message of the exception
-/// `image.open()` raises when its part cannot be read, and `missing_error` that exception's name.
+/// An embedded picture, in `data` or in the archive that was read, as the member at `member`. When
+/// it has no part, `missing` holds the message of the exception `image.open()` raises, and
+/// `missing_error` that exception's name.
 /// mammoth raises it when it renders the image, except `ExternalFileAccessIsDisabledError` (a
 /// linked image), which is an `InvalidFileReferenceError` that mammoth's `visit_image` drops.
 @derive(Show)
@@ -93,6 +94,7 @@ pub struct Image {
     pub alt_text: Option<str> = .None
     pub content_type: Option<str> = .None
     pub data: Vec<u8> = []
+    pub member: Option<u64> = .None
     pub missing: Option<str> = .None
     pub missing_error: str = "KeyError"
 }

@@ -329,12 +329,14 @@ priv fn visit_image<E>(
             if img.alt_text is .Some(alt) {
                 if !alt.is_empty() { set_attr(mut attrs, "alt", alt) }
             }
-            let content_type = img.content_type ?? "None"
-            set_attr(mut attrs, "src", "data:$content_type;base64,${base64(img.data)}")
+            set_attr(mut attrs, "src", data_uri(img.content_type, img.data))
         },
     }
     [element("img", attrs, [])]
 }
+
+/// The `src` mammoth gives a picture.
+pub fn data_uri(content_type: Option<str>, data: [u8]) -> str { "data:${content_type ?? "None"};base64,${base64(data)}" }
 
 priv fn base64(data: [u8]) -> str {
     let n = std.enc.base64_encoded_len(data.len(), .Standard)

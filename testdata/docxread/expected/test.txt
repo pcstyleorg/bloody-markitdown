@@ -223,7 +223,7 @@ Document
       Text "Test Image:"
   Paragraph style_id=None style_name=None numbering=None alignment=None
     Run style_id=None style_name=None b=0 i=0 u=0 s=0 caps=0 smallcaps=0 va=baseline font=None highlight=None
-      Image alt="图形用户界面, 文本, 应用程序, 信件\n\nAI 生成的内容可能不正确。" content_type="image/png" len=117479 fnv=91270876
+      Image alt="图形用户界面, 文本, 应用程序, 信件  AI 生成的内容可能不正确。" content_type="image/png" len=117479 fnv=91270876
 Notes
 Comments
 StyleMap None

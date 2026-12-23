@@ -281,8 +281,16 @@ priv fn replacement(mut doc: markitdown.xmldom.Doc, id: u64, block: bool) -> u64
 /// bind fails here as it does in the original.
 priv fn omath_latex(doc: markitdown.xmldom.Doc, id: u64) -> str fails { markitdown.core.Error } {
     let source = std.bytes.Bytes.new()
-    source.push_str(MATH_ROOT_HEAD)
     write_xml(mut source, doc, id, .Soup, std.u64.MAX)
+    element_latex(source)?
+}
+
+/// The LaTeX of an `m:oMath` element given as XML. Fails where the original does, and where the
+/// element has prefixes that the template does not bind.
+pub fn element_latex(element: [u8]) -> str fails { markitdown.core.Error } {
+    let source = std.bytes.Bytes.new()
+    source.push_str(MATH_ROOT_HEAD)
+    source.push_bytes(element)
     source.push_str("</w:document>")
     let wrapped = markitdown.xmldom.parse_with(source, markitdown.xmldom.Options.element_tree()) catch { e => fail markitdown.core.failed("ParseError", e.message) }
     let .Some(math) = wrapped.child(wrapped.root, OMML_URI, "oMath") else { return "" }

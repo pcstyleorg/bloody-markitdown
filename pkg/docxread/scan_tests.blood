@@ -1,0 +1,131 @@
+namespace markitdown.docxread
+
+// `parse_whole` goes the way of the original, so it says what `scan` has to find.
+
+priv const OPENING: str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\" xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" xmlns:v=\"urn:schemas-microsoft-com:vml\">"
+
+priv const TAGS: [str; 16] = ["w:p", "w:r", "w:rPr", "w:t", "w:instrText", "w:tbl", "w:tc", "w:dstrike", "w:strike", "w:unknown", "v:shape", "mc:AlternateContent", "mc:Choice", "mc:Fallback", "m:r", "w:bookmarkStart"]
+
+/// Everything a tree says, without the order of attributes.
+priv fn shown(t: Tree) -> str {
+    let out = ""
+    for id in 0..t.nodes.len() {
+        let n = t.nodes[id]
+        out.push("${name_text(n.name)} ${n.end}")
+        if holds_text(n.name) {
+            out.push(" (${text_in(t, id)})")
+        } else {
+            for row in NAMES {
+                if attr(t, .Some(id), row.1) is .Some(v) { out.push(" ${row.0}=($v)") }
+            }
+        }
+        out.push("\n")
+    }
+    out
+}
+
+/// How `scan` does on a part: `same` as `parse_whole`, `gave up`, or what it got wrong.
+priv fn compared(part: [u8]) -> str {
+    let scanned = try scan(part.to_vec())
+    let read = try parse_whole("word/document.xml", part)
+    let whole = match read {
+        .Ok(t) => shown(t),
+        .Err(e) => show(e),
+    }
+    match scanned {
+        .Ok(.Err(_)) => "gave up",
+        .Ok(.Ok(t)) => if shown(t) == whole { "same" } else { "${std.text.from_utf8_lossy(part)}\n${shown(t)}\n$whole" },
+        .Err(e) => show(e),
+    }
+}
+
+priv fn draw_text(mut t: std.Tape) -> str {
+    let out = ""
+    for _ in 0..t.pick(4) {
+        out.push(["a", "é b", " ", "\n", "\r\n", "\t", "&amp;", "&#x41;", "&#8364;", "&lt;", "x\ry", "z&#13;&#10;", "&#9;", "']>\u{1F600}"][t.pick(14)])
+    }
+    out
+}
+
+priv fn draw_attributes(mut t: std.Tape) -> str {
+    let out = ""
+    for name in ["w:val", "w:type", "r:id", "title", "w:rsid", "xmlns:w", "xmlns", "xmlns:q"] {
+        if t.pick(5) > 0 { continue }
+        let quote = if t.pick(3) == 0 { "'" } else { "\"" }
+        let value = if name.starts_with("xmlns") {
+            // A namespace with two prefixes is not drawn: BeautifulSoup takes one of them for both,
+            // also where it stands for something else.
+            if name == "xmlns:w" { "http://schemas.openxmlformats.org/wordprocessingml/2006/main" } else if t.pick(2) == 0 { "urn:other" } else { "urn:another" }
+        } else {
+            draw_text(mut t).replace("'", "")
+        }
+        out.push("${[" ", "\n  "][t.pick(2)]}$name=$quote$value$quote")
+    }
+    out
+}
+
+priv fn draw_equation(mut t: std.Tape) -> str {
+    let one = "<m:oMath><m:r><m:t>${["x", "a&lt;b", "α"][t.pick(3)]}</m:t></m:r></m:oMath>"
+    match t.pick(3) {
+        0 => one,
+        1 => "<m:oMathPara><m:oMathParaPr/>$one<w:r><w:t>left out</w:t></w:r>$one</m:oMathPara>",
+        _ => "<w:p><w:r><w:t>so</w:t></w:r>$one</w:p>",
+    }
+}
+
+priv fn draw_nodes(mut t: std.Tape, depth: u64) -> str {
+    let out = ""
+    for _ in 0..t.pick(5) {
+        match t.pick(9) {
+            0 => out.push(draw_text(mut t)),
+            1 => out.push("<!-- <w:p> & -->"),
+            2 => out.push(draw_equation(mut t)),
+            _ => {
+                let tag = TAGS[t.pick(TAGS.len())]
+                let attributes = draw_attributes(mut t)
+                let inside = if tag == "w:t" || tag == "w:instrText" { draw_text(mut t) } else if depth == 0 { "" } else { draw_nodes(mut t, depth - 1) }
+                out.push(if inside == "" && t.pick(2) == 0 { "<$tag$attributes/>" } else { "<$tag$attributes>$inside</$tag >" })
+            },
+        }
+    }
+    out
+}
+
+priv fn draw_part(mut t: std.Tape) -> str { "$OPENING<w:body>${draw_nodes(mut t, 5)}</w:body></w:document>\n" }
+
+test "a drawn part scans to what the original reads" {
+    // The shortest that differs.
+    let differs = ""
+    verify.property(.{ name: "scan", seed: 11, trials: 600 }) { mut t =>
+        let found = compared(std.bytes.of_str(draw_part(mut t)))
+        if found != "same" && (differs == "" || found.len() < differs.len()) { differs = found }
+        true
+    }
+    assert differs == ""
+}
+
+test "a damaged part scans to what the original reads, or not at all" {
+    let differs = ""
+    verify.property(.{ name: "damaged", seed: 12, trials: 1500 }) { mut t =>
+        let text = draw_part(mut t)
+        let part: Vec<u8> = []
+        part.push_bytes(std.bytes.of_str(text))
+        for _ in 0..1 + t.pick(2) {
+            let at = t.pick(part.len())
+            part[at] = b"<>/&;:=\"' wx\xE9"[t.pick(13)]
+        }
+        let found = compared(part)
+        if found != "same" && found != "gave up" && (differs == "" || found.len() < differs.len()) { differs = found }
+        true
+    }
+    assert differs == ""
+}
+
+test "what the scanner does not know is left to the slow way" {
+    for body in ["<![CDATA[x]]>", "<?pi x?>", "<w:t>a<!-- b --></w:t>", "<w:t><w:p/></w:t>", "<w:p></w:r>", "<w:p w:val=\"1\" w:val=\"2\"/>", "<q:p/>", "&nbsp;", "]]>", "<w:p w:val=a/>", "<w:p", "<!-- -- -->"] {
+        assert "$body ${compared(std.bytes.of_str("$OPENING$body</w:document>"))}" == "$body gave up"
+    }
+    assert compared(b"") == "gave up"
+    assert compared(b"<!DOCTYPE a><a/>") == "gave up"
+    assert compared(b"<?xml version=\"1.0\" encoding=\"latin1\"?><a/>") == "gave up"
+}

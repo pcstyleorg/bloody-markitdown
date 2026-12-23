@@ -4,9 +4,14 @@ Package {
     src: "."
     caps: []
     test_caps: [.Fs]
+    test_deps: [
+        Dep { name: "verify", source: .Blood }
+        Dep { name: "zip", source: .Blood }
+    ]
     deps: [
         Dep { name: "markitdown.core" }
         Dep { name: "markitdown.archive" }
+        Dep { name: "markitdown.docxmath" }
         Dep { name: "markitdown.xmldom" }
     ]
 }
