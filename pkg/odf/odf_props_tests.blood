@@ -1,0 +1,73 @@
+/// A property of spreadsheets over drawn tables, which the test writes as OpenDocument itself.
+namespace markitdown.odf
+
+/// `count` as an attribute, left out at times when it is 1.
+priv fn repeated(name: str, count: u64, always: bool) -> str { if count == 1 && !always { "" } else { " table:$name=\"$count\"" } }
+
+/// The table whose rows and cells are `grid`, `""` for an empty cell. Equal neighbours are at times
+/// written as one that repeats, in a group, or with empty ones after them.
+priv fn written(mut t: std.Tape, grid: Vec<Vec<str>>) -> str {
+    let out = "<table:table table:name=\"S\"><table:table-column/>"
+    let r: u64 = 0
+    while r < grid.len() {
+        let rows: u64 = 1
+        while r + rows < grid.len() && grid[r + rows] == grid[r] && t.pick(4) > 0 { rows += 1 }
+        let group = t.pick(4) == 0
+        if group { out.push("<table:table-row-group>") }
+        out.push("<table:table-row${repeated("number-rows-repeated", rows, t.bool())}>")
+        let c: u64 = 0
+        while c < grid[r].len() {
+            let cells: u64 = 1
+            while c + cells < grid[r].len() && grid[r][c + cells] == grid[r][c] && t.pick(4) > 0 { cells += 1 }
+            let text: view str = grid[r][c]
+            let tag = if text == "" && t.bool() { "covered-table-cell" } else { "table-cell" }
+            let inside = if text == "" { "" } else { "<text:p>$text</text:p>" }
+            out.push("<table:$tag${repeated("number-columns-repeated", cells, t.bool())}>$inside</table:$tag>")
+            c += cells
+        }
+        if t.bool() { out.push("<table:table-cell table:number-columns-repeated=\"16000\"/>") }
+        out.push("</table:table-row>")
+        if group { out.push("</table:table-row-group>") }
+        r += rows
+    }
+    if t.bool() { out.push("<table:table-row table:number-rows-repeated=\"1048000\"><table:table-cell table:number-columns-repeated=\"16384\"/></table:table-row>") }
+    "$out</table:table>"
+}
+
+/// A spreadsheet whose only sheet is `table`, as a zipped document.
+priv fn sheet_file(table: str) -> Vec<u8> fails { zip.Error } {
+    let ns = "urn:oasis:names:tc:opendocument:xmlns"
+    let xml = "<office:document-content xmlns:office=\"$ns:office:1.0\" xmlns:table=\"$ns:table:1.0\" xmlns:text=\"$ns:text:1.0\"><office:body><office:spreadsheet>$table</office:spreadsheet></office:body></office:document-content>"
+    let z = zip.Archive.new()
+    z.put("mimetype", std.bytes.of_str("application/vnd.oasis.opendocument.spreadsheet"), .Stored)?
+    z.put("content.xml", std.bytes.of_str(xml), .Deflated)?
+    z.to_bytes()
+}
+
+test "a drawn table reads back however its repeats are written" {
+    verify.property(.{ name: "ods", seed: 5, trials: 300 }) { mut t =>
+        let width = t.pick(5) + 1
+        let grid: Vec<Vec<str>> = [[("h$c") for c in 0..width]]
+        let lines = "## S\n| ${std.text.join(grid[0], " | ")} |\n|${" --- |".repeat(width)}"
+        let blank = ""
+        for _ in 0..t.pick(7) {
+            let row: Vec<str> = []
+            for _ in 0..width { row.push(if t.pick(3) == 0 { "w${t.pick(2)}" } else { "" }) }
+            let line = "\n| ${std.text.join([(if v == "" { "NaN" } else { v.clone() }) for v in row], " | ")} |"
+            for _ in 0..t.pick(3) + 1 {
+                grid.push(row.clone())
+                // Empty rows count only when another follows.
+                blank.push(line)
+                if row.any({ v => v != "" }) {
+                    lines.push(blank)
+                    blank = ""
+                }
+            }
+        }
+        let budget = markitdown.core.Budget.new()
+        if (try sheet_file(written(mut t, grid))) is .Ok(file) {
+            if (try convert(file, mut budget)) is .Ok(r) { return markitdown.core.normalize_output(r.markdown) == lines }
+        }
+        false
+    }
+}

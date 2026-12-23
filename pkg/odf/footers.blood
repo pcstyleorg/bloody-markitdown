@@ -1,0 +1,83 @@
+namespace markitdown.odf
+
+// PowerPoint keeps the footer, the date and the number of a slide on the slide. OpenDocument keeps
+// them on the master page, and the slide says only which of them it shows.
+
+/// What presentations say about them.
+priv struct Footers {
+    /// By style of a slide: which of `footer`, `date-time` and `page-number` show.
+    shown: std.BTreeMap<str, Vec<str>>
+    /// The texts of footers and dates, by class and name, such as `footer:ftr1`.
+    texts: std.BTreeMap<str, str>
+    /// `styles.xml`, unless no slide shows any.
+    masters: Option<Tree>
+    /// By master page: the frames for them.
+    frames: std.BTreeMap<str, Vec<Placeholder>>
+}
+
+priv struct Placeholder { class: str, spot: Spot }
+
+/// A text that a slide shows from its master page.
+priv struct Shown { spot: Spot, text: str }
+
+priv fn read_footers(p: Package, t: Tree, body: u64, mut budget: markitdown.core.Budget) -> Footers fails { markitdown.core.Error } requires body < t.doc.len() {
+    let out = Footers { shown: std.BTreeMap.new(), texts: std.BTreeMap.new(), masters: .None, frames: std.BTreeMap.new() }
+    if child(t, t.doc.root, "office:automatic-styles") is .Some(id) {
+        for s in t.doc.elements(id) {
+            if attr_or(t, s, "style:family", "") != "drawing-page" { continue }
+            let .Some(look) = child(t, s, "style:drawing-page-properties") else { continue }
+            let classes = [c.clone() for c in ["footer", "date-time", "page-number"] if attr_or(t, look, "presentation:display-$c", "false") == "true"]
+            if !classes.is_empty() { out.shown.insert(attr_or(t, s, "style:name", "").to_owned(), classes) }
+        }
+    }
+    if out.shown.is_empty() || !has_member(p, "styles.xml") { return out }
+    for id in t.doc.elements(body) {
+        let class = match tag(t, id) {
+            "presentation:footer-decl" => "footer",
+            // The date of today is not in the document.
+            "presentation:date-time-decl" if attr_or(t, id, "presentation:source", "") != "current-date" => "date-time",
+            _ => continue,
+        }
+        out.texts.insert("$class:${attr_or(t, id, "presentation:name", "")}", t.doc.text(id))
+    }
+    let m = read_tree(p, "styles.xml", mut budget)?
+    if child(m, m.doc.root, "office:master-styles") is .Some(id) {
+        for master in m.doc.elements(id) {
+            if tag(m, master) != "style:master-page" { continue }
+            let frames: Vec<Placeholder> = []
+            for f in m.doc.elements(master) {
+                let class = attr_or(m, f, "presentation:class", "")
+                if class == "footer" || class == "date-time" || class == "page-number" { frames.push(Placeholder { class: class.to_owned(), spot: spot(m, f) }) }
+            }
+            frames.sort_by { a, b => by_place(a.spot, b.spot) }
+            out.frames.insert(attr_or(m, master, "style:name", "").to_owned(), frames)
+        }
+    }
+    out.masters = .Some(m)
+    out
+}
+
+/// What slide number `slide` shows from its master page, by place.
+priv fn shown_footers(f: Footers, t: Tree, page: u64, slide: u64, mut budget: markitdown.core.Budget) -> Vec<Shown> fails { markitdown.core.Error } requires page < t.doc.len() {
+    let out: Vec<Shown> = []
+    let .Some(m) = f.masters else { return out }
+    let .Some(classes) = f.shown.get_view(attr_or(t, page, "draw:style-name", "")) else { return out }
+    let .Some(frames) = f.frames.get_view(attr_or(t, page, "draw:master-page-name", "")) else { return out }
+    for frame in frames[..] {
+        // Any number of slides can share a master page.
+        charge(COPY_BYTES, mut budget)?
+        if !classes.contains(frame.class) { continue }
+        let text = if frame.class == "page-number" {
+            let id = frame.spot.id
+            if id >= m.doc.len() { continue }
+            charge((past(m, id, m.doc.root) ?? m.doc.len()).saturating_sub(id), mut budget)?
+            let .Some(box) = child(m, id, "draw:text-box") else { continue }
+            paragraphs(m, box, slide, mut budget)?
+        } else {
+            f.texts.get_cloned("${frame.class}:${attr_or(t, page, "presentation:use-${frame.class}-name", "")}") ?? ""
+        }
+        charge(text.len(), mut budget)?
+        if markitdown.core.strip(text) != "" { out.push(Shown { spot: frame.spot, text }) }
+    }
+    out
+}

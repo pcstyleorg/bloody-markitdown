@@ -1,0 +1,219 @@
+namespace markitdown.odf
+
+// The layout of the Markdown is that of `markitdown.pptx`.
+
+priv fn presentation_markdown(p: Package, t: Tree, body: u64, mut budget: markitdown.core.Budget) -> str fails { markitdown.core.Error } requires body < t.doc.len() {
+    let out = std.text.Builder.new()
+    let footers = read_footers(p, t, body, mut budget)?
+    let n: u64 = 0
+    for page in t.doc.elements(body) {
+        if tag(t, page) != "draw:page" { continue }
+        n += 1
+        let md = "\n\n<!-- Slide number: $n -->\n"
+        push_shapes(p, t, page, n, title_of(t, page), shown_footers(footers, t, page, n, mut budget)?, mut md, mut budget, 0)?
+        out.push_str(markitdown.core.rstrip(md))
+        let notes = notes_text(t, page, n, mut budget)?
+        if markitdown.core.strip(notes) != "" { out.push_str(markitdown.core.rstrip("\n\n### Notes:\n$notes")) }
+    }
+    out.finish()
+}
+
+/// The first title on a slide.
+priv fn title_of(t: Tree, page: u64) -> Option<u64> requires page < t.doc.len() {
+    for id in t.doc.elements(page) {
+        if tag(t, id) == "draw:frame" && attr_or(t, id, "presentation:class", "") == "title" { return .Some(id) }
+    }
+    .None
+}
+
+/// A shape and where its top left corner is, in millimetres. One without a place comes first.
+@derive(Copy)
+priv struct Spot { id: u64, top: f64, left: f64 }
+
+/// The shapes of a slide or a group, from top to bottom and left to right.
+priv fn sorted_shapes(t: Tree, holder: u64) -> Vec<Spot> requires holder < t.doc.len() {
+    let out: Vec<Spot> = []
+    let at = t.doc.first_child(holder)
+    while at is .Some(c) {
+        if tag(t, c) == "draw:a" {
+            // A link around shapes.
+            at = t.doc.next_in(c, holder)
+            continue
+        }
+        if tag(t, c).starts_with("draw:") { out.push(spot(t, c)) }
+        at = past(t, c, holder)
+    }
+    out.sort_by { a, b => by_place(a, b) }
+    out
+}
+
+priv fn by_place(a: Spot, b: Spot) -> Ordering { if a.top == b.top { order(a.left, b.left) } else { order(a.top, b.top) } }
+
+priv fn order(a: f64, b: f64) -> Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+
+/// A group has no place of its own, and is where the first of its shapes is.
+priv fn spot(t: Tree, id: u64) -> Spot requires id < t.doc.len() {
+    let out = own_spot(t, id) ?? Spot { id, top: std.f64.NEG_INFINITY, left: std.f64.NEG_INFINITY }
+    if tag(t, id) != "draw:g" { return out }
+    let top = std.f64.INFINITY
+    let left = std.f64.INFINITY
+    let at = t.doc.next_in(id, id)
+    while at is .Some(c) {
+        if own_spot(t, c) is .Some(s) {
+            top = std.num.min<f64>(top, s.top)
+            left = std.num.min<f64>(left, s.left)
+        }
+        at = t.doc.next_in(c, id)
+    }
+    if top == std.f64.INFINITY { out } else { Spot { id, top, left } }
+}
+
+priv fn own_spot(t: Tree, id: u64) -> Option<Spot> requires id < t.doc.len() {
+    if attr(t, id, "svg:x") is .Some(x) && attr(t, id, "svg:y") is .Some(y) { return .Some(Spot { id, top: length(y)?, left: length(x)? }) }
+    // A turned shape has a list of steps instead, such as `rotate (0.5) translate (3cm 4cm)`.
+    let steps = attr(t, id, "draw:transform")?
+    let from = steps.find("translate") catch { NotFound { .. } => return .None }
+    let open = steps.find_from("(", from) catch { NotFound { .. } => return .None }
+    let close = steps.find_from(")", open) catch { NotFound { .. } => return .None }
+    let middle = steps.skip_bytes(open + 1, { b => b != ' ' && b != ',' && b != ')' })
+    if middle >= close { return .None }
+    .Some(Spot { id, left: length(steps[open + 1..middle])?, top: length(steps[middle + 1..close])? })
+}
+
+/// A length such as `2.54cm`, in millimetres.
+priv fn length(text: str) -> Option<f64> ensures { r => match r { .Some(x) => x >= -std.f64.MAX && x <= std.f64.MAX, .None => true } } {
+    let s = markitdown.core.strip(text)
+    let end = s.skip_bytes(0, { b => (b >= '0' && b <= '9') || b == '.' || b == '-' })
+    let n = std.num.parse_f64(s[..end]) catch { std.Malformed { .. } => return .None }
+    let unit: f64 = match s[end..] {
+        "mm" => 1.0,
+        "cm" => 10.0,
+        "in" => 25.4,
+        "pt" => 25.4 / 72.0,
+        "pc" => 25.4 / 6.0,
+        "px" => 25.4 / 96.0,
+        _ => return .None,
+    }
+    let out = n * unit
+    if out.is_finite() { .Some(out) } else { .None }
+}
+
+/// Adds the shapes of a slide or a group. `extra` comes from the master page, sorted by place.
+priv fn push_shapes(p: Package, t: Tree, holder: u64, slide: u64, title: Option<u64>, extra: Vec<Shown>, mut md: str, mut budget: markitdown.core.Budget, depth: u64) fails { markitdown.core.Error } requires holder < t.doc.len() && depth <= MAX_DEPTH {
+    if depth == MAX_DEPTH { fail recursion_error() }
+    let next: u64 = 0
+    for s in sorted_shapes(t, holder) {
+        while next < extra.len() && by_place(extra[next].spot, s) == .Less {
+            md.push("${extra[next].text}\n")
+            next += 1
+        }
+        match tag(t, s.id) {
+            "draw:g" => push_shapes(p, t, s.id, slide, title, [], mut md, mut budget, depth + 1)?,
+            "draw:frame" => push_frame(p, t, s.id, slide, title == .Some(s.id), mut md, mut budget)?,
+            "draw:control" | "draw:page-thumbnail" => {},
+            name => {
+                let text = paragraphs(t, s.id, slide, mut budget)?
+                // A shape without text leaves a line, but a line that was drawn does not.
+                if text != "" || !(name == "draw:line" || name == "draw:connector" || name == "draw:measure") { md.push("$text\n") }
+            },
+        }
+    }
+    for i in next..extra.len() { md.push("${extra[i].text}\n") }
+}
+
+priv fn push_frame(p: Package, t: Tree, id: u64, slide: u64, is_title: bool, mut md: str, mut budget: markitdown.core.Budget) fails { markitdown.core.Error } requires id < t.doc.len() {
+    if child(t, id, "draw:text-box") is .Some(box) {
+        // An empty placeholder can hold what it asks for.
+        let text = if attr_or(t, id, "presentation:placeholder", "false") == "true" { "" } else { paragraphs(t, box, slide, mut budget)? }
+        if !is_title {
+            md.push("$text\n")
+        } else if markitdown.core.strip(text) != "" {
+            md.push("# ${markitdown.core.lstrip(text)}\n")
+        }
+    } else if child(t, id, "table:table") is .Some(table) {
+        md.push(slide_table(p, t, table, slide, mut budget)?)
+    } else if child(t, id, "draw:object") is .Some(object) {
+        // Other objects are left out, as they are from a PowerPoint file.
+        let name = member_name(attr_or(t, object, "xlink:href", ""))
+        if is_chart(p, name) { md.push(chart_markdown(p, name, mut budget)?) }
+    } else if child(t, id, "draw:object-ole") is .None && child(t, id, "draw:plugin") is .None && child(t, id, "draw:image") is .Some(_) {
+        md.push(picture_markdown(p, t, id, mut budget)?)
+    }
+}
+
+/// The notes of a slide.
+priv fn notes_text(t: Tree, page: u64, slide: u64, mut budget: markitdown.core.Budget) -> str fails { markitdown.core.Error } requires page < t.doc.len() {
+    let .Some(notes) = child(t, page, "presentation:notes") else { return "" }
+    for id in t.doc.elements(notes) {
+        if attr_or(t, id, "presentation:class", "") != "notes" || attr_or(t, id, "presentation:placeholder", "false") == "true" { continue }
+        if child(t, id, "draw:text-box") is .Some(box) { return paragraphs(t, box, slide, mut budget)? }
+    }
+    ""
+}
+
+/// A table whose first row is the header. A cell that another one covers is there, but empty.
+priv fn slide_table(p: Package, t: Tree, table: u64, slide: u64, mut budget: markitdown.core.Budget) -> str fails { markitdown.core.Error } requires table < t.doc.len() {
+    let html = std.text.Builder.new()
+    html.push_str("<html><body><table>")
+    let first = true
+    let at = next_row(t, table, table)
+    while at is .Some(row) {
+        at = next_row(t, row, table)
+        let cells = "<tr>"
+        for c in t.doc.elements(row) {
+            let name = tag(t, c)
+            if name != "table:table-cell" && name != "table:covered-table-cell" { continue }
+            let text = if name == "table:table-cell" { html_escape(paragraphs(t, c, slide, mut budget)?) } else { "" }
+            let cell = if first { "<th>$text</th>" } else { "<td>$text</td>" }
+            let count = count(t, c, "table:number-columns-repeated")
+            charge((count - 1).saturating_mul(cell.len()), mut budget)?
+            for _ in 0..count { cells.push(cell) }
+        }
+        cells.push("</tr>")
+        let count = count(t, row, "table:number-rows-repeated")
+        charge((count - 1).saturating_mul(cells.len()), mut budget)?
+        for _ in 0..count { html.push_str(cells) }
+        first = false
+    }
+    html.push_str("</table></body></html>")
+    "${markitdown.core.strip(markitdown.htmlmd.convert_string(html.finish(), p.opts)?.markdown)}\n"
+}
+
+priv fn picture_markdown(p: Package, t: Tree, frame: u64, mut budget: markitdown.core.Budget) -> str fails { markitdown.core.Error } requires frame < t.doc.len() {
+    let name = attr_or(t, frame, "draw:name", "")
+    let alt = described(t, frame, "svg:desc")
+    if markitdown.core.strip(alt) == "" { alt = name.to_owned() }
+    alt = clean_alt(alt)
+    if p.opts.keep_data_uris {
+        if find_picture(p, t, frame) is .Some((image, member)) {
+            let data = read_member(p, member, mut budget)?
+            return "\n![$alt](data:${picture_type(p, t, image, member)};base64,${std.enc.base64_str(data, std.enc.Base64.Standard)})\n"
+        }
+    }
+    "\n![$alt](${word_chars(name)}.jpg)\n"
+}
+
+/// The alternative text of a picture, without brackets and on one line.
+priv fn clean_alt(s: str) -> str {
+    let out = ""
+    let in_space = false
+    for c in s.chars() {
+        if c == '[' || c == ']' || markitdown.core.is_py_space(c) {
+            in_space = true
+        } else {
+            if in_space && !out.is_empty() { out.push(" ") }
+            in_space = false
+            out.push_char(c)
+        }
+    }
+    out
+}
+
+/// The letters, digits and underscores of a picture's name, which its file name is made of.
+priv fn word_chars(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        if c == '_' || std.text.is_alphanumeric(c) { out.push_char(c) }
+    }
+    out
+}

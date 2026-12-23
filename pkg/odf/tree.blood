@@ -1,0 +1,90 @@
+namespace markitdown.odf
+
+/// A parsed member. `names` has each of the document's names with the prefix that the OpenDocument
+/// standard gives its namespace, whatever prefix the member itself uses.
+priv struct Tree { doc: markitdown.xmldom.Doc, names: Vec<str> }
+
+const OASIS: str = "urn:oasis:names:tc:opendocument:xmlns:"
+
+/// The usual prefix of a namespace, or `?` for one that means nothing here.
+priv fn usual_prefix(uri: str) -> str {
+    if uri.starts_with(OASIS) && uri.ends_with(":1.0") && uri.len() > OASIS.len() + 4 {
+        let name: view str = uri[OASIS.len()..uri.len() - 4]
+        return match name {
+            "drawing" => "draw",
+            "datastyle" => "number",
+            "xsl-fo-compatible" => "fo",
+            "svg-compatible" => "svg",
+            _ => name.to_owned(),
+        }
+    }
+    match uri {
+        "http://www.w3.org/1999/xlink" => "xlink",
+        // What OpenOffice 2 wrote before the standard was final.
+        "http://www.w3.org/1999/XSL/Format" => "fo",
+        "http://www.w3.org/2000/svg" => "svg",
+        "urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0" => "calcext",
+        "urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0" => "loext",
+        "urn:openoffice:names:experimental:ooo-ms-interop:xmlns:field:1.0" => "field",
+        _ => "?",
+    }
+}
+
+priv fn parse_tree(data: [u8]) -> Tree fails { markitdown.core.Error } {
+    let doc = markitdown.xmldom.parse_with(data, markitdown.xmldom.Options { comments: false, pis: false }) catch {
+        e => fail markitdown.core.failed(if e.kind == "" { "ParseError" } else { e.kind }, e.message),
+    }
+    let names: Vec<str> = []
+    for i in 0..doc.name_count().to_u32() { names.push("${usual_prefix(doc.name_uri(i))}:${doc.name_local(i)}") }
+    Tree { doc, names }
+}
+
+/// The name of an element, `""` for text.
+priv fn tag(t: Tree, id: u64) -> view str requires id < t.doc.len() {
+    if t.doc.kind(id) is .Element { t.names[t.doc.name_of(id).to_u64()] } else { "" }
+}
+
+priv fn attr(t: Tree, id: u64, name: str) -> Option<view str> requires id < t.doc.len() {
+    for a in t.doc.attributes(id) {
+        if t.names[t.doc.attr_name(a).to_u64()] == name { return .Some(t.doc.attr_value(a)) }
+    }
+    .None
+}
+
+priv fn attr_or(t: Tree, id: u64, name: str, missing: view str) -> view str from { t, missing } requires id < t.doc.len() {
+    if attr(t, id, name) is .Some(v) { v } else { missing }
+}
+
+/// The first child element called `name`.
+priv fn child(t: Tree, id: u64, name: str) -> Option<u64> requires id < t.doc.len() ensures { r => match r { .Some(c) => c < t.doc.len(), .None => true } } {
+    let at = t.doc.first_child(id)
+    while at is .Some(c) {
+        if tag(t, c) == name { return at }
+        at = t.doc.next(c)
+    }
+    .None
+}
+
+/// The node after `id` and everything below it, in document order and still inside `within`.
+priv fn past(t: Tree, id: u64, within: u64) -> Option<u64> requires id < t.doc.len() {
+    let at = id
+    while at != within {
+        if t.doc.next(at) is .Some(n) { return .Some(n) }
+        let .Some(p) = t.doc.parent(at) else { return .None }
+        at = p
+    }
+    .None
+}
+
+/// How often an element stands for itself: `table:number-rows-repeated` and the like.
+priv fn count(t: Tree, id: u64, name: str) -> u64 requires id < t.doc.len() ensures { n => n >= 1 && n <= MAX_COUNT } {
+    let .Some(text) = attr(t, id, name) else { return 1 }
+    let n = std.num.parse_u64(text) catch {
+        std.Overflow { .. } => MAX_COUNT,
+        std.Malformed { .. } => 1,
+    }
+    std.num.max<u64>(std.num.min<u64>(n, MAX_COUNT), 1)
+}
+
+/// Large enough for any sheet, and small enough that sums and products with it do not overflow.
+const MAX_COUNT: u64 = 4_294_967_296

@@ -1,13 +1,75 @@
 namespace markitdown.odf
 
+/// The three kinds of document this package reads, by the element in `office:body` that holds them.
+@derive(Copy, Eq, Show)
+priv enum Kind { Text, Spreadsheet, Presentation }
+
+const MIME: str = "application/vnd.oasis.opendocument."
+
+/// The most bytes `accepts` unpacks: a MIME type, or a manifest that has to stand in for one.
+const MAX_TYPE_BYTES: u64 = 1_024
+const MAX_MANIFEST_BYTES: u64 = 4_194_304
+
 /// Whether the contents are one of OpenDocument text, spreadsheets and presentations. Names and MIME types are not looked at.
-pub fn accepts(data: [u8]) -> bool {
-    let _ = data
-    false
+///
+/// Of a ZIP archive, only the directory and the `mimetype` member are read, or the manifest when
+/// there is no `mimetype`.
+pub fn accepts(data: [u8]) -> bool { kind_of(document_type(data) ?? "") is .Some(_) }
+
+/// The MIME type a document gives for itself, or `""`.
+priv fn document_type(data: [u8]) -> str fails { markitdown.core.Error } {
+    let budget = markitdown.core.Budget.new()
+    let zip = markitdown.archive.open(data, mut budget)?
+    if zip.find("mimetype") is .Some(i) {
+        if zip.members[i].size > MAX_TYPE_BYTES { return "" }
+        return std.text.from_utf8_lossy(zip.read_at(i, mut budget)?)
+    }
+    let .Some(i) = zip.find(MANIFEST) else { return "" }
+    if zip.members[i].size > MAX_MANIFEST_BYTES { return "" }
+    read_manifest(parse_tree(zip.read_at(i, mut budget)?)?).types.get_cloned("/") ?? ""
+}
+
+/// The kind of document a MIME type names. A template is read as what it is a template for.
+priv fn kind_of(mimetype: str) -> Option<Kind> {
+    let name: view str = markitdown.core.strip(mimetype)
+    if !name.starts_with(MIME) { return .None }
+    match name[MIME.len()..] {
+        "text" | "text-template" => .Some(.Text),
+        "spreadsheet" | "spreadsheet-template" => .Some(.Spreadsheet),
+        "presentation" | "presentation-template" => .Some(.Presentation),
+        _ => .None,
+    }
 }
 
 /// The document as Markdown.
 pub fn convert(data: [u8], mut budget: markitdown.core.Budget) -> markitdown.core.Converted fails { markitdown.core.Error } {
-    let _ = data
-    fail markitdown.core.failed("NotImplementedError", "")
+    convert_with(data, markitdown.core.Options.default(), mut budget)?
+}
+
+/// `convert`, with the options that apply: `keep_data_uris` writes the pictures of text and
+/// presentations in full.
+///
+/// The Markdown is what the converters for Word, Excel and PowerPoint give for the same document.
+/// So a text whose style is bold is not shown bold, only one that is bold by itself, and text set in
+/// a hidden font is shown. Tracked deletions, comments, and hidden fields, paragraphs and sections
+/// are left out. A formula is written as its preview picture, which is a known gap.
+pub fn convert_with(data: [u8], opts: markitdown.core.Options, mut budget: markitdown.core.Budget) -> markitdown.core.Converted fails { markitdown.core.Error } {
+    let zip = markitdown.archive.open(data, mut budget)?
+    let result = try convert_open(move zip, opts, mut budget)
+    markitdown.archive.close(mut budget)
+    match move result {
+        .Ok(markdown) => markitdown.core.Converted { markdown: markitdown.core.strip(markdown).to_owned() },
+        .Err(e) => fail e,
+    }
+}
+
+priv fn convert_open(move zip: markitdown.archive.Reader, opts: markitdown.core.Options, mut budget: markitdown.core.Budget) -> str fails { markitdown.core.Error } {
+    let p = open_package(move zip, opts, mut budget)?
+    let t = read_tree(p, "content.xml", mut budget)?
+    if child(t, t.doc.root, "office:body") is .Some(body) {
+        if child(t, body, "office:text") is .Some(id) { return text_markdown(move p, move t, id, mut budget)? }
+        if child(t, body, "office:spreadsheet") is .Some(id) { return spreadsheet_markdown(p, t, id, mut budget)? }
+        if child(t, body, "office:presentation") is .Some(id) { return presentation_markdown(p, t, id, mut budget)? }
+    }
+    fail markitdown.core.failed("ValueError", "content.xml holds no text, spreadsheet or presentation")
 }
