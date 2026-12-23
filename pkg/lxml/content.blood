@@ -20,7 +20,7 @@ priv fn namespace_of(p: Parser, prefix: str) -> Bound {
 }
 
 /// The namespace of the tag, or the attribute with a prefix, called `name`.
-priv fn bound(mut p: Parser, name: u64, attribute: bool) -> Bound {
+priv fn bound(mut p: Parser, name: u64, attribute: bool) -> Bound requires name < p.names.len() {
     let known = meaning(p.names[name], attribute)
     if known.bindings == p.bindings { return known.uri }
     let uri = namespace_of(p, p.names[name].prefix)
@@ -34,7 +34,7 @@ priv fn renumber(mut p: Parser) {
 }
 
 /// Leaves the scope of a tag's namespaces.
-priv fn undeclare(mut p: Parser, tag: Tag) {
+priv fn undeclare(mut p: Parser, tag: Tag) requires tag.scopes <= p.scopes.len() {
     p.scopes.truncate(p.scopes.len() - tag.scopes)
     p.bindings = tag.outside
 }
@@ -229,7 +229,7 @@ priv fn end_tag(mut p: Parser) {
 }
 
 /// Passes the name an end tag most often has: the one of its start tag.
-priv fn passes_name(mut p: Parser, name: u64) -> bool {
+priv fn passes_name(mut p: Parser, name: u64) -> bool requires name < p.names.len() {
     if p.bad_from != std.u64.MAX { return false }
     let want: [u8] = p.names[name].whole
     let end = p.src.cur + want.len()
@@ -377,7 +377,7 @@ priv fn reference(mut p: Parser) {
 }
 
 /// `xmlCtxtParseEntity`: checks the content of an entity, once.
-priv fn parse_entity(mut p: Parser, id: u64) {
+priv fn parse_entity(mut p: Parser, id: u64) requires id < p.entities.len() {
     if p.entities[id].expanding {
         fatal(mut p, "Detected an entity reference loop")
         halt(mut p)
@@ -452,7 +452,7 @@ priv fn content(mut p: Parser) {
     if p.tags.len() > outside && !p.stopped { unfinished(mut p) }
 }
 
-priv fn unfinished(mut p: Parser) {
+priv fn unfinished(mut p: Parser) requires p.tags.len() > 0 {
     let t = p.tags.len() - 1
     fatal(mut p, "Premature end of data in tag ${p.names[p.tags[t].name].local} line ${p.tags[t].line}")
 }

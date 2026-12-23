@@ -219,7 +219,7 @@ priv fn looking_at(p: Parser, lit: str) -> bool {
 }
 
 /// Passes `n` bytes known not to hold a line feed.
-priv fn skip(mut p: Parser, n: u64) {
+priv fn skip(mut p: Parser, n: u64) requires p.src.cur <= p.src.data.len() && n <= p.src.data.len() - p.src.cur {
     p.src.cur += n
     p.src.col += n
 }
@@ -251,7 +251,7 @@ priv fn bad_bytes(mut p: Parser) {
 
 /// The length of the UTF-8 character at `i`, 0 when the bytes are not one, and whether only
 /// the end of the input is to blame.
-priv fn utf8_len(b: [u8], i: u64) -> (u64, bool) {
+priv fn utf8_len(b: [u8], i: u64) -> (u64, bool) requires i < b.len() {
     let c = b[i]
     let n: u64 = if c < 0xE0 { 2 } else if c < 0xF0 { 3 } else { 4 }
     for k in 1..n {
@@ -267,7 +267,7 @@ priv fn utf8_len(b: [u8], i: u64) -> (u64, bool) {
     (if ok { n } else { 0 }, false)
 }
 
-priv fn decode_at(b: [u8], i: u64, n: u64) -> u32 {
+priv fn decode_at(b: [u8], i: u64, n: u64) -> u32 requires n >= 2 && n <= 4 && i < b.len() && n <= b.len() - i {
     let c = b[i].to_u32()
     let v: u32 = if n == 2 { c & 0x1F } else if n == 3 { c & 0x0F } else { c & 0x07 }
     for k in 1..n { v = (v << 6) | (b[i + k] & 0x3F).to_u32() }
@@ -359,7 +359,7 @@ priv fn skip_blanks(mut p: Parser) -> bool {
 }
 
 /// The bytes read from `from` to `to`, as text.
-priv fn text_of(p: Parser, from: u64, to: u64) -> str { std.text.from_utf8_lossy(p.src.data[from..to]) }
+priv fn text_of(p: Parser, from: u64, to: u64) -> str requires from <= to && to <= p.src.data.len() { std.text.from_utf8_lossy(p.src.data[from..to]) }
 
 /// What `%.50s` prints of `s`. lxml writes a message that is not UTF-8, as one cut inside a
 /// character is, with escapes for everything above ASCII.
@@ -374,7 +374,7 @@ priv fn first_50(s: str) -> str {
     out
 }
 
-priv fn hex_digit(d: u8) -> str {
+priv fn hex_digit(d: u8) -> str requires d < 16 {
     let digits = "0123456789abcdef"
     digits[d.to_u64()..d.to_u64() + 1].clone()
 }
@@ -434,7 +434,7 @@ priv fn set_encoding(mut p: Parser, label: str) {
 
 /// Turns what is left of the document into UTF-8. libxml2 does so 4000 bytes at a time, when
 /// fewer than 250 are left to read, and that is when it finds bytes it cannot decode.
-priv fn decode_rest(mut p: Parser, codec: str) {
+priv fn decode_rest(mut p: Parser, codec: str) requires p.src.cur <= p.src.data.len() {
     let from = p.src.cur
     let rest = p.src.data[from..].to_vec()
     let good = markitdown.charset.decode(rest, codec) catch { e => {
@@ -463,7 +463,7 @@ priv fn decode_rest(mut p: Parser, codec: str) {
 }
 
 /// The end, at most three bytes before `end`, up to which `b` decodes.
-priv fn decodable(b: [u8], end: u64, codec: str) -> Option<u64> {
+priv fn decodable(b: [u8], end: u64, codec: str) -> Option<u64> requires end <= b.len() {
     for cut in 0..4 {
         if cut > end { return .None }
         if (try markitdown.charset.decode(b[..end - cut], codec)).is_ok() { return .Some(end - cut) }

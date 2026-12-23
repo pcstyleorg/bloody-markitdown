@@ -154,7 +154,7 @@ priv fn digit(c: u8, letters: bool) -> Option<u32> {
 }
 
 /// `xmlParseStringCharRef`: the same inside the text of an entity, moving `i` past it.
-priv fn text_char_ref(mut p: Parser, s: str, mut i: u64) -> u32 {
+priv fn text_char_ref(mut p: Parser, s: str, mut i: u64) -> u32 requires i < s.len() {
     let v: u32 = 0
     let hex = byte_at(s, i + 2) == 'x'
     let at = i + (if hex { 3 } else { 2 })
@@ -384,7 +384,7 @@ priv fn Value.finish(move v: Value) -> str {
 }
 
 /// `xmlExpandEntityInAttValue`: the text of entity `id` as part of an attribute value.
-priv fn expand(mut p: Parser, id: u64, mut v: Value, depth: u64) {
+priv fn expand(mut p: Parser, id: u64, mut v: Value, depth: u64) requires id < p.entities.len() && depth <= 20 {
     if depth + 1 > 20 {
         fatal(mut p, "Maximum entity nesting depth exceeded")
         return
