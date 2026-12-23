@@ -303,7 +303,7 @@ priv fn Document.target(mut d: Document, num: u64) -> Option<u64> fails { markit
 priv fn recursion_error() -> markitdown.core.Error { py_error("RecursionError", "maximum recursion depth exceeded") }
 
 /// `getobj`: the index in `objs` of object `num`.
-priv fn load(mut d: Document, num: i64) -> u64 fails { markitdown.core.Error } {
+priv fn load(mut d: Document, num: i64) -> u64 fails { markitdown.core.Error } ensures { slot => slot < d.objs.len() } {
     if d.xrefs.is_empty() { fail py_error("PDFException", "PDFDocument is not initialized") }
     if d.slots.get_cloned(num) is .Some(slot) { return slot }
     if d.missing.contains(num) { fail py_error("PDFObjectNotFound", "$num") }
@@ -495,7 +495,7 @@ priv fn read_object(mut d: Document) -> Obj fails { markitdown.core.Error } {
 }
 
 /// `PDFObjRef` from the two values before `R`, or `.None` if the first is not a number.
-priv fn reference(items: Vec<Item>) -> Option<Obj> fails { markitdown.core.Error } {
+priv fn reference(items: Vec<Item>) -> Option<Obj> fails { markitdown.core.Error } requires items.len() == 2 {
     let .Obj(first) = items[0].val else { return .None }
     let .Some(num) = safe_int(first)? else { return .None }
     // pdfminer does not look at the generation.
