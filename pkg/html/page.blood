@@ -1,0 +1,210 @@
+namespace markitdown.html
+
+/// One node of a `Page`, addressed by its index in `Page.nodes`. No link is ever 0 but `parent`,
+/// because node 0 is the page itself; elsewhere 0 means that there is none.
+@derive(Copy)
+pub struct Item {
+    pub kind: Kind
+    /// For an element, its name.
+    pub tag: Tag = .Other
+    /// Whether it is an element that text does not flow around.
+    pub block: bool = false
+    /// `initial` of the name of each attribute.
+    priv initials: u32 = 0
+    /// Whether the text is in `Page.pool` and not in the source.
+    priv pooled: bool = false
+    /// Where the text is. An element has its start tag here, from the name to the `>`.
+    priv from: u32 = 0
+    priv to: u32 = 0
+    pub parent: u32 = 0
+    pub first: u32 = 0
+    pub prev: u32 = 0
+    pub next: u32 = 0
+}
+
+/// Whether it is a heading. Those of other names than `h1` to `h6` are the only blocks of theirs.
+pub fn Item.is_heading(n: Item) -> bool {
+    match n.tag {
+        .H1 | .H2 | .H3 | .H4 | .H5 | .H6 => true,
+        .Other => n.block,
+        _ => false,
+    }
+}
+
+/// The tree of a parsed page, as BeautifulSoup builds it, for reading. `Dom` is the same tree for
+/// changing. The text and attributes stay in the source, so that parsing copies next to nothing.
+pub struct Page {
+    pub nodes: Vec<Item>
+    priv source: [u8]
+    /// The text that is not in the source as it is. It starts with `BLANKS`.
+    priv pool: std.bytes.Bytes
+}
+
+/// What text of white space alone shrinks to: the line break or the space.
+const BLANKS: [u8; 2] = b"\n "
+
+/// The page itself in `Page.nodes`.
+pub const TOP: u32 = 0
+
+/// The text of a node that is not an element, or the start tag of one.
+pub fn Page.text(p: Page, id: u32) -> [u8] requires id < p.nodes.len() {
+    let n = p.nodes[id]
+    if n.pooled { p.pool.view_of()[n.from..n.to] } else { p.source[n.from..n.to] }
+}
+
+/// `Page.text` as a part of what it is stored in, which can be read past its end.
+pub fn Page.text_in(p: Page, id: u32) -> ([u8], u64, u64) requires id < p.nodes.len() {
+    let n = p.nodes[id]
+    (if n.pooled { p.pool.view_of() } else { p.source }, n.from.to_u64(), n.to.to_u64())
+}
+
+/// The lowercased name of an element.
+pub fn Page.name(p: Page, id: u32) -> str requires id < p.nodes.len() {
+    let tag = p.text(id)
+    py_lower(tag[..name_end(tag, 0)])
+}
+
+/// The node after `id` in document order that is still below `within`, or 0.
+pub fn Page.next_in(p: Page, id: u32, within: u32) -> u32 requires id < p.nodes.len() ensures { r => r == 0 || r < p.nodes.len() } {
+    if p.nodes[id].first != 0 { return p.nodes[id].first }
+    let at = id
+    while at != within {
+        if p.nodes[at].next != 0 { return p.nodes[at].next }
+        at = p.nodes[at].parent
+        if at == 0 { return 0 }
+    }
+    0
+}
+
+/// The first element below `id` with this name, or 0.
+pub fn Page.find(p: Page, id: u32, tag: Tag) -> u32 requires id < p.nodes.len() ensures { r => r == 0 || r < p.nodes.len() } {
+    let at = p.next_in(id, id)
+    while at != 0 && p.nodes[at].tag != tag { at = p.next_in(at, id) }
+    at
+}
+
+/// Takes `id` and everything below it out of the tree.
+pub fn Page.extract(mut p: Page, id: u32) requires id < p.nodes.len() {
+    let n = p.nodes[id]
+    if n.prev != 0 { p.nodes[n.prev].next = n.next } else if p.nodes[n.parent].first == id { p.nodes[n.parent].first = n.next }
+    if n.next != 0 { p.nodes[n.next].prev = n.prev }
+    p.nodes[id].parent = 0
+    p.nodes[id].prev = 0
+    p.nodes[id].next = 0
+}
+
+/// `tag.get_text(separator, strip=strip)`.
+pub fn Page.get_text(p: Page, id: u32, separator: str, strip: bool) -> str requires id < p.nodes.len() {
+    let wanted = container_kind(p.nodes[id].tag)
+    let out = std.bytes.Bytes.new()
+    let first = true
+    let at = id
+    loop {
+        let kind = p.nodes[at].kind
+        let shown = if wanted is .Some(k) { kind == k } else { kind is .Text || kind is .Cdata }
+        if shown {
+            let text = p.text(at)
+            if strip {
+                let from = markitdown.core.space_prefix(text)
+                text = text[from..markitdown.core.space_suffix(text, from)]
+            }
+            // Without `strip`, an empty string below a tag still gets its separator.
+            if !text.is_empty() || (!strip && at != id) {
+                if !first { out.push_str(separator) }
+                first = false
+                out.push_bytes(text)
+            }
+        }
+        at = p.next_in(at, id)
+        if at == 0 { return std.text.from_utf8_lossy(out) }
+    }
+}
+
+/// `tag.string`: the only string inside `id`, looking through single children.
+pub fn Page.string(p: Page, id: u32) -> Option<str> requires id < p.nodes.len() {
+    let at = id
+    while p.nodes[at].kind is .Element | .Document {
+        at = p.nodes[at].first
+        if at == 0 || p.nodes[at].next != 0 { return .None }
+    }
+    .Some(std.text.from_utf8_lossy(p.text(at)))
+}
+
+/// Where an attribute's name and value are in the text of an element. Both value offsets are equal
+/// when it is empty or missing.
+@derive(Copy)
+pub struct AttrSpan { pub name: u64, pub name_end: u64, pub value: u64, pub value_end: u64 }
+
+/// The next attribute of an element's start tag. `at` starts as 0.
+pub fn next_attr(tag: [u8], mut at: u64) -> Option<AttrSpan> requires at <= tag.len() ensures { r => at <= tag.len() } {
+    if at == 0 { at = name_end(tag, 0) }
+    match scan_attr(tag, mut at) {
+        .Attr(span) => .Some(span),
+        _ => .None,
+    }
+}
+
+/// Whether the attribute is called `name`, which is in lowercase ASCII.
+pub fn AttrSpan.is_called(a: AttrSpan, tag: [u8], name: str) -> bool requires a.name <= a.name_end && a.name_end <= tag.len() {
+    same_letters(tag[a.name..a.name_end], name)
+}
+
+/// The value of the attribute, with its references read.
+pub fn AttrSpan.read(a: AttrSpan, tag: [u8]) -> str requires a.value <= a.value_end && a.value_end <= tag.len() {
+    let ignored: Option<str> = .None
+    unescape(tag[a.value..a.value_end], mut ignored)
+}
+
+/// The value of an attribute by its lowercase name, with its references read. The last of several
+/// counts. bs4 also puts single spaces between the words of `class` and a few others, which is
+/// left out here.
+pub fn Page.attr(p: Page, id: u32, name: str) -> Option<str> requires id < p.nodes.len() {
+    if name.is_empty() || p.nodes[id].initials & initial(name.byte(0), name.len()) == 0 { return .None }
+    let tag = p.text(id)
+    let found: Option<AttrSpan> = .None
+    let at: u64 = 0
+    while next_attr(tag, mut at) is .Some(a) {
+        if a.is_called(tag, name) { found = .Some(a) }
+    }
+    if found is .Some(a) { .Some(a.read(tag)) } else { .None }
+}
+
+/// Sets the value of an attribute that is there.
+pub fn Page.set_attr(mut p: Page, id: u32, name: str, value: str) requires id < p.nodes.len() && p.nodes[id].kind is .Element {
+    let out = std.bytes.Bytes.new()
+    let tag = p.text(id)
+    out.push_bytes(tag[..name_end(tag, 0)])
+    let at: u64 = 0
+    while next_attr(tag, mut at) is .Some(a) {
+        out.push_byte(' ')
+        out.push_bytes(tag[a.name..a.name_end])
+        out.push_str("=\"")
+        if a.is_called(tag, name) {
+            out.push_str(value.replace("&", "&amp;").replace("\"", "&quot;"))
+        } else {
+            let old = tag[a.value..a.value_end]
+            for b in old { if b == '"' { out.push_str("&quot;") } else { out.push_byte(b) } }
+        }
+        out.push_byte('"')
+    }
+    out.push_byte('>')
+    p.set_text(id, out)
+}
+
+/// Replaces what `Page.text` answers.
+pub fn Page.set_text(mut p: Page, id: u32, text: [u8]) requires id < p.nodes.len() {
+    let from = p.pool.len()
+    // Past what the offsets can say, the old text stays.
+    if text.len() > PAGE_MAX || from + text.len() > PAGE_MAX { return }
+    p.pool.push_bytes(text)
+    p.nodes[id].pooled = true
+    p.nodes[id].from = from.to_u32()
+    p.nodes[id].to = p.pool.len().to_u32()
+}
+
+/// Leaves `text` as the only thing inside `id`, in place of the string `Page.string` found there.
+pub fn Page.set_string(mut p: Page, id: u32, text: str) requires id < p.nodes.len() && p.nodes[id].first != 0 {
+    let child = p.nodes[id].first
+    p.nodes[child] = Item { kind: .Text, parent: id }
+    p.set_text(child, text)
+}

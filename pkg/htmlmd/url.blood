@@ -1,5 +1,31 @@
 namespace markitdown.htmlmd
 
+/// Whether `clean_href` leaves an `href` as it is, as written in the source. A `false` means only that
+/// it takes a closer look.
+priv fn is_clean_href(b: [u8]) -> bool {
+    let n = b.len()
+    let at: u64 = 0
+    if b.starts_with(b"http://") || b.starts_with(b"https://") {
+        let host = std.bytes.find_byte(b, 0, n, ':') + 3
+        at = host
+        while at < n && (std.text.is_ascii_alnum(b[at]) || b[at] == '.' || b[at] == '-' || b[at] == ':') { at += 1 }
+        if at == host || (at < n && b[at] != '/' && b[at] != '?' && b[at] != '#') { return false }
+    } else if b.starts_with(b"//") {
+        return false
+    }
+    while at < n && (std.text.is_ascii_alnum(b[at]) || b[at] == '/' || b[at] == '.' || b[at] == '-' || b[at] == '_' || b[at] == '~') { at += 1 }
+    if at == n { return true }
+    if b[at] != '?' && b[at] != '#' { return false }
+    // An empty query or fragment loses its mark, and a line break or a reference is read.
+    let mark = at
+    while at < n {
+        let c = b[at]
+        if c < ' ' || c == '&' || c == '#' && at > mark { return false }
+        at += 1
+    }
+    n > mark + 1
+}
+
 /// What `convert_a` makes of an `href`: `urlunparse(urlparse(href))` with the path quoted. `.None`
 /// means the text is kept without its link, because the scheme is not one MarkItDown links to or
 /// because `urlparse` raises `ValueError`.

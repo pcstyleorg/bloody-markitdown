@@ -1,0 +1,64 @@
+/// A property of the parser over drawn pages. Each page is written along with its tree.
+namespace markitdown.html
+
+priv fn drawn_text(mut t: std.Tape) -> str {
+    let pool = ["a", "Z9", " ", "\n", "<", ">", "&", "\"", "'", "/", "=", "é", "中", "😀", "&lt;", "plain words that take more than one load of bytes"]
+    // White space alone would shrink.
+    let out = "t"
+    for _ in 0..t.pick(8) { out.push(pool[t.pick(pool.len())]) }
+    out
+}
+
+priv fn escape(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;") }
+
+/// Writes an element to `html`, and answers how `outline` shows it.
+priv fn drawn_element(mut t: std.Tape, depth: u64, mut html: str) -> str {
+    let void = t.pick(5) == 0
+    let name = if void { ["br", "img"][t.pick(2)] } else { ["div", "b", "h1", "x-y", "td"][t.pick(5)] }
+    html.push("<${if t.bool() { name.clone() } else { std.text.ascii_upper_str(name.clone()) }}")
+    let want = name.clone()
+    for i in 0..t.pick(3) {
+        let key = ["href", "data-k", "id"][i]
+        match t.pick(4) {
+            0 => {
+                html.push(" $key")
+                want.push(" $key=\"\"")
+            },
+            1 => {
+                html.push("\n$key = v$i")
+                want.push(" $key=\"v$i\"")
+            },
+            k => {
+                let value = drawn_text(mut t)
+                let quote = if k == 2 { "\"" } else { "'" }
+                html.push(" $key=$quote${escape(value)}$quote")
+                want.push(" $key=\"$value\"")
+            },
+        }
+    }
+    html.push(if void && t.bool() { " />" } else { ">" })
+    let parts: Vec<str> = []
+    if !void {
+        for _ in 0..t.pick(4) {
+            // Two pieces of text next to each other would join.
+            if t.bool() || depth == 0 {
+                let text = drawn_text(mut t)
+                html.push(escape(text))
+                parts.push("Text\"$text\"")
+            }
+            if depth == 0 { break }
+            parts.push(drawn_element(mut t, depth - 1, mut html))
+        }
+        html.push("</$name>")
+    }
+    "$want(${std.text.join(parts, " ")})"
+}
+
+test "drawn pages read back" {
+    verify.property(.{ name: "html", seed: 7, trials: 500 }) { mut t =>
+        let html = ""
+        let want = drawn_element(mut t, 4, mut html)
+        t.show("html", html)
+        tree(html) == "[document]($want)"
+    }
+}

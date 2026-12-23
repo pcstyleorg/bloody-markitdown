@@ -46,6 +46,12 @@ priv fn number(digits: [u8], hex: bool, mut error: Option<str>) -> u32 ensures {
 /// The text `name` stands for, without its semicolon. `bare` asks only for names that are known
 /// without one.
 priv fn entity(name: [u8], bare: bool) -> Option<str> {
+    // Most references are one of these, which are known with and without a semicolon.
+    if name == b"amp" { return .Some("&") }
+    if name == b"nbsp" { return .Some("\u{A0}") }
+    if name == b"lt" { return .Some("<") }
+    if name == b"gt" { return .Some(">") }
+    if name == b"quot" { return .Some("\"") }
     let table: [u8] = ENTITIES
     let lo: u64 = 0
     let hi = table.len()
@@ -81,16 +87,16 @@ priv fn code_points(list: [u8]) -> str {
     out
 }
 
-/// Python's `html.unescape(s)`, which bs4 applies to attribute values only. The message of the
+/// Python's `html.unescape`, which bs4 applies to attribute values only. The message of the
 /// `ValueError` it would raise goes to `error`.
-priv fn unescape(s: str, mut error: Option<str>) -> str {
-    let b: [u8] = s
+priv fn unescape(b: [u8], mut error: Option<str>) -> str {
     let n = b.len()
-    let out = std.text.Builder.with_capacity(n)
-    let done: u64 = 0
     let at = std.bytes.find_byte(b, 0, n, '&')
+    if at == n { return std.text.from_utf8_lossy(b) }
+    let out = std.bytes.Bytes.with_capacity(n)
+    let done: u64 = 0
     while at < n {
-        out.push_str(s[done..at])
+        out.push_bytes(b[done..at])
         let from = at + 1
         let to = from
         if from < n && b[from] == '#' {
@@ -108,18 +114,19 @@ priv fn unescape(s: str, mut error: Option<str>) -> str {
         } else {
             let chars: u64 = 0
             while to < n && chars < 32 && !ends_entity(b[to]) {
-                to += std.text.decode_char(s, to).len
+                to += 1
+                while to < n && b[to] & 0xC0 == 0x80 { to += 1 }
                 chars += 1
             }
             let semicolon = to > from && to < n && b[to] == ';'
-            out.push_str(named(s[from..to], semicolon))
+            push_named(mut out, b[from..to], semicolon)
             if semicolon { to += 1 }
         }
         done = to
         at = std.bytes.find_byte(b, to, n, '&')
     }
-    out.push_str(s[done..])
-    out.finish()
+    out.push_bytes(b[done..])
+    out.into_str_lossy()
 }
 
 priv fn ends_entity(c: u8) -> bool {
@@ -127,16 +134,25 @@ priv fn ends_entity(c: u8) -> bool {
 }
 
 /// The replacement for `&name` or `&name;`: the longest known name it starts with decides.
-priv fn named(name: str, semicolon: bool) -> str {
-    let b: [u8] = name
-    if entity(b, !semicolon) is .Some(text) { return text }
-    let tail = if semicolon { ";" } else { "" }
-    let to = if b.len() < BARE_MAX { b.len() } else { BARE_MAX }
+priv fn push_named(mut out: std.bytes.Bytes, name: [u8], semicolon: bool) {
+    if entity(name, !semicolon) is .Some(text) {
+        out.push_str(text)
+        return
+    }
+    let to = std.num.min(name.len(), BARE_MAX)
     while to >= 2 {
-        if entity(b[..to], true) is .Some(text) { return "$text${name[to..]}$tail" }
+        if entity(name[..to], true) is .Some(text) {
+            out.push_str(text)
+            break
+        }
         to -= 1
     }
-    "&$name$tail"
+    if to < 2 {
+        out.push_byte('&')
+        to = 0
+    }
+    out.push_bytes(name[to..])
+    if semicolon { out.push_byte(';') }
 }
 
 /// What `html.unescape` makes of a numeric reference: some control characters and all

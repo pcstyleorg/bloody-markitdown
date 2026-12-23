@@ -1,273 +1,316 @@
 namespace markitdown.html
 
-/// What `html.parser` treats as white space inside a tag.
-priv fn is_space(c: u8) -> bool { c == ' ' || c == '\n' || c == '\t' || c == '\r' || c == 12 }
+/// The most bytes a page can have, so that offsets fit in `Item`.
+const PAGE_MAX: u64 = 1 << 30
 
-/// Elements that never have content. `</br>` and the like are ignored once for each one opened.
-const VOID: [str; 24] = [
-    "area", "base", "br", "col", "embed", "hr", "img", "input", "keygen", "link", "menuitem", "meta",
-    "param", "source", "track", "wbr", "basefont", "bgsound", "command", "frame", "image", "isindex",
-    "nextid", "spacer",
-]
+/// What a byte is inside a tag: 1 for what `html.parser` treats as white space, 2 for `/`, 4 for
+/// `>` and 8 for `=`.
+const TAG_BYTES: [u8; 256] = tag_bytes()
 
-priv fn void_index(name: str) -> Option<u64> {
-    for i in 0..VOID.len() {
-        if VOID[i] == name { return .Some(i) }
-    }
-    .None
-}
-
-/// The class bs4 gives to the strings inside an element with this name.
-priv fn container_kind(name: str) -> Option<Kind> {
-    if name == "script" { return .Some(.Script) }
-    if name == "style" { return .Some(.Style) }
-    if name == "template" { return .Some(.Template) }
-    if name == "rt" { return .Some(.RubyText) }
-    if name == "rp" { return .Some(.RubyParen) }
-    .None
-}
-
-priv fn preserves_space(name: str) -> bool { name == "pre" || name == "textarea" }
-
-/// Whether bs4 splits this attribute into a list of words.
-priv fn is_word_list(tag: str, attr: str) -> bool {
-    match attr {
-        "class" | "accesskey" | "dropzone" => true,
-        "rel" => tag == "a" || tag == "link" || tag == "area",
-        "rev" => tag == "a" || tag == "link",
-        "headers" => tag == "td" || tag == "th",
-        "accept-charset" => tag == "form",
-        "archive" => tag == "object",
-        "sizes" => tag == "icon",
-        "sandbox" => tag == "iframe",
-        "for" => tag == "output",
-        _ => false,
-    }
-}
-
-/// The words of `s`, split where Python's `\S+` splits, with one space between them.
-priv fn join_words(s: str) -> str {
-    let out = ""
-    let from: u64 = 0
-    let at: u64 = 0
-    while at <= s.len() {
-        let len: u64 = 1
-        let space = true
-        if at < s.len() {
-            let d = std.text.decode_char(s, at)
-            len = d.len
-            space = markitdown.core.is_py_space(d.c)
-        }
-        if space {
-            if at > from {
-                if out.len() > 0 { out.push(" ") }
-                out.push(s[from..at])
-            }
-            from = at + len
-        }
-        at += len
-    }
+priv fn tag_bytes() -> [u8; 256] {
+    let out: [u8; 256] = [0; 256]
+    for c in b" \n\t\r\x0C" { out[c] = 1 }
+    out['/'] = 2
+    out['>'] = 4
+    out['='] = 8
     out
 }
 
-/// Python's `source[from:to].lower()`, with two differences: a capital sigma always becomes `σ`,
-/// never the final `ς`, and capitals that Unicode added after 15.0 are lowered too.
-priv fn py_lower(source: str, from: u64, to: u64) -> str requires from <= to && to <= source.len() {
-    let s = ""
-    s.push(source[from..to])
-    if std.bytes.is_ascii(s) { return std.text.ascii_lower_str(s) }
+priv fn is_space(c: u8) -> bool { TAG_BYTES[c] == 1 }
+
+/// Python's `name.lower()`, with two differences: a capital sigma always becomes `σ`, never the
+/// final `ς`, and capitals that Unicode added after 15.0 are lowered too.
+priv fn py_lower(name: [u8]) -> str {
+    let s = std.text.from_utf8_lossy(name)
+    if std.bytes.is_ascii(name) { return std.text.ascii_lower_str(s) }
     std.text.lower(s.replace("\u{130}", "i\u{307}"))
 }
 
+/// An open element. `name` is its place in `TAGS`, or that many more than its place among the
+/// other names met so far, and `last` its last child, or 0.
+@derive(Copy)
+priv struct Open { node: u32, name: u32, last: u32 = 0 }
+
 /// The BeautifulSoup object while the tokenizer feeds it.
 priv struct Builder {
-    dom: Dom
-    /// The open elements, outermost first, below the document itself.
-    open: Vec<u64>
+    source: [u8]
+    nodes: Vec<Item>
+    pool: std.bytes.Bytes
+    /// The document itself and the open elements, outermost first.
+    open: Vec<Open>
     /// How many open elements have each name.
-    open_names: std.BTreeMap<str, u64>
-    /// For each entry of `VOID`, how many end tags are still to be ignored.
-    ignore_end: Vec<u64>
+    open_names: Vec<u32>
+    others: std.BTreeMap<str, u32>
+    /// For each name in `TAGS`, how many end tags are still to be ignored.
+    ignore_end: Vec<u32>
     /// How many open elements keep white space as it is.
     preserving: u64
     /// The string class of each open element that has one.
     containers: Vec<Kind>
-    /// The text read since the last tag. An empty string that was added still makes a node.
-    data: str
-    has_data: bool
+    /// The text read since the last tag, in the source or at the end of the pool. An empty string
+    /// that was added still makes a node.
+    has_text: bool
+    pooled: bool
+    from: u64
+    to: u64
     /// The message of the first exception Python would have raised.
     error: Option<str>
 }
 
-priv fn Builder.new() -> Builder {
-    Builder {
-        dom: Dom.new()
-        open: []
-        open_names: std.BTreeMap.new()
-        ignore_end: Vec.filled(VOID.len(), 0)
+priv fn Builder.new(source: [u8]) -> Builder {
+    let b = Builder {
+        source
+        // Most pages need less. Memory that is not used costs nothing.
+        nodes: Vec.with_capacity(source.len() / 16 + 16)
+        pool: std.bytes.Bytes.new()
+        open: [Open { node: TOP, name: 0 }]
+        open_names: Vec.filled(TAGS.len(), 0)
+        others: std.BTreeMap.new()
+        ignore_end: Vec.filled(TAGS.len(), 0)
         preserving: 0
         containers: []
-        data: ""
-        has_data: false
+        has_text: false
+        pooled: false
+        from: 0
+        to: 0
         error: .None
+    }
+    b.nodes.push(Item { kind: .Document })
+    b.pool.push_bytes(BLANKS)
+    b
+}
+
+/// Adds a node at the end of the innermost open element.
+priv fn Builder.add(mut b: Builder, move node: Item) -> u32 {
+    let id = b.nodes.len().to_u32()
+    let top = b.open.len() - 1
+    node.parent = b.open[top].node
+    node.prev = b.open[top].last
+    b.open[top].last = id
+    if node.prev == 0 { b.nodes[node.parent].first = id } else { b.nodes[node.prev].next = id }
+    b.nodes.push(node)
+    id
+}
+
+/// `handle_data`, for a part of the source.
+priv fn Builder.text(mut b: Builder, from: u64, to: u64) requires from <= to && to <= b.source.len() {
+    if !b.has_text {
+        b.has_text = true
+        b.pooled = false
+        b.from = from
+        b.to = to
+    } else if !b.pooled && b.to == from {
+        b.to = to
+    } else {
+        b.pool_text()
+        b.pool_part(from, to)
     }
 }
 
-priv fn Builder.current(b: Builder) -> u64 {
-    if b.open.is_empty() { ROOT } else { b.open[b.open.len() - 1] }
+/// `handle_data`, for text that is not in the source.
+priv fn Builder.other_text(mut b: Builder, s: str) {
+    b.pool_text()
+    b.pool.push_str(s)
 }
 
-/// `handle_data`.
-priv fn Builder.text(mut b: Builder, s: str) {
-    b.data.push(s)
-    b.has_data = true
+priv fn Builder.pool_part(mut b: Builder, from: u64, to: u64) requires from <= to && to <= b.source.len() {
+    let pool = std.mem.replace(mut b.pool, std.bytes.Bytes.new())
+    pool.push_bytes(b.source[from..to])
+    b.pool = pool
+}
+
+/// Moves the text read so far to the end of the pool, where more can follow it.
+priv fn Builder.pool_text(mut b: Builder) {
+    if b.has_text && b.pooled { return }
+    let at = b.pool.len()
+    if b.has_text { b.pool_part(b.from, b.to) }
+    b.from = at
+    b.has_text = true
+    b.pooled = true
 }
 
 /// `endData`: makes the pending text a node. White space alone shrinks to one character, and an
 /// empty string to a space, unless an open element preserves it.
 priv fn Builder.end_text(mut b: Builder, kind: Kind) {
-    if !b.has_data { return }
-    let text = std.mem.take(mut b.data)
-    b.has_data = false
+    if !b.has_text { return }
+    b.has_text = false
+    let pooled = b.pooled
+    let from = b.from
+    let to = if pooled { b.pool.len() } else { b.to }
     if b.preserving == 0 {
-        let blank = true
+        let text = if pooled { b.pool.view_of()[from..to] } else { b.source[from..to] }
         let newline = false
-        let bytes: [u8] = text
-        for c in bytes {
-            if !is_space(c) {
-                blank = false
-                break
-            }
-            if c == '\n' { newline = true }
+        let at: u64 = 0
+        while at < text.len() && is_space(text[at]) {
+            if text[at] == '\n' { newline = true }
+            at += 1
         }
-        if blank { text = if newline { "\n" } else { " " } }
+        if at == text.len() {
+            pooled = true
+            from = if newline { 0 } else { 1 }
+            to = from + 1
+        }
     }
     let actual = if kind is .Text && !b.containers.is_empty() { b.containers[b.containers.len() - 1] } else { kind }
-    let parent = b.current()
-    let id = b.dom.add(Node { kind: actual, text })
-    b.dom.append(parent, id)
+    let _ = b.add(Item { kind: actual, pooled, from: from.to_u32(), to: to.to_u32() })
 }
 
 /// A comment, declaration or the like: a node of its own.
-priv fn Builder.special(mut b: Builder, kind: Kind, s: str) {
+priv fn Builder.special(mut b: Builder, kind: Kind, from: u64, to: u64) requires from <= to && to <= b.source.len() {
     b.end_text(.Text)
-    b.text(s)
+    b.text(from, to)
     b.end_text(kind)
 }
 
-priv fn Builder.start_tag(mut b: Builder, name: str, move attrs: Vec<Attr>, self_closing: bool) {
+/// The number that stands for a name in `Open`.
+priv fn Builder.name_number(mut b: Builder, name: str) -> u64 {
+    if b.others.get_cloned(name) is .Some(n) { return n.to_u64() }
+    let n = b.open_names.len()
+    b.others.insert(name.clone(), n.to_u32())
+    b.open_names.push(0)
+    n
+}
+
+/// Adds the element whose start tag starts at `from`, after the `<`.
+priv fn Builder.start_tag(mut b: Builder, known: u64, from: u64, raw: RawTag) requires known <= TAGS.len() && from < raw.end && raw.end <= b.source.len() {
     b.end_text(.Text)
-    let parent = b.current()
-    let id = b.dom.add(Node { kind: .Element, name: name.clone(), attrs })
-    b.dom.append(parent, id)
-    if void_index(name) is .Some(i) {
-        if !self_closing { b.ignore_end[i] += 1 }
+    let tag = if known < TAGS.len() { TAGS[known].1 } else { Tag.Other }
+    let block = is_block(tag) || is_heading(b.source[from..raw.end])
+    let id = b.add(Item { kind: .Element, tag, block, initials: raw.initials, from: from.to_u32(), to: raw.end.to_u32() })
+    if is_void(tag) {
+        if !raw.self_closing { b.ignore_end[known] += 1 }
         return
     }
-    if self_closing { return }
-    b.open.push(id)
-    let count = b.open_names.get_cloned(name) ?? 0
-    b.open_names.insert(name.clone(), count + 1)
-    if preserves_space(name) { b.preserving += 1 }
-    if container_kind(name) is .Some(k) { b.containers.push(k) }
+    if raw.self_closing { return }
+    let name = if known < TAGS.len() { known } else { b.name_number(py_lower(b.source[from..name_end(b.source, from)])) }
+    b.open.push(Open { node: id, name: name.to_u32() })
+    b.open_names[name] += 1
+    if preserves_space(tag) { b.preserving += 1 }
+    if container_kind(tag) is .Some(k) { b.containers.push(k) }
 }
 
-priv fn Builder.end_tag(mut b: Builder, name: str) {
-    if void_index(name) is .Some(i) {
-        if b.ignore_end[i] > 0 {
-            b.ignore_end[i] -= 1
-            return
-        }
+/// Closes the innermost open element with the name `source[from..to]`, and all inside it.
+priv fn Builder.end_tag(mut b: Builder, from: u64, to: u64) requires from < to && to <= b.source.len() {
+    let name = known_name(b.source, from, to)
+    if name < TAGS.len() && b.ignore_end[name] > 0 {
+        b.ignore_end[name] -= 1
+        return
     }
     b.end_text(.Text)
-    if (b.open_names.get_cloned(name) ?? 0) == 0 { return }
-    while (try b.open.pop()).ok() is .Some(id) {
-        let popped = b.dom.nodes[id].name.clone()
-        let count = b.open_names.get_cloned(popped) ?? 1
-        b.open_names.insert(popped.clone(), count - 1)
-        if preserves_space(popped) { b.preserving -= 1 }
-        if container_kind(popped) is .Some(_) { b.containers.truncate(b.containers.len() - 1) }
-        if popped == name { return }
+    if name == TAGS.len() {
+        let .Some(other) = b.others.get_cloned(py_lower(b.source[from..to])) else { return }
+        name = other.to_u64()
+    }
+    if b.open_names[name] == 0 { return }
+    while b.open.len() > 1 {
+        let o = b.open[b.open.len() - 1]
+        b.open.truncate(b.open.len() - 1)
+        b.open_names[o.name] -= 1
+        if o.name < TAGS.len() {
+            let tag = TAGS[o.name].1
+            if preserves_space(tag) { b.preserving -= 1 }
+            if container_kind(tag) is .Some(_) { b.containers.truncate(b.containers.len() - 1) }
+        }
+        if o.name == name { return }
     }
 }
 
-/// Where an attribute's name and value are in the source. Both value offsets are equal when it is
-/// empty or missing.
+/// `tag_index`, also for a name that is only ASCII when Python has lowered it.
+priv fn known_name(b: [u8], from: u64, to: u64) -> u64 requires from < to && to <= b.len() ensures { r => r <= TAGS.len() } {
+    let at = tag_index(b, from, to)
+    if at < TAGS.len() || std.bytes.is_ascii(b[from..to]) { return at }
+    let lowered = py_lower(b[from..to])
+    if lowered.is_empty() { at } else { tag_index(lowered, 0, lowered.len()) }
+}
+
+/// The offset after the name that starts at `at`.
+priv fn name_end(b: [u8], at: u64) -> u64 requires at < b.len() ensures { r => r > at && r <= b.len() } {
+    let p = at + 1
+    while p < b.len() && TAG_BYTES[b[p]] & 7 == 0 { p += 1 }
+    p
+}
+
+/// What `scan_attr` found.
 @derive(Copy)
-priv struct RawAttr { name: u64, name_end: u64, value: u64, value_end: u64 }
+priv enum Scanned {
+    Attr(AttrSpan)
+    /// The tag's `>`, and whether it is a `/>`.
+    End { self_closing: bool }
+    /// The tag does not end, which includes a quote that is never closed.
+    Cut
+}
+
+/// Reads the next attribute of a tag at `at`, which is after its name, or the end of the tag. This
+/// follows `locatetagend` and `attrfind_tolerant` step by step, including where those regular
+/// expressions backtrack.
+priv fn scan_attr(b: [u8], mut at: u64) -> Scanned requires at > 0 && at <= b.len() ensures { r => at > 0 && at <= b.len() } {
+    let n = b.len()
+    let p = at
+    while p < n && TAG_BYTES[b[p]] & 3 != 0 { p += 1 }
+    if p >= n { return .Cut }
+    let before = b[p - 1]
+    if b[p] == '>' {
+        let self_closing = p > at && before == '/'
+        at = p
+        return .End { self_closing }
+    }
+    if !is_space(before) && before != '/' && before != '"' && before != '\'' { return .Cut }
+    let name = p
+    p += 1
+    while p < n && TAG_BYTES[b[p]] == 0 { p += 1 }
+    let attr = AttrSpan { name, name_end: p, value: p, value_end: p }
+    let q = p
+    while q < n && is_space(b[q]) { q += 1 }
+    if q < n && b[q] == '=' {
+        let v = q + 1
+        while v < n && is_space(b[v]) { v += 1 }
+        if v < n && (b[v] == '"' || b[v] == '\'') {
+            let close = std.bytes.find_byte(b, v + 1, n, b[v])
+            if close < n {
+                attr.value = v + 1
+                attr.value_end = close
+                p = close + 1
+            } else if v > q + 1 {
+                // The value is empty and the quote starts the next attribute's name.
+                p = v - 1
+            }
+        } else {
+            p = v
+            while p < n && TAG_BYTES[b[p]] & 5 == 0 { p += 1 }
+            attr.value = v
+            attr.value_end = p
+        }
+    }
+    at = p
+    .Attr(attr)
+}
 
 @derive(Copy)
 priv struct RawTag {
-    name_end: u64
+    /// `initial` of each attribute's name.
+    initials: u32
     /// The offset after `>`.
     end: u64
     /// Whether it ends in `/>`.
     self_closing: bool
 }
 
-/// Reads the tag whose name starts at `at`. `.None` when it does not end, which includes a quote
-/// that is never closed. This follows `locatetagend` and `attrfind_tolerant` step by step,
-/// including where those regular expressions backtrack.
-priv fn scan_tag(b: [u8], at: u64, mut attrs: Vec<RawAttr>) -> Option<RawTag> requires at < b.len() {
-    let n = b.len()
-    let p = at + 1
-    while p < n && !is_space(b[p]) && b[p] != '/' && b[p] != '>' { p += 1 }
-    let name_end = p
-    loop {
-        let gap = p
-        while p < n && (is_space(b[p]) || b[p] == '/') { p += 1 }
-        if p >= n { return .None }
-        if b[p] == '>' { return .Some(RawTag { name_end, end: p + 1, self_closing: p > gap && b[p - 1] == '/' }) }
-        let before = b[p - 1]
-        if !is_space(before) && before != '/' && before != '"' && before != '\'' { return .None }
-        let name = p
-        p += 1
-        while p < n && !is_space(b[p]) && b[p] != '/' && b[p] != '=' && b[p] != '>' { p += 1 }
-        let attr = RawAttr { name, name_end: p, value: p, value_end: p }
-        let q = p
-        while q < n && is_space(b[q]) { q += 1 }
-        if q < n && b[q] == '=' {
-            let v = q + 1
-            while v < n && is_space(b[v]) { v += 1 }
-            if v < n && (b[v] == '"' || b[v] == '\'') {
-                let close = std.bytes.find_byte(b, v + 1, n, b[v])
-                if close < n {
-                    attr.value = v + 1
-                    attr.value_end = close
-                    p = close + 1
-                } else if v > q + 1 {
-                    // The value is empty and the quote starts the next attribute's name.
-                    p = v - 1
-                }
-            } else {
-                p = v
-                while p < n && !is_space(b[p]) && b[p] != '>' { p += 1 }
-                attr.value = v
-                attr.value_end = p
-            }
-        }
-        attrs.push(attr)
-    }
-}
+/// One bit for the first letter and the length of a name. Most tags do not have the attribute that
+/// is asked for, and this tells without another look at them.
+priv fn initial(first: u8, len: u64) -> u32 { 1u32 << (((first & 31).to_u32() + (len & 31).to_u32()) & 31) }
 
-/// The attributes as bs4 keeps them: a repeated name keeps its first place and its last value.
-priv fn read_attrs(source: str, tag: str, raw: Vec<RawAttr>, mut error: Option<str>) -> Vec<Attr> {
-    let out: Vec<Attr> = Vec.with_capacity(raw.len())
-    let places: std.BTreeMap<str, u64> = std.BTreeMap.new()
-    let many = raw.len() > 16
-    for r in raw {
-        let name = py_lower(source, r.name, r.name_end)
-        let value = unescape(source[r.value..r.value_end], mut error)
-        if is_word_list(tag, name) { value = join_words(value) }
-        let place = if many { places.get_cloned(name) } else { out.find_index { a => a.name == name } }
-        if place is .Some(i) {
-            out[i].value = value
-        } else {
-            if many { places.insert(name.clone(), out.len()) }
-            out.push(Attr { name, value })
+/// Reads the rest of a tag from the end of its name. `.None` when it does not end.
+priv fn scan_tag(b: [u8], at: u64) -> Option<RawTag> requires at > 0 && at <= b.len() {
+    if at < b.len() && b[at] == '>' { return .Some(RawTag { initials: 0, end: at + 1, self_closing: false }) }
+    let p = at
+    let initials: u32 = 0
+    loop {
+        match scan_attr(b, mut p) {
+            .Attr(a) => { initials |= initial(b[a.name], a.name_end - a.name) },
+            .End { self_closing } => return .Some(RawTag { initials, end: p + 1, self_closing }),
+            .Cut => return .None,
         }
     }
-    out
 }
 
 /// How the text after a start tag is read until the matching end tag.
@@ -282,11 +325,11 @@ priv enum Mode {
     Plain
 }
 
-priv fn mode_after(tag: str) -> Mode {
+priv fn mode_after(tag: Tag) -> Mode {
     match tag {
-        "script" | "style" | "xmp" | "iframe" | "noembed" | "noframes" => .Raw,
-        "textarea" | "title" => .Escapable,
-        "plaintext" => .Plain,
+        .Script | .Style | .Xmp | .Iframe | .Noembed | .Noframes => .Raw,
+        .Textarea | .Title => .Escapable,
+        .Plaintext => .Plain,
         _ => .Normal,
     }
 }
@@ -297,63 +340,54 @@ priv struct Tokenizer {
     mode: Mode
     /// The element whose end tag ends `Raw` or `Escapable`.
     raw_name: str
+    /// Whether `script` and `style` elements are left out.
+    skip_scripts: bool
 }
 
-/// `BeautifulSoup(source, "html.parser")` for text. A decimal character reference of more than 4300
-/// digits, where Python raises `ValueError`, reads as U+FFFD; `try_parse` fails there instead.
-pub fn parse(source: str) -> Dom {
-    let t = tokenize(source)
-    t.out.dom
-}
+/// `BeautifulSoup(source, "html.parser")` for text in UTF-8. A decimal character reference of more
+/// than 4300 digits fails, as Python's `int` does.
+pub fn read(source: [u8]) -> Page fails { markitdown.core.Error } { read_with(source, false)? }
 
-/// `BeautifulSoup(data, "html.parser", from_encoding=charset)` for bytes. `.None` leaves the
-/// charset to the page and to detection; markitdown's own converters pass `utf-8` when they know
-/// no charset.
-pub fn parse_bytes(data: [u8], charset: Option<str>) -> Dom { parse(decode_page(data, charset)) }
+/// `read`, as if every `script` and `style` were then taken out.
+pub fn read_without_scripts(source: [u8]) -> Page fails { markitdown.core.Error } { read_with(source, true)? }
 
-/// `parse`, failing where BeautifulSoup raises.
-pub fn try_parse(source: str) -> Dom fails { markitdown.core.Error } {
-    let t = tokenize(source)
-    if t.out.error is .Some(message) { fail markitdown.core.failed("ValueError", message) }
-    t.out.dom
-}
-
-/// `parse_bytes`, failing where BeautifulSoup raises.
-pub fn try_parse_bytes(data: [u8], charset: Option<str>) -> Dom fails { markitdown.core.Error } {
-    try_parse(decode_page(data, charset))?
+priv fn read_with(source: [u8], skip_scripts: bool) -> Page fails { markitdown.core.Error } {
+    if source.len() > PAGE_MAX { fail markitdown.core.failed("MemoryError", "") }
+    let b = tokenize(source, skip_scripts)
+    if b.error is .Some(message) { fail markitdown.core.failed("ValueError", message) }
+    Page { nodes: b.nodes, source, pool: b.pool }
 }
 
 /// Runs the whole source through the tokenizer: `feed`, `close`, and the last `endData`.
-priv fn tokenize(source: str) -> Tokenizer {
-    let t = Tokenizer { out: Builder.new(), mode: .Normal, raw_name: "" }
+priv fn tokenize(source: [u8], skip_scripts: bool) -> Builder requires source.len() <= PAGE_MAX {
+    let t = Tokenizer { out: Builder.new(source), mode: .Normal, raw_name: "", skip_scripts }
     let rest = t.advance(source, 0, false)
     let _ = t.advance(source, rest, true)
     t.out.end_text(.Text)
-    t
+    t.out
 }
 
 /// `goahead`: reads from `at` as far as possible and answers where it stopped. Without `last` it
 /// stops at anything the end of the source cuts off; with `last` it reads that too.
-priv fn Tokenizer.advance(mut t: Tokenizer, source: str, at: u64, last: bool) -> u64 requires at <= source.len() ensures { r => r >= at && r <= source.len() } {
-    let b: [u8] = source
+priv fn Tokenizer.advance(mut t: Tokenizer, b: [u8], at: u64, last: bool) -> u64 requires at <= b.len() ensures { r => r >= at && r <= b.len() } {
     let n = b.len()
     let i = at
     while i < n {
         let j = match t.mode {
-            .Normal => std.bytes.find_byte2(b, i, n, '<', '&'),
+            .Normal => text_end(b, i),
             .Plain => n,
             .Raw | .Escapable => t.find_raw_end(b, i),
         }
         if j == n && (t.mode is .Raw || t.mode is .Escapable) { break }
-        if i < j { t.out.text(source[i..j]) }
+        if i < j { t.out.text(i, j) }
         i = j
         if i == n { break }
         if b[i] == '<' {
-            if t.markup(source, i, last) is .Some(next) {
+            if t.markup(b, i, last) is .Some(next) {
                 i = next
             } else {
                 if !last { break }
-                t.unfinished(source, i)
+                t.unfinished(b, i)
                 i = n
             }
         } else if i + 1 < n && b[i + 1] == '#' {
@@ -363,30 +397,41 @@ priv fn Tokenizer.advance(mut t: Tokenizer, source: str, at: u64, last: bool) ->
                 // A quirk that decides real output: from the second bad reference on, everything up
                 // to the end of the source is text.
                 if std.bytes.find_byte(b, i, n, ';') < n {
-                    t.out.text("&#")
+                    t.out.text(i, i + 2)
                     i += 2
                 }
                 break
             }
         } else if i + 1 < n && std.text.is_ascii_alpha(b[i + 1]) {
-            if t.named(source, i) is .Some(next) {
+            if t.named(b, i) is .Some(next) {
                 i = next
             } else {
                 if last && i + 2 == n { i += 1 }
                 break
             }
         } else if i + 1 < n {
-            t.out.text("&")
+            t.out.text(i, i + 1)
             i += 1
         } else {
             break
         }
     }
     if last && i < n {
-        t.out.text(source[i..])
+        t.out.text(i, n)
         i = n
     }
     i
+}
+
+/// Where the text from `at` ends: at markup or a reference.
+priv fn text_end(b: [u8], at: u64) -> u64 requires at < b.len() ensures { r => r >= at && r <= b.len() } {
+    if b[at] == '<' { return at }
+    if b.len() - at >= 32 {
+        let v = std.simd.u8x32.load(b, at)
+        let ends = ((v == '<') | (v == '&')).bitmask()
+        if ends != 0 { return std.num.min(at + ends.trailing_zeros().to_u64(), b.len()) }
+    }
+    std.bytes.find_byte2(b, at, b.len(), '<', '&')
 }
 
 /// Where the raw text from `at` ends: at the element's end tag, or at `&` when references count.
@@ -395,10 +440,10 @@ priv fn Tokenizer.find_raw_end(t: Tokenizer, b: [u8], at: u64) -> u64 requires a
     let name: [u8] = t.raw_name
     let i = at
     loop {
-        i = if t.mode is .Escapable { std.bytes.find_byte2(b, i, n, '<', '&') } else { std.bytes.find_byte(b, i, n, '<') }
+        i = if t.mode is .Escapable { std.bytes.find_byte2(b, i, n, '<', '&') } else { std.bytes.find(b, i, n, b"</") }
         if i == n || b[i] == '&' { return i }
         let end = i + 2 + name.len()
-        if end < n && b[i + 1] == '/' && (is_space(b[end]) || b[end] == '/' || b[end] == '>') && same_letters(b[i + 2..end], name) { return i }
+        if end < n && b[i + 1] == '/' && TAG_BYTES[b[end]] & 7 != 0 && same_letters(b[i + 2..end], name) { return i }
         i += 1
     }
 }
@@ -413,61 +458,76 @@ priv fn same_letters(a: [u8], b: [u8]) -> bool {
 }
 
 /// Reads the markup at `i`, a `<`. Answers where it ends, or `.None` when the source ends first.
-priv fn Tokenizer.markup(mut t: Tokenizer, source: str, i: u64, last: bool) -> Option<u64> {
-    let b: [u8] = source
+priv fn Tokenizer.markup(mut t: Tokenizer, b: [u8], i: u64, last: bool) -> Option<u64> requires i < b.len() {
     let n = b.len()
     if i + 1 == n {
         if !last { return .None }
-        t.out.text("<")
+        t.out.text(i, n)
         return .Some(n)
     }
     let c = b[i + 1]
-    if std.text.is_ascii_alpha(c) { return t.start_tag(source, i) }
-    if c == '/' { return t.end_tag(source, i) }
+    if std.text.is_ascii_alpha(c) { return t.start_tag(b, i) }
+    if c == '/' { return t.end_tag(b, i) }
     if c == '?' {
         let gt = std.bytes.find_byte(b, i + 2, n, '>')
         if gt == n { return .None }
-        t.out.special(.Pi, source[i + 2..gt])
+        t.out.special(.Pi, i + 2, gt)
         return .Some(gt + 1)
     }
-    if c == '!' { return t.declaration(source, i) }
-    t.out.text("<")
+    if c == '!' { return t.declaration(b, i) }
+    t.out.text(i, i + 1)
     .Some(i + 1)
 }
 
-priv fn Tokenizer.start_tag(mut t: Tokenizer, source: str, i: u64) -> Option<u64> requires i < source.len() && source.len() - i > 1 {
-    let raw: Vec<RawAttr> = []
-    let .Some(tag) = scan_tag(source, i + 1, mut raw) else { return .None }
-    let name = py_lower(source, i + 1, tag.name_end)
-    let attrs = read_attrs(source, name, raw, mut t.out.error)
-    t.out.start_tag(name, move attrs, tag.self_closing)
-    if !tag.self_closing {
-        t.mode = mode_after(name)
-        t.raw_name = name
+priv fn Tokenizer.start_tag(mut t: Tokenizer, b: [u8], i: u64) -> Option<u64> requires i < b.len() && b.len() - i > 1 {
+    let name = i + 1
+    let after = name_end(b, name)
+    let .Some(raw) = scan_tag(b, after) else { return .None }
+    let known = known_name(b, name, after)
+    if raw.end - after > INT_DIGITS_MAX { check_numbers(b[name..raw.end], mut t.out.error) }
+    let tag = if known < TAGS.len() { TAGS[known].1 } else { Tag.Other }
+    if t.skip_scripts && tag is .Script | .Style {
+        t.out.end_text(.Text)
+        if raw.self_closing { return .Some(raw.end) }
+        t.raw_name = TAGS[known].0
+        t.mode = .Raw
+        let end = t.find_raw_end(b, raw.end)
+        t.mode = .Normal
+        return .Some(end)
     }
-    .Some(tag.end)
+    t.out.start_tag(known, name, raw)
+    if !raw.self_closing {
+        t.mode = mode_after(tag)
+        if !(t.mode is .Normal) { t.raw_name = TAGS[known].0 }
+    }
+    .Some(raw.end)
 }
 
-priv fn Tokenizer.end_tag(mut t: Tokenizer, source: str, i: u64) -> Option<u64> requires i < source.len() && source.len() - i > 1 {
-    let b: [u8] = source
+/// Finds the number that Python refuses to read in the attributes of a long tag.
+priv fn check_numbers(tag: [u8], mut error: Option<str>) requires tag.len() > 0 {
+    let at: u64 = 0
+    while next_attr(tag, mut at) is .Some(a) { let _ = unescape(tag[a.value..a.value_end], mut error) }
+}
+
+priv fn Tokenizer.end_tag(mut t: Tokenizer, b: [u8], i: u64) -> Option<u64> requires i < b.len() && b.len() - i > 1 {
     let n = b.len()
     let gt = std.bytes.find_byte(b, i + 2, n, '>')
     if gt == n { return .None }
-    if gt == i + 2 { return .Some(gt + 1) }
-    if !std.text.is_ascii_alpha(b[i + 2]) {
-        t.out.special(.Comment, source[i + 2..gt])
+    let name = i + 2
+    if gt == name { return .Some(gt + 1) }
+    if !std.text.is_ascii_alpha(b[name]) {
+        t.out.special(.Comment, name, gt)
         return .Some(gt + 1)
     }
-    let ignored: Vec<RawAttr> = []
-    let .Some(tag) = scan_tag(b, i + 2, mut ignored) else { return .None }
-    t.out.end_tag(py_lower(source, i + 2, tag.name_end))
+    let after = name_end(b, name)
+    let .Some(raw) = scan_tag(b, after) else { return .None }
+    t.out.end_tag(name, after)
     t.mode = .Normal
-    .Some(tag.end)
+    .Some(raw.end)
 }
 
 /// `parse_comment` and `parse_html_declaration`.
-priv fn Tokenizer.declaration(mut t: Tokenizer, source: str, i: u64) -> Option<u64> requires i < source.len() && source.len() - i > 1 {
-    let b: [u8] = source
+priv fn Tokenizer.declaration(mut t: Tokenizer, b: [u8], i: u64) -> Option<u64> requires i < b.len() && b.len() - i > 1 {
     let n = b.len()
     let rest = b[i..]
     if rest.starts_with(b"<!--") {
@@ -478,14 +538,14 @@ priv fn Tokenizer.declaration(mut t: Tokenizer, source: str, i: u64) -> Option<u
             if at == n { break }
             let end = if at + 2 < n && b[at + 2] == '!' { at + 3 } else { at + 2 }
             if end < n && b[end] == '>' {
-                t.out.special(.Comment, source[from..at])
+                t.out.special(.Comment, from, at)
                 return .Some(end + 1)
             }
             at += 1
         }
         let end = if from < n && b[from] == '-' { from + 1 } else { from }
         if end < n && b[end] == '>' {
-            t.out.special(.Comment, "")
+            t.out.special(.Comment, from, from)
             return .Some(end + 1)
         }
         return .None
@@ -493,18 +553,18 @@ priv fn Tokenizer.declaration(mut t: Tokenizer, source: str, i: u64) -> Option<u
     if rest.starts_with(b"<![CDATA[") {
         let end = std.bytes.find(b, i + 9, n, b"]]>")
         if end == n { return .None }
-        t.unknown(source[i + 3..end])
+        t.unknown(b, i + 3, end)
         return .Some(end + 3)
     }
     let doctype = is_doctype(rest)
     let gt = std.bytes.find_byte(b, if doctype { i + 9 } else { i + 2 }, n, '>')
     if gt == n { return .None }
     if doctype {
-        t.doctype(source[i + 2..gt])
+        t.doctype(b, i + 2, gt)
     } else if b[i + 2] == '[' && b[gt - 1] == ']' {
-        t.unknown(source[i + 3..gt - 1])
+        t.unknown(b, i + 3, gt - 1)
     } else {
-        t.out.special(.Comment, source[i + 2..gt])
+        t.out.special(.Comment, i + 2, gt)
     }
     .Some(gt + 1)
 }
@@ -512,32 +572,32 @@ priv fn Tokenizer.declaration(mut t: Tokenizer, source: str, i: u64) -> Option<u
 priv fn is_doctype(b: [u8]) -> bool { b.len() >= 9 && same_letters(b[..9], b"<!doctype") }
 
 /// `handle_decl`: drops the first eight characters, whatever the eighth is.
-priv fn Tokenizer.doctype(mut t: Tokenizer, decl: str) {
-    let from = if decl.len() > 7 { 7 + std.text.decode_char(decl, 7).len } else { decl.len() }
-    t.out.special(.Doctype, decl[from..])
+priv fn Tokenizer.doctype(mut t: Tokenizer, b: [u8], from: u64, to: u64) requires from <= to && to <= b.len() {
+    let at = std.num.min(from + 7, to)
+    if at < to { at += 1 }
+    while at < to && b[at] & 0xC0 == 0x80 { at += 1 }
+    t.out.special(.Doctype, at, to)
 }
 
 /// `unknown_decl`: a CDATA section or another marked section.
-priv fn Tokenizer.unknown(mut t: Tokenizer, s: str) {
-    let b: [u8] = s
-    if b.len() >= 6 && same_letters(b[..6], b"cdata[") {
-        t.out.special(.Cdata, s[6..])
+priv fn Tokenizer.unknown(mut t: Tokenizer, b: [u8], from: u64, to: u64) requires from <= to && to <= b.len() {
+    if to - from >= 6 && same_letters(b[from..from + 6], b"cdata[") {
+        t.out.special(.Cdata, from + 6, to)
     } else {
-        t.out.special(.Declaration, s)
+        t.out.special(.Declaration, from, to)
     }
 }
 
 /// The markup at `i` that the end of the source cuts off. Tags vanish; the rest become nodes.
-priv fn Tokenizer.unfinished(mut t: Tokenizer, source: str, i: u64) requires i < source.len() && source.len() - i > 1 {
-    let b: [u8] = source
+priv fn Tokenizer.unfinished(mut t: Tokenizer, b: [u8], i: u64) requires i < b.len() && b.len() - i > 1 {
     let n = b.len()
     let rest = b[i..]
     if std.text.is_ascii_alpha(b[i + 1]) { return }
     if b[i + 1] == '/' {
         if i + 2 == n {
-            t.out.text("</")
+            t.out.text(i, n)
         } else if !std.text.is_ascii_alpha(b[i + 2]) {
-            t.out.special(.Comment, source[i + 2..])
+            t.out.special(.Comment, i + 2, n)
         }
     } else if rest.starts_with(b"<!--") {
         let body = b[i + 4..]
@@ -549,15 +609,15 @@ priv fn Tokenizer.unfinished(mut t: Tokenizer, source: str, i: u64) requires i <
         } else if body.ends_with(b"-") {
             cut = 1
         }
-        t.out.special(.Comment, source[i + 4..n - cut])
+        t.out.special(.Comment, i + 4, n - cut)
     } else if rest.starts_with(b"<![CDATA[") {
-        t.unknown(source[i + 3..])
+        t.unknown(b, i + 3, n)
     } else if is_doctype(rest) {
-        t.doctype(source[i + 2..])
+        t.doctype(b, i + 2, n)
     } else if b[i + 1] == '!' {
-        t.out.special(.Comment, source[i + 2..])
+        t.out.special(.Comment, i + 2, n)
     } else {
-        t.out.special(.Pi, source[i + 2..])
+        t.out.special(.Pi, i + 2, n)
     }
 }
 
@@ -570,14 +630,13 @@ priv fn Tokenizer.numeric(mut t: Tokenizer, b: [u8], i: u64) -> Option<u64> requ
     let to = from
     while to < n && (if hex { std.text.is_ascii_hexdigit(b[to]) } else { std.text.is_ascii_digit(b[to]) }) { to += 1 }
     if to == from || to == n || std.text.is_ascii_hexdigit(b[to]) { return .None }
-    t.out.text(text_char(number(b[from..to], hex, mut t.out.error)))
+    t.out.other_text(text_char(number(b[from..to], hex, mut t.out.error)))
     .Some(if b[to] == ';' { to + 1 } else { to })
 }
 
 /// Reads the `&name` reference at `i` and answers where it ends. The name may hold `-` and `.`,
 /// and a semicolon after an unknown name is lost.
-priv fn Tokenizer.named(mut t: Tokenizer, source: str, i: u64) -> Option<u64> requires i < source.len() && source.len() - i > 1 {
-    let b: [u8] = source
+priv fn Tokenizer.named(mut t: Tokenizer, b: [u8], i: u64) -> Option<u64> requires i < b.len() && b.len() - i > 1 {
     let n = b.len()
     let to = i + 2
     while to < n && (std.text.is_ascii_alnum(b[to]) || b[to] == '-' || b[to] == '.') { to += 1 }
@@ -587,44 +646,6 @@ priv fn Tokenizer.named(mut t: Tokenizer, source: str, i: u64) -> Option<u64> re
         while to > i + 1 && std.text.is_ascii_alnum(b[to]) { to -= 1 }
         if to == i + 1 { return .None }
     }
-    if entity(b[i + 1..to], false) is .Some(text) { t.out.text(text) } else { t.out.text(source[i..to]) }
+    if entity(b[i + 1..to], false) is .Some(text) { t.out.other_text(text) } else { t.out.text(i, to) }
     .Some(if b[to] == ';' { to + 1 } else { to })
-}
-
-/// `tag.get_text(separator, strip=strip)`.
-pub fn Dom.get_text(d: Dom, id: u64, separator: str, strip: bool) -> str requires id < d.nodes.len() {
-    let wanted: Option<Kind> = if d.nodes[id].kind is .Element { container_kind(d.nodes[id].name) } else { .None }
-    let out = std.text.Builder.new()
-    let first = true
-    let at: Option<u64> = .Some(id)
-    while at is .Some(i) {
-        let kind = d.nodes[i].kind
-        let shown = if wanted is .Some(k) { kind == k } else { kind is .Text || kind is .Cdata }
-        if shown {
-            let whole: view str = d.nodes[i].text
-            let text: view str = if strip { markitdown.core.strip(whole) } else { whole }
-            // Without `strip`, an empty string below a tag still gets its separator.
-            if text != "" || (!strip && i != id) {
-                if !first { out.push_str(separator) }
-                first = false
-                out.push_str(text)
-            }
-        }
-        at = d.next_in(i, id)
-    }
-    out.finish()
-}
-
-/// `tag.string`: the only string inside `id`, looking through single children.
-pub fn Dom.string(d: Dom, id: u64) -> Option<str> requires id < d.nodes.len() {
-    let at = id
-    loop {
-        if d.nodes[at].kind is .Element || d.nodes[at].kind is .Document {
-            let .Some(child) = d.nodes[at].first_child else { return .None }
-            if d.nodes[child].next is .Some(_) { return .None }
-            at = child
-        } else {
-            return .Some(d.nodes[at].text.clone())
-        }
-    }
 }

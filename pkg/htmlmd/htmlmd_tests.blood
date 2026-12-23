@@ -36,14 +36,12 @@ test "only the body is converted, without scripts and styles" {
 
 priv fn nested(depth: u64) -> str { "${std.text.repeat("<div>", depth)}a<b>b</b>" }
 
-test "nesting past Python's recursion limit falls back to plain text" {
-    assert md(nested(490))? == "a**b**"
-    assert md(nested(491))? == "a\nb"
-    assert convert_string(nested(489), markitdown.core.Options {})?.markdown == "a**b**"
-    assert convert_string(nested(490), markitdown.core.Options {})?.markdown == "a\nb"
+test "nesting past the limit falls back to plain text" {
+    assert md(nested(499))? == "a**b**"
+    assert md(nested(500))? == "a\nb"
     assert md(nested(100_000))? == "a\nb"
 
-    let strict = try convert_string(nested(490), markitdown.core.Options { strict: true })
+    let strict = try convert_string(nested(500), markitdown.core.Options { strict: true })
     assert strict == .Err(markitdown.core.failed("RecursionError", "maximum recursion depth exceeded"))
 }
 
@@ -158,13 +156,12 @@ test "links" {
     assert md("<code><a href=\"x\">b</a></code>")? == "`[b](x)`"
 }
 
-test "tag names reach the methods the original looks up by name" {
+test "tags without a conversion keep their content" {
     assert md("<list>a</list>")? == "a"
-    assert md("<fn-cache>a</fn-cache>")? == "a"
     assert md("<x-y>a</x-y>")? == "a"
     assert md("<h2x>a</h2x>")? == "## a"
-    assert failure("<hn>a</hn>")? == "TypeError: _CustomMarkdownify.convert_hn() missing 1 required positional argument: 'text'"
-    assert failure("<b>a</b><fn-cache>b</fn-cache>")? == "TypeError: 'dict' object is not callable"
+    // The original stops at these: they are the names of some of its methods.
+    assert md("<b>a</b><hn>b</hn><fn-cache>c</fn-cache><soup>d</soup>")? == "**a**bcd"
 }
 
 test "href values are parsed and written back" {

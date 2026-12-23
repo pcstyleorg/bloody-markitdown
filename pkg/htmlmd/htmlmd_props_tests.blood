@@ -1,0 +1,42 @@
+/// Properties of the shortcuts over drawn input: each agrees with the plain way.
+namespace markitdown.htmlmd
+
+test "an href taken as it is, is one that cleaning keeps" {
+    let pool = ["http://", "https://", "//", "/", ":", "a", "b.c", "-", "_", "~", "?", "#", "&", "&amp;", "%20", ";", "@", "[", " ", "\n", "é", "file:", "x=1"]
+    let clean: u64 = 0
+    verify.property(.{ name: "href", seed: 8, trials: 5000 }) { mut t =>
+        let href = ""
+        for _ in 0..t.pick(7) { href.push(pool[t.pick(pool.len())]) }
+        t.show("href", href)
+        if !is_clean_href(std.bytes.of_str(href)) { return true }
+        clean += 1
+        clean_href(href) == .Some(href.clone())
+    }
+    assert clean > 500
+}
+
+/// What `next_stop` looks for.
+priv fn is_stop(b: [u8], at: u64, to: u64, escape: bool) -> bool requires at < to && to <= b.len() {
+    let c = b[at]
+    c < ' ' || (escape && (c == '*' || c == '_')) || (c == ' ' && at + 1 < to && b[at + 1] <= ' ')
+}
+
+test "the next stop is the first one" {
+    let pool = b"  \n\t*_a\xC3\xFF"
+    verify.property(.{ name: "stop", seed: 9, trials: 5000 }) { mut t =>
+        // Stops in pairs about 32 bytes apart, so that many pairs lie across two loads.
+        let b: Vec<u8> = []
+        for _ in 0..t.pick(3) + 1 {
+            for _ in 0..t.pick(8) + 26 { b.push('x') }
+            for _ in 0..2 { b.push(pool[t.pick(pool.len())]) }
+        }
+        let to = b.len() - t.pick(b.len() + 1)
+        let from = std.num.min(t.pick(8), to)
+        let escape = t.bool()
+        t.show("bytes", b)
+        t.show("range", (from, to))
+        let want = from
+        while want < to && !is_stop(b, want, to, escape) { want += 1 }
+        next_stop(b, from, to, escape) == want
+    }
+}

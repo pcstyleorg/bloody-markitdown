@@ -14,18 +14,76 @@ const TEXT_BREAK_ELEMENTS: [str; 32] = ["address", "article", "aside", "blockquo
 priv enum Kind { Text, Html, Xhtml, Binary }
 
 /// Whether RssConverter should be tried. `.rss`, `.atom` and the RSS and Atom MIME types are
-/// accepted outright; `.xml`, `text/xml` and `application/xml` only when the bytes parse as XML
-/// whose document element makes an RSS or Atom feed.
+/// accepted outright; `.xml`, `text/xml` and `application/xml` only when the document element makes
+/// an RSS or Atom feed.
+///
+/// Differs: the original declines malformed RSS. Here `convert` finds that out, and its failure
+/// lets the next converter try, as declining does.
 pub fn accepts(data: [u8], info: markitdown.core.StreamInfo) -> bool {
     let ext = info.ext_lower()
     let mime = info.mime_lower()
     if ext == ".rss" || ext == ".atom" { return true }
     if mime.starts_with("application/rss") || mime.starts_with("application/atom") { return true }
     if ext == ".xml" || mime.starts_with("text/xml") || mime.starts_with("application/xml") {
+        if root_name(data) is .Some(root) {
+            if root == "rss" { return true }
+            if root != "feed" && !root.ends_with(":feed") { return false }
+        }
         let doc = markitdown.xmldom.parse(data) catch { markitdown.xmldom.Error { .. } => return false }
         return feed_type(doc) != ""
     }
     false
+}
+
+/// The name of the document element, or `.None` where only the parser can tell: in encodings that do
+/// not extend ASCII, and for RSS with declarations, which the parser may refuse.
+priv fn root_name(data: [u8]) -> Option<str> {
+    let n = data.len()
+    let at: u64 = if data.starts_with(b"\xEF\xBB\xBF") { 3 } else { 0 }
+    let declared = false
+    loop {
+        while at < n && std.bytes.is_space(data[at]) { at += 1 }
+        let rest = data[at..]
+        if rest.starts_with(b"<?") {
+            at = std.bytes.find(data, at, n, b"?>")
+        } else if rest.starts_with(b"<!--") {
+            at = std.bytes.find(data, at, n, b"-->")
+        } else if rest.starts_with(b"<!DOCTYPE") {
+            at = std.bytes.find_byte2(data, at, n, '[', '>')
+            if at < n && data[at] == '[' {
+                declared = true
+                at = declarations_end(data, at + 1)
+            }
+        } else {
+            break
+        }
+        at = std.num.min(std.bytes.find_byte(data, at, n, '>') + 1, n)
+    }
+    if at == n || data[at] != '<' { return .None }
+    let end = at + 1
+    while end < n && !std.bytes.is_space(data[end]) && data[end] != '/' && data[end] != '>' {
+        if data[end] == 0 { return .None }
+        end += 1
+    }
+    let name = std.text.from_utf8_lossy(data[at + 1..end])
+    if declared && name == "rss" { .None } else { .Some(name) }
+}
+
+/// Where the `]` after the declarations of a document type is, or the length.
+priv fn declarations_end(data: [u8], from: u64) -> u64 requires from <= data.len() ensures { r => r <= data.len() } {
+    let n = data.len()
+    let at = from
+    while at < n && data[at] != ']' {
+        if data[at] == '"' || data[at] == '\'' {
+            at = std.bytes.find_byte(data, at + 1, n, data[at])
+        } else if data[at..].starts_with(b"<!--") {
+            at = std.bytes.find(data, at, n, b"-->")
+        } else if data[at..].starts_with(b"<?") {
+            at = std.bytes.find(data, at, n, b"?>")
+        }
+        at = std.num.min(at + 1, n)
+    }
+    at
 }
 
 /// `RssConverter.convert`. The document URL that relative links resolve against is
@@ -295,14 +353,7 @@ priv fn flattened_text(doc: markitdown.xmldom.Doc, element: u64, tag: str, atom_
         let (v, is_markup) = atom_content(doc, element, tag)
         value = v
         if value is .Some(markup) && is_markup && !markup.is_empty() {
-            let dom = markitdown.html.try_parse(markup)?
-            for block in dom.find_all(markitdown.html.ROOT, TEXT_BREAK_ELEMENTS) {
-                let before = dom.new_text("\n")
-                dom.insert_before(block, before)
-                let after = dom.new_text("\n")
-                dom.append(block, after)
-            }
-            value = .Some(dom.get_text(markitdown.html.ROOT, "", false))
+            value = .Some(broken_text(markitdown.html.read(markup)?))
         }
     } else {
         value = data_by_tag(doc, element, tag, .Text)
@@ -316,6 +367,32 @@ priv fn flattened_text(doc: markitdown.xmldom.Doc, element: u64, tag: str, atom_
         out.push(part)
     }
     if out.is_empty() { .None } else { .Some(out) }
+}
+
+/// `get_text()` with a line break before each element of `TEXT_BREAK_ELEMENTS` and at its end.
+priv fn broken_text(page: markitdown.html.Page) -> str {
+    let out = std.bytes.Bytes.new()
+    let top = markitdown.html.TOP
+    let at = page.nodes[top].first
+    while at != 0 {
+        let node = page.nodes[at]
+        if node.kind is .Text | .Cdata { out.push_bytes(page.text(at)) }
+        if node.kind is .Element && is_text_break(page.name(at)) { out.push_byte('\n') }
+        if node.first != 0 {
+            at = node.first
+            continue
+        }
+        loop {
+            if page.nodes[at].kind is .Element && is_text_break(page.name(at)) { out.push_byte('\n') }
+            if page.nodes[at].next != 0 {
+                at = page.nodes[at].next
+                break
+            }
+            at = page.nodes[at].parent
+            if at == top { break }
+        }
+    }
+    std.text.from_utf8_lossy(out)
 }
 
 /// Joins the rendered body fields with blank lines, skipping empty ones, and adds the body to
@@ -380,23 +457,21 @@ priv fn parse_atom(doc: markitdown.xmldom.Doc, url: str, opts: markitdown.core.O
 
 /// `_parse_content`: item HTML through the HTML parser and markdownify. Content nested too deeply
 /// for markdownify falls back to its plain text unless `opts.strict`; any other failure but a
-/// resource limit gives the content back unchanged. Differs: `htmlmd.convert_node` counts the
-/// Python frames of the HTML converter, so the fallback starts at 492 nested tags where the
-/// original's command line starts it at 488 for feed content.
+/// resource limit gives the content back unchanged.
 priv fn parse_content(content: str, base_url: str, opts: markitdown.core.Options, trace: bool) -> str fails { markitdown.core.Error } {
     if trace { return "[[$base_url|$content]]" }
-    let dom = markitdown.html.try_parse(content) catch {
+    let page = markitdown.html.read(content) catch {
         markitdown.core.Error.Failed { .. } => return content.clone(),
         _ => ?,
     }
-    resolve_content_links(mut dom, base_url)
-    let rendered = try markitdown.htmlmd.convert_node(dom, markitdown.html.ROOT, opts)
+    resolve_content_links(mut page, base_url)
+    let rendered = try markitdown.htmlmd.convert_node(page, markitdown.html.TOP, opts)
     match rendered {
         .Ok(md) => md,
         .Err(e) => match e {
             .Failed { kind, .. } if kind == "RecursionError" => {
                 if opts.strict { fail e }
-                dom.get_text(markitdown.html.ROOT, "\n", true)
+                page.get_text(markitdown.html.TOP, "\n", true)
             },
             .Limit(_) => fail e,
             _ => content.clone(),
@@ -432,26 +507,31 @@ priv fn field_base_url(doc: markitdown.xmldom.Doc, element: u64, tag: str, docum
 /// `_resolve_content_links`: resolves `a href`, `img src` and `img data-src`, keeping the
 /// `xml:base` scopes of inline XHTML. An empty `src` stays empty so markdownify can fall back to
 /// `data-src`.
-priv fn resolve_content_links(mut dom: markitdown.html.Dom, base_url: str) {
-    let stack: Vec<(u64, str)> = [(markitdown.html.ROOT, base_url.clone())]
-    while (try stack.pop()).ok() is .Some(top) {
+priv fn resolve_content_links(mut page: markitdown.html.Page, base_url: str) {
+    let stack: Vec<(u32, str)> = [(markitdown.html.TOP, base_url.clone())]
+    while stack.try_pop() is .Some(top) {
         let (id, inherited) = top
-        let current = match dom.attr(id, "xml:base") {
+        let current = match page.attr(id, "xml:base") {
             .Some(o) => resolve_url(inherited, o),
             .None => inherited.clone(),
         }
-        let name = dom.nodes[id].name.clone()
-        if dom.nodes[id].kind is .Element && (name == "a" || name == "img") {
-            let attrs: [str; 2] = if name == "a" { ["href", ""] } else { ["src", "data-src"] }
-            for attr in attrs {
-                if attr.is_empty() { continue }
-                if dom.attr(id, attr) is .Some(reference) {
-                    if !reference.is_empty() || attr == "href" { dom.set_attr(id, attr, resolve_url(current, reference)) }
-                }
-            }
+        match page.nodes[id].tag {
+            .A => resolve_attr(mut page, id, "href", current),
+            .Img => {
+                resolve_attr(mut page, id, "src", current)
+                resolve_attr(mut page, id, "data-src", current)
+            },
+            _ => {},
         }
-        for c in dom.children(id) {
-            if dom.nodes[c].kind is .Element { stack.push((c, current.clone())) }
+        let child = page.nodes[id].first
+        while child != 0 {
+            if page.nodes[child].kind is .Element { stack.push((child, current.clone())) }
+            child = page.nodes[child].next
         }
     }
+}
+
+priv fn resolve_attr(mut page: markitdown.html.Page, id: u32, name: str, base: str) requires id < page.nodes.len() && page.nodes[id].kind is .Element {
+    let .Some(reference) = page.attr(id, name) else { return }
+    if !reference.is_empty() || name == "href" { page.set_attr(id, name, resolve_url(base, reference)) }
 }

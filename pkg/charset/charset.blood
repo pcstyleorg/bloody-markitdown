@@ -84,15 +84,15 @@ priv fn module_codec(module: str) -> Option<Codec> {
 
 /// In a table of `key:value...|` records, the offset just past `key:`.
 priv fn entry(table: str, key: str) -> Option<u64> {
+    let records: [u8] = table
+    let wanted = "$key:"
     let at: u64 = 0
-    while at < table.len() {
-        let colon = table.find_from(":", at) catch { NotFound { .. } => return .None }
-        let k: view str = table[at..colon]
-        if k == key { return .Some(colon + 1) }
-        let bar = table.find_from("|", colon) catch { NotFound { .. } => return .None }
-        at = bar + 1
+    loop {
+        at = std.bytes.find(records, at, records.len(), wanted)
+        if at == records.len() { return .None }
+        if at == 0 || records[at - 1] == '|' { return .Some(at + wanted.len()) }
+        at += 1
     }
-    .None
 }
 
 /// The field starting at `at`, up to the next `:` or `|`.
@@ -151,6 +151,13 @@ priv fn push(mut d: Dec, cp: u32) {
     let _ = d.out.push_scalar(cp)
 }
 
+/// Takes over the ASCII characters from `at` on, and answers where they end.
+priv fn push_ascii(data: [u8], at: u64, mut d: Dec) -> u64 requires at <= data.len() ensures { r => r >= at && r <= data.len() } {
+    let end = std.bytes.find_non_ascii(data, at, data.len())
+    d.out.push_utf8_lossy(data[at..end])
+    end
+}
+
 priv fn run(data: [u8], charset: str, mode: Mode) -> str fails { markitdown.core.Error } {
     let .Some(c) = find_codec(charset) else {
         fail markitdown.core.failed("LookupError", "unknown encoding: $charset")
@@ -182,7 +189,11 @@ priv fn dispatch(data: [u8], name: str, mut d: Dec) -> bool {
         }
         "ascii" => ascii(data, mut d),
         "iso8859-1" => {
-            for b in data { push(mut d, b.to_u32()) }
+            let at = push_ascii(data, 0, mut d)
+            while at < data.len() {
+                push(mut d, data[at].to_u32())
+                at = push_ascii(data, at + 1, mut d)
+            }
         }
         "utf-16" => utf16(data, mut d, 0),
         "utf-16-le" => utf16(data, mut d, -1),
@@ -259,13 +270,21 @@ priv fn single_byte_table(name: str) -> Option<Vec<u32>> {
 priv fn single_byte(data: [u8], name: str, mut d: Dec) -> bool {
     let .Some(table) = single_byte_table(name) else { return false }
     d.codec = "charmap"
-    for i in 0..data.len() {
+    let ascii = true
+    for c in 0..128 { if table[c] != c.to_u32() { ascii = false } }
+    let i: u64 = 0
+    while i < data.len() {
+        if ascii && data[i] < 128 {
+            i = push_ascii(data, i, mut d)
+            continue
+        }
         let cp = table[data[i].to_u64()]
         if cp == UNDEFINED {
             if report(mut d, data, i, i + 1, "character maps to <undefined>") { return true }
         } else {
             push(mut d, cp)
         }
+        i += 1
     }
     true
 }
@@ -288,13 +307,16 @@ priv fn is_cont(b: u8) -> bool { b >= 0x80 && b < 0xC0 }
 /// CPython's `unicode_decode_utf8`: an error covers the longest prefix of a valid sequence, and
 /// a valid but cut-off sequence at the end is one "unexpected end of data".
 priv fn utf8(data: [u8], mut d: Dec) {
+    if std.bytes.is_valid_utf8(data) {
+        d.out.push_utf8_lossy(data)
+        return
+    }
     let n = data.len()
     let s: u64 = 0
     while s < n {
         let ch = data[s]
         if ch < 0x80 {
-            push(mut d, ch.to_u32())
-            s += 1
+            s = push_ascii(data, s, mut d)
             continue
         }
         // `bad` bytes fail with `why`; `bad == 0` with `why` set means the data ended.

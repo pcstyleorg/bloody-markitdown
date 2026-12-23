@@ -1,0 +1,125 @@
+namespace markitdown.html
+
+/// The element names something here asks about, and other common ones, which are then found
+/// without a map.
+@derive(Copy, Eq)
+pub enum Tag {
+    Other
+    A, Abbr, Area, Article, Aside, B, Base, Basefont, Bgsound, Blockquote, Body, Br, Button
+    Caption, Center, Cite, Code, Col, Command, Dd, Del, Div, Dl, Dt, Em, Embed, Figcaption, Figure
+    Font, Footer, Form, Frame, G, H1, H2, H3, H4, H5, H6, Head, Header, Hr, Html, I, Iframe, Image
+    Img, Input, Isindex, Kbd, Keygen, Label, Li, Link, List, Main, Menuitem, Meta, Nav, Nextid
+    Noembed, Noframes, Ol, Option, P, Param, Path, Plaintext, Pre, Q, Rp, Rt, S, Samp, Script
+    Section, Small, Source, Spacer, Span, Strike, Strong, Style, Sub, Sup, Svg, Table, Tbody, Td
+    Template, Textarea, Tfoot, Th, Thead, Title, Tr, Track, Tt, U, Ul, Var, Video, Wbr, Xmp
+}
+
+const TAGS: [(str, Tag); 104] = [
+    ("a", .A), ("abbr", .Abbr), ("area", .Area), ("article", .Article), ("aside", .Aside), ("b", .B),
+    ("base", .Base), ("basefont", .Basefont), ("bgsound", .Bgsound), ("blockquote", .Blockquote),
+    ("body", .Body), ("br", .Br), ("button", .Button), ("caption", .Caption), ("center", .Center),
+    ("cite", .Cite), ("code", .Code), ("col", .Col), ("command", .Command), ("dd", .Dd),
+    ("del", .Del), ("div", .Div), ("dl", .Dl), ("dt", .Dt), ("em", .Em), ("embed", .Embed),
+    ("figcaption", .Figcaption), ("figure", .Figure), ("font", .Font), ("footer", .Footer),
+    ("form", .Form), ("frame", .Frame), ("g", .G), ("h1", .H1), ("h2", .H2), ("h3", .H3),
+    ("h4", .H4), ("h5", .H5), ("h6", .H6), ("head", .Head), ("header", .Header), ("hr", .Hr),
+    ("html", .Html), ("i", .I), ("iframe", .Iframe), ("image", .Image), ("img", .Img),
+    ("input", .Input), ("isindex", .Isindex), ("kbd", .Kbd), ("keygen", .Keygen), ("label", .Label),
+    ("li", .Li), ("link", .Link), ("list", .List), ("main", .Main), ("menuitem", .Menuitem),
+    ("meta", .Meta), ("nav", .Nav), ("nextid", .Nextid), ("noembed", .Noembed),
+    ("noframes", .Noframes), ("ol", .Ol), ("option", .Option), ("p", .P), ("param", .Param),
+    ("path", .Path), ("plaintext", .Plaintext), ("pre", .Pre), ("q", .Q), ("rp", .Rp), ("rt", .Rt),
+    ("s", .S), ("samp", .Samp), ("script", .Script), ("section", .Section), ("small", .Small),
+    ("source", .Source), ("spacer", .Spacer), ("span", .Span), ("strike", .Strike),
+    ("strong", .Strong), ("style", .Style), ("sub", .Sub), ("sup", .Sup), ("svg", .Svg),
+    ("table", .Table), ("tbody", .Tbody), ("td", .Td), ("template", .Template),
+    ("textarea", .Textarea), ("tfoot", .Tfoot), ("th", .Th), ("thead", .Thead), ("title", .Title),
+    ("tr", .Tr), ("track", .Track), ("tt", .Tt), ("u", .U), ("ul", .Ul), ("var", .Var),
+    ("video", .Video), ("wbr", .Wbr), ("xmp", .Xmp),
+]
+
+/// The first eight letters of the name `b[from..to]` in lowercase, as one number.
+priv fn letters(b: [u8], from: u64, to: u64) -> u64 requires from < to && to <= b.len() {
+    let n = std.num.min(to - from, 8)
+    let word: u64 = 0
+    if b.len() - from >= 8 {
+        word = std.bytes.load_u64_le(b, from) << (64 - n * 8) >> (64 - n * 8)
+    } else {
+        for i in 0..n { word |= b[from + i].to_u64() << (i * 8) }
+    }
+    // Letters and little else have this bit, and capitals lack the one to its right.
+    word | (word & 0x4040_4040_4040_4040) >> 1
+}
+
+/// Where a name is in `SLOTS`. The factor was searched for so that no two names share a place.
+@overflow(wrap)
+priv fn slot(word: u64) -> u64 ensures { r => r < 512 } { word * 0xD535ED8DF6E0FC29 >> 55 }
+
+priv fn slots() -> [u8; 512] {
+    let out: [u8; 512] = [0; 512]
+    for i in 0..TAGS.len() { out[slot(letters(TAGS[i].0, 0, TAGS[i].0.len()))] = i.to_u8() + 1 }
+    out
+}
+
+priv fn words() -> [u64; 104] {
+    let out: [u64; 104] = [0; 104]
+    for i in 0..TAGS.len() { out[i] = letters(TAGS[i].0, 0, TAGS[i].0.len()) }
+    out
+}
+
+/// One more than the place in `TAGS` of the name that hashes there, or 0.
+const SLOTS: [u8; 512] = slots()
+
+/// The `letters` of every name in `TAGS`.
+const WORDS: [u64; 104] = words()
+
+/// The place in `TAGS` of the name `b[from..to]` in any case, or `TAGS.len()`.
+priv fn tag_index(b: [u8], from: u64, to: u64) -> u64 requires from < to && to <= b.len() ensures { r => r <= TAGS.len() } {
+    let word = letters(b, from, to)
+    let at = SLOTS[slot(word)].to_u64()
+    if at == 0 || at > TAGS.len() || WORDS[at - 1] != word || TAGS[at - 1].0.len() != to - from { return TAGS.len() }
+    if to - from > 8 && !same_letters(b[from..to], TAGS[at - 1].0) { return TAGS.len() }
+    at - 1
+}
+
+/// Elements that never have content. `</br>` and the like are ignored once for each one opened.
+priv fn is_void(tag: Tag) -> bool {
+    match tag {
+        .Area | .Base | .Br | .Col | .Embed | .Hr | .Img | .Input | .Keygen | .Link | .Menuitem | .Meta => true,
+        .Param | .Source | .Track | .Wbr | .Basefont | .Bgsound | .Command | .Frame | .Image | .Isindex => true,
+        .Nextid | .Spacer => true,
+        _ => false,
+    }
+}
+
+/// markdownify's `should_remove_whitespace_inside`, but for the headings.
+priv fn is_block(tag: Tag) -> bool {
+    match tag {
+        .P | .Blockquote | .Article | .Div | .Section | .Ol | .Ul | .Li | .Dl | .Dt | .Dd => true,
+        .Table | .Thead | .Tbody | .Tfoot | .Tr | .Td | .Th => true,
+        _ => false,
+    }
+}
+
+/// markdownify's `re_html_heading`, `h\d+` at the start of the name, but for ASCII digits only.
+priv fn is_heading(name: [u8]) -> bool { name.len() > 1 && name[0] | 32 == 'h' && std.text.is_ascii_digit(name[1]) }
+
+/// The class bs4 gives to the strings inside such an element.
+priv fn container_kind(tag: Tag) -> Option<Kind> {
+    match tag {
+        .Script => .Some(.Script),
+        .Style => .Some(.Style),
+        .Template => .Some(.Template),
+        .Rt => .Some(.RubyText),
+        .Rp => .Some(.RubyParen),
+        _ => .None,
+    }
+}
+
+priv fn preserves_space(tag: Tag) -> bool { tag is .Pre | .Textarea }
+
+priv fn is_void_name(name: str) -> bool {
+    if name.is_empty() { return false }
+    let at = tag_index(name, 0, name.len())
+    at < TAGS.len() && is_void(TAGS[at].1)
+}
