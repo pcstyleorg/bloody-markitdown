@@ -94,11 +94,10 @@ jobs:
           - package: macos-arm64
             runner: luxor-macos-26-half
             install: brew install ffmpeg
-          # Homebrew has no FFmpeg for Intel Macs any more, and compiling it takes over half an hour.
-          # Luxor CI compares the files that need it, under Rosetta.
+          # Under Rosetta. GitHub's Intel Macs are rarely free and go away in 2027.
           - package: macos-x86_64
-            runner: macos-15-intel
-            without: test.mp3 test.m4a
+            runner: luxor-macos-26-half
+            install: brew install ffmpeg
           - package: windows-x86_64
             runner: windows-2025
             install: choco install ffmpeg --no-progress -y
@@ -118,13 +117,10 @@ jobs:
           mv markitdown-${{ matrix.package }} package
       # The audio converters run ffprobe and ffmpeg, as the original does.
       - name: Install FFmpeg
-        if: matrix.install
         run: ${{ matrix.install }}
       - name: Compare with the original's output
         run: |
           case ${{ matrix.package }} in windows-*) suffix=.exe ;; *) suffix= ;; esac
-          mkdir -p build/skipped
-          for name in ${{ matrix.without }}; do mv "testdata/files/$name" build/skipped/; done
           testdata/compare.sh "build/package/markitdown$suffix"
       - name: Convert through the MCP server
         run: |
