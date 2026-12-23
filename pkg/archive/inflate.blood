@@ -217,8 +217,9 @@ priv fn Inflater.dynamic_header(mut z: Inflater, inp: [u8], limit: u64) -> bool 
     let total = nlen + ndist
     while lens.len() < total {
         let .Some(sym) = z.symbol(inp, limit, codes, code_bits) else { return false }
-        if sym < 16 {
-            lens.push(sym.to_u8())
+        // A code with no symbols gives `INVALID` for every bit, which zlib takes for a length of 0.
+        if sym < 16 || sym == INVALID {
+            lens.push(if sym == INVALID { 0 } else { sym.to_u8() })
             continue
         }
         let extra: u64 = if sym == 16 { 2 } else if sym == 17 { 3 } else { 7 }
