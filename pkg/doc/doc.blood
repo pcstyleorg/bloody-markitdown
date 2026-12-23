@@ -1,13 +1,163 @@
+/// Word 97 to 2003 documents, after the [MS-DOC] specification. The original refuses them. What
+/// is read here becomes the tree that `markitdown.docxread` makes of a `.docx`, so that the same
+/// rules turn it into Markdown.
 namespace markitdown.doc
 
-/// Whether the contents are one of Word 97 to 2003 documents. Names and MIME types are not looked at.
+/// Whether the contents are a compound file with a `WordDocument` stream. Names and MIME types
+/// are not looked at.
 pub fn accepts(data: [u8]) -> bool {
-    let _ = data
-    false
+    if !markitdown.cfb.is_cfb(data) { return false }
+    let .Some(file) = (try markitdown.cfb.open(data)).ok() else { return false }
+    match file.find("WordDocument") {
+        .Some(entry) => entry.is_stream,
+        .None => false,
+    }
 }
 
-/// The document as Markdown.
+/// The document as Markdown, in the form `markitdown.docx` gives it. Only the main text and the
+/// footnotes and endnotes it refers to are read, not headers, footers, comments or text boxes.
+/// Encrypted documents and those older than Word 97 fail with `ValueError`.
 pub fn convert(data: [u8]) -> markitdown.core.Converted fails { markitdown.core.Error } {
-    let _ = data
-    fail markitdown.core.failed("NotImplementedError", "")
+    let doc = read_document(open(data)?)?
+    let html = markitdown.docxhtml.convert<markitdown.core.Error>(doc, STYLE_MAP) { _ => .None }?
+    markitdown.htmlmd.convert_string(html, markitdown.core.Options.default())?
+}
+
+/// The style map `markitdown.docx` adds.
+const STYLE_MAP: str = "u => u"
+
+/// `markitdown.docxhtml` looks through all notes for each reference.
+const MAX_NOTES: u64 = 20_000
+
+/// The parts of a document that say where everything is, checked against the streams' sizes.
+priv struct Doc {
+    /// The `WordDocument` stream: the text and the formatting pages.
+    main: Vec<u8>
+    /// The `0Table` or `1Table` stream: everything that says where things are.
+    table: Vec<u8>
+    /// The `Data` stream, empty if there is none: pictures and long property lists.
+    data: Vec<u8>
+    pieces: Vec<Piece>
+    /// The property lists pieces refer to, in `table`.
+    prcs: Vec<Span>
+    char_pages: Span
+    par_pages: Span
+    /// Where each section ends, just past its last character, in order.
+    sections: Vec<u64>
+    styles: Vec<Style>
+    lists: Lists
+    fonts: Vec<str>
+    /// Where each field starts, in order, and its kind.
+    fields: Vec<(u64, u8)>
+    /// Where the main text anchors each shape that floats beside it, and the shape's number.
+    anchors: Vec<(u64, u64)>
+    shapes: Vec<Shape>
+    body: Story
+    notes: Vec<Note>
+}
+
+/// Characters `at..end` of the document.
+@derive(Copy, Eq, Show)
+priv struct Story { at: u64, end: u64 }
+
+/// One footnote or endnote: where the main text refers to it, and where its own text is.
+@derive(Copy, Show)
+priv struct Note { cp: u64, kind: markitdown.docxread.NoteKind, id: u64, text: Story }
+
+priv fn bad(message: str) -> markitdown.core.Error { markitdown.core.failed("ValueError", message) }
+
+priv fn open(data: [u8]) -> Doc fails { markitdown.core.Error } {
+    let file = markitdown.cfb.open(data)?
+    let main = file.read("WordDocument")?
+    let fib = read_fib(main)?
+    let table_name = if fib.second_table { "1Table" } else { "0Table" }
+    if file.find(table_name) is .None { fail bad("the Word document has no $table_name stream") }
+    let table = file.read(table_name)?
+    let extra: Vec<u8> = if file.find("Data") is .Some(_) { file.read("Data") ?? [] } else { [] }
+    let (prcs, pieces) = read_clx(table, place(fib, table, CLX), main.len())?
+    let written = if pieces.is_empty() { 0 } else { pieces[pieces.len() - 1].end }
+    let sheet = place(fib, table, STYLES)
+    let styles = read_styles(table[sheet.at..sheet.end])
+    let doc = Doc {
+        pieces
+        prcs
+        char_pages: place(fib, table, CHAR_PAGES)
+        par_pages: place(fib, table, PAR_PAGES)
+        sections: read_positions(table, place(fib, table, SECTIONS), 12)
+        styles
+        lists: read_lists(table, place(fib, table, LISTS), place(fib, table, LIST_USES))
+        fonts: read_fonts(table, place(fib, table, FONTS))
+        fields: []
+        anchors: read_anchors(table, place(fib, table, ANCHORS))
+        shapes: read_shapes(table, place(fib, table, DRAWINGS))
+        body: Story { at: 0, end: std.num.min(fib.main_len, written) }
+        notes: []
+        main
+        table
+        data: extra
+    }
+    let foot = Story { at: fib.main_len, end: fib.main_len + fib.foot_len }
+    let end_at = foot.end + fib.header_len + fib.comment_len
+    let endnotes = Story { at: end_at, end: end_at + fib.end_len }
+    read_notes(mut doc, .Footnote, place(fib, doc.table, FOOT_REFS), place(fib, doc.table, FOOT_TEXT), foot)
+    read_notes(mut doc, .Endnote, place(fib, doc.table, END_REFS), place(fib, doc.table, END_TEXT), endnotes)
+    if doc.notes.len() > MAX_NOTES { fail bad("the Word document has more than $MAX_NOTES notes") }
+    read_fields(mut doc, place(fib, doc.table, FIELDS), Story { at: 0, end: fib.main_len })
+    read_fields(mut doc, place(fib, doc.table, FOOT_FIELDS), foot)
+    read_fields(mut doc, place(fib, doc.table, END_FIELDS), endnotes)
+    doc.notes.sort_by { a, b => a.cp.cmp(b.cp) }
+    doc
+}
+
+/// Pairs each reference in the main text with its text in `story`. A text that starts before the
+/// one in front of it ends would repeat it, and is left empty.
+priv fn read_notes(mut doc: Doc, kind: markitdown.docxread.NoteKind, refs: Span, texts: Span, story: Story) {
+    let at_refs = read_positions(doc.table, refs, 2)
+    let at_texts = read_positions(doc.table, texts, 0)
+    let read: u64 = 0
+    for i in 0..at_refs.len() {
+        // The last position closes the list; no reference is there.
+        if i + 1 == at_refs.len() || i + 1 >= at_texts.len() { break }
+        let at = std.num.min(story.at + std.num.max(at_texts[i], read), story.end)
+        let end = std.num.min(story.at + at_texts[i + 1], story.end)
+        read = std.num.max(read, at_texts[i + 1])
+        doc.notes.push(Note { cp: at_refs[i], kind, id: i + 1, text: Story { at, end: std.num.max(at, end) } })
+    }
+}
+
+/// Adds the field starts of one part of the document (`Plcfld`), up to its end. The parts come in
+/// the order they have in the document.
+priv fn read_fields(mut doc: Doc, s: Span, story: Story)
+    requires s.at <= s.end && s.end <= doc.table.len()
+{
+    let cps = read_positions(doc.table, s, 2)
+    if s.end - s.at < 4 { return }
+    let first = s.at + ((s.end - s.at - 4) / 6 + 1) * 4
+    for i in 0..cps.len() {
+        if i + 1 == cps.len() || cps[i] >= story.end - story.at { break }
+        let at = first + i * 2
+        if (doc.table[at] & 31).to_u32() == FIELD_START { doc.fields.push((story.at + cps[i], doc.table[at + 1])) }
+    }
+}
+
+/// The kind of the field that starts at `cp`, or 0 if the file does not tell.
+priv fn field_kind(d: Doc, cp: u64) -> u8 {
+    let lo: u64 = 0
+    let hi = d.fields.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if d.fields[mid].0 < cp { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < d.fields.len() && d.fields[lo].0 == cp { d.fields[lo].1 } else { 0 }
+}
+
+/// The anchors in the main text (`PlcfSpa`), whose entries of 26 bytes start with a shape's
+/// number.
+priv fn read_anchors(table: [u8], s: Span) -> Vec<(u64, u64)>
+    requires s.at <= s.end && s.end <= table.len()
+{
+    let cps = read_positions(table, s, 26)
+    if cps.len() < 2 { return [] }
+    let first = s.at + ((s.end - s.at - 4) / 30 + 1) * 4
+    [(cps[i], u32_at(table, first + i * 26)) for i in 0..cps.len() - 1]
 }

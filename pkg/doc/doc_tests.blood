@@ -1,0 +1,95 @@
+namespace markitdown.doc
+
+// `testdata/doc` holds documents that LibreOffice saved from `.docx` files. The Markdown is what
+// the original gives for those, except that notes count from 1 here and that LibreOffice worked
+// out the page number anew.
+
+priv fn markdown(data: [u8]) -> str fails { markitdown.core.Error } { convert(data)?.markdown }
+
+test "headings, formatting, fields, changes and notes" {
+    provide { std.sys.SystemFs } {
+        let want: Vec<str> = [
+            "# Überschrift"
+            "Plain **bold** *italic* ***both*** ~~struck~~ Łódź “日本語” 𝄞"
+            "## Second level"
+            "See [the site](https://example.com/a?b=1&c=2), page 1."
+            "kept added hidden end"
+            "one  \ntwo three"
+            "A note[[1]](#footnote-1) and another[[2]](#endnote-1)."
+            "1. At the foot. [↑](#footnote-ref-1)\n2. At the end. [↑](#endnote-ref-1)"
+        ]
+        assert markdown(std.sys.Fs.read("testdata/doc/text.doc")?)? == std.text.join(want, "\n\n")
+    }
+}
+
+test "nested lists, and tables with merged cells" {
+    provide { std.sys.SystemFs } {
+        let want: Vec<str> = [
+            "# Lists"
+            "1. first\n   * inner\n     + deeper\n2. second"
+            "between"
+            "* dot\n* dot two"
+            "# Table"
+            "|  |  |  |\n| --- | --- | --- |\n| a | b | c |\n| wide | | x |\n| tall | **d** | e  f |\n| g | h |"
+            "after"
+        ]
+        assert markdown(std.sys.Fs.read("testdata/doc/lists.doc")?)? == std.text.join(want, "\n\n")
+    }
+}
+
+/// `text.doc` with two bytes at `at` of its `WordDocument` stream replaced, which is stored
+/// in one stretch that starts with the mark of the format.
+priv fn patched(at: u64, value: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data = std.sys.Fs.read("testdata/doc/text.doc")?
+    let start: u64 = 512
+    while u16_at(data, start) != 0xA5EC { start += 64 }
+    data[start + at] = (value & 0xFF).to_u8()
+    data[start + at + 1] = (value >> 8).to_u8()
+    data
+}
+
+test "encrypted and older documents fail with the reason" {
+    provide { std.sys.SystemFs } {
+        let encrypted = patched(10, 0x1300)?
+        assert accepts(encrypted)
+        assert (try convert(encrypted)).err() == .Some(bad("the Word document is encrypted"))
+        assert (try convert(patched(2, 0x68)?)).err() == .Some(bad("the document is from Word 95 or older, which is not supported"))
+        assert (try convert(patched(0, 0)?)).err() == .Some(bad("this is not a Word document"))
+        assert !accepts(std.sys.Fs.read("testdata/files/test_outlook_msg.msg")?)
+        assert !accepts(b"Word")
+    }
+}
+
+test "table properties change the cells that a row defines" {
+    let row = RowProps {}
+    apply_row(mut row, T_CELLS, b"\x0E\x00\x04\x00\x00\x0A\x00\x14\x00\x1E\x00\x28\x00")
+    assert row.edges == [0, 10, 20, 30, 40]
+    apply_row(mut row, T_MERGE, b"\x01\x03")
+    assert [c.left for c in row.cells] == [false, false, true, false]
+    apply_row(mut row, T_SPLIT, b"\x01\x03")
+    apply_row(mut row, T_VERTICAL_MERGE, b"\x02\x03\x01")
+    assert row.cells[3].above && !row.cells[2].left
+    apply_row(mut row, T_DELETE, b"\x00\x02")
+    assert row.edges == [0, 10, 20] && row.cells[1].above
+    apply_row(mut row, T_INSERT, b"\x01\x02\x05\x00")
+    assert row.edges == [0, 10, 15, 20, 30] && row.cells[3].above
+    apply_row(mut row, T_WIDTH, b"\x00\x01\x02\x00")
+    assert row.edges == [0, 2, 7, 12, 22]
+    // Ranges past the last cell stop there.
+    apply_row(mut row, T_DELETE, b"\x02\xFF")
+    apply_row(mut row, T_MERGE, b"\xFF\xFF")
+    assert row.edges == [0, 2, 7]
+}
+
+priv fn target(code: str) -> str {
+    let .Some(link) = link_target(code) else { return "none" }
+    "${link.href ?? ""}|${link.anchor ?? ""}"
+}
+
+test "a link's target is its address, its place in the document, or both" {
+    assert target(" HYPERLINK \"http://a.b/c d\" \\o \"tip\" ") == "http://a.b/c d|"
+    assert target(" LIENHYPERTEXTE http://a.b ") == "http://a.b|"
+    assert target(" HYPERLINK \\l \"_Toc1\" ") == "|_Toc1"
+    assert target(" HYPERLINK \"C:\\\\x\\\\y.doc\" \\n \\l \"here\"") == "C:\\x\\y.doc#here|"
+    assert target(" HYPERLINK ") == "none"
+}

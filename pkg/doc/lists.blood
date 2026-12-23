@@ -1,0 +1,112 @@
+namespace markitdown.doc
+
+/// The list tables: the lists themselves (`PlfLst`), and the uses of them that paragraphs name
+/// (`PlfLfo`).
+priv struct Lists {
+    lists: Vec<List> = []
+    /// Whether each level of each list, one list after another, is a bullet.
+    bullets: Vec<bool> = []
+    uses: Vec<ListUse> = []
+}
+
+priv struct List {
+    /// Where its levels start in `Lists.bullets`: `levels` of them, 1 or 9.
+    first: u64
+    levels: u64
+    /// The style that stands for each of nine levels, or `NO_STYLE`.
+    styles: Vec<u64>
+}
+
+/// The list a paragraph gets, as an index into `Lists.lists`, and the levels it changes.
+priv struct ListUse { list: Option<u64>, changes: Vec<(u64, bool)> }
+
+const BULLET: u8 = 23
+
+priv fn read_lists(table: [u8], lists: Span, uses: Span) -> Lists
+    requires lists.at <= lists.end && lists.end <= table.len() && uses.at <= uses.end && uses.end <= table.len()
+{
+    let out = Lists {}
+    // Each list's id above its index, in order.
+    let ids: Vec<u64> = []
+    if lists.end - lists.at >= 2 {
+        let count = std.num.min(u16_at(table, lists.at), (lists.end - lists.at - 2) / 28)
+        // The levels follow the lists, past the length the file information block gives.
+        let at = lists.at + 2 + count * 28
+        for i in 0..count {
+            let entry = lists.at + 2 + i * 28
+            ids.push(u32_at(table, entry) << 16 | i)
+            let levels: u64 = if table[entry + 26] & 1 != 0 { 1 } else { 9 }
+            out.lists.push(List { first: out.bullets.len(), levels, styles: [u16_at(table, entry + 8 + k * 2) for k in 0u64..9] })
+            for _ in 0..levels {
+                let (bullet, next) = read_level(table, at)
+                out.bullets.push(bullet)
+                at = next
+            }
+        }
+        ids.sort()
+    }
+    if uses.end - uses.at < 4 { return out }
+    let count = std.num.min(u32_at(table, uses.at), (uses.end - uses.at - 4) / 16)
+    let at = uses.at + 4 + count * 16
+    for i in 0..count {
+        let entry = uses.at + 4 + i * 16
+        let changes: Vec<(u64, bool)> = []
+        at += 4
+        for _ in 0..table[entry + 12] {
+            if at > table.len() || table.len() - at < 8 { break }
+            let flags = u32_at(table, at + 4)
+            at += 8
+            if flags & 0x20 != 0 {
+                let (bullet, next) = read_level(table, at)
+                changes.push((flags & 15, bullet))
+                at = next
+            }
+        }
+        out.uses.push(ListUse { list: list_by_id(ids, u32_at(table, entry)), changes })
+    }
+    out
+}
+
+priv fn list_by_id(ids: [u64], id: u64) -> Option<u64> {
+    let lo: u64 = 0
+    let hi = ids.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if ids[mid] >> 16 < id { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < ids.len() && ids[lo] >> 16 == id { .Some(ids[lo] & 0xFFFF) } else { .None }
+}
+
+/// Whether the level (`LVL`) at `at` is a bullet, and where the next one starts. One that is cut
+/// off counts as a number.
+priv fn read_level(table: [u8], at: u64) -> (bool, u64)
+    ensures { r => r.1 >= at }
+{
+    if at > table.len() || table.len() - at < 28 { return (false, at) }
+    let text = at + 28 + table[at + 24].to_u64() + table[at + 25].to_u64()
+    if text > table.len() || table.len() - text < 2 { return (false, at) }
+    (table[at + 4] == BULLET, text + 2 + u16_at(table, text) * 2)
+}
+
+/// The list level of a paragraph. `list` is negative for a list whose indents are ignored.
+priv fn numbering(d: Doc, par: ParProps, style: Style) -> Option<markitdown.docxread.NumberingLevel> {
+    let list = par.list ?? style.list
+    let number = if list < 0 { - list } else { list }
+    if number == 0 { return .None }
+    let used = d.lists.uses.get_view(number.to_u64() - 1)?
+    let which = used.list?
+    let l = d.lists.lists.get_view(which)?
+    let level = par.level ?? style.level
+    if par.list is .None {
+        // A list that a style brings has one level for each of its styles.
+        for i in 0..l.styles.len() {
+            if l.styles[i] == par.style { level = i }
+        }
+    }
+    if level > 8 { return .None }
+    let bullet = d.lists.bullets[l.first + std.num.min(level, l.levels - 1)]
+    for change in used.changes {
+        if change.0 == level { bullet = change.1 }
+    }
+    .Some(markitdown.docxread.NumberingLevel { level_index: "$level", is_ordered: !bullet })
+}

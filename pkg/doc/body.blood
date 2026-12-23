@@ -1,0 +1,325 @@
+namespace markitdown.doc
+
+/// What reading the text may still cost, so that a small file cannot ask for a large amount of
+/// work or output by naming the same bytes many times.
+priv struct Limits {
+    /// Bytes of property lists that may still be applied.
+    lists: u64
+    /// Bytes of output that may still come from repeated addresses, column spans and empty tables.
+    spare: u64
+}
+
+priv struct Reader {
+    doc: Doc
+    limits: Limits
+    /// The next entry of `doc.notes`, while the main text is read.
+    note: u64
+    /// The next entry of `doc.anchors`.
+    anchor: u64 = 0
+    /// The next section end.
+    section: u64 = 0
+    /// What the characters of the symbol fonts met so far stand for.
+    symbols: Vec<(str, Vec<str>)> = []
+}
+
+/// How deep tables may be nested. Deeper ones are read as part of the last level.
+const MAX_DEPTH: u64 = 30
+
+/// How many property lists may follow one another through the `Data` stream.
+const MAX_FAR: u64 = 4
+
+priv fn read_document(move doc: Doc) -> markitdown.docxread.Document fails { markitdown.core.Error } {
+    let size = doc.main.len() + doc.table.len() + doc.data.len()
+    let body = doc.body
+    let notes = doc.notes.clone()
+    let r = Reader { doc, limits: Limits { lists: size * 256 + 16_777_216, spare: size * 4 + 1_048_576 }, note: 0 }
+    let children = read_story(mut r, body)?
+    let out: Vec<markitdown.docxread.Note> = []
+    // Notes that nothing refers to are not shown, and reading stopped at `r.note`.
+    let referred = r.note
+    r.note = notes.len()
+    for i in 0..referred {
+        let n = notes[i]
+        out.push(markitdown.docxread.Note { key: note_key(n), body: read_story(mut r, n.text)? })
+    }
+    markitdown.docxread.Document { children, notes: out }
+}
+
+priv fn note_key(n: Note) -> markitdown.docxread.NoteKey { markitdown.docxread.NoteKey { kind: n.kind, id: "${n.id}" } }
+
+/// The paragraphs and tables of one part of the document.
+priv fn read_story(mut r: Reader, story: Story) -> Vec<markitdown.docxread.Element> fails { markitdown.core.Error } {
+    let text = Text { closed: closed_fields(r.doc, story) }
+    let levels: Vec<Level> = [Level {}]
+    let at = story.at
+    while at < story.end {
+        let mark = find_mark(mut r, at, story.end)
+        let par = par_props(mut r, std.num.min(mark, story.end - 1))?
+        let style = r.doc.styles.get_cloned(par.style) ?? Style {}
+        let end = if mark < story.end { char_at(r.doc, mark) } else { PARAGRAPH }
+        let depth = if par.in_table { std.num.clamp(par.depth ?? 1, 1, MAX_DEPTH.to_i64()).to_u64() } else { 0 }
+        let row_end = if depth > 1 { par.inner_row_end } else { par.row_end && end == CELL }
+        let cell_end = !row_end && if depth > 1 { par.inner_cell_end } else { end == CELL }
+        read_text(mut r, mut text, at, mark, style)?
+        at = mark + 1
+        if !row_end && !cell_end && mark < story.end && char_props(mut r, mark)?.deleted {
+            // As in `docxread`: what is left of the paragraph goes to the start of the next.
+            continue
+        }
+        move_to_level(mut r, mut levels, depth)
+        let top = levels.len() - 1
+        let children = take_paragraph(mut text, mut r.limits)
+        if row_end && top > 0 {
+            end_row(mut levels[top], par.row)
+            continue
+        }
+        levels[top].current.push(.Paragraph(markitdown.docxread.Paragraph {
+            children
+            style_name: if style.name.is_empty() { .None } else { .Some(style.name.clone()) }
+            numbering: numbering(r.doc, par, style)
+        }))
+        if cell_end && top > 0 {
+            let cost = (top - 1) * COLUMN_COST
+            if cost > r.limits.spare { fail bad("the Word document has too many cells in nested tables") }
+            r.limits.spare -= cost
+            end_cell(mut levels[top])
+        }
+    }
+    move_to_level(mut r, mut levels, 0)
+    std.mem.take(mut levels[0].current)
+}
+
+const PARAGRAPH: u32 = 13
+const CELL: u32 = 7
+const PAGE_BREAK: u32 = 12
+
+/// The next character in `at..end` that ends a paragraph, or `end`.
+priv fn find_mark(mut r: Reader, at: u64, end: u64) -> u64
+    requires at <= end
+    ensures { m => m >= at && m <= end }
+{
+    let cp = at
+    for i in piece_from(r.doc.pieces, at)..r.doc.pieces.len() {
+        let p = r.doc.pieces[i]
+        cp = std.num.max(cp, p.cp)
+        while cp < p.end {
+            if cp >= end { return end }
+            let c = unit_at(r.doc.main, p, cp)
+            if c == PARAGRAPH || c == CELL || (c == PAGE_BREAK && ends_section(mut r, cp)) { return cp }
+            cp += 1
+        }
+    }
+    end
+}
+
+/// Whether a section ends with character `cp`. Any other page break is part of its paragraph.
+/// Called for rising positions within a story.
+priv fn ends_section(mut r: Reader, cp: u64) -> bool {
+    while r.section < r.doc.sections.len() && r.doc.sections[r.section] <= cp { r.section += 1 }
+    r.section < r.doc.sections.len() && r.doc.sections[r.section] == cp + 1
+}
+
+/// The character at `cp`, or 0 where the text is missing.
+priv fn char_at(d: Doc, cp: u64) -> u32 {
+    let i = piece_from(d.pieces, cp)
+    if i < d.pieces.len() && d.pieces[i].cp <= cp { unit_at(d.main, d.pieces[i], cp) } else { 0 }
+}
+
+/// Counts `len` bytes of property lists as read.
+priv fn spend(mut l: Limits, len: u64) fails { markitdown.core.Error } {
+    if l.lists < len { fail bad("the Word document repeats its formatting too often") }
+    l.lists -= len
+}
+
+/// The property list that piece `p` adds to all of its text.
+priv fn piece_list(d: Doc, p: Piece) -> Vec<u8> {
+    if p.prm & 1 != 0 {
+        let which = p.prm >> 1
+        if which >= d.prcs.len() { return [] }
+        return d.table[d.prcs[which].at..d.prcs[which].end].to_vec()
+    }
+    let .Some(op) = short_op(p.prm >> 1 & 0x7F) else { return [] }
+    [(op & 0xFF).to_u8(), (op >> 8).to_u8(), (p.prm >> 8).to_u8()]
+}
+
+/// The properties of the paragraph that character `cp` ends.
+priv fn par_props(mut r: Reader, cp: u64) -> ParProps fails { markitdown.core.Error } {
+    let par = ParProps {}
+    let i = piece_from(r.doc.pieces, cp)
+    if i >= r.doc.pieces.len() || r.doc.pieces[i].cp > cp { return par }
+    let p = r.doc.pieces[i]
+    if find_list(r.doc.main, r.doc.table, r.doc.par_pages, p.at + (cp - p.cp) * unit_size(p), 13) is .Some(found) {
+        let s = found.list
+        if s.end - s.at >= 2 {
+            par.style = u16_at(r.doc.main, s.at)
+            spend(mut r.limits, s.end - s.at)?
+            let far = apply_par(mut par, r.doc.main[s.at + 2..s.end])
+            for _ in 0..MAX_FAR {
+                let .Some(at) = far else { break }
+                if at > r.doc.data.len() || r.doc.data.len() - at < 2 { break }
+                let end = std.num.min(at + 2 + u16_at(r.doc.data, at), r.doc.data.len())
+                spend(mut r.limits, end - at)?
+                far = apply_par(mut par, r.doc.data[at + 2..end])
+            }
+        }
+    }
+    if p.prm != 0 {
+        let list = piece_list(r.doc, p)
+        spend(mut r.limits, list.len())?
+        let _ = apply_par(mut par, list)
+    }
+    par
+}
+
+/// The properties set directly on character `cp`.
+priv fn char_props(mut r: Reader, cp: u64) -> CharProps fails { markitdown.core.Error } {
+    let i = piece_from(r.doc.pieces, cp)
+    if i >= r.doc.pieces.len() || r.doc.pieces[i].cp > cp { return CharProps {} }
+    run_props(mut r, r.doc.pieces[i], cp)?.0
+}
+
+/// The properties set directly on character `cp` of piece `p`, and where the characters that
+/// share them end.
+priv fn run_props(mut r: Reader, p: Piece, cp: u64) -> (CharProps, u64) fails { markitdown.core.Error }
+    requires p.cp <= cp && cp < p.end
+    ensures { x => x.1 > cp && x.1 <= p.end }
+{
+    let props = CharProps {}
+    let end = cp + 1
+    let fc = p.at + (cp - p.cp) * unit_size(p)
+    if find_list(r.doc.main, r.doc.table, r.doc.char_pages, fc, 1) is .Some(found) {
+        end = std.num.clamp(cp + (found.text_end - fc) / unit_size(p), cp + 1, p.end)
+        spend(mut r.limits, found.list.end - found.list.at)?
+        apply_char(mut props, r.doc.main[found.list.at..found.list.end])
+    }
+    if p.prm != 0 {
+        let list = piece_list(r.doc, p)
+        spend(mut r.limits, list.len())?
+        apply_char(mut props, list)
+    }
+    (props, end)
+}
+
+/// Reads characters `at..end`, all of one paragraph with style `style`, into `text`.
+priv fn read_text(mut r: Reader, mut text: Text, at: u64, end: u64, style: Style) fails { markitdown.core.Error } {
+    let i = piece_from(r.doc.pieces, at)
+    while i < r.doc.pieces.len() && r.doc.pieces[i].cp < end {
+        let p = r.doc.pieces[i]
+        i += 1
+        let cp = std.num.max(at, p.cp)
+        let stop = std.num.min(p.end, end)
+        while cp < stop {
+            let (props, props_end) = run_props(mut r, p, cp)?
+            let char_style = r.doc.styles.get_cloned(props.style) ?? Style {}
+            set_format(mut text, Format {
+                bold: set_directly(props.bold, style.bold, char_style.bold)
+                italic: set_directly(props.italic, style.italic, char_style.italic)
+                strike: set_directly(props.strike, style.strike, char_style.strike) || props.double_strike
+                underline: props.underline
+                raised: props.raised
+                strong: char_style.name == "Strong"
+            })
+            let run_end = std.num.min(props_end, stop)
+            while cp < run_end {
+                read_char(mut r, mut text, unit_at(r.doc.main, p, cp), cp, props)?
+                cp += 1
+            }
+        }
+    }
+}
+
+/// Adds one character, or what it stands for.
+priv fn read_char(mut r: Reader, mut text: Text, c: u32, cp: u64, props: CharProps) fails { markitdown.core.Error } {
+    // Fields keep their shape even where part of them is deleted.
+    match c {
+        0x13 => {
+            begin_field(mut text, field_kind(r.doc, cp))
+            return
+        },
+        0x14 => {
+            split_field(mut text, mut r.limits)
+            return
+        },
+        0x15 => {
+            end_field(mut text, r.doc.data, mut r.limits)
+            return
+        },
+        _ => {},
+    }
+    while r.note < r.doc.notes.len() && r.doc.notes[r.note].cp <= cp {
+        // A mark the user chose stands behind the reference as ordinary text.
+        if r.doc.notes[r.note].cp == cp && !props.deleted { push_element(mut text, .NoteReference(note_key(r.doc.notes[r.note]))) }
+        r.note += 1
+    }
+    if props.deleted { return }
+    if props.special {
+        if props.symbol is .Some((font, code)) {
+            push_text(mut text, symbol(mut r, r.doc.fonts.get_cloned(font) ?? "", code))
+            return
+        }
+        if c == 1 {
+            let .Some(at) = props.picture else { return }
+            if props.data {
+                note_form(mut text, at)
+            } else if picture(r.doc.data, at, mut r.limits)? is .Some(image) {
+                push_element(mut text, .Image(image))
+            }
+            return
+        }
+        if c == 8 {
+            while r.anchor < r.doc.anchors.len() && r.doc.anchors[r.anchor].0 < cp { r.anchor += 1 }
+            if r.anchor < r.doc.anchors.len() && r.doc.anchors[r.anchor].0 == cp {
+                for image in move take_pictures(mut r.doc.shapes, r.doc.anchors[r.anchor].1) { push_element(mut text, .Image(image)) }
+            }
+            return
+        }
+    }
+    match c {
+        '\t' => push_element(mut text, .Tab),
+        0x0B => push_element(mut text, .Break(.Line)),
+        0x1E => push_unit(mut text, 0x2011),
+        0x1F => push_unit(mut text, 0xAD),
+        _ => if c >= 0xF020 && c <= 0xF0FF {
+            push_text(mut text, symbol(mut r, r.doc.fonts.get_cloned(props.font) ?? "", c))
+        } else if c >= 0x20 {
+            push_unit(mut text, c)
+        },
+    }
+}
+
+/// What character `code` of a symbol font stands for: nothing where mammoth knows the font but
+/// not the character, and itself in any other font.
+priv fn symbol(mut r: Reader, font: str, code: u32) -> str {
+    match font {
+        "Symbol" | "Webdings" | "Wingdings" | "Wingdings 2" | "Wingdings 3" => {},
+        _ => return std.text.from_scalar(code),
+    }
+    let low = (code & 0xFF).to_u64()
+    for known in r.symbols {
+        if known.0 == font { return known.1[low].clone() }
+    }
+    let table = symbol_table(font)
+    let found = table[low].clone()
+    r.symbols.push((font.clone(), table))
+    found
+}
+
+/// The text for each of a symbol font's 256 characters. `docxread` keeps its table to itself, so
+/// this has it read a document with one paragraph for each character.
+priv fn symbol_table(font: str) -> Vec<str>
+    ensures { t => t.len() == 256 }
+{
+    let xml = std.text.Builder.new()
+    xml.push_str("<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>")
+    for code in 0u64..256 { xml.push_str("<w:p><w:r><w:sym w:font=\"$font\" w:char=\"F0${std.text.fmt_hex_u64(code, 2)}\"/></w:r></w:p>") }
+    xml.push_str("</w:body></w:document>")
+    let out: Vec<str> = Vec.filled(256, "")
+    let part = markitdown.docxread.Part { name: "word/document.xml", data: std.bytes.of_str(xml.finish()) }
+    let .Some(doc) = (try markitdown.docxread.read([part])).ok() else { return out }
+    for i in 0..std.num.min(doc.children.len(), 256) {
+        if doc.children[i] is .Paragraph(p) && p.children.len() == 1 && p.children[0] is .Run(run) && run.children.len() == 1 && run.children[0] is .Text(t) {
+            out[i] = t.clone()
+        }
+    }
+    out
+}

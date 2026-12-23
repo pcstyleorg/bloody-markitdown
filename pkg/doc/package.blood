@@ -8,6 +8,8 @@ Package {
     deps: [
         Dep { name: "markitdown.core" }
         Dep { name: "markitdown.cfb" }
-        Dep { name: "markitdown.charset" }
+        Dep { name: "markitdown.docxread" }
+        Dep { name: "markitdown.docxhtml" }
+        Dep { name: "markitdown.htmlmd" }
     ]
 }
