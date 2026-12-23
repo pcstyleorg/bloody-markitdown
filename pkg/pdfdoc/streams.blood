@@ -5,13 +5,7 @@ namespace markitdown.pdfdoc
 pub fn Document.stream_filters(mut d: Document, s: Stream) -> Vec<(Obj, Obj)> fails { markitdown.core.Error } {
     let filters = d.try_resolve(first_of(s.dict, ["F", "Filter"]))?
     let params = d.try_resolve(first_of(s.dict, ["DP", "DecodeParms", "FDecodeParms"]))?
-    if !is_truthy(filters) {
-        // A keyword where the name should be; see [[Obj]].
-        for key in ["F", "Filter"] {
-            if s.dict.get_view(key) is .Some(.Null) { fail py_error("PDFNotImplementedError", "Unsupported filter: a keyword") }
-        }
-        return []
-    }
+    if !is_truthy(filters) { return [] }
     let names: Vec<Obj> = match move filters {
         .Array(v) => v,
         other => [move other],
@@ -84,15 +78,18 @@ priv fn Document.apply_filter(mut d: Document, filter: Obj, params: Obj, data: [
         .Stream(s) => s.dict.clone(),
         .Array(_) => return move out,
         .Str(_) => fail py_error("TypeError", "a bytes-like object is required, not 'str'"),
-        o => fail py_error("TypeError", "argument of type '${py_type(o)}' is not iterable"),
+        o => fail py_error("TypeError", "argument of type '${o.py_type()}' is not iterable"),
     }
     if !p.has("Predictor") { return move out }
     let kind = int_of(mut d, p, "Predictor", 0)?
     if kind == 1 { return move out }
-    if kind != 2 && kind < 10 { fail py_error("PDFNotImplementedError", "Unsupported predictor: $kind") }
+    if kind != 2 && kind < 10 { fail py_error("PDFNotImplementedError", "Unsupported predictor: ${d.shown_int(p, "Predictor", kind)?}") }
     let colors = int_of(mut d, p, "Colors", 1)?
     let columns = int_of(mut d, p, "Columns", 1)?
     let bits = int_of(mut d, p, "BitsPerComponent", 8)?
+    if bits != 8 && (kind == 2 || bits != 1) {
+        fail py_error("PDFValueError", "Unsupported `bitspercomponent': ${d.shown_int(p, "BitsPerComponent", bits)?}")
+    }
     let input: Vec<u8> = match move out {
         .Some(v) => v,
         .None => {
@@ -101,16 +98,13 @@ priv fn Document.apply_filter(mut d: Document, filter: Obj, params: Obj, data: [
             v
         },
     }
-    .Some(if kind == 2 { tiff_predictor(colors, columns, bits, move input)? } else { png_predictor(colors, columns, bits, input)? })
+    .Some(if kind == 2 { tiff_predictor(colors, columns, move input)? } else { png_predictor(colors, columns, bits, input)? })
 }
 
-/// Python's `bool(params.get(key))`. A `Null` that is there was a keyword, which is true.
-priv fn fax_flag(p: Dict, key: str) -> bool {
-    match p.get_view(key) {
-        .Some(.Null) => true,
-        .Some(o) => is_truthy(o),
-        .None => false,
-    }
+/// How Python prints the `int_value` under `key`, which `int_of` made `n`.
+priv fn Document.shown_int(mut d: Document, p: Dict, key: str, n: i64) -> str fails { markitdown.core.Error } {
+    let o = d.try_resolve(p.get(key))?
+    if o is .Big(_) | .Bool(_) { o.py_repr() } else { "$n" }
 }
 
 /// `ccittfaxdecode` with its parameters as they are written: a reference is not followed.
@@ -118,14 +112,15 @@ priv fn fax_filter(params: Obj, data: [u8]) -> Vec<u8> fails { markitdown.core.E
     let p: Dict = match params {
         .Dict(p) => p.clone(),
         .Stream(s) => s.dict.clone(),
-        o => fail py_error("AttributeError", "'${py_type(o)}' object has no attribute 'get'"),
+        o => fail py_error("AttributeError", "'${o.py_type()}' object has no attribute 'get'"),
     }
     let k = p.get("K")
     if !(k == Obj.Int(-1) || k == Obj.Real(-1.0)) { fail py_error("PDFValueError", k.py_repr()) }
     let columns: i64 = match p.get("Columns") {
         .Int(n) => n,
         .Bool(b) => if b { 1 } else { 0 },
-        o => fail py_error("TypeError", "can't multiply sequence by non-int of type '${py_type(o)}'"),
+        .Big(_) => fail py_error("OverflowError", "cannot fit 'int' into an index-sized integer"),
+        o => fail py_error("TypeError", "can't multiply sequence by non-int of type '${o.py_type()}'"),
     }
-    ccitt_decode(data, columns, fax_flag(p, "EncodedByteAlign"), fax_flag(p, "BlackIs1"))?
+    ccitt_decode(data, columns, is_truthy(p.get("EncodedByteAlign")), is_truthy(p.get("BlackIs1")))?
 }

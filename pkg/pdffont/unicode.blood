@@ -133,12 +133,12 @@ priv fn unpack_be(b: [u8]) -> u64 {
 /// nothing and code space ranges are not looked at.
 priv fn parse_to_unicode(data: [u8]) -> UnicodeMap fails { markitdown.core.Error } {
     let map = new_unicode_map()
-    let p = PsParser {}
+    let p = markitdown.pdfdoc.StackParser.new()
     let in_cmap = true
-    while next_keyword(mut p, data)? is .Some(keyword) {
+    while p.next_keyword(data)? is .Some(keyword) {
         if keyword == "begincmap" {
             in_cmap = true
-            p.stack = []
+            let _ = p.popall()
             continue
         }
         if keyword == "endcmap" { in_cmap = false }
@@ -147,46 +147,46 @@ priv fn parse_to_unicode(data: [u8]) -> UnicodeMap fails { markitdown.core.Error
             "def" => { let _ = pop_objects(mut p, 2)? },
             "usecmap" => { let _ = pop_objects(mut p, 1)? },
             "begincodespacerange" | "endcodespacerange" | "begincidrange" | "begincidchar"
-            | "beginbfrange" | "beginbfchar" | "beginnotdefrange" | "endnotdefrange" => { p.stack = [] },
-            "endcidrange" => add_cid_ranges(mut map, std.mem.take(mut p.stack))?,
+            | "beginbfrange" | "beginbfchar" | "beginnotdefrange" | "endnotdefrange" => { let _ = p.popall() },
+            "endcidrange" => add_cid_ranges(mut map, markitdown.pdfdoc.into_objs(p.popall()))?,
             "endcidchar" => {
-                let objs = std.mem.take(mut p.stack)
+                let objs = markitdown.pdfdoc.into_objs(p.popall())
                 for i in 0..objs.len() / 2 {
-                    if as_int(objs[i * 2]) is .Some(cid) {
+                    if integer(objs[i * 2]) is .Some(cid) {
                         if objs[i * 2 + 1] is .Str(code) && cid >= 0 { add_utf16(mut map, cid.to_u64(), code)? }
                     }
                 }
             },
-            "endbfrange" => add_bf_ranges(mut map, std.mem.take(mut p.stack))?,
+            "endbfrange" => add_bf_ranges(mut map, markitdown.pdfdoc.into_objs(p.popall()))?,
             "endbfchar" => {
-                let objs = std.mem.take(mut p.stack)
+                let objs = markitdown.pdfdoc.into_objs(p.popall())
                 for i in 0..objs.len() / 2 {
                     if objs[i * 2] is .Str(cid) {
                         if objs[i * 2 + 1] is .Str(code) { add_utf16(mut map, unpack_be(cid), code)? }
                     }
                 }
             },
-            _ => p.stack.push(.Other),
+            _ => p.push(.Keyword(move keyword)),
         }
     }
     map
 }
 
-/// `isinstance(o, int)`, which holds for a `bool` too.
-priv fn as_int(o: PsObj) -> Option<i64> {
-    match o {
-        .Int(n) => .Some(n),
-        .Bool(b) => .Some(if b { 1 } else { 0 }),
-        _ => .None,
+/// `pop(n)` where the caller unpacks exactly `n` values.
+priv fn pop_objects(mut p: markitdown.pdfdoc.StackParser, n: u64) -> Vec<markitdown.pdfdoc.Obj> fails { markitdown.core.Error } {
+    let objs = markitdown.pdfdoc.into_objs(p.pop(n))
+    if objs.len() < n {
+        fail markitdown.core.failed("ValueError", "not enough values to unpack (expected $n, got ${objs.len()})")
     }
+    objs
 }
 
 /// `endcidrange` maps ids to the UTF-16 their codes spell.
-priv fn add_cid_ranges(mut map: UnicodeMap, move objs: Vec<PsObj>) fails { markitdown.core.Error } {
+priv fn add_cid_ranges(mut map: UnicodeMap, objs: Vec<markitdown.pdfdoc.Obj>) fails { markitdown.core.Error } {
     for i in 0..objs.len() / 3 {
         let .Str(from) = objs[i * 3] else { continue }
         let .Str(to) = objs[i * 3 + 1] else { continue }
-        let .Some(cid) = as_int(objs[i * 3 + 2]) else { continue }
+        let .Some(cid) = integer(objs[i * 3 + 2]) else { continue }
         if from.len() != to.len() { continue }
         let cut = if from.len() > 4 { from.len() - 4 } else { 0 }
         if from.view_of()[..cut] != to.view_of()[..cut] { continue }
@@ -213,7 +213,7 @@ priv fn counted(code: [u8], n: u64) -> Vec<u8> {
     out
 }
 
-priv fn add_bf_ranges(mut map: UnicodeMap, move objs: Vec<PsObj>) fails { markitdown.core.Error } {
+priv fn add_bf_ranges(mut map: UnicodeMap, objs: Vec<markitdown.pdfdoc.Obj>) fails { markitdown.core.Error } {
     for i in 0..objs.len() / 3 {
         let .Str(from) = objs[i * 3] else { continue }
         let .Str(to) = objs[i * 3 + 1] else { continue }
@@ -221,7 +221,7 @@ priv fn add_bf_ranges(mut map: UnicodeMap, move objs: Vec<PsObj>) fails { markit
         let start = unpack_be(from)
         let end = unpack_be(to)
         match objs[i * 3 + 2] {
-            .List(items) => {
+            .Array(items) => {
                 for k in 0..items.len() {
                     if end < start || k > end - start { break }
                     add_object(mut map, if start < CID_LIMIT { start + k } else { CID_LIMIT }, items[k])?
@@ -245,22 +245,24 @@ priv fn add_bf_ranges(mut map: UnicodeMap, move objs: Vec<PsObj>) fails { markit
 }
 
 /// `add_cid2unichr` for whatever an array holds.
-priv fn add_object(mut map: UnicodeMap, cid: u64, o: PsObj) fails { markitdown.core.Error } {
-    if as_int(o) is .Some(code) {
+priv fn add_object(mut map: UnicodeMap, cid: u64, o: markitdown.pdfdoc.Obj) fails { markitdown.core.Error } {
+    if integer(o) is .Some(code) {
+        if code > 0x7FFF_FFFF || code < -0x8000_0000 { fail markitdown.core.failed("OverflowError", "Python int too large to convert to C int") }
         if code < 0 || code > 0x10FFFF { fail bad_chr() }
         return add_char(mut map, cid, code.to_u32())?
     }
     match o {
         .Str(code) => add_utf16(mut map, cid, code)?,
-        .Name(.Some(name)) => {
+        .Name(name) => {
+            if markitdown.pdfdoc.is_bytes_name(name) { fail markitdown.core.failed("AssertionError", "") }
             let text = name_to_unicode(name) catch {
-                NameFault.Key(m) => fail markitdown.core.failed("PDFKeyError", m),
+                // Python prints the argument of a `KeyError` as a value.
+                NameFault.Key(m) => fail markitdown.core.failed("PDFKeyError", markitdown.pdfdoc.py_str(m)),
                 NameFault.Value(m) => fail markitdown.core.failed("ValueError", m),
             }
             add_text(mut map, cid, move text)?
         },
-        .Name(.None) => fail markitdown.core.failed("AssertionError", ""),
-        _ => fail markitdown.core.failed("PDFTypeError", "a ToUnicode array holds something that is not a character"),
+        _ => fail markitdown.core.failed("PDFTypeError", o.py_repr()),
     }
 }
 

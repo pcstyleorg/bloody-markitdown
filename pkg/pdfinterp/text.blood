@@ -20,7 +20,7 @@ priv fn render_string(
     let at = if font.vertical { text.y } else { text.x }
     let needcharspace = false
     for o in seq {
-        if number(o) is .Some(n) {
+        if markitdown.pdfdoc.number_of(o) is .Some(n) {
             at -= n * dxscale
             needcharspace = true
         } else if o is .Str(s) {
@@ -28,6 +28,7 @@ priv fn render_string(
                 if needcharspace { at += charspace }
                 let m = if font.vertical { translate_matrix(matrix, text.x, at) } else { translate_matrix(matrix, at, text.y) }
                 charge(mut dev, mut budget)?
+                if glyph.fault is .Some(e) { fail e.clone() }
                 let c = char(dev, font, text, scaling, glyph, m, g)
                 at += c.adv
                 dev.items.push(.Char(move c))

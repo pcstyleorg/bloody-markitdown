@@ -106,6 +106,12 @@ FONTS = [
     ("/Subtype /Type3 /FontBBox [0 0 1 1]", "a"),
     ("/Subtype /Type1 /BaseFont /NoLength /FontDescriptor << /FontFile 22 0 R >>", "a"),
     ("/Subtype /Type0 /BaseFont /Bad", "a"),
+    # A default width that is not a number is an error only for a character that needs it.
+    (
+        "/Subtype /Type0 /BaseFont /BadWidth /Encoding /Identity-H /DescendantFonts [<< /Subtype /CIDFontType2 "
+        "/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) >> /DW /None /W [1 [501]] >>]",
+        "\0\x01\0\x02",
+    ),
 ]
 
 objects = {
@@ -153,7 +159,10 @@ with open(path, "rb") as f:
                 text = "".join(f"+{ord(c):04x}" for c in font.to_unichr(cid))
             except PDFUnicodeNotDefined:
                 text = "-"
-            line = f"{cid} {text} {font.char_width(cid) + 0.0!r}"
+            try:
+                line = f"{cid} {text} {font.char_width(cid) + 0.0!r}"
+            except TypeError as e:
+                line = f"{cid} {text} {e}"
             if font.is_vertical():
                 x, y = font.char_disp(cid)
                 line += f" {x and float(x)} {float(y)!r}"

@@ -80,3 +80,7 @@ font 44 61
 PDFKeyError
 font 45 61
 KeyError
+font 46 00010002
+unknown multibyte 0.0 0.0
+1 - 0.501
+2 - unsupported operand type(s) for *: 'PSLiteral' and 'float'

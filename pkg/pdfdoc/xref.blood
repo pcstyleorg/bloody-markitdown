@@ -250,7 +250,7 @@ priv fn Document.next_trailer(mut d: Document) -> Obj fails { markitdown.core.Er
     let t = read_token(mut d)?
     match t {
         .Keyword(kw) => {
-            if kw != "trailer" { fail py_error("AssertionError", "/${py_bytes(kw)}") }
+            if kw != "trailer" { fail py_error("AssertionError", keyword_repr(kw)) }
         },
         _ => fail py_error("AssertionError", ""),
     }
@@ -315,21 +315,21 @@ priv fn scan_file(mut d: Document) -> XRef fails { markitdown.core.Error } {
 priv fn Document.list_object_stream(mut d: Document, container: i64, s: Stream, mut entries: Vec<(i64, Place)>) fails { markitdown.core.Error } {
     let objs = parse_object_stream(d.stream_data(s)?)?
     let n: i64 = match s.dict.get_view("N") {
-        .Some(.Real(x)) if whole(.Real(x)).is_none() => {
+        .Some(.Real(x)) => {
             // Python takes the smaller number first, and only a float cannot count a loop.
             if x < (objs.len() / 2).to_f64() { fail py_error("TypeError", "'float' object cannot be interpreted as an integer") }
             std.i64.MAX
         },
         .Some(o) => match whole(o) {
             .Some(n) => n,
-            .None => fail py_error("TypeError", "'<' not supported between instances of 'int' and '${py_type(o)}'"),
+            .None => fail py_error("TypeError", "'<' not supported between instances of 'int' and '${o.py_type()}'"),
         },
         // Without `/N` it holds nothing.
         .None => 0,
     }
     for i in 0..std.num.min<i64>(n, (objs.len() / 2).to_i64()) {
         let key = objs[i.to_u64() * 2]
-        if key is .Array(_) | .Dict(_) { fail py_error("TypeError", "unhashable type: '${py_type(key)}'") }
+        if key is .Array(_) | .Dict(_) { fail py_error("TypeError", "unhashable type: '${key.py_type()}'") }
         // A key that is not a number can never be asked for.
         if safe_number(key) is .Some(num) { entries.push((num, Place { container: .Some(container), at: i, generation: 0 })) }
     }
@@ -343,19 +343,20 @@ priv fn Document.read_xref_stream(mut d: Document) -> XRef fails { markitdown.co
     if !s.dict.has("Size") { fail stream_key_error(s, "Size") }
     let x = XRef { trailer: s.dict.clone(), is_stream: true }
     if s.dict.has("Index") {
-        let .Array(index) = s.dict.get("Index") else { fail py_error("TypeError", "object of type '${py_type(s.dict.get("Index"))}' has no len()") }
+        let .Array(index) = s.dict.get("Index") else { fail py_error("TypeError", "object of type '${s.dict.get("Index").py_type()}' has no len()") }
         if index.len() % 2 != 0 { fail syntax_error("Invalid index number") }
         for i in 0..index.len() / 2 { x.ranges.push((plain_int(index[i * 2])?, plain_int(index[i * 2 + 1])?)) }
     } else {
         x.ranges.push((0, plain_int(s.dict.get("Size"))?))
     }
     if !s.dict.has("W") { fail stream_key_error(s, "W") }
-    let .Array(w) = s.dict.get("W") else { fail py_error("TypeError", "cannot unpack non-iterable ${py_type(s.dict.get("W"))} object") }
-    if w.len() < 3 { fail py_error("ValueError", "not enough values to unpack (expected 3, got ${w.len()})") }
-    if w.len() > 3 { fail py_error("ValueError", "too many values to unpack (expected 3)") }
+    let w = unpack(s.dict.get("W"), 3)?
     if w.contains(.Null) { fail py_error("AssertionError", "") }
-    x.widths = Widths { a: width(w[0])?, b: width(w[1])?, c: width(w[2])? }
     x.data = d.stream_data(s)?
+    for i in 1..3u64 {
+        if number_of(w[i - 1]).is_none() || number_of(w[i]).is_none() { fail operand_error(w[i - 1], "+", w[i]) }
+    }
+    x.widths = Widths { a: width(w[0])?, b: width(w[1])?, c: width(w[2])? }
     x
 }
 
@@ -365,12 +366,15 @@ priv fn width(o: Obj) -> i64 fails { markitdown.core.Error } { std.num.clamp<i64
 priv fn plain_int(o: Obj) -> i64 fails { markitdown.core.Error } {
     match whole(o) {
         .Some(n) => n,
-        .None => fail py_error("TypeError", "'${py_type(o)}' object cannot be interpreted as an integer"),
+        .None => fail py_error("TypeError", "'${o.py_type()}' object cannot be interpreted as an integer"),
     }
 }
 
+/// Python's idea of a number: `True` is 1.
+pub fn number_of(o: Obj) -> Option<f64> { if o is .Bool(b) { .Some(if b { 1.0 } else { 0.0 }) } else { o.number() } }
+
 /// `PDFStream.__getitem__` for a key that is missing.
-priv fn stream_key_error(s: Stream, key: str) -> markitdown.core.Error {
+pub fn stream_key_error(s: Stream, key: str) -> markitdown.core.Error {
     let num = match s.num { .Some(n) => "${n.to_i64()}", .None => "None" }
     py_error("PDFKeyError", "\"PDF stream object $num does not have attribute '$key'\"")
 }
@@ -381,7 +385,7 @@ priv fn read_xref_from(mut d: Document, start: i64, depth: u64) fails { markitdo
     if depth > MAX_PYTHON_DEPTH { fail recursion_error() }
     seek_to(mut d, start)?
     let .Some(token) = d.parser.lex.next(d.data)? else { fail no_xref("Unexpected EOF") }
-    let x = if token is .Int(_) | .Bool(_) {
+    let x = if token is .Int(_) | .Big(_) | .Bool(_) {
         d.parser.seek(d.parser.lex.token_pos)
         d.read_xref_stream()?
     } else {

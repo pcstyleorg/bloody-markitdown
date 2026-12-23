@@ -1,15 +1,14 @@
 namespace markitdown.pdfdoc
 
 /// A PDF object. A stream keeps its raw bytes until `Document.stream_data` decodes them.
-///
-/// pdfminer's arrays and dictionaries can also hold stray keywords. They are `Null` here. A
-/// dictionary drops a key whose value is `null`, so a `Null` in one was such a keyword.
 @derive(Eq, Show)
 pub enum Obj {
+    /// A dictionary drops a key with this value, so one never holds it.
     Null
     Bool(bool)
     Int(i64)
-    /// Also an integer that does not fit an `i64`.
+    /// An integer that does not fit an `i64`, as Python prints it.
+    Big(str)
     Real(f64)
     /// A string after escapes are resolved and it is decrypted.
     Str(Vec<u8>)
@@ -18,8 +17,12 @@ pub enum Obj {
     Array(Vec<Obj>)
     Dict(Dict)
     Stream(Stream)
-    /// The numbers as written; a negative one keeps its two's complement bits.
-    Ref { num: u64, generation: u64 }
+    /// The numbers as written; a negative one keeps its two's complement bits. An object number that
+    /// does not fit an `i64` is held at the limit, and `big` is how Python prints it.
+    Ref { num: u64, generation: u64, big: Option<str> = .None }
+    /// A stray keyword, written as in [[Token]]. pdfminer keeps those in arrays and dictionaries.
+    /// `null` is one too in object streams and page contents.
+    Keyword(str)
 }
 
 /// A dictionary in file order. A repeated key keeps its last value.
@@ -110,10 +113,14 @@ pub fn Dict.has(d: Dict, key: str) -> bool {
     false
 }
 
-/// A number as `f64`, or `.None` for anything else.
+/// A number as `f64`, or `.None` for anything else and for an integer too large for one.
 pub fn Obj.number(o: Obj) -> Option<f64> {
     match o {
         .Int(n) => .Some(n.to_f64()),
+        .Big(s) => {
+            let x = std.num.parse_f64(s) ?? std.f64.INFINITY
+            if x.is_infinite() { .None } else { .Some(x) }
+        },
         .Real(x) => .Some(x),
         _ => .None,
     }
@@ -192,6 +199,60 @@ pub fn Document.lookup(mut d: Document, dict: Dict, key: str) -> Obj {
         .Some(o) => d.resolve(o),
         .None => .Null,
     }
+}
+
+/// `resolve_all`: like `resolve`, but pdfminer then follows every reference inside the value too. The
+/// ones in the answer are as they were; one that makes pdfminer raise fails `Document.check`.
+pub fn Document.resolve_all(mut d: Document, o: Obj) -> Obj {
+    if o is .Ref { .. } | .Array(_) | .Dict(_) { check_inside(mut d, o) catch { e => d.record(e) } }
+    d.resolve(o)
+}
+
+/// An array or dictionary that is being searched.
+priv struct Inside {
+    /// The number of the object, unless it is inside another.
+    num: Option<u64>
+    /// What is left of its references, arrays and dictionaries, the next one last.
+    left: Vec<Obj>
+}
+
+/// Fails where `resolve_all` raises. It never returns from a circle of references.
+priv fn check_inside(mut d: Document, o: Obj) fails { markitdown.core.Error } {
+    let open: Vec<Inside> = []
+    let seen: std.BTreeSet<u64> = std.BTreeSet.new()
+    let next: Option<Obj> = .Some(o.clone())
+    loop {
+        match move next {
+            .Some(.Ref { num, .. }) => {
+                if seen.insert(num) {
+                    let left: Vec<Obj> = match d.follow(num)? {
+                        .Some(target) => if target is .Array(_) | .Dict(_) { parts_to_resolve(target.to_owned()) } else { [] },
+                        .None => [],
+                    }
+                    open.push(Inside { num: .Some(num), left })
+                } else if (open.any { f => f.num == .Some(num) }) {
+                    fail recursion_error()
+                }
+            },
+            .Some(x) => open.push(Inside { num: .None, left: parts_to_resolve(move x) }),
+            .None => open.truncate(open.len() - 1),
+        }
+        if open.len() > MAX_PYTHON_DEPTH { fail recursion_error() }
+        if open.is_empty() { return }
+        next = open[open.len() - 1].left.try_pop()
+    }
+}
+
+/// The values in an array or dictionary that can hold a reference, last one first.
+priv fn parts_to_resolve(move o: Obj) -> Vec<Obj> {
+    let out: Vec<Obj> = match move o {
+        .Array(v) => v,
+        .Dict(x) => [move e.1 for e in move x.entries],
+        _ => [],
+    }
+    out.retain { x => x is .Ref { .. } | .Array(_) | .Dict(_) }
+    out.reverse()
+    out
 }
 
 /// Fails with the first exception that `resolve` or `lookup` had to swallow, if any. In pdfminer
@@ -327,7 +388,7 @@ priv fn count_of(o: Obj) -> i64 fails { markitdown.core.Error } {
     if whole(o) is .Some(n) { return n }
     match o {
         .Real(_) => fail py_error("TypeError", "list indices must be integers or slices, not float"),
-        _ => fail py_error("TypeError", "unsupported operand type(s) for *: '${py_type(o)}' and 'int'"),
+        _ => fail py_error("TypeError", "unsupported operand type(s) for *: '${o.py_type()}' and 'int'"),
     }
 }
 
@@ -370,6 +431,7 @@ priv fn read_token(mut d: Document) -> Token fails { markitdown.core.Error } {
 priv fn token_is(t: Token, num: i64) -> bool {
     match t {
         .Int(n) => n == num,
+        .Big(s) => num == big_limit(s),
         .Real(x) => x == num.to_f64(),
         .Bool(b) => num == (if b { 1 } else { 0 }),
         _ => false,
@@ -413,7 +475,7 @@ priv fn read_object(mut d: Document) -> Obj fails { markitdown.core.Error } {
             },
             "R" => {
                 if d.parser.depth() >= 2 {
-                    if reference(d.parser.pop(2)) is .Some(r) { d.parser.push(.Obj(move r)) }
+                    if reference(d.parser.pop(2))? is .Some(r) { d.parser.push(.Obj(move r)) }
                 }
                 continue
             },
@@ -432,11 +494,13 @@ priv fn read_object(mut d: Document) -> Obj fails { markitdown.core.Error } {
 }
 
 /// `PDFObjRef` from the two values before `R`, or `.None` if the first is not a number.
-priv fn reference(items: Vec<Item>) -> Option<Obj> {
+priv fn reference(items: Vec<Item>) -> Option<Obj> fails { markitdown.core.Error } {
     let .Obj(first) = items[0].val else { return .None }
-    let .Some(num) = safe_int(first) else { return .None }
-    let generation: i64 = if items[1].val is .Obj(second) { safe_int(second) ?? 0 } else { 0 }
-    .Some(.Ref { num: num.to_u64(), generation: generation.to_u64() })
+    let .Some(num) = safe_int(first)? else { return .None }
+    // pdfminer does not look at the generation.
+    let generation: i64 = if items[1].val is .Obj(second) { whole(second) ?? 0 } else { 0 }
+    let big: Option<str> = if num is .Big(s) { .Some(s.clone()) } else { .None }
+    .Some(.Ref { num: (whole(num) ?? 0).to_u64(), generation: generation.to_u64(), big })
 }
 
 /// The `stream` keyword of `PDFParser.do_keyword`. `Length` says where the data ends, however wrong
@@ -453,7 +517,7 @@ priv fn Document.read_stream(mut d: Document) fails { markitdown.core.Error } {
     let .Some(line) = d.parser.lex.next_line(d.data) else { return }
     let size = d.data.len()
     let from = std.num.min<u64>(line.1, size)
-    if length == std.i64.MAX { fail py_error("OverflowError", "cannot fit 'int' into an index-sized integer") }
+    if length == std.i64.MAX || length == -std.i64.MAX { fail py_error("OverflowError", "cannot fit 'int' into an index-sized integer") }
     if length > std.i64.MAX - from.to_i64() { fail overflow_error() }
     // Python reads everything for a negative length, but still goes back by it.
     let rest = (size - from).to_i64()
@@ -484,7 +548,7 @@ priv fn parse_object_stream(data: [u8]) -> Vec<Obj> fails { markitdown.core.Erro
             // Outside a container every value has already left the stack.
             let have = if p.nested() { p.depth() } else { 0 }
             if have < 2 { fail py_error("ValueError", "not enough values to unpack (expected 2, got $have)") }
-            if reference(p.pop(2)) is .Some(r) { p.push(.Obj(move r)) }
+            if reference(p.pop(2))? is .Some(r) { p.push(.Obj(move r)) }
         } else if kw != "obj" && kw != "endobj" {
             p.push(.Keyword(move kw))
         }
@@ -517,16 +581,18 @@ priv fn safe_number(o: Obj) -> Option<i64> {
     }
 }
 
-/// A Python `int`: booleans are, and so is a `Real` too large for an `i64`, which is held at the
-/// limit because it was written as an integer.
-priv fn whole(o: Obj) -> Option<i64> {
+/// A Python `int`, which a boolean is too. A `Big` is held at the limit.
+pub fn whole(o: Obj) -> Option<i64> {
     match o {
         .Int(n) => .Some(n),
+        .Big(s) => .Some(big_limit(s)),
         .Bool(b) => .Some(if b { 1 } else { 0 }),
-        .Real(x) => if x >= 9223372036854775808.0 { .Some(std.i64.MAX) } else if x <= -9223372036854775808.0 { .Some(-std.i64.MAX) } else { .None },
         _ => .None,
     }
 }
+
+/// The largest or smallest number that stands for a `Big`.
+priv fn big_limit(s: str) -> i64 { if s.starts_with("-") { -std.i64.MAX } else { std.i64.MAX } }
 
 /// `int_value`: 0 for anything that is not an integer.
 pub fn Document.int_value(mut d: Document, o: Obj) -> i64 fails { markitdown.core.Error } {

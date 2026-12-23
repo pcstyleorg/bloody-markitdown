@@ -1,6 +1,6 @@
 namespace markitdown.pdfdoc
 
-/// A value on the parser's stack: an object, or a keyword nobody has consumed.
+/// A value on the parser's stack: an object, or a keyword nobody has consumed, written as in [[Token]].
 @derive(Eq, Show)
 pub enum Val {
     Obj(Obj)
@@ -84,7 +84,7 @@ priv fn StackParser.take_from(mut p: StackParser, base: u64) -> Vec<Item> {
     out
 }
 
-/// `nextobject` up to the next call of `do_keyword`: the keyword, whose position is
+/// `nextobject` up to the next call of `do_keyword`: the keyword as in [[Token]], whose position is
 /// `lex.token_pos`, or `.None` at the end of `src`.
 pub fn StackParser.next_keyword(mut p: StackParser, src: [u8]) -> Option<str> fails { markitdown.core.Error } {
     loop {
@@ -103,6 +103,7 @@ pub fn StackParser.next_keyword(mut p: StackParser, src: [u8]) -> Option<str> fa
 priv fn accept_token(mut p: StackParser, move t: Token) -> Option<str> fails { markitdown.core.Error } {
     let o: Obj = match move t {
         .Int(n) => .Int(n),
+        .Big(s) => .Big(move s),
         .Real(x) => .Real(x),
         .Bool(b) => .Bool(b),
         .Str(s) => .Str(move s),
@@ -176,22 +177,23 @@ priv fn StackParser.close_dict(mut p: StackParser) fails { markitdown.core.Error
     }
 }
 
-/// The object in a slot. An array or dictionary cannot hold a keyword, so there it is `Null`.
+/// The object in a slot.
 priv fn into_obj(move v: Val) -> Obj {
     match move v {
         .Obj(o) => o,
-        .Keyword(_) => .Null,
+        .Keyword(s) => .Keyword(move s),
     }
 }
 
-priv fn into_objs(move items: Vec<Item>) -> Vec<Obj> {
+/// The objects in some slots.
+pub fn into_objs(move items: Vec<Item>) -> Vec<Obj> {
     let out: Vec<Obj> = Vec.with_capacity(items.len())
     for item in move items { out.push(into_obj(move item.val)) }
     out
 }
 
-/// Pairs up keys and values. A `null` value leaves its key out; a value that is some other keyword
-/// stays, as `Null`. A repeated key keeps its first place and its last value.
+/// Pairs up keys and values. A `null` value leaves its key out. A repeated key keeps its first place
+/// and its last value.
 priv fn into_dict(move items: Vec<Item>) -> Dict {
     let entries: Vec<(str, Obj)> = Vec.with_capacity(items.len() / 2)
     let key: Option<str> = .None
@@ -239,15 +241,16 @@ priv fn dedup_entries(mut entries: Vec<(str, Obj)>) {
     }
 }
 
-/// `literal_name`: a name's text, or Python's `str()` of anything else.
+/// `literal_name` of a value on the stack.
 priv fn literal_name(v: Val) -> str {
     match v {
-        .Obj(o) => literal_name_of(o),
-        .Keyword(s) => "/${py_bytes(s)}",
+        .Obj(o) => o.literal_name(),
+        .Keyword(s) => keyword_repr(s),
     }
 }
 
-priv fn literal_name_of(o: Obj) -> str {
+/// `literal_name`: a name's text, or Python's `str()` of anything else.
+pub fn Obj.literal_name(o: Obj) -> str {
     match o {
         .Name(s) => s.clone(),
         _ => o.py_repr(),
@@ -261,7 +264,7 @@ priv fn items_repr(items: Vec<Item>) -> str {
         if i > 0 { out.push(", ") }
         match items[i].val {
             .Obj(o) => out.push(o.py_repr()),
-            .Keyword(s) => out.push("/${py_bytes(s)}"),
+            .Keyword(s) => out.push(keyword_repr(s)),
         }
     }
     out.push("]")

@@ -12,6 +12,8 @@ pub struct Glyph {
     /// `font.char_disp(cid)` of a vertical font: the x displacement (`.None` for the default) and
     /// the y displacement.
     pub disp: Option<(Option<f64>, f64)> = .None
+    /// What pdfminer raises when it places this character: a metric that it needs is not a number.
+    pub fault: Option<markitdown.core.Error> = .None
 }
 
 /// How a font turns the bytes of a string into character ids, and ids into glyphs.
@@ -41,10 +43,8 @@ const MAX_DESCENDANTS: u64 = 100
 /// `PDFResourceManager.get_font` for a resolved font dictionary.
 ///
 /// As in pdfminer, the contents of an embedded CMap and of a CFF font are not read. It differs in
-/// three ways. Where pdfminer keeps a value of the wrong type and raises `TypeError` once a
-/// character needs it (a `DW` that is not a number), the value counts as 0. Half of a surrogate pair
-/// becomes `?`, which is what the original's command line prints for one. A character map that asks
-/// for more than 16 million entries is `Error.Limit`.
+/// two ways. Half of a surrogate pair becomes `?`, which is what the original's command line prints
+/// for one. A character map that asks for more than 16 million entries is `Error.Limit`.
 pub fn load(mut doc: markitdown.pdfdoc.Document, spec: markitdown.pdfdoc.Dict) -> Font fails { markitdown.core.Error } {
     let font = try load_kind(mut doc, spec)
     // Loading goes on past a reference that makes pdfminer raise; that exception came first.
@@ -92,10 +92,7 @@ priv fn descendant(mut doc: markitdown.pdfdoc.Document, spec: markitdown.pdfdoc.
     let sub = dict_value(mut doc, fonts[0])
     for key in ["Encoding", "ToUnicode"] {
         if !present(spec, key) { continue }
-        let value = doc.lookup(spec, key)
-        // A reference to nothing stays as it is, so that the key still counts as present.
-        if value is .Null { value = spec.get(key) }
-        set(mut sub, key, move value)
+        set(mut sub, key, doc.lookup(spec, key))
     }
     sub
 }
@@ -105,8 +102,8 @@ priv fn set(mut d: markitdown.pdfdoc.Dict, key: str, move value: markitdown.pdfd
     d.entries.push((key.clone(), value))
 }
 
-/// `key in spec`. pdfminer drops entries that are plainly `null`.
-priv fn present(spec: markitdown.pdfdoc.Dict, key: str) -> bool { !(spec.get(key) is .Null) }
+/// `key in spec`.
+priv fn present(spec: markitdown.pdfdoc.Dict, key: str) -> bool { spec.has(key) }
 
 /// `literal_name` of a value that is compared with known names: what is not a name matches none.
 priv fn literal(o: markitdown.pdfdoc.Obj) -> str {
@@ -120,31 +117,18 @@ priv fn missing(key: str) -> markitdown.core.Error { markitdown.core.failed("Key
 
 /// `safe_float`.
 priv fn float(o: markitdown.pdfdoc.Obj) -> Option<f64> {
-    match o {
-        .Bool(b) => .Some(if b { 1.0 } else { 0.0 }),
-        .Str(text) => {
-            let digits = std.text.trim(std.text.from_utf8_lossy(text))
-            (try std.num.parse_f64(digits)).ok()
-        },
-        _ => o.number(),
-    }
+    if o is .Str(text) { markitdown.pdfdoc.float_text(text) } else { number(o) }
 }
 
 /// `isinstance(o, (int, float))`.
-priv fn number(o: markitdown.pdfdoc.Obj) -> Option<f64> { if o is .Str(_) { .None } else { float(o) } }
+priv fn number(o: markitdown.pdfdoc.Obj) -> Option<f64> { markitdown.pdfdoc.number_of(o) }
 
 priv fn num_value(mut doc: markitdown.pdfdoc.Document, d: markitdown.pdfdoc.Dict, key: str) -> f64 {
     number(doc.lookup(d, key)) ?? 0.0
 }
 
-/// `isinstance(o, int)`.
-priv fn integer(o: markitdown.pdfdoc.Obj) -> Option<i64> {
-    match o {
-        .Int(n) => .Some(n),
-        .Bool(b) => .Some(if b { 1 } else { 0 }),
-        _ => .None,
-    }
-}
+/// `isinstance(o, int)`. A number past 64 bits is held at the limit.
+priv fn integer(o: markitdown.pdfdoc.Obj) -> Option<i64> { markitdown.pdfdoc.whole(o) }
 
 priv fn int_value(mut doc: markitdown.pdfdoc.Document, d: markitdown.pdfdoc.Dict, key: str) -> i64 {
     integer(doc.lookup(d, key)) ?? 0
@@ -173,9 +157,15 @@ priv fn stream_bytes(mut doc: markitdown.pdfdoc.Document, d: markitdown.pdfdoc.D
 }
 
 /// `PDFFont._parse_bbox`.
-priv fn font_bbox(mut doc: markitdown.pdfdoc.Document, d: markitdown.pdfdoc.Dict) -> (f64, f64, f64, f64) {
+priv fn font_bbox(mut doc: markitdown.pdfdoc.Document, d: markitdown.pdfdoc.Dict) -> (f64, f64, f64, f64) fails { markitdown.core.Error } {
     let zero: (f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0)
-    let items = list_value(mut doc, d, "FontBBox")
+    let items: Vec<markitdown.pdfdoc.Obj> = match move doc.resolve_all(d.get("FontBBox")) {
+        .Array(v) => v,
+        // Python takes the bytes of a string for numbers.
+        .Str(b) => [markitdown.pdfdoc.Obj.Int(c.to_i64()) for c in b],
+        .Stream(s) => fail markitdown.pdfdoc.stream_key_error(s, "0"),
+        _ => [],
+    }
     if items.len() < 4 { return zero }
     let v: Vec<f64> = []
     for i in 0..4 {
@@ -191,23 +181,26 @@ priv struct Descriptor {
     ascent: f64
     descent: f64
     missing_width: f64
+    bbox: (f64, f64, f64, f64)
 }
 
-priv fn descriptor(mut doc: markitdown.pdfdoc.Document, d: markitdown.pdfdoc.Dict) -> Descriptor {
+priv fn descriptor(mut doc: markitdown.pdfdoc.Document, d: markitdown.pdfdoc.Dict) -> Descriptor fails { markitdown.core.Error } {
     let name = match doc.lookup(d, "FontName") {
         .Name(n) => n.clone(),
         .Str(b) => std.text.from_utf8_lossy(b),
         .Null => if present(d, "FontName") { "None" } else { "unknown" },
         _ => "unknown",
     }
+    // Nothing uses some of these, but pdfminer reads them, and fails over one that it cannot read.
+    let _ = doc.lookup(d, "Flags")
+    let ascent = num_value(mut doc, d, "Ascent")
     let descent = num_value(mut doc, d, "Descent")
-    Descriptor {
-        name
-        ascent: num_value(mut doc, d, "Ascent")
-        // Some writers give the depth below the baseline as a positive number.
-        descent: if descent > 0.0 { -descent } else { descent }
-        missing_width: num_value(mut doc, d, "MissingWidth")
-    }
+    let _ = doc.lookup(d, "ItalicAngle")
+    let missing_width = num_value(mut doc, d, "MissingWidth")
+    let _ = doc.lookup(d, "Leading")
+    // Some writers give the depth below the baseline as a positive number.
+    if descent > 0.0 { descent = -descent }
+    Descriptor { name, ascent, descent, missing_width, bbox: font_bbox(mut doc, d)? }
 }
 
 /// `PDFSimpleFont`'s `cid2unicode`: the encoding the dictionary names, with its differences.
@@ -244,7 +237,8 @@ priv fn simple_encoding(mut doc: markitdown.pdfdoc.Document, spec: markitdown.pd
 priv fn simple_widths(mut doc: markitdown.pdfdoc.Document, spec: markitdown.pdfdoc.Dict) -> Vec<Option<f64>> {
     let first = int_value(mut doc, spec, "FirstChar")
     let listed = present(spec, "Widths")
-    let items = list_value(mut doc, spec, "Widths")
+    // pdfminer reads the widths of all characters, also of those that no byte can show.
+    let widths = [float(doc.resolve_all(o)) for o in list_value(mut doc, spec, "Widths")]
     let out: Vec<Option<f64>> = Vec.filled(256, .None)
     if first > 255 || first < -1_000_000_000 { return out }
     for code in 0..256 {
@@ -252,7 +246,7 @@ priv fn simple_widths(mut doc: markitdown.pdfdoc.Document, spec: markitdown.pdfd
         if at < 0 { continue }
         let i = at.to_u64()
         if listed {
-            if i < items.len() { out[code] = float(doc.resolve(items[i])) }
+            if i < widths.len() { out[code] = widths[i] }
         } else if i < 256 {
             // Without `Widths` every one of 256 characters is 0 wide.
             out[code] = .Some(0.0)
@@ -281,8 +275,8 @@ priv fn to_unicode_map(mut doc: markitdown.pdfdoc.Document, spec: markitdown.pdf
 
 /// `PDFType1Font`, which also serves TrueType, MMType1 and unknown fonts.
 priv fn load_type1(mut doc: markitdown.pdfdoc.Document, spec: markitdown.pdfdoc.Dict) -> Font fails { markitdown.core.Error } {
-    let texts = simple_encoding(mut doc, spec)
     if standard_font(literal(spec.get("BaseFont"))) is .Some(standard) {
+        let texts = simple_encoding(mut doc, spec)
         let map = to_unicode_map(mut doc, spec)?
         let face = standard.face
         let (ascent, descent) = standard_extent(face)
@@ -300,8 +294,9 @@ priv fn load_type1(mut doc: markitdown.pdfdoc.Document, spec: markitdown.pdfdoc.
     }
     let dict = dict_value(mut doc, spec.get("FontDescriptor"))
     let widths = simple_widths(mut doc, spec)
+    let texts = simple_encoding(mut doc, spec)
     let map = to_unicode_map(mut doc, spec)?
-    let d = descriptor(mut doc, dict)
+    let d = descriptor(mut doc, dict)?
     if !present(spec, "Encoding") && present(dict, "FontFile") {
         texts = embedded_encoding(mut doc, dict)?
     }
@@ -315,9 +310,11 @@ priv fn load_type1(mut doc: markitdown.pdfdoc.Document, spec: markitdown.pdfdoc.
 
 /// The encoding in the clear text of an embedded Type 1 font.
 priv fn embedded_encoding(mut doc: markitdown.pdfdoc.Document, dict: markitdown.pdfdoc.Dict) -> Vec<Option<str>> fails { markitdown.core.Error } {
-    let no_length = markitdown.core.failed("PDFKeyError", "PDF stream object does not have attribute 'Length1'")
-    let .Stream(file) = doc.lookup(dict, "FontFile") else { fail no_length }
-    if !present(file.dict, "Length1") { fail no_length }
+    let file: markitdown.pdfdoc.Stream = match move doc.lookup(dict, "FontFile") {
+        .Stream(s) => s,
+        _ => markitdown.pdfdoc.Stream { dict: markitdown.pdfdoc.Dict { entries: [] }, raw: [] },
+    }
+    if !present(file.dict, "Length1") { fail markitdown.pdfdoc.stream_key_error(file, "Length1") }
     let length = int_value(mut doc, file.dict, "Length1")
     let data = doc.stream_data(file)?
     // Python's `data[:length]`.
@@ -338,24 +335,27 @@ priv fn load_type3(mut doc: markitdown.pdfdoc.Document, spec: markitdown.pdfdoc.
     }
     let texts = simple_encoding(mut doc, spec)
     let map = to_unicode_map(mut doc, spec)?
-    let d = descriptor(mut doc, dict)
-    let bbox = font_bbox(mut doc, dict)
-    let matrix = list_value(mut doc, spec, "FontMatrix")
-    if matrix.len() != 6 {
-        let problem = if matrix.len() > 6 { "too many values to unpack (expected 6)" } else { "not enough values to unpack (expected 6, got ${matrix.len()})" }
-        fail markitdown.core.failed("ValueError", problem)
-    }
-    let m: Vec<f64> = []
-    for i in 0..4 {
-        let .Some(x) = number(matrix[i]) else { fail markitdown.core.failed("TypeError", "unsupported operand type(s) for *") }
-        m.push(x)
-    }
-    let hscale = m[0] + m[2]
-    let vscale = m[1] + m[3]
+    let d = descriptor(mut doc, dict)?
+    let matrix = markitdown.pdfdoc.unpack(.Array(list_value(mut doc, spec, "FontMatrix")), 6)?
+    let hscale = matrix_sum(matrix[0], matrix[2])?
+    let vscale = matrix_sum(matrix[1], matrix[3])?
     Font {
         name: d.name.clone()
-        ascent: bbox.3 * vscale
-        descent: bbox.1 * vscale
+        ascent: d.bbox.3 * vscale
+        descent: d.bbox.1 * vscale
         codes: simple_glyphs(texts, map, { cid, _ => (widths[cid] ?? d.missing_width) * hscale })
     }
+}
+
+/// `a * 1 + c * 1`, half of `apply_matrix_norm`.
+priv fn matrix_sum(a: markitdown.pdfdoc.Obj, c: markitdown.pdfdoc.Obj) -> f64 fails { markitdown.core.Error } {
+    check_factor(a)?
+    check_factor(c)?
+    let (.Some(x), .Some(y)) = (number(a), number(c)) else { fail markitdown.pdfdoc.operand_error(a, "+", c) }
+    x + y
+}
+
+/// Fails where Python cannot calculate `o * 1`. It can for a string or an array.
+priv fn check_factor(o: markitdown.pdfdoc.Obj) fails { markitdown.core.Error } {
+    if number(o).is_none() && !(o is .Str(_) | .Array(_)) { fail markitdown.pdfdoc.operand_error(o, "*", .Int(1)) }
 }

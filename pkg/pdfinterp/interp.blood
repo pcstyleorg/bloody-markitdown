@@ -57,10 +57,10 @@ pub fn run_page_cached(
 ) -> Page fails { markitdown.core.Error } {
     let (x0, y0, x1, y1) = page.mediabox
     let ctm = match page.rotate {
-        90 => Matrix { a: 0.0, b: -1.0, c: 1.0, d: 0.0, e: -y0, f: x1 },
-        180 => Matrix { a: -1.0, b: 0.0, c: 0.0, d: -1.0, e: x1, f: y1 },
-        270 => Matrix { a: 0.0, b: 1.0, c: -1.0, d: 0.0, e: y1, f: -x0 },
-        _ => Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: -x0, f: -y0 },
+        90 => Matrix { a: 0.0, b: -1.0, c: 1.0, d: 0.0, e: -y0, f: x1, whole: true },
+        180 => Matrix { a: -1.0, b: 0.0, c: 0.0, d: -1.0, e: x1, f: y1, whole: true },
+        270 => Matrix { a: 0.0, b: 1.0, c: -1.0, d: 0.0, e: y1, f: -x0, whole: true },
+        _ => Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: -x0, f: -y0, whole: true },
     }
     let mediabox = Box { x0, y0, x1, y1 }
     let turned = apply_rect(ctm, mediabox)
@@ -180,7 +180,7 @@ priv fn draw_image(mut dev: Device, name: str, move s: markitdown.pdfdoc.Stream,
 /// A size as a number. pdfminer leaves a reference as it is, so one it cannot follow is no error here.
 priv fn size_of(mut doc: markitdown.pdfdoc.Document, o: markitdown.pdfdoc.Obj) -> Option<f64> {
     let r = try doc.try_resolve(o)
-    if r is .Ok(v) { number(v) } else { .None }
+    if r is .Ok(v) { markitdown.pdfdoc.number_of(v) } else { .None }
 }
 
 /// `PDFStream.get_any`.
@@ -219,7 +219,7 @@ priv fn Frame.run(
         match move step {
             .Obj(o) => f.args.push(move o),
             .Keyword(name) => {
-                let op = name.replace("*", "_a").replace("\"", "_w").replace("'", "_q")
+                let op = markitdown.pdfdoc.keyword_name(name).replace("*", "_a").replace("\"", "_w").replace("'", "_q")
                 let .Some(n) = arity(op) else { continue }
                 let have = f.args.len()
                 let args = if n == 0 { [] } else { split_off(mut f.args, if n < have { have - n } else { 0 }) }
@@ -246,7 +246,7 @@ priv fn Frame.run(
 
 /// `do_Do`: draws an image, or answers the form to draw.
 priv fn Frame.do_object(mut f: Frame, arg: markitdown.pdfdoc.Obj, mut dev: Device, mut doc: markitdown.pdfdoc.Document, mut cache: Cache) -> Option<Call> fails { markitdown.core.Error } {
-    let name = literal_name(arg)
+    let name = arg.literal_name()
     let .Some(entry) = cache.resources[f.resources].xobjects.lookup(name) else { return .None }
     let .Ref { num, .. } = entry else { return .None }
     if cache.forms.contains(num) { return .Some(Call { name, form: num }) }
@@ -281,7 +281,7 @@ priv fn is_true(o: markitdown.pdfdoc.Obj) -> bool {
         .Str(s) => !s.is_empty(),
         .Array(v) => !v.is_empty(),
         .Dict(d) => !d.entries.is_empty(),
-        .Name(_) | .Stream(_) | .Ref { .. } => true,
+        .Big(_) | .Name(_) | .Stream(_) | .Ref { .. } | .Keyword(_) => true,
     }
 }
 
@@ -296,7 +296,7 @@ priv fn Frame.do_text(
     mut budget: markitdown.core.Budget,
 ) fails { markitdown.core.Error } {
     if op == "Tf" {
-        let font = match cache.resources[f.resources].fonts.lookup(literal_name(args[0])) {
+        let font = match cache.resources[f.resources].fonts.lookup(args[0].literal_name()) {
             .Some(i) => i,
             .None => cached_font(mut cache, mut doc, .Null)?,
         }
@@ -325,7 +325,7 @@ priv fn Frame.do_text(
         },
         .Dict(_) => {},
         .Stream(_) => fail markitdown.core.failed("PDFKeyError", "\"PDF stream object None does not have attribute '0'\""),
-        _ => fail markitdown.core.failed("TypeError", "'${type_name(args[0])}' object is not iterable"),
+        _ => fail markitdown.core.failed("TypeError", "'${args[0].py_type()}' object is not iterable"),
     }
 }
 
@@ -385,8 +385,8 @@ priv fn Frame.do_state(mut f: Frame, op: str, args: Vec<markitdown.pdfdoc.Obj>, 
         "b" => f.paint(mut dev, true, true, true, false),
         "b_a" => f.paint(mut dev, true, true, true, true),
         "n" => f.path.clear(),
-        "CS" => f.graphics.scs = named_space(r, literal_name(args[0])) ?? f.graphics.scs.clone(),
-        "cs" => f.graphics.ncs = named_space(r, literal_name(args[0])) ?? f.graphics.ncs.clone(),
+        "CS" => f.graphics.scs = named_space(r, args[0].literal_name()) ?? f.graphics.scs.clone(),
+        "cs" => f.graphics.ncs = named_space(r, args[0].literal_name()) ?? f.graphics.ncs.clone(),
         "G" | "RG" | "K" => {
             if safe_floats(args) is .Some(v) {
                 f.graphics.scolor = Color { parts: v[..args.len()].to_vec() }

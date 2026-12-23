@@ -109,10 +109,12 @@ pub fn extract_text(data: [u8], mut budget: markitdown.core.Budget) -> str fails
 
 priv fn extract_all(data: [u8], mut budget: markitdown.core.Budget) -> str fails { markitdown.core.Error } {
     let doc = markitdown.pdfdoc.open(data)?
-    let refs = doc.pages()?
+    let walk = markitdown.pdfdoc.PageWalk.new()
     let out = TextBuffer {}
-    for i in 0..refs.len() {
-        let page = markitdown.pdfinterp.run_page(mut doc, refs[i], i + 1, mut budget)?
+    let number: u64 = 0
+    while doc.next_page(mut walk)? is .Some(found) {
+        number += 1
+        let page = markitdown.pdfinterp.run_page(mut doc, found, number, mut budget)?
         out.write(markitdown.pdflayout.page_text_checked(page)?, mut budget)?
     }
     out.text

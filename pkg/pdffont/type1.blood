@@ -4,12 +4,12 @@ namespace markitdown.pdffont
 /// a Type 1 font's clear text. A font that only says `StandardEncoding def` gives no text at all.
 priv fn type1_encoding(data: [u8]) -> Vec<Option<str>> fails { markitdown.core.Error } {
     let out: Vec<Option<str>> = Vec.filled(256, .None)
-    let p = PsParser {}
-    while next_keyword(mut p, data)? is .Some(keyword) {
+    let p = markitdown.pdfdoc.StackParser.new()
+    while p.next_keyword(data)? is .Some(keyword) {
         if keyword != "put" { continue }
         let pair = pop_objects(mut p, 2)?
-        let .Some(code) = as_int(pair[0]) else { continue }
-        let .Name(.Some(name)) = pair[1] else { continue }
+        let .Some(code) = integer(pair[0]) else { continue }
+        let .Name(name) = pair[1] else { continue }
         let text = name_to_unicode(name) catch {
             NameFault.Key(_) => continue,
             NameFault.Value(m) => fail markitdown.core.failed("ValueError", m),

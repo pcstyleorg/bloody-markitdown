@@ -5,7 +5,16 @@ namespace markitdown.pdfinterp
 pub struct Box { pub x0: f64, pub y0: f64, pub x1: f64, pub y1: f64 }
 
 @derive(Copy, Eq, Show)
-pub struct Matrix { pub a: f64, pub b: f64, pub c: f64, pub d: f64, pub e: f64, pub f: f64 }
+pub struct Matrix {
+    pub a: f64
+    pub b: f64
+    pub c: f64
+    pub d: f64
+    pub e: f64
+    pub f: f64
+    /// Whether Python holds the first four as integers. Only its error messages tell.
+    pub whole: bool = false
+}
 
 /// pdfminer's `LTChar`.
 @derive(Eq, Show)

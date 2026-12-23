@@ -78,6 +78,9 @@ priv fn load_resources(mut cache: Cache, mut doc: markitdown.pdfdoc.Document, di
             }
         } else if e.0 == "XObject" {
             for x in doc.dict_value(e.1)?.entries { r.xobjects.insert(x.0.clone(), x.1.clone()) }
+        } else if e.0 == "ProcSet" {
+            // Nothing uses it, but pdfminer fails if it cannot read it.
+            let _ = doc.list_value(e.1)?
         }
     }
     r
