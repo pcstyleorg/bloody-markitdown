@@ -82,7 +82,6 @@ priv fn read_excel(data: [u8], filename: str, mut budget: markitdown.core.Budget
     let out = Tables { text: std.text.Builder.new(), tables: [] }
     let seen: std.BTreeMap<str, bool> = std.BTreeMap.new()
     let used: u64 = 0
-    let width = std.tasks.Tasks.width()
     let sheets = std.mem.take(mut book.sheets)
     for part in move sheets {
         let .Worksheet { name, path, data } = part else { continue }
@@ -93,7 +92,7 @@ priv fn read_excel(data: [u8], filename: str, mut budget: markitdown.core.Budget
         if data.is_empty() { again = read_part(book.package, path, mut budget)? }
         // Each sheet's cells are let go once they are written.
         let shared: u64 = 0
-        let sheet = read_rows(book.context, name, if data.is_empty() { again.view_of() } else { data.view_of() }, width, mut shared)?
+        let sheet = read_rows(book.context, name, if data.is_empty() { again.view_of() } else { data.view_of() }, mut shared)?
         if shared > markitdown.sheet.MAX_SHARED_TEXT - used { fail markitdown.core.failed("MemoryError", "more than 512 MiB of text in cells") }
         used += shared
         out.text.push_str("## $name\n")

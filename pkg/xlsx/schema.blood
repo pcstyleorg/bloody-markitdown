@@ -70,21 +70,25 @@ priv struct Param {
     has_default: bool
 }
 
+/// One attribute that `__init__` sets: from the parameter `source`, or only when it is given.
+@derive(Show)
+priv struct Step { target: str, source: str = "", optional: bool = false }
+
 @derive(Show)
 priv struct Class {
     path: str
     init: str
     any_keyword: bool = false
     params: Vec<Param> = []
-    steps: Vec<str> = []
+    steps: Vec<Step> = []
     namespaced: Vec<(str, str)> = []
     fields: Vec<Field> = []
 }
 
-@derive(Show)
+/// The classes of the table that were needed so far. A workbook needs few of them, and reading
+/// them all takes as long as reading a small workbook.
 priv struct Schema {
-    classes: Vec<Class>
-    index: Map<str, u64>
+    classes: Vec<(str, Option<Class>)> = []
 }
 
 /// A value on its way into `__init__`.
@@ -108,44 +112,86 @@ priv fn is_failure(e: markitdown.core.Error, kind: str) -> bool {
     if e is markitdown.core.Error.Failed { kind: name, .. } { name == kind } else { false }
 }
 
-/// Reads the table.
-priv fn load_schema() -> Schema {
-    let s = Schema { classes: [], index: Map.new() }
-    for line in SCHEMA.split("\n") {
-        if line.len() < 3 { continue }
-        let tail = line[2..].clone()
-        let words = tail.split(" ")
-        let at = s.classes.len()
-        if line.starts_with("= ") {
-            let path = words[0].clone()
-            let dot = std.text.rfind(path, ".") ?? 0
-            let name = path[dot + 1..].clone()
-            let any_keyword = words.contains("**")
-            let init = if words.len() > 1 && words[1] != "**" { words[1].clone() } else { name.clone() }
-            s.index.insert(name, at)
-            s.classes.push(Class { path, init, any_keyword })
-            continue
-        }
-        let c = at - 1
-        if line.starts_with("( ") {
-            for w in words {
-                let marked = w.ends_with("!") || w.ends_with("~")
-                let name = if marked { w[..w.len() - 1].clone() } else { w.clone() }
-                s.classes[c].params.push(Param { name, required: w.ends_with("!"), has_default: w.ends_with("~") })
-            }
-            s.classes[c].steps = [p.name.clone() for p in s.classes[c].params]
-        } else if line.starts_with("> ") {
-            s.classes[c].steps = words
-        } else if line.starts_with("& ") {
-            for w in words {
-                let eq = w.find("=") ?? 0
-                s.classes[c].namespaced.push((w[..eq].clone(), w[eq + 1..].clone()))
-            }
-        } else {
-            s.classes[c].fields.push(parse_field(line))
+/// Takes the class called `name` out, so that the others stay in reach while it is used.
+/// `Schema.keep` puts it back.
+priv fn Schema.take(mut s: Schema, name: str) -> Class {
+    for c in mut s.classes {
+        if c.0 == name { if Option.take(mut c.1) is .Some(class) { return class } }
+    }
+    read_class(name)
+}
+
+priv fn Schema.keep(mut s: Schema, name: str, move class: Class) {
+    for c in mut s.classes {
+        if c.0 == name {
+            c.1 = .Some(move class)
+            return
         }
     }
-    s
+    s.classes.push((name.clone(), .Some(move class)))
+}
+
+/// Reads one class of the table.
+priv fn read_class(name: str) -> Class {
+    let c = Class { path: name.clone(), init: name.clone() }
+    let at = class_start(name)
+    if at == SCHEMA.len() { return c }
+    let text: view str = SCHEMA[at..]
+    let block = text[..text.find("\n= ") ?? text.len()].clone()
+    for line in block.split("\n") {
+        if line.len() < 3 { continue }
+        if line.byte(1) != ' ' {
+            c.fields.push(parse_field(line))
+            continue
+        }
+        let tail = line[2..].clone()
+        let words = tail.split(" ")
+        if line.starts_with("= ") {
+            c.path = words[0].clone()
+            c.any_keyword = words.contains("**")
+            if words.len() > 1 && words[1] != "**" { c.init = words[1].clone() }
+        } else if line.starts_with("( ") {
+            for w in words {
+                let marked = w.ends_with("!") || w.ends_with("~")
+                let param = if marked { w[..w.len() - 1].clone() } else { w.clone() }
+                c.params.push(Param { name: param, required: w.ends_with("!"), has_default: w.ends_with("~") })
+            }
+            c.steps = [Step { target: p.name.clone() } for p in c.params]
+        } else if line.starts_with("> ") {
+            c.steps.clear()
+            for w in words {
+                if w.contains(">") {
+                    let at = w.find(">") ?? 0
+                    c.steps.push(Step { target: w[at + 1..].clone(), source: w[..at].clone() })
+                } else if w.ends_with("?") {
+                    c.steps.push(Step { target: w[..w.len() - 1].clone(), optional: true })
+                } else {
+                    c.steps.push(Step { target: w.clone() })
+                }
+            }
+        } else {
+            for w in words {
+                let eq = w.find("=") ?? 0
+                c.namespaced.push((w[..eq].clone(), w[eq + 1..].clone()))
+            }
+        }
+    }
+    c
+}
+
+/// Where the lines of a class start in the table, or its length.
+priv fn class_start(name: str) -> u64 ensures { r => r <= SCHEMA.len() } {
+    let b: [u8] = SCHEMA
+    let key = ".$name"
+    let from: u64 = 0
+    loop {
+        let at = std.bytes.find(b, from, b.len(), key)
+        if at == b.len() { return at }
+        let next = byte_at(b, at + key.len())
+        let line = (std.bytes.rfind_byte(b[..at], '\n') ?? 0) + 1
+        if (next == '\n' || next == ' ') && byte_at(b, line) == '=' && std.bytes.find_byte(b, line + 2, at, ' ') == at { return line }
+        from = at + 1
+    }
 }
 
 /// One `name=KIND` line.
@@ -213,10 +259,13 @@ priv fn node_text(d: markitdown.xmldom.Doc, id: u64, reader: Reader) -> Option<s
 }
 
 /// Python's keywords, which openpyxl masks with an underscore when they name an attribute.
-const KEYWORDS: str = " False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield "
-
 priv fn mask_keyword(name: str) -> str {
-    if KEYWORDS.contains(" $name ") { "_$name" } else { name.clone() }
+    match name {
+        "False" | "None" | "True" | "and" | "as" | "assert" | "async" | "await" | "break" | "class" | "continue" | "def" => "_$name",
+        "del" | "elif" | "else" | "except" | "finally" | "for" | "from" | "global" | "if" | "import" | "in" | "is" => "_$name",
+        "lambda" | "nonlocal" | "not" | "or" | "pass" | "raise" | "return" | "try" | "while" | "with" | "yield" => "_$name",
+        _ => name.clone(),
+    }
 }
 
 /// The values collected for `__init__`, by parameter.
@@ -259,23 +308,22 @@ priv fn Keywords.get(k: Keywords, class: Class, name: str) -> Option<Val> requir
 
 /// `cls.from_tree(node)` for the class called `name`. Fails with the original's exception.
 /// Answers the class of the object, or `Nothing` where the original answers `None`.
-priv fn check_element(s: Schema, name: str, d: markitdown.xmldom.Doc, id: u64, reader: Reader) -> Val fails { markitdown.core.Error } {
+priv fn check_element(mut s: Schema, name: str, d: markitdown.xmldom.Doc, id: u64, reader: Reader) -> Val fails { markitdown.core.Error } {
     match name {
         "Fill" => return s.check_fill(d, id, reader)?,
         "HeaderFooterItem" => return if node_text(d, id, reader) is .None { .Nothing } else { .Object(name.clone()) },
         _ => {},
     }
-    let class = s.class(name)
+    let class = s.take(name)
     let k = Keywords { values: [Option<Val>.None for _ in class.params] }
     // `Stylesheet.from_tree` throws its attributes away.
     if name != "Stylesheet" { read_attributes(class, d, id, mut k) }
     s.read_children(class, d, id, reader, mut k)?
-    s.init(class, name, k)?
+    init(class, name, k)?
+    s.keep(name, move class)
     if name == "GradientFill" { check_stops(d, id)? }
     .Object(name.clone())
 }
-
-priv fn Schema.class(s: Schema, name: str) -> view Class { s.classes[s.index.get(name) ?? 0] }
 
 /// The attributes, in the order the original adds them: those with a namespace it knows move to
 /// the end, and so do those it renames.
@@ -298,7 +346,7 @@ priv fn read_attributes(class: Class, d: markitdown.xmldom.Doc, id: u64, mut k: 
     for r in renamed { k.set(class, r.0, r.1.clone()) }
 }
 
-priv fn Schema.read_children(s: Schema, class: Class, d: markitdown.xmldom.Doc, id: u64, reader: Reader, mut k: Keywords) fails { markitdown.core.Error } requires k.values.len() == class.params.len() {
+priv fn Schema.read_children(mut s: Schema, class: Class, d: markitdown.xmldom.Doc, id: u64, reader: Reader, mut k: Keywords) fails { markitdown.core.Error } requires k.values.len() == class.params.len() {
     if class.path.ends_with(".DefinedName") {
         if node_text(d, id, reader) is .Some(text) { k.set(class, "attr_text", .Str(text)) }
     }
@@ -324,7 +372,7 @@ priv fn find_field(class: Class, name: str) -> Option<u64> {
 }
 
 /// What a child element contributes to its parent.
-priv fn Schema.child_value(s: Schema, f: Field, d: markitdown.xmldom.Doc, c: u64, reader: Reader) -> Val fails { markitdown.core.Error } {
+priv fn Schema.child_value(mut s: Schema, f: Field, d: markitdown.xmldom.Doc, c: u64, reader: Reader) -> Val fails { markitdown.core.Error } {
     if f.nesting is .Text { return text_or_nothing(node_text(d, c, reader)) }
     if f.nesting is .Attribute {
         let v = d.attr_ns(c, "", f.attribute)
@@ -337,15 +385,15 @@ priv fn Schema.child_value(s: Schema, f: Field, d: markitdown.xmldom.Doc, c: u64
             while at is .Some(e) {
                 at = d.next(e)
                 if d.kind(e) is .Text || (d.kind(e) is .Comment && reader is .ElementTree) { continue }
-                if check_element(s, name, d, e, reader)? is .Nothing { gap = true }
+                if check_element(mut s, name, d, e, reader)? is .Nothing { gap = true }
             }
             .Objects { gap }
         },
-        .Object(name) => check_element(s, name, d, c, reader)?,
-        .Color => check_element(s, "Color", d, c, reader)?,
+        .Object(name) => check_element(mut s, name, d, c, reader)?,
+        .Color => check_element(mut s, "Color", d, c, reader)?,
         .Sequence(name) => {
             if name == "str" { return .Texts }
-            .Objects { gap: check_element(s, name, d, c, reader)? is .Nothing }
+            .Objects { gap: check_element(mut s, name, d, c, reader)? is .Nothing }
         },
         .ValueSequence => .Texts,
         .OneOf { none, .. } => fail no_expected_type(if none { "NoneSet" } else { "Set" }),
@@ -368,7 +416,7 @@ priv fn no_expected_type(kind: str) -> markitdown.core.Error {
 }
 
 /// `cls(**attrib)`.
-priv fn Schema.init(s: Schema, class: Class, name: str, k: Keywords) fails { markitdown.core.Error } requires k.values.len() == class.params.len() {
+priv fn init(class: Class, name: str, k: Keywords) fails { markitdown.core.Error } requires k.values.len() == class.params.len() {
     if k.unknown is .Some(u) { fail type_error("${class.init}.__init__() got an unexpected keyword argument '$u'") }
     let missing: Vec<str> = []
     for i in 0..class.params.len() {
@@ -382,15 +430,13 @@ priv fn Schema.init(s: Schema, class: Class, name: str, k: Keywords) fails { mar
     if name == "Color" { init_color(class, k)? }
     let replaced: Vec<(str, Val)> = []
     for step in class.steps {
-        if step.contains(">") {
-            let at = step.find(">") ?? 0
-            let from: view str = step[..at]
-            let v = k.get(class, from) ?? .Nothing
-            if !(v is .Nothing) { replaced.push((step[at + 1..].clone(), v)) }
+        if step.source != "" {
+            let v = k.get(class, step.source) ?? .Nothing
+            if !(v is .Nothing) { replaced.push((step.target.clone(), v)) }
             continue
         }
-        let optional = step.ends_with("?")
-        let target: view str = if optional { step[..step.len() - 1] } else { step }
+        let optional = step.optional
+        let target: view str = step.target
         let given = k.get(class, target)
         for r in replaced { if r.0 == target { given = .Some(r.1.clone()) } }
         if given is .None && (optional || has_default(class, target)) { continue }
@@ -499,10 +545,7 @@ priv fn assign(class: Class, f: Field, v: Val, k: Keywords) fails { markitdown.c
 priv fn class_path(name: str) -> str {
     if name == "Fill" { return "openpyxl.styles.fills.Fill" }
     if name == "HeaderFooterItem" { return "openpyxl.worksheet.header_footer.HeaderFooterItem" }
-    let end = SCHEMA.find(".$name\n") ?? 0
-    if end == 0 { return name.clone() }
-    let from = (std.text.rfind(SCHEMA[..end], " ") ?? 0) + 1
-    SCHEMA[from..end + 1 + name.len()].clone()
+    read_class(name).path
 }
 
 priv fn type_name(v: Val) -> str {
@@ -673,24 +716,25 @@ priv fn is_plain_range(t: str) -> bool {
 }
 
 /// `Fill.from_tree`: the class depends on the first child.
-priv fn Schema.check_fill(s: Schema, d: markitdown.xmldom.Doc, id: u64, reader: Reader) -> Val fails { markitdown.core.Error } {
+priv fn Schema.check_fill(mut s: Schema, d: markitdown.xmldom.Doc, id: u64, reader: Reader) -> Val fails { markitdown.core.Error } {
     let first: Option<u64> = .None
     for c in d.children(id) {
         if d.kind(c) is .Element && first is .None { first = .Some(c) }
         if d.kind(c) is .Comment && first is .None && reader is .Lxml { fail type_error("argument of type '_cython_3_3_2.cython_function_or_method' is not iterable") }
     }
     let .Some(child) = first else { return .Nothing }
-    if !d.local(child).contains("patternFill") { return check_element(s, "GradientFill", d, child, reader)? }
+    if !d.local(child).contains("patternFill") { return check_element(mut s, "GradientFill", d, child, reader)? }
     // `PatternFill._from_tree` takes every attribute and child as it comes.
-    let class = s.class("PatternFill")
+    let class = s.take("PatternFill")
     let k = Keywords { values: [Option<Val>.None for _ in class.params] }
     for a in d.attributes(child) {
         if d.is_declaration(a) { continue }
         let name = if d.attr_uri(a) == "" { d.attr_local(a).to_owned() } else { "{${d.attr_uri(a)}}${d.attr_local(a)}" }
         k.set(class, name, .Str(d.attr_value(a).to_owned()))
     }
-    for c in d.elements(child) { k.set(class, d.local(c).to_owned(), check_element(s, "Color", d, c, reader)?) }
-    s.init(class, "PatternFill", k)?
+    for c in d.elements(child) { k.set(class, d.local(c).to_owned(), check_element(mut s, "Color", d, c, reader)?) }
+    init(class, "PatternFill", k)?
+    s.keep("PatternFill", move class)
     .Object("Fill")
 }
 

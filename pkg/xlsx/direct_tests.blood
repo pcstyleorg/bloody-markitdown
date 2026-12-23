@@ -3,7 +3,7 @@ namespace markitdown.xlsx
 // `Stream` reads what openpyxl reads, so it says what the direct reader has to find.
 
 priv fn context(strings: Vec<str>) -> Context {
-    Context { schema: load_schema(), strings: strings.clone(), styles: DateStyles { dates: [false, true, true], durations: [false, false, true] }, epoch: WINDOWS_EPOCH }
+    Context { strings: strings.clone(), styles: DateStyles { dates: [false, true, true], durations: [false, false, true] }, epoch: WINDOWS_EPOCH }
 }
 
 priv fn sheet_of(rows: str) -> str { "<?xml version=\"1.0\"?>\n<worksheet xmlns=\"$MAIN_NS\"><sheetData>$rows</sheetData><mergeCells count=\"2\"><mergeCell ref=\"A1:B2\"/></mergeCells></worksheet>" }
@@ -107,7 +107,7 @@ priv fn whole_sheet(data: str) -> (bool, bool) {
     let bytes = std.bytes.of_str(data)
     let whole = Rows { sheet: markitdown.sheet.Sheet.new("S", false) }
     let streamed = try read_stream(c, bytes, mut whole)
-    let direct = provide { std.tasks.Tasks.Deterministic } { read_direct(c, "S", bytes, 1, mut used) }
+    let direct = provide { std.tasks.Tasks.Deterministic } { read_direct(c, "S", bytes, mut used) }
     (direct.is_some(), if direct is .Some(sheet) { streamed is .Ok(_) && sheet == whole.sheet } else { true })
 }
 
@@ -123,10 +123,10 @@ test "rows count only in the namespace of worksheets, under any prefix" {
 }
 
 priv fn strings_of(items: str) -> (Option<Vec<str>>, Vec<str>) fails { markitdown.core.Error } {
-    let s = load_schema()
+    let s = Schema {}
     let data = std.bytes.of_str("<?xml version=\"1.0\"?>\n<sst xmlns=\"$MAIN_NS\" count=\"9\">$items</sst>")
-    let direct = provide { std.tasks.Tasks.Deterministic } { direct_strings(s, data, 1) }
-    (direct, stream_strings(s, data)?)
+    let direct = provide { std.tasks.Tasks.Deterministic } { direct_strings(mut s, data) }
+    (direct, stream_strings(mut s, data)?)
 }
 
 test "shared strings read as the stream reads them" {

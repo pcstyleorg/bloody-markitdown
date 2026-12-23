@@ -19,8 +19,8 @@ priv fn flag(flags: Vec<bool>, style: Whole) -> bool {
 }
 
 /// `Stylesheet.from_tree`, failing where the original raises.
-priv fn read_styles(s: Schema, d: markitdown.xmldom.Doc) -> DateStyles fails { markitdown.core.Error } {
-    let _ = check_element(s, "Stylesheet", d, d.root, .Lxml)?
+priv fn read_styles(mut s: Schema, d: markitdown.xmldom.Doc) -> DateStyles fails { markitdown.core.Error } {
+    let _ = check_element(mut s, "Stylesheet", d, d.root, .Lxml)?
     let xfs = style_children(d, "cellXfs", "xf")
     for xf in xfs {
         for name in ["fontId", "fillId", "borderId", "numFmtId", "xfId"] { check_c_int(d.attr_ns(xf, "", name) ?? "0")? }

@@ -5,7 +5,6 @@ namespace markitdown.xlsx
 
 /// What the rows of a workbook's sheets are read with.
 priv struct Context {
-    schema: Schema
     /// The shared strings.
     strings: Vec<str> = []
     styles: DateStyles
@@ -95,7 +94,7 @@ priv fn is_main(d: markitdown.xmldom.Doc, id: u64, name: str) -> bool { d.local(
 
 /// `ReadOnlyWorksheet._get_size`, whose result pandas throws away. It fails for a sheet whose
 /// `dimension` is not a range, and for XML that is broken before the end of the cells.
-priv fn check_dimension(s: Schema, data: [u8]) fails { markitdown.core.Error } {
+priv fn check_dimension(mut s: Schema, data: [u8]) fails { markitdown.core.Error } {
     let wanted = ["dimension", "sheetData"]
     let stream = new_stream(data)?
     let r = new_recorder()
@@ -119,7 +118,7 @@ priv fn check_dimension(s: Schema, data: [u8]) fails { markitdown.core.Error } {
         }
         if record(mut r, move e, wanted) is .Some(id) {
             if is_main(r.doc, id, "dimension") {
-                let _ = check_element(s, "SheetDimension", r.doc, id, .ElementTree)?
+                let _ = check_element(mut s, "SheetDimension", r.doc, id, .ElementTree)?
                 let _ = range_boundaries(attribute(r.doc, id, "ref") ?? "")?
                 return
             }
@@ -132,13 +131,13 @@ priv fn check_dimension(s: Schema, data: [u8]) fails { markitdown.core.Error } {
 priv fn attribute(d: markitdown.xmldom.Doc, id: u64, name: str) -> Option<str> { d.attr_ns(id, "", name) }
 
 /// `read_string_table`.
-priv fn read_strings(s: Schema, data: [u8]) -> Vec<str> needs { std.tasks.Tasks } fails { markitdown.core.Error } {
-    if direct_strings(s, data, std.tasks.Tasks.width()) is .Some(out) { return out }
-    [text.replace("x005F_", "") for text in stream_strings(s, data)?]
+priv fn read_strings(mut s: Schema, data: [u8]) -> Vec<str> needs { std.tasks.Tasks } fails { markitdown.core.Error } {
+    if direct_strings(mut s, data) is .Some(out) { return out }
+    [text.replace("x005F_", "") for text in stream_strings(mut s, data)?]
 }
 
 /// The text of every `si`.
-priv fn stream_strings(s: Schema, data: [u8]) -> Vec<str> fails { markitdown.core.Error } {
+priv fn stream_strings(mut s: Schema, data: [u8]) -> Vec<str> fails { markitdown.core.Error } {
     let out: Vec<str> = []
     let stream = new_stream(data)?
     let r = new_recorder()
@@ -147,7 +146,7 @@ priv fn stream_strings(s: Schema, data: [u8]) -> Vec<str> fails { markitdown.cor
         if e is .End { return out }
         if record(mut r, move e, ["si"]) is .Some(id) {
             if is_main(r.doc, id, "si") {
-                out.push(rich_text(s, r.doc, id)?)
+                out.push(rich_text(mut s, r.doc, id)?)
                 forget(mut r, id)
             }
         }
@@ -156,8 +155,8 @@ priv fn stream_strings(s: Schema, data: [u8]) -> Vec<str> fails { markitdown.cor
 
 /// `Text.from_tree(node).content`: the plain text and that of every run. Phonetic runs are left
 /// out.
-priv fn rich_text(s: Schema, d: markitdown.xmldom.Doc, id: u64) -> str fails { markitdown.core.Error } {
-    let _ = check_element(s, "Text", d, id, .ElementTree)?
+priv fn rich_text(mut s: Schema, d: markitdown.xmldom.Doc, id: u64) -> str fails { markitdown.core.Error } {
+    let _ = check_element(mut s, "Text", d, id, .ElementTree)?
     let out = run_text(d, id)
     for r in d.children_named(id, "", "r") { out.push(run_text(d, r)) }
     out
@@ -171,6 +170,7 @@ priv fn run_text(d: markitdown.xmldom.Doc, id: u64) -> str {
 /// The rows read so far.
 priv struct Rows {
     sheet: markitdown.sheet.Sheet
+    schema: Schema = Schema {}
     /// The cells of the row being read, and the column of each.
     cells: Vec<markitdown.sheet.Cell> = []
     columns: Vec<u64> = []
@@ -186,10 +186,10 @@ priv struct Rows {
     used: u64 = 0
 }
 
-/// The rows pandas gets from a worksheet: `OpenpyxlReader.get_sheet_data`. At most `most` threads
-/// read them. `used` is what the shared strings in them take.
-priv fn read_rows(c: Context, name: str, data: [u8], most: u64, mut used: u64) -> markitdown.sheet.Sheet needs { std.tasks.Tasks } fails { markitdown.core.Error } requires most > 0 {
-    if read_direct(c, name, data, most, mut used) is .Some(sheet) { return sheet }
+/// The rows pandas gets from a worksheet: `OpenpyxlReader.get_sheet_data`. `used` is
+/// what the shared strings in them take.
+priv fn read_rows(c: Context, name: str, data: [u8], mut used: u64) -> markitdown.sheet.Sheet needs { std.tasks.Tasks } fails { markitdown.core.Error } {
+    if read_direct(c, name, data, mut used) is .Some(sheet) { return sheet }
     let out = Rows { sheet: markitdown.sheet.Sheet.new(name, false) }
     let _ = read_stream(c, data, mut out)?
     used = out.used
@@ -207,7 +207,7 @@ priv fn read_stream(c: Context, data: [u8], mut out: Rows) -> bool fails { marki
         if e is .Open(node) { if node.uri == "" && node.local == "sheetData" { framed = true } }
         if record(mut r, move e, HANDLED) is .Some(id) {
             if r.doc.uri(id) == "" && names_one_of(HANDLED, r.doc.local(id)) {
-                if r.doc.local(id) == "row" { read_row(c, r.doc, id, mut out)? } else { check_property(c.schema, r.doc, id)? }
+                if r.doc.local(id) == "row" { read_row(c, r.doc, id, mut out)? } else { check_property(mut out.schema, r.doc, id)? }
                 forget(mut r, id)
             }
         }
@@ -215,7 +215,7 @@ priv fn read_stream(c: Context, data: [u8], mut out: Rows) -> bool fails { marki
 }
 
 /// The dispatch in `WorkSheetParser.parse` for everything but rows.
-priv fn check_property(s: Schema, d: markitdown.xmldom.Doc, id: u64) fails { markitdown.core.Error } {
+priv fn check_property(mut s: Schema, d: markitdown.xmldom.Doc, id: u64) fails { markitdown.core.Error } {
     let tag: view str = d.local(id)
     if tag == "col" {
         let .Some(min) = attribute(d, id, "min") else { fail markitdown.core.failed("KeyError", "'min'") }
@@ -225,7 +225,7 @@ priv fn check_property(s: Schema, d: markitdown.xmldom.Doc, id: u64) fails { mar
     }
     for p in PROPERTIES {
         if p.0 != tag { continue }
-        let _ = check_element(s, p.1, d, id, .ElementTree) catch {
+        let _ = check_element(mut s, p.1, d, id, .ElementTree) catch {
             e => {
                 // A conditional format that is only of the wrong shape is dropped with a warning.
                 if tag != "conditionalFormatting" || !is_failure(e, "TypeError") { fail e }
@@ -320,7 +320,7 @@ priv fn read_cell(c: Context, d: markitdown.xmldom.Doc, id: u64, mut column: u64
     let .Some(v) = value else {
         if kind != "inlineStr" { return .Empty }
         let .Some(is) = first_main(d, id, "is") else { return .Empty }
-        return .Text(out.sheet.keep_text(c.strings.len(), rich_text(c.schema, d, is)?))
+        return .Text(out.sheet.keep_text(c.strings.len(), rich_text(mut out.schema, d, is)?))
     }
     match kind {
         "n" => number_cell(c, v, style, mut out)?,

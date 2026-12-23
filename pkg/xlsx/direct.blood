@@ -24,9 +24,11 @@ const THREAD_BYTES: u64 = 524_288
 /// How many threads read one part.
 const MAX_THREADS: u64 = 8
 
-/// How many threads to read `size` bytes on, when `most` are free.
-priv fn threads_for(size: u64, most: u64) -> u64 requires most > 0 ensures { r => r > 0 } {
-    std.num.min<u64>(std.num.min<u64>(1 + size / THREAD_BYTES, MAX_THREADS), most)
+/// How many threads to read `size` bytes on. The pool is asked only when there is work for more
+/// than one, because its first answer costs as much as reading a small part.
+priv fn threads_for(size: u64) -> u64 needs { std.tasks.Tasks } ensures { r => r > 0 } {
+    let wanted = std.num.min<u64>(1 + size / THREAD_BYTES, MAX_THREADS)
+    if wanted == 1 { 1 } else { std.num.max<u64>(std.num.min<u64>(wanted, std.tasks.Tasks.width()), 1) }
 }
 
 /// Whether the bytes of a part are its text in UTF-8.
@@ -247,9 +249,8 @@ priv fn plain_place(b: [u8], mut at: u64) -> Option<(u64, u64)> requires at <= b
     .Some((column, row))
 }
 
-/// The rows of a worksheet, on at most `most` threads, or `.None` where they have to be read by
-/// `Stream`. `used` is what their shared strings take.
-priv fn read_direct(c: Context, name: str, data: [u8], most: u64, mut used: u64) -> Option<markitdown.sheet.Sheet> needs { std.tasks.Tasks } requires most > 0 {
+/// The rows of a worksheet, or `.None` where they have to be read by `Stream`. `used` is what their shared strings take.
+priv fn read_direct(c: Context, name: str, data: [u8], mut used: u64) -> Option<markitdown.sheet.Sheet> needs { std.tasks.Tasks } {
     if !is_plain(data) { return .None }
     let bounds = rows_span(data)?
     let all = bounds.all
@@ -261,7 +262,7 @@ priv fn read_direct(c: Context, name: str, data: [u8], most: u64, mut used: u64)
     let bare: Vec<u8> = []
     if !bounds.prefix.is_empty() { bare = without_prefix(data, bounds) catch { Unusual { .. } => return .None } }
     let text: [u8] = if bounds.prefix.is_empty() { data[all.from..all.to] } else { bare.view_of() }
-    let threads = threads_for(text.len(), most)
+    let threads = threads_for(text.len())
     let out = read_pieces(c, name, text, cut(text, Span { from: 0, to: text.len() }, b"<row", PIECE_BYTES), threads) catch { Unusual { .. } => return .None }
     used = out.used
     .Some(move out.sheet)
@@ -479,7 +480,7 @@ priv fn read_value(c: Context, b: [u8], mut at: u64, kind: u8, style: i64, mut o
                 if seen || kind != 'i' { fail Unusual {} }
                 seen = true
                 expect(b, mut at, b"<is>")?
-                let text = read_rich(c.schema, b, mut at, b"</is>")?
+                let text = read_rich(mut out.schema, b, mut at, b"</is>")?
                 if text != "" { cell = .Text(out.sheet.keep_text(c.strings.len(), text)) }
             },
             _ => fail Unusual {},
@@ -550,7 +551,7 @@ priv fn plain_number(b: [u8]) -> Option<Number> {
 
 /// Text with formats, from after its start tag to past `end`: one `t`, or runs. The formats of a
 /// run are passed over. Anything else, such as phonetic text, is read by `Stream`.
-priv fn read_rich(s: Schema, b: [u8], mut at: u64, end: [u8]) -> str fails { Unusual } requires at <= b.len() ensures { _ => at <= b.len() } {
+priv fn read_rich(mut s: Schema, b: [u8], mut at: u64, end: [u8]) -> str fails { Unusual } requires at <= b.len() ensures { _ => at <= b.len() } {
     let from = at
     if read_runs(b, mut at, end) is .Some(text) { return text }
     at = from
@@ -559,7 +560,7 @@ priv fn read_rich(s: Schema, b: [u8], mut at: u64, end: [u8]) -> str fails { Unu
     let part = b"<sst xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><si>".to_vec()
     part.push_bytes(b[at..to])
     part.push_bytes(b"</si></sst>")
-    let found = stream_strings(s, part) catch { _ => fail Unusual {} }
+    let found = stream_strings(mut s, part) catch { _ => fail Unusual {} }
     if found.len() != 1 { fail Unusual {} }
     at = to + end.len()
     std.mem.take(mut found[0])
@@ -609,8 +610,8 @@ priv fn read_t(b: [u8], mut at: u64) -> str fails { Unusual } requires at <= b.l
     text
 }
 
-/// The shared strings, on at most `most` threads, or `.None` where `Stream` has to read them.
-priv fn direct_strings(s: Schema, data: [u8], most: u64) -> Option<Vec<str>> needs { std.tasks.Tasks } requires most > 0 {
+/// The shared strings, or `.None` where `Stream` has to read them.
+priv fn direct_strings(mut s: Schema, data: [u8]) -> Option<Vec<str>> needs { std.tasks.Tasks } {
     if !is_plain(data) { return .None }
     let n = data.len()
     let name = std.bytes.find(data, 0, n, b"si>")
@@ -634,28 +635,29 @@ priv fn direct_strings(s: Schema, data: [u8], most: u64) -> Option<Vec<str>> nee
     frame.push_bytes(prefix)
     frame.push_bytes(b"si/>")
     frame.push_bytes(data[to..])
-    let framed = (try stream_strings(s, frame)).ok()?
+    let framed = (try stream_strings(mut s, frame)).ok()?
     if framed.len() != 1 { return .None }
     let bounds = Bounds { all: Span { from, to }, prefix }
     let bare: Vec<u8> = []
     if !bounds.prefix.is_empty() { bare = without_prefix(data, bounds) catch { Unusual { .. } => return .None } }
     let text: [u8] = if bounds.prefix.is_empty() { data[from..to] } else { bare.view_of() }
     let pieces = cut(text, Span { from: 0, to: text.len() }, b"<si>", PIECE_BYTES)
-    let threads = std.num.min<u64>(threads_for(text.len(), most), pieces.len())
+    let threads = std.num.min<u64>(threads_for(text.len()), pieces.len())
     let next = std.sync.Atomic.new(0u64)
     let failed = std.sync.Atomic.new(false)
     if threads == 1 {
         let out: Vec<str> = []
-        for p in pieces { if (try read_items(s, text[p.from..p.to], mut out)) is .Err(_) { return .None } }
+        for p in pieces { if (try read_items(mut s, text[p.from..p.to], mut out)) is .Err(_) { return .None } }
         return .Some(out)
     }
     let done = std.tasks.run_workers(threads) { _ =>
         let mine: Vec<(u64, Vec<str>)> = []
+        let own = Schema {}
         loop {
             let k = next.fetch_add(1, .Relaxed)
             if k >= pieces.len() || failed.load(.Relaxed) { break }
             let found: Vec<str> = []
-            let read = try read_items(s, text[pieces[k].from..pieces[k].to], mut found)
+            let read = try read_items(mut own, text[pieces[k].from..pieces[k].to], mut found)
             if read is .Err(_) { failed.store(true, .Relaxed) }
             mine.push((k, found))
         }
@@ -672,7 +674,7 @@ priv fn direct_strings(s: Schema, data: [u8], most: u64) -> Option<Vec<str>> nee
 }
 
 /// The strings of one piece.
-priv fn read_items(s: Schema, b: [u8], mut out: Vec<str>) fails { Unusual } {
+priv fn read_items(mut s: Schema, b: [u8], mut out: Vec<str>) fails { Unusual } {
     let at = skip_space(b, 0)
     while at < b.len() {
         if std.bytes.starts_with(b[at..], b"<si/>") {
@@ -680,7 +682,7 @@ priv fn read_items(s: Schema, b: [u8], mut out: Vec<str>) fails { Unusual } {
             out.push("")
         } else {
             expect(b, mut at, b"<si>")?
-            let text = read_rich(s, b, mut at, b"</si>")?
+            let text = read_rich(mut s, b, mut at, b"</si>")?
             out.push(if text.contains("x005F_") { text.replace("x005F_", "") } else { text })
         }
         at = skip_space(b, at)

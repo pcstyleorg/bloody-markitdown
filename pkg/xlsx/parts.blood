@@ -68,14 +68,14 @@ priv fn without_slashes(s: str) -> str {
 }
 
 /// `get_dependents`. One bad entry, even a comment, empties the whole list.
-priv fn read_relations(p: Package, s: Schema, path: str, mut budget: markitdown.core.Budget) -> Vec<Relation> fails { markitdown.core.Error } {
+priv fn read_relations(p: Package, mut s: Schema, path: str, mut budget: markitdown.core.Budget) -> Vec<Relation> fails { markitdown.core.Error } {
     let d = parse_part(read_part(p, path, mut budget)?)?
     let out: Vec<Relation> = []
     let folder = parent_folder(parent_folder(path))
     for c in d.children(d.root) {
         if d.kind(c) is .Text { continue }
         let bad = false
-        let _ = check_element(s, "Relationship", d, c, .Lxml) catch {
+        let _ = check_element(mut s, "Relationship", d, c, .Lxml) catch {
             e => {
                 if !is_failure(e, "TypeError") { fail e }
                 bad = true

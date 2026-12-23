@@ -38,44 +38,44 @@ priv fn open_workbook(data: [u8], filename: str, mut budget: markitdown.core.Bud
 
 /// `ExcelReader.read`. `action` names the step it is at.
 priv fn load(move p: Package, mut action: str, mut budget: markitdown.core.Budget) -> Workbook needs { std.tasks.Tasks } fails { markitdown.core.Error } {
-    let s = load_schema()
+    let s = Schema {}
     let manifest = parse_part(read_part(p, "[Content_Types].xml", mut budget)?)?
-    let _ = check_element(s, "Manifest", manifest, manifest.root, .Lxml)?
+    let _ = check_element(mut s, "Manifest", manifest, manifest.root, .Lxml)?
 
     action = "read strings"
     let strings: Vec<str> = []
     if find_part(manifest, "application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml") is .Some(path) {
-        strings = read_strings(s, read_part(p, path, mut budget)?)?
+        strings = read_strings(mut s, read_part(p, path, mut budget)?)?
     }
 
     action = "read workbook"
     let book_path = workbook_path(manifest)?
     let book = parse_part(read_part(p, book_path, mut budget)?)?
-    let _ = check_element(s, "WorkbookPackage", book, book.root, .Lxml)?
+    let _ = check_element(mut s, "WorkbookPackage", book, book.root, .Lxml)?
     let mac = if last_child(book, book.root, "workbookPr") is .Some(pr) { py_bool(attribute(book, pr, "date1904")) } else { false }
 
     action = "read properties"
     if has_part(p, "docProps/core.xml") {
         let d = parse_part(read_part(p, "docProps/core.xml", mut budget)?)?
-        let _ = check_element(s, "DocumentProperties", d, d.root, .Lxml)?
+        let _ = check_element(mut s, "DocumentProperties", d, d.root, .Lxml)?
     }
     action = "read custom properties"
     if has_part(p, "docProps/custom.xml") {
         let d = parse_part(read_part(p, "docProps/custom.xml", mut budget)?)?
-        check_custom_properties(s, d)?
+        check_custom_properties(mut s, d)?
     }
     action = "read theme"
     if has_part(p, "xl/theme/theme1.xml") { let _ = read_part(p, "xl/theme/theme1.xml", mut budget)? }
     action = "read stylesheet"
     let styles = DateStyles {}
-    if has_part(p, "xl/styles.xml") { styles = read_styles(s, parse_part(read_part(p, "xl/styles.xml", mut budget)?)?)? }
+    if has_part(p, "xl/styles.xml") { styles = read_styles(mut s, parse_part(read_part(p, "xl/styles.xml", mut budget)?)?)? }
 
     action = "read worksheets"
-    let sheets = read_sheets(p, s, book, book_path, mut budget)?
+    let sheets = read_sheets(p, mut s, book, book_path, mut budget)?
     action = "assign names"
     check_defined_names(book, sheets)?
     let epoch = if mac { MAC_EPOCH } else { WINDOWS_EPOCH }
-    Workbook { package: move p, context: Context { schema: move s, strings: move strings, styles: move styles, epoch }, sheets: move sheets }
+    Workbook { package: move p, context: Context { strings: move strings, styles: move styles, epoch }, sheets: move sheets }
 }
 
 /// `Bool`: three spellings are false, and every other text is true.
@@ -115,8 +115,8 @@ priv fn workbook_path(manifest: markitdown.xmldom.Doc) -> str fails { markitdown
 }
 
 /// `CustomPropertyList.from_tree`.
-priv fn check_custom_properties(s: Schema, d: markitdown.xmldom.Doc) fails { markitdown.core.Error } {
-    let _ = check_element(s, "_CustomDocumentPropertyList", d, d.root, .Lxml)?
+priv fn check_custom_properties(mut s: Schema, d: markitdown.xmldom.Doc) fails { markitdown.core.Error } {
+    let _ = check_element(mut s, "_CustomDocumentPropertyList", d, d.root, .Lxml)?
     for p in d.children_named(d.root, "", "property") {
         // The last keyword the constructor got decides the type.
         let kind = ""
@@ -165,7 +165,7 @@ priv fn none_error(class: str, field: str, expected: str) -> markitdown.core.Err
 /// How many bytes of worksheets stay in memory between checking them and reading their rows.
 const MAX_KEPT: u64 = 67_108_864
 
-priv fn read_sheets(p: Package, s: Schema, book: markitdown.xmldom.Doc, book_path: str, mut budget: markitdown.core.Budget) -> Vec<Part> fails { markitdown.core.Error } {
+priv fn read_sheets(p: Package, mut s: Schema, book: markitdown.xmldom.Doc, book_path: str, mut budget: markitdown.core.Budget) -> Vec<Part> fails { markitdown.core.Error } {
     let out: Vec<Part> = []
     let kept: u64 = 0
     let rels: Option<Vec<Relation>> = .None
@@ -173,20 +173,20 @@ priv fn read_sheets(p: Package, s: Schema, book: markitdown.xmldom.Doc, book_pat
     for e in book.elements(list) {
         let id = book.attr_ns(e, REL_NS, "id") ?? (attribute(book, e, "id") ?? "")
         if id == "" { continue }
-        if rels is .None { rels = .Some(read_relations(p, s, rels_path(book_path), mut budget)?) }
+        if rels is .None { rels = .Some(read_relations(p, mut s, rels_path(book_path), mut budget)?) }
         let known = rels.clone() ?? []
         let .Some(i) = find_relation(known, id) else { fail markitdown.core.failed("KeyError", repr(id)) }
         let path = known[i].target.clone()
         if !has_part(p, path) { continue }
         let name = attribute(book, e, "name") ?? ""
         if known[i].kind.contains("chartsheet") {
-            read_chartsheet(p, s, name, path, mut budget)?
+            read_chartsheet(p, mut s, name, path, mut budget)?
             out.push(.Chartsheet)
             continue
         }
-        if has_part(p, rels_path(path)) { let _ = read_relations(p, s, rels_path(path), mut budget)? }
+        if has_part(p, rels_path(path)) { let _ = read_relations(p, mut s, rels_path(path), mut budget)? }
         let data = read_part(p, path, mut budget)?
-        check_dimension(s, data)?
+        check_dimension(mut s, data)?
         kept += data.len()
         out.push(.Worksheet { name, path, data: if kept > MAX_KEPT { [] } else { move data } })
     }
@@ -195,11 +195,11 @@ priv fn read_sheets(p: Package, s: Schema, book: markitdown.xmldom.Doc, book_pat
 
 /// `read_chartsheet`. A chartsheet gives no table, but one that openpyxl cannot read stops the
 /// conversion. Of its charts only the links are checked, where the original reads them whole.
-priv fn read_chartsheet(p: Package, s: Schema, name: str, path: str, mut budget: markitdown.core.Budget) fails { markitdown.core.Error } {
+priv fn read_chartsheet(p: Package, mut s: Schema, name: str, path: str, mut budget: markitdown.core.Budget) fails { markitdown.core.Error } {
     let rels: Option<Vec<Relation>> = .None
-    if has_part(p, rels_path(path)) { rels = .Some(read_relations(p, s, rels_path(path), mut budget)?) }
+    if has_part(p, rels_path(path)) { rels = .Some(read_relations(p, mut s, rels_path(path), mut budget)?) }
     let d = parse_part(read_part(p, path, mut budget)?)?
-    let _ = check_element(s, "Chartsheet", d, d.root, .Lxml)?
+    let _ = check_element(mut s, "Chartsheet", d, d.root, .Lxml)?
     if name == "" { fail value_error("Title must have at least one character") }
     for b in std.bytes.of_str(name) {
         match b {
@@ -209,15 +209,15 @@ priv fn read_chartsheet(p: Package, s: Schema, name: str, path: str, mut budget:
     }
     let .Some(known) = rels else { fail markitdown.core.failed("AttributeError", "'list' object has no attribute 'find'") }
     for r in known {
-        if r.kind == "$REL_NS/drawing" { check_drawing(p, s, r.target, mut budget)? }
+        if r.kind == "$REL_NS/drawing" { check_drawing(p, mut s, r.target, mut budget)? }
     }
 }
 
 /// `find_images`, as far as the charts and pictures of a drawing lead to other parts.
-priv fn check_drawing(p: Package, s: Schema, path: str, mut budget: markitdown.core.Budget) fails { markitdown.core.Error } {
+priv fn check_drawing(p: Package, mut s: Schema, path: str, mut budget: markitdown.core.Budget) fails { markitdown.core.Error } {
     let d = parse_part(read_part(p, path, mut budget)?)?
     let rels: Option<Vec<Relation>> = .None
-    if has_part(p, rels_path(path)) { rels = .Some(read_relations(p, s, rels_path(path), mut budget)?) }
+    if has_part(p, rels_path(path)) { rels = .Some(read_relations(p, mut s, rels_path(path), mut budget)?) }
     let charts: Vec<str> = []
     let pictures: Vec<str> = []
     for kind in ["absoluteAnchor", "oneCellAnchor", "twoCellAnchor"] {
@@ -236,7 +236,7 @@ priv fn check_drawing(p: Package, s: Schema, path: str, mut budget: markitdown.c
     for id in charts {
         let target = relation_named(known, id)?.target.clone()
         let _ = parse_part(read_part(p, target, mut budget)?)?
-        if has_part(p, rels_path(target)) { let _ = read_relations(p, s, rels_path(target), mut budget)? }
+        if has_part(p, rels_path(target)) { let _ = read_relations(p, mut s, rels_path(target), mut budget)? }
     }
     for id in pictures {
         let r = relation_named(known, id)?
