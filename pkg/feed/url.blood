@@ -49,7 +49,7 @@ priv fn rfind_byte(s: str, c: u8) -> Option<u64> {
 }
 
 /// Python's `s.split(c)` for an ASCII separator.
-pub fn split_byte(s: str, c: u8) -> Vec<str> {
+pub fn split_byte(s: str, c: u8) -> Vec<str> ensures { r => r.len() > 0 } {
     let out: Vec<str> = []
     let start: u64 = 0
     for i in 0..s.len() {

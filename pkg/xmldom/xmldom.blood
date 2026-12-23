@@ -119,7 +119,7 @@ pub fn parse(data: [u8]) -> Doc fails { Error } { parse_with(data, Options {})? 
 /// declaration; expat's UTF-8, UTF-16, ISO-8859-1 and US-ASCII are known, and other names go
 /// to Python's single-byte codecs through `markitdown.charset`. Names use expat's character
 /// tables.
-pub fn parse_with(data: [u8], options: Options) -> Doc fails { Error } {
+pub fn parse_with(data: [u8], options: Options) -> Doc fails { Error } ensures { r => r.root < r.nodes.len() } {
     let decoded = decode_input(data)
     parse_document(decoded, options)?
 }
@@ -178,7 +178,7 @@ pub fn Doc.name_in(d: Doc, qname: str, bindings: u32, attribute: bool) -> Option
 }
 
 /// Notes that name `id` is what `name_in` is to answer. `bindings` starts at 1.
-pub fn Doc.bind_name(mut d: Doc, id: u32, bindings: u32, attribute: bool) {
+pub fn Doc.bind_name(mut d: Doc, id: u32, bindings: u32, attribute: bool) requires id < d.names.len() {
     if attribute { d.names[id.to_u64()].attr_in = bindings } else { d.names[id.to_u64()].tag_in = bindings }
 }
 
@@ -215,7 +215,7 @@ priv fn append_node(mut d: Doc, parent: Option<u64>, node: Node) -> u64 {
 pub fn Doc.text_len(d: Doc) -> u64 { d.chars.len() }
 
 /// The text written from `at` on, a value `text_len` once had.
-pub fn Doc.text_from(d: Doc, at: u64) -> view str { d.chars[at..] }
+pub fn Doc.text_from(d: Doc, at: u64) -> view str requires at <= d.chars.len() { d.chars[at..] }
 
 /// Writes text that `add_text_from` is to make a node of.
 pub fn Doc.push_text(mut d: Doc, text: str) { d.chars.push(text) }
@@ -226,19 +226,19 @@ pub fn Doc.push_utf8(mut d: Doc, text: [u8]) {
 }
 
 /// Makes a text node of what was written from `at` on, as the last child of `parent`.
-pub fn Doc.add_text_from(mut d: Doc, parent: u64, at: u64) {
+pub fn Doc.add_text_from(mut d: Doc, parent: u64, at: u64) requires parent < d.nodes.len() && at <= d.chars.len() {
     let _ = append_node(mut d, .Some(parent), Node { kind: .Text, name: NONE, at: at.to_u32(), len: (d.chars.len() - at).to_u32() })
 }
 
 /// Adds text at the end of `parent`, joining it to a text node already there.
-pub fn Doc.append_text(mut d: Doc, parent: u64, text: str) {
+pub fn Doc.append_text(mut d: Doc, parent: u64, text: str) requires parent < d.nodes.len() {
     let at = d.chars.len()
     d.chars.push(text)
     end_text(mut d, parent, at)
 }
 
 /// Makes what was written from `at` on text at the end of `parent`, joining it as `append_text`.
-pub fn end_text(mut d: Doc, parent: u64, at: u64) {
+pub fn end_text(mut d: Doc, parent: u64, at: u64) requires parent < d.nodes.len() && at <= d.chars.len() {
     let len = d.chars.len() - at
     let last = d.nodes[parent].last
     if last != NONE && d.nodes[last.to_u64()].kind is .Text {
@@ -258,7 +258,7 @@ pub fn end_text(mut d: Doc, parent: u64, at: u64) {
 }
 
 /// Gives element `id` one more attribute.
-pub fn Doc.add_attr(mut d: Doc, id: u64, name: u32, value: str) {
+pub fn Doc.add_attr(mut d: Doc, id: u64, name: u32, value: str) requires id < d.nodes.len() {
     let at = d.chars.len()
     d.chars.push(value)
     let n = d.nodes[id]
@@ -274,7 +274,7 @@ pub fn Doc.add_attr(mut d: Doc, id: u64, name: u32, value: str) {
 }
 
 /// Gives attribute number `k` of element `id` another value.
-pub fn Doc.set_attr_value(mut d: Doc, id: u64, k: u64, value: str) {
+pub fn Doc.set_attr_value(mut d: Doc, id: u64, k: u64, value: str) requires id < d.nodes.len() && k < d.nodes[id].len {
     let at = d.chars.len()
     d.chars.push(value)
     let i = d.nodes[id].at.to_u64() + k
@@ -282,55 +282,55 @@ pub fn Doc.set_attr_value(mut d: Doc, id: u64, k: u64, value: str) {
     d.attrs[i].len = value.len().to_u32()
 }
 
-pub fn Doc.kind(d: Doc, id: u64) -> Kind { d.nodes[id].kind }
+pub fn Doc.kind(d: Doc, id: u64) -> Kind requires id < d.nodes.len() { d.nodes[id].kind }
 
 /// The number of a node's name. Two nodes of a document with one number have one name.
-pub fn Doc.name_of(d: Doc, id: u64) -> u32 { d.nodes[id].name }
+pub fn Doc.name_of(d: Doc, id: u64) -> u32 requires id < d.nodes.len() { d.nodes[id].name }
 
 /// Name number `id` as written.
-pub fn Doc.name_text(d: Doc, id: u32) -> view str { d.names[id.to_u64()].qname }
+pub fn Doc.name_text(d: Doc, id: u32) -> view str requires id < d.names.len() { d.names[id.to_u64()].qname }
 
-pub fn Doc.name_local(d: Doc, id: u32) -> view str { d.names[id.to_u64()].local }
+pub fn Doc.name_local(d: Doc, id: u32) -> view str requires id < d.names.len() { d.names[id.to_u64()].local }
 
-pub fn Doc.name_uri(d: Doc, id: u32) -> view str { d.names[id.to_u64()].uri }
+pub fn Doc.name_uri(d: Doc, id: u32) -> view str requires id < d.names.len() { d.names[id.to_u64()].uri }
 
 /// How many names there are, which are numbered from 0.
 pub fn Doc.name_count(d: Doc) -> u64 { d.names.len() }
 
 /// The name of a node as written, `""` for text and comments.
-pub fn Doc.qname(d: Doc, id: u64) -> view str {
+pub fn Doc.qname(d: Doc, id: u64) -> view str requires id < d.nodes.len() {
     let n = d.nodes[id].name
     if n == NONE { "" } else { d.names[n.to_u64()].qname }
 }
 
-pub fn Doc.local(d: Doc, id: u64) -> view str {
+pub fn Doc.local(d: Doc, id: u64) -> view str requires id < d.nodes.len() {
     let n = d.nodes[id].name
     if n == NONE { "" } else { d.names[n.to_u64()].local }
 }
 
-pub fn Doc.uri(d: Doc, id: u64) -> view str {
+pub fn Doc.uri(d: Doc, id: u64) -> view str requires id < d.nodes.len() {
     let n = d.nodes[id].name
     if n == NONE { "" } else { d.names[n.to_u64()].uri }
 }
 
 /// The text of a node that is no element, and `""` for an element. CDATA sections are text nodes.
-pub fn Doc.value(d: Doc, id: u64) -> view str {
+pub fn Doc.value(d: Doc, id: u64) -> view str requires id < d.nodes.len() {
     let n = d.nodes[id]
     if n.kind is .Element { "" } else { d.chars[n.at.to_u64()..(n.at + n.len).to_u64()] }
 }
 
-pub fn Doc.parent(d: Doc, id: u64) -> Option<u64> { known(d.nodes[id].parent) }
+pub fn Doc.parent(d: Doc, id: u64) -> Option<u64> requires id < d.nodes.len() { known(d.nodes[id].parent) }
 
-pub fn Doc.first_child(d: Doc, id: u64) -> Option<u64> { known(d.nodes[id].first) }
+pub fn Doc.first_child(d: Doc, id: u64) -> Option<u64> requires id < d.nodes.len() { known(d.nodes[id].first) }
 
-pub fn Doc.last_child(d: Doc, id: u64) -> Option<u64> { known(d.nodes[id].last) }
+pub fn Doc.last_child(d: Doc, id: u64) -> Option<u64> requires id < d.nodes.len() { known(d.nodes[id].last) }
 
-pub fn Doc.prev(d: Doc, id: u64) -> Option<u64> { known(d.nodes[id].prev) }
+pub fn Doc.prev(d: Doc, id: u64) -> Option<u64> requires id < d.nodes.len() { known(d.nodes[id].prev) }
 
-pub fn Doc.next(d: Doc, id: u64) -> Option<u64> { known(d.nodes[id].next) }
+pub fn Doc.next(d: Doc, id: u64) -> Option<u64> requires id < d.nodes.len() { known(d.nodes[id].next) }
 
 /// The attributes of element `id`, in document order.
-pub fn Doc.attributes(d: Doc, id: u64) -> [Attr] {
+pub fn Doc.attributes(d: Doc, id: u64) -> [Attr] requires id < d.nodes.len() {
     let n = d.nodes[id]
     if n.kind is .Element { d.attrs[n.at.to_u64()..(n.at + n.len).to_u64()] } else { d.attrs[0..0] }
 }
@@ -338,22 +338,22 @@ pub fn Doc.attributes(d: Doc, id: u64) -> [Attr] {
 /// The number of an attribute's name.
 pub fn Doc.attr_name(d: Doc, a: Attr) -> u32 { a.name }
 
-pub fn Doc.attr_qname(d: Doc, a: Attr) -> view str { d.names[a.name.to_u64()].qname }
+pub fn Doc.attr_qname(d: Doc, a: Attr) -> view str requires a.name < d.names.len() { d.names[a.name.to_u64()].qname }
 
-pub fn Doc.attr_local(d: Doc, a: Attr) -> view str { d.names[a.name.to_u64()].local }
+pub fn Doc.attr_local(d: Doc, a: Attr) -> view str requires a.name < d.names.len() { d.names[a.name.to_u64()].local }
 
-pub fn Doc.attr_uri(d: Doc, a: Attr) -> view str { d.names[a.name.to_u64()].uri }
+pub fn Doc.attr_uri(d: Doc, a: Attr) -> view str requires a.name < d.names.len() { d.names[a.name.to_u64()].uri }
 
 pub fn Doc.attr_value(d: Doc, a: Attr) -> view str { d.chars[a.at.to_u64()..(a.at + a.len).to_u64()] }
 
 /// Whether an attribute declares a namespace.
-pub fn Doc.is_declaration(d: Doc, a: Attr) -> bool { d.names[a.name.to_u64()].declares }
+pub fn Doc.is_declaration(d: Doc, a: Attr) -> bool requires a.name < d.names.len() { d.names[a.name.to_u64()].declares }
 
 /// Renames an element.
-pub fn Doc.rename(mut d: Doc, id: u64, name: u32) { d.nodes[id].name = name }
+pub fn Doc.rename(mut d: Doc, id: u64, name: u32) requires id < d.nodes.len() { d.nodes[id].name = name }
 
 /// Drops the attributes and children of an element.
-pub fn Doc.empty(mut d: Doc, id: u64) {
+pub fn Doc.empty(mut d: Doc, id: u64) requires id < d.nodes.len() {
     d.nodes[id].len = 0
     d.nodes[id].at = d.attrs.len().to_u32()
     d.nodes[id].first = NONE
@@ -361,7 +361,7 @@ pub fn Doc.empty(mut d: Doc, id: u64) {
 }
 
 /// Makes the detached node `child` the last child of `parent`.
-pub fn Doc.link(mut d: Doc, parent: u64, child: u64) {
+pub fn Doc.link(mut d: Doc, parent: u64, child: u64) requires parent < d.nodes.len() && child < d.nodes.len() {
     let last = d.nodes[parent].last
     d.nodes[child].parent = parent.to_u32()
     d.nodes[child].prev = last
@@ -370,7 +370,7 @@ pub fn Doc.link(mut d: Doc, parent: u64, child: u64) {
 }
 
 /// Takes node `id` out of the tree, with everything below it.
-pub fn Doc.detach(mut d: Doc, id: u64) {
+pub fn Doc.detach(mut d: Doc, id: u64) requires id < d.nodes.len() {
     let n = d.nodes[id]
     if n.parent != NONE { d.join(n.parent.to_u64(), n.prev, n.next) }
     d.nodes[id].parent = NONE
@@ -379,13 +379,13 @@ pub fn Doc.detach(mut d: Doc, id: u64) {
 }
 
 /// Makes `b` follow `a` below `parent`, where either may be missing.
-priv fn Doc.join(mut d: Doc, parent: u64, a: u32, b: u32) {
+priv fn Doc.join(mut d: Doc, parent: u64, a: u32, b: u32) requires (a == NONE || a < d.nodes.len()) && (b == NONE || b < d.nodes.len()) {
     if a == NONE { d.nodes[parent].first = b } else { d.nodes[a.to_u64()].next = b }
     if b == NONE { d.nodes[parent].last = a } else { d.nodes[b.to_u64()].prev = a }
 }
 
-/// Puts the detached node `new` in the place of `old`, which has a parent.
-pub fn Doc.replace(mut d: Doc, old: u64, new: u64) {
+/// Puts the detached node `new` in the place of `old`.
+pub fn Doc.replace(mut d: Doc, old: u64, new: u64) requires old < d.nodes.len() && new < d.nodes.len() && d.nodes[old].parent != NONE {
     let n = d.nodes[old]
     d.detach(old)
     d.nodes[new].parent = n.parent
@@ -393,8 +393,8 @@ pub fn Doc.replace(mut d: Doc, old: u64, new: u64) {
     d.join(n.parent.to_u64(), new.to_u32(), n.next)
 }
 
-/// Puts the detached node `new` before `at`, which has a parent.
-pub fn Doc.insert_before(mut d: Doc, at: u64, new: u64) {
+/// Puts the detached node `new` before `at`.
+pub fn Doc.insert_before(mut d: Doc, at: u64, new: u64) requires at < d.nodes.len() && new < d.nodes.len() && d.nodes[at].parent != NONE {
     let n = d.nodes[at]
     d.nodes[new].parent = n.parent
     d.join(n.parent.to_u64(), n.prev, new.to_u32())
@@ -411,7 +411,7 @@ pub fn Doc.is_named(d: Doc, id: u64, uri: str, local: str) -> bool {
 }
 
 /// The attribute written `qname`, such as `val` or `w:val`.
-pub fn Doc.attr(d: Doc, id: u64, qname: str) -> Option<str> {
+pub fn Doc.attr(d: Doc, id: u64, qname: str) -> Option<str> requires id < d.nodes.len() {
     for a in d.attributes(id) {
         if d.names[a.name.to_u64()].qname == qname { return .Some(d.attr_value(a).to_owned()) }
     }
@@ -419,7 +419,7 @@ pub fn Doc.attr(d: Doc, id: u64, qname: str) -> Option<str> {
 }
 
 /// The attribute `{uri}local`. An empty `uri` means an attribute without a namespace.
-pub fn Doc.attr_ns(d: Doc, id: u64, uri: str, local: str) -> Option<str> {
+pub fn Doc.attr_ns(d: Doc, id: u64, uri: str, local: str) -> Option<str> requires id < d.nodes.len() {
     for a in d.attributes(id) {
         let n = d.names[a.name.to_u64()]
         if n.local == local && n.uri == uri { return .Some(d.attr_value(a).to_owned()) }
@@ -428,7 +428,7 @@ pub fn Doc.attr_ns(d: Doc, id: u64, uri: str, local: str) -> Option<str> {
 }
 
 /// Every child node, text and comments included.
-pub fn Doc.children(d: Doc, id: u64) -> Vec<u64> {
+pub fn Doc.children(d: Doc, id: u64) -> Vec<u64> requires id < d.nodes.len() {
     let out: Vec<u64> = []
     let at = d.first_child(id)
     while at is .Some(c) {
@@ -439,21 +439,21 @@ pub fn Doc.children(d: Doc, id: u64) -> Vec<u64> {
 }
 
 /// The child elements.
-pub fn Doc.elements(d: Doc, id: u64) -> Vec<u64> {
+pub fn Doc.elements(d: Doc, id: u64) -> Vec<u64> requires id < d.nodes.len() {
     let out = d.children(id)
     out.retain { c => d.nodes[c].kind is .Element }
     out
 }
 
 /// The child elements named `{uri}local`. An empty `uri` matches any namespace.
-pub fn Doc.children_named(d: Doc, id: u64, uri: str, local: str) -> Vec<u64> {
+pub fn Doc.children_named(d: Doc, id: u64, uri: str, local: str) -> Vec<u64> requires id < d.nodes.len() {
     let out = d.children(id)
     out.retain { c => d.is_named(c, uri, local) }
     out
 }
 
 /// The first child element named `{uri}local`. An empty `uri` matches any namespace.
-pub fn Doc.child(d: Doc, id: u64, uri: str, local: str) -> Option<u64> {
+pub fn Doc.child(d: Doc, id: u64, uri: str, local: str) -> Option<u64> requires id < d.nodes.len() {
     let at = d.first_child(id)
     while at is .Some(c) {
         if d.is_named(c, uri, local) { return .Some(c) }
@@ -463,7 +463,7 @@ pub fn Doc.child(d: Doc, id: u64, uri: str, local: str) -> Option<u64> {
 }
 
 /// The node after `id` in document order that is still inside `within`.
-pub fn Doc.next_in(d: Doc, id: u64, within: u64) -> Option<u64> {
+pub fn Doc.next_in(d: Doc, id: u64, within: u64) -> Option<u64> requires id < d.nodes.len() {
     if d.first_child(id) is .Some(c) { return .Some(c) }
     let at = id
     while at != within {
@@ -476,7 +476,7 @@ pub fn Doc.next_in(d: Doc, id: u64, within: u64) -> Option<u64> {
 
 /// Every element named `{uri}local` below `id`, in document order. An empty `uri` matches any
 /// namespace. `id` itself is not included.
-pub fn Doc.descendants(d: Doc, id: u64, uri: str, local: str) -> Vec<u64> {
+pub fn Doc.descendants(d: Doc, id: u64, uri: str, local: str) -> Vec<u64> requires id < d.nodes.len() {
     let out: Vec<u64> = []
     // Which names match is settled once.
     let wanted = [n.local == local && (uri == "" || n.uri == uri) for n in d.names]
@@ -489,7 +489,7 @@ pub fn Doc.descendants(d: Doc, id: u64, uri: str, local: str) -> Vec<u64> {
 }
 
 /// All text below `id`, in document order.
-pub fn Doc.text(d: Doc, id: u64) -> str {
+pub fn Doc.text(d: Doc, id: u64) -> str requires id < d.nodes.len() {
     let out = ""
     let at: Option<u64> = .Some(id)
     while at is .Some(n) {

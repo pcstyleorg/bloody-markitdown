@@ -138,7 +138,7 @@ priv fn error_at(s: str, at: u64, message: str) -> Error {
 priv fn invalid() -> str { "not well-formed (invalid token)" }
 
 /// Whether `lit` is at `at`, before `limit`.
-priv fn has_at(s: str, at: u64, limit: u64, lit: str) -> bool {
+priv fn has_at(s: str, at: u64, limit: u64, lit: str) -> bool requires limit <= s.len() {
     if at > limit || limit - at < lit.len() { return false }
     for k in 0..lit.len() {
         if s.byte(at + k) != lit.byte(k) { return false }
@@ -147,7 +147,7 @@ priv fn has_at(s: str, at: u64, limit: u64, lit: str) -> bool {
 }
 
 /// An owned copy of `s[from..to]`.
-priv fn sub(s: str, from: u64, to: u64) -> str {
+priv fn sub(s: str, from: u64, to: u64) -> str requires from <= to && to <= s.len() {
     let v: view str = s[from..to]
     v.to_owned()
 }
@@ -165,7 +165,7 @@ priv fn Parser.lim(p: Parser) -> Lim { Lim { limit: p.limit, bad: p.bad, partial
 priv fn Parser.fail_eof(p: Parser, s: str, at: u64, message: str) -> Error { fail_eof(p.lim(), s, at, message) }
 
 /// The character at `i`, and its length in bytes.
-priv fn char_at(s: str, i: u64) -> (u32, u64) {
+priv fn char_at(s: str, i: u64) -> (u32, u64) requires i < s.len() {
     let b = s.byte(i)
     if b < 0x80 { return (b.to_u32(), 1) }
     let d = std.text.decode_char(s, i)
@@ -184,7 +184,7 @@ priv fn is_ws(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' }
 /// Scans a name as expat does with namespaces on: one optional colon between two parts. Fails
 /// as an invalid token at the first character that cannot go where it is, or as an unclosed
 /// token at `tok` when the input ends.
-priv fn scan_qname(lim: Lim, s: str, at: u64, tok: u64) -> u64 fails { Error } {
+priv fn scan_qname(lim: Lim, s: str, at: u64, tok: u64) -> u64 fails { Error } requires lim.limit <= s.len() ensures { r => r >= at && r <= lim.limit } {
     let i = at
     if i >= lim.limit { fail fail_eof(lim, s, tok, "unclosed token") }
     let (c0, l0) = char_at(s, i)
@@ -219,7 +219,7 @@ priv fn scan_qname(lim: Lim, s: str, at: u64, tok: u64) -> u64 fails { Error } {
 /// Reads one reference at `at` (the `&`), appending the character it stands for to `out`; input
 /// that ends inside it is an unclosed token at `tok`. Answers the position after it. `name` becomes
 /// the name of an entity that XML itself does not define, or `#` for a number no character has.
-priv fn reference(lim: Lim, s: str, at: u64, tok: u64, mut out: str, mut name: str) -> u64 fails { Error } {
+priv fn reference(lim: Lim, s: str, at: u64, tok: u64, mut out: str, mut name: str) -> u64 fails { Error } requires lim.limit <= s.len() && at < lim.limit ensures { r => r > at && r <= lim.limit } {
     let i = at + 1
     if i >= lim.limit { fail ref_eof(lim, s, at, tok) }
     if s.byte(i) == '#' {
@@ -270,7 +270,7 @@ priv fn ref_eof(lim: Lim, s: str, at: u64, tok: u64) -> Error {
 }
 
 /// An entity name, where expat's scanRef allows no colon at all.
-priv fn scan_entity_name(lim: Lim, s: str, at: u64, tok: u64) -> u64 fails { Error } {
+priv fn scan_entity_name(lim: Lim, s: str, at: u64, tok: u64) -> u64 fails { Error } requires lim.limit <= s.len() ensures { r => r > at && r <= lim.limit } {
     if at >= lim.limit { fail fail_eof(lim, s, tok, "unclosed token") }
     let (c0, l0) = char_at(s, at)
     if !name_start(lim.latin1, c0) { fail error_at(s, at, invalid()) }
@@ -289,7 +289,7 @@ priv fn Parser.skips_entities(p: Parser) -> bool { p.external && !p.standalone }
 const BAD_CHAR: str = "reference to invalid character number"
 
 /// Starts to expand entity `id` and answers its text, or what is wrong with that.
-priv fn Entities.enter(mut e: Entities, id: u64) -> Result<Option<str>, str> {
+priv fn Entities.enter(mut e: Entities, id: u64) -> Result<Option<str>, str> requires id < e.all.len() {
     if e.all[id].open { return .Err("recursive entity reference") }
     if e.all[id].unparsed { return .Err("reference to binary entity") }
     let text = e.all[id].text.clone()
@@ -305,7 +305,7 @@ priv fn Entities.enter(mut e: Entities, id: u64) -> Result<Option<str>, str> {
     .Ok(text)
 }
 
-priv fn Entities.leave(mut e: Entities, id: u64) {
+priv fn Entities.leave(mut e: Entities, id: u64) requires id < e.all.len() && e.depth > 0 {
     e.depth -= 1
     e.all[id].open = false
 }
@@ -331,7 +331,7 @@ priv fn expand_in_value(mut e: Entities, name: str, at: u64, mut out: str) -> Tr
 
 /// Reads the value of an entity declaration, whose quotes are at `from - 1` and `to`: character
 /// references are replaced, and references to entities stay for when the entity is used.
-priv fn entity_value(latin1: bool, s: str, from: u64, to: u64) -> str fails { Error } {
+priv fn entity_value(latin1: bool, s: str, from: u64, to: u64) -> str fails { Error } requires from <= to && to <= s.len() {
     let lim = Lim { limit: to, bad: false, dtd: true, latin1 }
     let out = ""
     let i = from
@@ -383,7 +383,7 @@ priv fn Parser.declare(mut p: Parser, name: Option<str>, text: Option<str>, unpa
 }
 
 /// Parses the whole document.
-priv fn parse_document(d: Decoded, options: Options) -> Doc fails { Error } {
+priv fn parse_document(d: Decoded, options: Options) -> Doc fails { Error } requires d.start <= d.text.len() {
     let s = d.text
     let p = Parser {
         pos: d.start
@@ -425,7 +425,7 @@ priv fn parse_document(d: Decoded, options: Options) -> Doc fails { Error } {
 
 /// One character of an XML declaration as expat's `toAscii` sees it: `-1` past the end or for a
 /// non-ASCII character.
-priv fn decl_ascii(s: str, i: u64, end: u64) -> i64 {
+priv fn decl_ascii(s: str, i: u64, end: u64) -> i64 requires end <= s.len() {
     if i >= end { return -1 }
     let b = s.byte(i)
     if b >= 0x80 { -1 } else { b.to_i64() }
@@ -446,7 +446,7 @@ priv struct Pseudo {
 }
 
 /// expat's `parsePseudoAttribute`; `bad` holds the position it gives up at.
-priv fn pseudo_attribute(s: str, at: u64, end: u64) -> Pseudo {
+priv fn pseudo_attribute(s: str, at: u64, end: u64) -> Pseudo requires at <= end && end <= s.len() {
     let ptr = at
     if ptr == end { return Pseudo { name_at: ptr, name_end: ptr, val_at: ptr, next: ptr } }
     if !decl_space(decl_ascii(s, ptr, end)) { return Pseudo { name_at: ptr, name_end: ptr, val_at: ptr, next: ptr, bad: .Some(ptr) } }
@@ -492,7 +492,7 @@ priv fn pseudo_attribute(s: str, at: u64, end: u64) -> Pseudo {
 /// Reads `<?xml ... ?>` at the start as expat's `doParseXmlDecl` and `processXmlDecl` do.
 /// `pending` is the encoding failure found while decoding, raised only for a well-formed
 /// declaration that names an encoding.
-priv fn Parser.xml_decl(mut p: Parser, s: str, utf16: str, pending: Option<Error>) fails { Error } {
+priv fn Parser.xml_decl(mut p: Parser, s: str, utf16: str, pending: Option<Error>) fails { Error } requires p.limit <= s.len() && p.pos <= p.limit && p.limit - p.pos >= 5 {
     let start = p.pos
     // expat reads the declaration as a processing instruction first.
     let end = start + 5
@@ -548,12 +548,12 @@ priv fn Parser.xml_decl(mut p: Parser, s: str, utf16: str, pending: Option<Error
     p.pos = end + 2
 }
 
-priv fn Parser.starts(p: Parser, s: str, at: u64, lit: str) -> bool {
+priv fn Parser.starts(p: Parser, s: str, at: u64, lit: str) -> bool requires p.limit <= s.len() {
     has_at(s, at, p.limit, lit)
 }
 
 /// The error for `<!` followed by something unexpected.
-priv fn Parser.bang_error(p: Parser, s: str) -> Error {
+priv fn Parser.bang_error(p: Parser, s: str) -> Error requires p.limit <= s.len() && p.pos <= p.limit && p.limit - p.pos >= 2 {
     let i = p.pos + 2
     if i >= p.limit { return p.fail_eof(s, p.pos, "unclosed token") }
     if s.byte(i) == '-' {
@@ -572,14 +572,15 @@ priv fn Parser.bang_error(p: Parser, s: str) -> Error {
 }
 
 /// Reads `<!-- ... -->`, adding a comment node when inside an element and comments are kept.
-priv fn Parser.comment(mut p: Parser, s: str, keep: bool) fails { Error } {
+priv fn Parser.comment(mut p: Parser, s: str, keep: bool) fails { Error } requires p.limit <= s.len() && p.pos <= p.limit && p.limit - p.pos >= 4 {
     let start = p.pos
+    let limit = p.limit
     let i = start + 4
     loop {
-        if i >= p.limit { fail p.fail_eof(s, start, "unclosed token") }
+        if i >= limit { fail p.fail_eof(s, start, "unclosed token") }
         let b = s.byte(i)
-        if b == '-' && i + 1 < p.limit && s.byte(i + 1) == '-' {
-            if i + 2 >= p.limit { fail p.fail_eof(s, start, "unclosed token") }
+        if b == '-' && i + 1 < limit && s.byte(i + 1) == '-' {
+            if i + 2 >= limit { fail p.fail_eof(s, start, "unclosed token") }
             if s.byte(i + 2) != '>' { fail error_at(s, i + 2, invalid()) }
             break
         }
@@ -619,35 +620,36 @@ priv fn normalize_newlines(raw: view str) -> str {
 
 /// Reads `<?target data?>`, answering whether it was an XML declaration, which the caller
 /// refuses as expat does where it stands.
-priv fn Parser.pi(mut p: Parser, s: str, keep: bool) -> bool fails { Error } {
+priv fn Parser.pi(mut p: Parser, s: str, keep: bool) -> bool fails { Error } requires p.limit <= s.len() && p.pos <= p.limit && p.limit - p.pos >= 2 {
+    let limit = p.limit
     let start = p.pos
     let t = start + 2
-    if t >= p.limit { fail p.fail_eof(s, start, "unclosed token") }
+    if t >= limit { fail p.fail_eof(s, start, "unclosed token") }
     let (c0, l0) = char_at(s, t)
     if !name_start(p.latin1, c0) { fail error_at(s, t, invalid()) }
     let i = t + l0
-    while i < p.limit {
+    while i < limit {
         let (c, l) = char_at(s, i)
         if c == ':' { fail error_at(s, i, invalid()) }
         if !name_part(p.latin1, c) { break }
         i += l
     }
-    if i >= p.limit { fail p.fail_eof(s, start, "unclosed token") }
+    if i >= limit { fail p.fail_eof(s, start, "unclosed token") }
     let target = sub(s, t, i)
     let lower = std.text.ascii_lower_str(target)
     if lower == "xml" && target != "xml" { fail error_at(s, i, invalid()) }
     let data_at = i
     if s.byte(i) == '?' {
-        if i + 1 >= p.limit { fail p.fail_eof(s, start, "unclosed token") }
+        if i + 1 >= limit { fail p.fail_eof(s, start, "unclosed token") }
         if s.byte(i + 1) != '>' { fail error_at(s, i + 1, invalid()) }
     } else {
         if !is_ws(s.byte(i)) { fail error_at(s, i, invalid()) }
-        while i < p.limit && is_ws(s.byte(i)) { i += 1 }
+        while i < limit && is_ws(s.byte(i)) { i += 1 }
         data_at = i
         loop {
-            if i >= p.limit { fail p.fail_eof(s, start, "unclosed token") }
+            if i >= limit { fail p.fail_eof(s, start, "unclosed token") }
             let b = s.byte(i)
-            if b == '?' && i + 1 < p.limit && s.byte(i + 1) == '>' { break }
+            if b == '?' && i + 1 < limit && s.byte(i + 1) == '>' { break }
             if b < 0x20 || b == 0xEF {
                 let (c, l) = char_at(s, i)
                 if !xml_char(c) { fail error_at(s, i, invalid()) }
@@ -695,9 +697,10 @@ priv fn repr_or_none(v: Option<str>) -> str {
     out
 }
 
-priv fn Parser.skip_ws(mut p: Parser, s: str) -> bool {
+priv fn Parser.skip_ws(mut p: Parser, s: str) -> bool requires p.limit <= s.len() {
+    let limit = p.limit
     let start = p.pos
-    while p.pos < p.limit && is_ws(s.byte(p.pos)) { p.pos += 1 }
+    while p.pos < limit && is_ws(s.byte(p.pos)) { p.pos += 1 }
     p.pos > start
 }
 
@@ -707,7 +710,7 @@ priv fn Parser.declaring(p: Parser) -> bool { !p.pe_seen || p.standalone }
 
 /// An attribute default at `p.pos`, normalized as an attribute value is; `close` is its closing
 /// quote.
-priv fn Parser.default_value(mut p: Parser, s: str, cdata: bool, close: u64) -> str fails { Error } {
+priv fn Parser.default_value(mut p: Parser, s: str, cdata: bool, close: u64) -> str fails { Error } requires close < s.len() && p.pos < close {
     let start = p.pos
     let out = ""
     let trouble = Trouble {}
@@ -721,16 +724,17 @@ priv fn Parser.default_value(mut p: Parser, s: str, cdata: bool, close: u64) -> 
 
 /// Reads a quoted attribute value at `at`, normalizing white space and references into `out`.
 /// Answers the position after the closing quote.
-priv fn attr_value(lim: Lim, s: str, at: u64, tok: u64, mut out: str, mut trouble: Trouble, mut entities: Entities) -> u64 fails { Error } {
+priv fn attr_value(lim: Lim, s: str, at: u64, tok: u64, mut out: str, mut trouble: Trouble, mut entities: Entities) -> u64 fails { Error } requires lim.limit <= s.len() && at < lim.limit ensures { r => r > at && r - 1 <= lim.limit } {
     value_text(lim, s, at + 1, s.byte(at), tok, mut out, mut trouble, mut entities)? + 1
 }
 
 /// The value's text from `at` up to the quote `q`, whose position it answers.
-priv fn value_text(lim: Lim, s: str, at: u64, q: u8, tok: u64, mut out: str, mut trouble: Trouble, mut entities: Entities) -> u64 fails { Error } {
+priv fn value_text(lim: Lim, s: str, at: u64, q: u8, tok: u64, mut out: str, mut trouble: Trouble, mut entities: Entities) -> u64 fails { Error } requires lim.limit <= s.len() && at <= lim.limit ensures { r => r >= at && r <= lim.limit } {
+    let limit = lim.limit
     let i = at
     let from = i
     loop {
-        if i >= lim.limit {
+        if i >= limit {
             if lim.dtd { break }
             fail fail_eof(lim, s, tok, "unclosed token")
         }
@@ -752,7 +756,7 @@ priv fn value_text(lim: Lim, s: str, at: u64, q: u8, tok: u64, mut out: str, mut
         if b == '\t' || b == '\n' || b == '\r' {
             out.push(s[from..i])
             out.push(" ")
-            if b == '\r' && !lim.inside && i + 1 < lim.limit && s.byte(i + 1) == '\n' { i += 1 }
+            if b == '\r' && !lim.inside && i + 1 < limit && s.byte(i + 1) == '\n' { i += 1 }
             i += 1
             from = i
             continue
@@ -829,7 +833,7 @@ priv fn Parser.entity(mut p: Parser, s: str, at: u64, name: str) fails { Error }
 
 /// Reads elements and their content until the root element closes, or with `level` elements open,
 /// until the entity ends.
-priv fn Parser.content(mut p: Parser, s: str, level: u64) fails { Error } {
+priv fn Parser.content(mut p: Parser, s: str, level: u64) fails { Error } requires p.limit <= s.len() {
     loop {
         if p.pos >= p.limit {
             if level > 0 {
@@ -880,11 +884,11 @@ priv fn Parser.content(mut p: Parser, s: str, level: u64) fails { Error } {
 }
 
 /// Reads a run of character data into the pending text.
-priv fn Parser.char_data(mut p: Parser, s: str) fails { Error } {
+priv fn Parser.char_data(mut p: Parser, s: str) fails { Error } requires p.limit <= s.len() && p.pos <= p.limit {
+    let limit = p.limit
     p.start_text()
     let i = p.pos
     let from = i
-    let limit = p.limit
     while i < limit {
         let b = s.byte(i)
         if b == '<' || b == '&' { break }
@@ -914,25 +918,26 @@ priv fn Parser.char_data(mut p: Parser, s: str) fails { Error } {
 }
 
 /// Reads `<![CDATA[ ... ]]>` into the pending text, or past it.
-priv fn Parser.cdata(mut p: Parser, s: str) fails { Error } {
+priv fn Parser.cdata(mut p: Parser, s: str) fails { Error } requires p.limit <= s.len() && p.pos <= p.limit && p.limit - p.pos >= 9 {
+    let limit = p.limit
     let i = p.pos + 9
     let from = i
     let body = i
     let text = ""
     loop {
-        if i >= p.limit {
+        if i >= limit {
             // expat's last token is the `]`, `]]` or CR the input ends in, else empty.
-            let at = p.limit
+            let at = limit
             if at > body && (s.byte(at - 1) == ']' || s.byte(at - 1) == '\r') { at -= 1 }
-            if at > body && at + 1 == p.limit && s.byte(at) == ']' && s.byte(at - 1) == ']' { at -= 1 }
+            if at > body && at + 1 == limit && s.byte(at) == ']' && s.byte(at - 1) == ']' { at -= 1 }
             fail p.fail_eof(s, at, "unclosed CDATA section")
         }
         let b = s.byte(i)
-        if b == ']' && i + 2 < p.limit && s.byte(i + 1) == ']' && s.byte(i + 2) == '>' { break }
+        if b == ']' && i + 2 < limit && s.byte(i + 1) == ']' && s.byte(i + 2) == '>' { break }
         if b == '\r' && !p.inside {
             text.push(s[from..i])
             text.push("\n")
-            if i + 1 < p.limit && s.byte(i + 1) == '\n' { i += 1 }
+            if i + 1 < limit && s.byte(i + 1) == '\n' { i += 1 }
             i += 1
             from = i
             continue
@@ -954,23 +959,24 @@ priv fn Parser.cdata(mut p: Parser, s: str) fails { Error } {
 }
 
 /// Reads an end tag and closes the open element.
-priv fn Parser.end_tag(mut p: Parser, s: str, level: u64) fails { Error } {
+priv fn Parser.end_tag(mut p: Parser, s: str, level: u64) fails { Error } requires p.limit <= s.len() && p.pos <= p.limit && p.limit - p.pos >= 2 {
+    let limit = p.limit
     let start = p.pos
     let name_at = start + 2
     // expat's scanEndTag does not check the name's colons: the tag only has to match.
     let lim = p.lim()
-    if name_at >= lim.limit { fail fail_eof(lim, s, start, "unclosed token") }
+    if name_at >= limit { fail fail_eof(lim, s, start, "unclosed token") }
     let (c0, l0) = char_at(s, name_at)
     if !name_start(p.latin1, c0) { fail error_at(s, name_at, invalid()) }
     let end = name_at + l0
-    while end < lim.limit {
+    while end < limit {
         let (c, l) = char_at(s, end)
         if !name_part(p.latin1, c) && c != ':' { break }
         end += l
     }
     p.pos = end
     let _ = p.skip_ws(s)
-    if p.pos >= p.limit { fail p.fail_eof(s, start, "unclosed token") }
+    if p.pos >= limit { fail p.fail_eof(s, start, "unclosed token") }
     if s.byte(p.pos) != '>' { fail error_at(s, p.pos, invalid()) }
     if p.open.len() == level { fail error_at(s, start, "asynchronous entity") }
     let top = p.open[p.open.len() - 1]
@@ -1018,7 +1024,7 @@ priv fn Parser.bind(mut p: Parser, s: str, start: u64, prefix: str, uri: str) fa
 }
 
 /// The colon in a name, or its end.
-priv fn colon(qname: str) -> u64 {
+priv fn colon(qname: str) -> u64 ensures { r => r <= qname.len() } {
     for i in 0..qname.len() { if qname.byte(i) == ':' { return i } }
     qname.len()
 }
@@ -1044,12 +1050,13 @@ priv fn Parser.resolve(mut p: Parser, s: str, start: u64, qname: str, attribute:
 }
 
 /// The name of an attribute as written.
-priv fn raw_name(s: str, decls: Vec<AttDecl>, a: RawAttr) -> view str {
+priv fn raw_name(s: str, decls: Vec<AttDecl>, a: RawAttr) -> view str requires a.at <= a.end && a.end <= s.len() {
     if a.decl is .Some(k) { decls[k].name } else { s[a.at..a.end] }
 }
 
 /// Reads a start tag and opens its element. Answers whether it was an empty-element tag.
-priv fn Parser.start_tag(mut p: Parser, s: str) -> bool fails { Error } {
+priv fn Parser.start_tag(mut p: Parser, s: str) -> bool fails { Error } requires p.limit <= s.len() && p.pos <= p.limit && p.limit - p.pos >= 2 {
+    let limit = p.limit
     let start = p.pos
     let lim = p.lim()
     let name_end = scan_qname(lim, s, start + 1, start)?
@@ -1064,18 +1071,18 @@ priv fn Parser.start_tag(mut p: Parser, s: str) -> bool fails { Error } {
     let empty = false
     loop {
         let had = false
-        while i < lim.limit && is_ws(s.byte(i)) {
+        while i < limit && is_ws(s.byte(i)) {
             i += 1
             had = true
         }
-        if i >= lim.limit { fail fail_eof(lim, s, start, "unclosed token") }
+        if i >= limit { fail fail_eof(lim, s, start, "unclosed token") }
         let b = s.byte(i)
         if b == '>' {
             i += 1
             break
         }
         if b == '/' {
-            if i + 1 >= lim.limit { fail fail_eof(lim, s, start, "unclosed token") }
+            if i + 1 >= limit { fail fail_eof(lim, s, start, "unclosed token") }
             if s.byte(i + 1) != '>' { fail error_at(s, i + 1, invalid()) }
             i += 2
             empty = true
@@ -1085,12 +1092,12 @@ priv fn Parser.start_tag(mut p: Parser, s: str) -> bool fails { Error } {
         let at = i
         let an_end = scan_qname(lim, s, i, start)?
         i = an_end
-        while i < lim.limit && is_ws(s.byte(i)) { i += 1 }
-        if i >= lim.limit { fail fail_eof(lim, s, start, "unclosed token") }
+        while i < limit && is_ws(s.byte(i)) { i += 1 }
+        if i >= limit { fail fail_eof(lim, s, start, "unclosed token") }
         if s.byte(i) != '=' { fail error_at(s, i, invalid()) }
         i += 1
-        while i < lim.limit && is_ws(s.byte(i)) { i += 1 }
-        if i >= lim.limit { fail fail_eof(lim, s, start, "unclosed token") }
+        while i < limit && is_ws(s.byte(i)) { i += 1 }
+        if i >= limit { fail fail_eof(lim, s, start, "unclosed token") }
         let q = s.byte(i)
         if q != '"' && q != '\'' { fail error_at(s, i, invalid()) }
         let value = p.doc.chars.len()
@@ -1174,7 +1181,7 @@ priv fn Parser.apply_decls(mut p: Parser, s: str, start: u64, qname: str) fails 
 }
 
 /// Reads what follows the root element: white space, comments and processing instructions.
-priv fn Parser.epilog(mut p: Parser, s: str) fails { Error } {
+priv fn Parser.epilog(mut p: Parser, s: str) fails { Error } requires p.limit <= s.len() {
     loop {
         let start = p.pos
         let t = p.prolog_tok(s, start)
@@ -1246,7 +1253,7 @@ priv fn Parser.starts_instance(p: Parser, c: u32) -> bool {
 
 /// The next prolog token at `at`, as expat's `prologTok`. Comments and processing instructions
 /// come back as `Comment` and `Pi` at `at`, for the caller to scan.
-priv fn Parser.prolog_tok(p: Parser, s: str, at: u64) -> Token {
+priv fn Parser.prolog_tok(p: Parser, s: str, at: u64) -> Token requires p.limit <= s.len() {
     let lim = p.limit
     if at >= lim { return p.at_end(.Eof) }
     let b = s.byte(at)
@@ -1350,7 +1357,7 @@ priv fn Parser.prolog_tok(p: Parser, s: str, at: u64) -> Token {
 }
 
 /// expat's `scanLit`, from just after the opening quote.
-priv fn Parser.scan_lit(p: Parser, s: str, at: u64, open: u8) -> Token {
+priv fn Parser.scan_lit(p: Parser, s: str, at: u64, open: u8) -> Token requires p.limit <= s.len() {
     let i = at
     while i < p.limit {
         let b = s.byte(i)
@@ -1371,7 +1378,7 @@ priv fn Parser.scan_lit(p: Parser, s: str, at: u64, open: u8) -> Token {
 }
 
 /// expat's `scanDecl`, from just after `<!`.
-priv fn Parser.scan_decl(p: Parser, s: str, start: u64, at: u64) -> Token {
+priv fn Parser.scan_decl(p: Parser, s: str, start: u64, at: u64) -> Token requires p.limit <= s.len() {
     let lim = p.limit
     if at >= lim { return p.at_end(.Partial) }
     let b = s.byte(at)
@@ -1401,7 +1408,7 @@ priv fn Parser.scan_decl(p: Parser, s: str, start: u64, at: u64) -> Token {
 }
 
 /// expat's `scanPercent`, from just after `%`.
-priv fn Parser.scan_percent(p: Parser, s: str, at: u64) -> Token {
+priv fn Parser.scan_percent(p: Parser, s: str, at: u64) -> Token requires p.limit <= s.len() {
     if at >= p.limit { return p.at_end(.Partial) }
     let b = s.byte(at)
     if is_ws(b) || b == '%' { return tok(.Percent, at) }
@@ -1418,7 +1425,7 @@ priv fn Parser.scan_percent(p: Parser, s: str, at: u64) -> Token {
 }
 
 /// expat's `scanPoundName`, from just after `#`.
-priv fn Parser.scan_pound_name(p: Parser, s: str, at: u64) -> Token {
+priv fn Parser.scan_pound_name(p: Parser, s: str, at: u64) -> Token requires p.limit <= s.len() {
     if at >= p.limit { return p.at_end(.Partial) }
     let (c, l) = char_at(s, at)
     if !name_start(p.latin1, c) { return tok(.Invalid, at) }
@@ -1436,7 +1443,7 @@ priv fn Parser.scan_pound_name(p: Parser, s: str, at: u64) -> Token {
 }
 
 /// expat's `XmlIsPublicId` over a literal token: the first character it refuses.
-priv fn public_id_bad(s: str, from: u64, to: u64) -> Option<u64> {
+priv fn public_id_bad(s: str, from: u64, to: u64) -> Option<u64> requires from < to && to <= s.len() {
     for i in from + 1..to - 1 {
         let b = s.byte(i)
         let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == ' ' || b == '\r' || b == '\n'
@@ -1462,7 +1469,7 @@ priv fn forbidden(e: EntityDecl) -> Error {
 
 /// Reads comments, processing instructions, white space and the DOCTYPE up to the root
 /// element, leaving `p.pos` at its `<`.
-priv fn Parser.prolog(mut p: Parser, s: str) fails { Error } {
+priv fn Parser.prolog(mut p: Parser, s: str) fails { Error } requires p.limit <= s.len() {
     let role: Role = .Prolog1
     let level: u64 = 0
     // The connector each open content-model group uses so far, `,` or `|`: expat refuses a mix.

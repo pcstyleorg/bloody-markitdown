@@ -33,7 +33,7 @@ priv enum Single { Utf8, Latin1, Ascii, Table }
 priv fn lower_ascii(s: str) -> str { std.text.ascii_lower_str(s) }
 
 /// Finds the XML declaration's encoding name in ASCII-compatible bytes, and where it starts.
-priv fn declared_encoding(data: [u8], from: u64) -> Option<(str, u64)> {
+priv fn declared_encoding(data: [u8], from: u64) -> Option<(str, u64)> requires from <= data.len() {
     let n = data.len()
     if n - from < 6 || data[from] != '<' || data[from + 1] != '?' || data[from + 2] != 'x' || data[from + 3] != 'm' || data[from + 4] != 'l' { return .None }
     let end = from + 5
@@ -102,7 +102,7 @@ priv fn codec_map(name: str) -> Vec<i64> fails { Error } {
 
 /// Decodes the whole input. An encoding pyexpat cannot use becomes `pending`, raised once the
 /// XML declaration naming it has been read.
-priv fn decode_input(data: [u8]) -> Decoded {
+priv fn decode_input(data: [u8]) -> Decoded ensures { r => r.start <= r.text.len() } {
     let n = data.len()
     // Alone, the first byte of a mark or of a UTF-16 character leaves expat waiting.
     if (n == 1 && (data[0] == 0 || data[0] == 0xFE || data[0] == 0xFF || data[0] == 0xEF)) || (n == 2 && data[0] == 0xEF && data[1] == 0xBB) { return Decoded { text: "", start: 0, bad_at: .None, utf16: "", half: true } }
@@ -174,7 +174,7 @@ priv fn decode_input(data: [u8]) -> Decoded {
 }
 
 /// Where the XML declaration at `from` ends, or `from` without a whole one.
-priv fn declaration_end(data: [u8], from: u64) -> u64 {
+priv fn declaration_end(data: [u8], from: u64) -> u64 requires from <= data.len() ensures { r => r >= from && r <= data.len() } {
     if !std.bytes.starts_with(data[from..], b"<?xml") { return from }
     let i = from + 5
     if i < data.len() && data[i] != '?' && !is_space(data[i]) { return from }
@@ -186,14 +186,14 @@ priv fn declaration_end(data: [u8], from: u64) -> u64 {
 }
 
 /// "encoding specified in XML declaration is incorrect", at the name, for input read as UTF-8.
-priv fn incorrect_encoding(data: [u8], at: u64) -> Error {
+priv fn incorrect_encoding(data: [u8], at: u64) -> Error requires at <= data.len() {
     let good = valid_prefix(data[..at])
     let text = std.text.from_utf8_slice(data[..good]) ?? ""
     error_at(text, text.len(), "encoding specified in XML declaration is incorrect")
 }
 
 /// The length of the longest valid UTF-8 prefix.
-priv fn valid_prefix(data: [u8]) -> u64 {
+priv fn valid_prefix(data: [u8]) -> u64 ensures { r => r <= data.len() } {
     let i: u64 = 0
     let n = data.len()
     while i < n {
@@ -217,13 +217,13 @@ priv fn valid_prefix(data: [u8]) -> u64 {
 
 /// Whether the bytes from `at` start a character the input ends inside, by expat's UTF-8 table,
 /// which counts on the lead byte alone.
-priv fn cut_off(data: [u8], at: u64) -> bool {
+priv fn cut_off(data: [u8], at: u64) -> bool requires at < data.len() {
     let b = data[at]
     let need: u64 = if b >= 0xC0 && b <= 0xDF { 2 } else if b >= 0xE0 && b <= 0xEF { 3 } else if b >= 0xF0 && b <= 0xF4 { 4 } else { return false }
     data.len() - at < need
 }
 
-priv fn decode_utf16(data: [u8], le: bool, bom: bool) -> Decoded {
+priv fn decode_utf16(data: [u8], le: bool, bom: bool) -> Decoded ensures { r => r.start <= r.text.len() } {
     let text = ""
     if bom { text.push_scalar(0xFEFF) }
     let bad: Option<u64> = .None
