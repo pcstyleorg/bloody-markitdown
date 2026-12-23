@@ -1,0 +1,48 @@
+namespace markitdown.ppt
+
+/// What the program prints for a file of `testdata/ppt`, or `<kind>: <message>`.
+priv fn printed(data: [u8]) -> str {
+    let r = convert(data) catch {
+        markitdown.core.Error.Failed { kind, message } => return "$kind: $message",
+        e => return std.text.show(e),
+    }
+    markitdown.core.normalize_output(r.markdown)
+}
+
+/// `testdata/ppt/gen.py` had the original convert the same decks as .pptx. `shapes` has a hidden slide,
+/// a group, a table with a merged cell, notes, fields of text in both encodings, and a second save.
+test "a deck reads as the same deck in a .pptx does" {
+    provide { std.sys.Host } {
+        for name in ["shapes", "footers"] {
+            let data = std.sys.Fs.read("testdata/ppt/$name.ppt")?
+            assert accepts(data)
+            assert printed(data) == std.sys.Fs.read_text("testdata/ppt/$name.ppt.md")?
+        }
+    }
+}
+
+test "PowerPoint 95 and encrypted presentations are refused" {
+    provide { std.sys.Host } {
+        let old = std.sys.Fs.read("testdata/ppt/version95.ppt")?
+        assert accepts(old)
+        assert printed(old) == "ValueError: PowerPoint 95 presentations are not supported"
+
+        let data = std.sys.Fs.read("testdata/ppt/footers.ppt")?
+        // The Current User stream is the first one in the file. Its token says whether the rest is encrypted.
+        let token = u32_at(data, 512 + 12)
+        assert token == 0xE391C05F
+        let changed: [u8; 4] = b"\xDF\xC4\xD1\xF3"
+        for i in 0..4 { data[512 + 12 + i] = changed[i] }
+        assert printed(data) == "ValueError: the presentation is encrypted"
+    }
+}
+
+test "only a compound file with a PowerPoint Document is accepted" {
+    provide { std.sys.Host } {
+        assert !accepts(b"")
+        assert !accepts(b"PowerPoint Document")
+        assert !accepts(std.sys.Fs.read("testdata/files/test.xls")?)
+        assert !accepts(std.sys.Fs.read("testdata/files/test_outlook_msg.msg")?)
+        assert !accepts(std.sys.Fs.read("testdata/files/test.pptx")?)
+    }
+}

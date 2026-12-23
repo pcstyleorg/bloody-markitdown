@@ -1,0 +1,232 @@
+namespace markitdown.ppt
+
+// The document: which objects the last save left in the stream, and the lists of slides (MS-PPT 2.1.2).
+
+/// A slide, master or notes page, as a SlideListWithTextContainer lists it.
+priv struct Page {
+    /// What other records call it.
+    id: u32
+    /// The body and type of its record.
+    record: Span
+    kind: u64
+    /// The texts of its placeholders.
+    texts: Vec<Text> = []
+}
+
+/// Where in its list the page called `id` is.
+@derive(Copy)
+priv struct Named { id: u32, index: u64 }
+
+priv struct Deck {
+    slides: Vec<Page> = []
+    notes: Vec<Page> = []
+    notes_index: Vec<Named> = []
+    masters: Vec<Master> = []
+    masters_index: Vec<Named> = []
+    slide_footers: Footers
+    notes_footers: Footers
+    first_number: u64
+    /// Whether title slides go without the date, number and footer.
+    bare_titles: bool = false
+    /// The identifiers of the films among the external objects, sorted.
+    films: Vec<u32> = []
+}
+
+priv fn bad(message: str) -> markitdown.core.Error { markitdown.core.failed("ValueError", message) }
+
+/// No object: an offset no record of a stream can have.
+priv const NOWHERE: u32 = 0xFFFFFFFF
+
+/// What a Current User stream holds for an encrypted presentation.
+priv const ENCRYPTED_TOKEN: u32 = 0xF3D1C4DF
+
+/// Whether a Current User stream is one that PowerPoint 97 or later wrote.
+priv fn is_current_user(user: [u8]) -> bool {
+    user.len() >= 20 && u16_at(user, 2) == RT_CURRENT_USER_ATOM
+}
+
+/// The record of the last save. The Current User stream says where it is. Without that, it is the
+/// last of its type among the records of the stream.
+priv fn last_edit(d: [u8], user: [u8]) -> Record fails { markitdown.core.Error } {
+    if is_current_user(user) {
+        let token = u32_at(user, 12)
+        if token == ENCRYPTED_TOKEN { fail bad("the presentation is encrypted") }
+        let at = u32_at(user, 16)
+        if edit_at(d, at) is .Some(r) { return r }
+    }
+    let found: Option<Record> = .None
+    let at: u64 = 0
+    while has_record(at, d.len()) {
+        let r = record_at(d, at, d.len())
+        if r.kind == RT_USER_EDIT_ATOM && size(r.body) >= 28 { found = .Some(r) }
+        at = r.body.end
+    }
+    let .Some(r) = found else { fail bad("not a PowerPoint 97 to 2003 presentation: it has no UserEditAtom") }
+    r
+}
+
+/// The UserEditAtom at `at`.
+priv fn edit_at(d: [u8], at: u32) -> Option<Record>
+    ensures { r => match r {
+        .Some(x) => holds(d, x.body) && size(x.body) >= 28,
+        .None => true,
+    } }
+{
+    let r = object_at(d, at) ?? return .None
+    if r.kind == RT_USER_EDIT_ATOM && size(r.body) >= 28 { .Some(r) } else { .None }
+}
+
+/// The record at an offset that the file gives.
+priv fn object_at(d: [u8], at: u32) -> Option<Record> {
+    let from = at.to_u64()
+    if from > d.len() || d.len() - from < HEADER { return .None }
+    .Some(record_at(d, from, d.len()))
+}
+
+/// Where each object is, by persist object identifier. Every save writes the objects that changed
+/// and their offsets, so the latest save that has an object is the one that counts.
+priv fn read_objects(d: [u8], last: Record, mut fuel: Fuel) -> Vec<u32> fails { markitdown.core.Error }
+    requires last.body.at <= last.body.end && last.body.end <= d.len() && size(last.body) >= 28
+{
+    let objects: Vec<u32> = []
+    let edit = last
+    loop {
+        spend(mut fuel, size(edit.body))?
+        if object_at(d, u32_at(d, edit.body.at + 12)) is .Some(r) && r.kind == RT_PERSIST_DIRECTORY_ATOM {
+            spend(mut fuel, size(r.body))?
+            add_directory(mut objects, d, r.body)
+        }
+        // An earlier save lies before this one.
+        let before = u32_at(d, edit.body.at + 8)
+        if before == 0 { return objects }
+        if before.to_u64() >= edit.body.at - HEADER { break }
+        let .Some(e) = edit_at(d, before) else { break }
+        edit = e
+    }
+    // The chain is broken. The directories that it does not reach are still in the stream.
+    let found: Vec<Span> = []
+    let at: u64 = 0
+    while has_record(at, edit.body.at) {
+        let r = record_at(d, at, edit.body.at)
+        if r.kind == RT_PERSIST_DIRECTORY_ATOM { found.push(r.body) }
+        at = r.body.end
+    }
+    while (try found.pop()).ok() is .Some(s) {
+        if holds(d, s) { add_directory(mut objects, d, s) }
+    }
+    objects
+}
+
+/// Reads one PersistDirectoryAtom: runs of offsets, each after a word with the first identifier in 20
+/// bits and the count in 12.
+priv fn add_directory(mut objects: Vec<u32>, d: [u8], s: Span) requires s.at <= s.end && s.end <= d.len() {
+    let at = s.at
+    while s.end - at >= 4 {
+        let word = u32_at(d, at)
+        at += 4
+        let id = (word & 0xFFFFF).to_u64()
+        for i in 0..(word >> 20).to_u64() {
+            if s.end - at < 4 { return }
+            while objects.len() <= id + i { objects.push(NOWHERE) }
+            if objects[id + i] == NOWHERE { objects[id + i] = u32_at(d, at) }
+            at += 4
+        }
+    }
+}
+
+/// The object with a persist object identifier.
+priv fn object(d: [u8], objects: [u32], id: u32) -> Option<Record> {
+    if id.to_u64() >= objects.len() { return .None }
+    object_at(d, objects[id.to_u64()])
+}
+
+priv fn read_deck(d: [u8], user: [u8], mut fuel: Fuel) -> Deck fails { markitdown.core.Error } {
+    let edit = last_edit(d, user)?
+    let objects = read_objects(d, edit, mut fuel)?
+    if size(edit.body) >= 32 && object(d, objects, u32_at(d, edit.body.at + 28)) is .Some(r) && r.kind == RT_CRYPT_SESSION {
+        fail bad("the presentation is encrypted")
+    }
+    let .Some(doc) = object(d, objects, u32_at(d, edit.body.at + 16)) else { fail bad("the presentation has no document") }
+    if doc.kind != RT_DOCUMENT { fail bad("the presentation has no document") }
+    spend(mut fuel, size(doc.body))?
+
+    let deck = Deck { slide_footers: Footers {}, notes_footers: Footers {}, first_number: 1 }
+    let masters: Vec<Page> = []
+    let at = doc.body.at
+    while has_record(at, doc.body.end) {
+        let r = record_at(d, at, doc.body.end)
+        match r.kind {
+            RT_DOCUMENT_ATOM if size(r.body) >= 40 => {
+                deck.first_number = u16_at(d, r.body.at + 32)
+                deck.bare_titles = d[r.body.at + 37] != 0
+            },
+            RT_EXTERNAL_OBJECT_LIST => deck.films = films_in(d, r.body),
+            RT_HEADERS_FOOTERS if r.instance == 3 => deck.slide_footers = footers_in(d, r.body),
+            RT_HEADERS_FOOTERS if r.instance == 4 => deck.notes_footers = footers_in(d, r.body),
+            RT_SLIDE_LIST_WITH_TEXT => match r.instance {
+                0 => read_pages(mut deck.slides, d, objects, r.body),
+                1 => read_pages(mut masters, d, objects, r.body),
+                2 => read_pages(mut deck.notes, d, objects, r.body),
+                _ => {},
+            },
+            _ => {},
+        }
+        at = r.body.end
+    }
+    for m in masters { deck.masters.push(read_master(d, m, mut fuel)?) }
+    deck.notes_index = index_of(deck.notes)
+    deck.masters_index = index_of(masters)
+    deck
+}
+
+/// The identifiers of the films in an ExObjListContainer.
+priv fn films_in(d: [u8], s: Span) -> Vec<u32> requires s.at <= s.end && s.end <= d.len() {
+    let films: Vec<u32> = []
+    let at = s.at
+    while has_record(at, s.end) {
+        let r = record_at(d, at, s.end)
+        if r.kind == RT_EXTERNAL_AVI_MOVIE || r.kind == RT_EXTERNAL_MCI_MOVIE {
+            let video = child(d, r.body, RT_EXTERNAL_VIDEO)
+            if video is .Some(v) && holds(d, v.body) && child(d, v.body, RT_EXTERNAL_MEDIA_ATOM) is .Some(m) && holds(d, m.body) && size(m.body) >= 4 {
+                films.push(u32_at(d, m.body.at))
+            }
+        }
+        at = r.body.end
+    }
+    films.sort()
+    films
+}
+
+/// Adds the pages of one SlideListWithTextContainer, with their texts.
+priv fn read_pages(mut pages: Vec<Page>, d: [u8], objects: [u32], s: Span) requires s.at <= s.end && s.end <= d.len() {
+    let at = s.at
+    while has_record(at, s.end) {
+        let r = record_at(d, at, s.end)
+        if r.kind == RT_SLIDE_PERSIST_ATOM && size(r.body) >= 16 {
+            let found = object(d, objects, u32_at(d, r.body.at))
+            pages.push(Page {
+                id: u32_at(d, r.body.at + 12)
+                record: if found is .Some(o) { o.body } else { Span {} }
+                kind: if found is .Some(o) { o.kind } else { 0 }
+            })
+        } else if !pages.is_empty() {
+            let last = pages.len() - 1
+            add_text_record(mut pages[last].texts, r)
+        }
+        at = r.body.end
+    }
+}
+
+/// The names of `pages`, sorted for `find_page`.
+priv fn index_of(pages: Vec<Page>) -> Vec<Named> {
+    let index: Vec<Named> = []
+    for i in 0..pages.len() { index.push(Named { id: pages[i].id, index: i }) }
+    index.sort_by { a, b => a.id.cmp(b.id) }
+    index
+}
+
+/// The page called `id`.
+priv fn find_page(index: [Named], id: u32) -> Option<u64> {
+    let at = std.slice.binary_search_by(index, { n => n.id.cmp(id) }) catch { NotFound { .. } => return .None }
+    .Some(index[at].index)
+}

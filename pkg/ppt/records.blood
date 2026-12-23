@@ -1,0 +1,108 @@
+namespace markitdown.ppt
+
+// Records (MS-PPT 2.3.1). A stream, and the body of each container record, is a row of records: a
+// header of 8 bytes, then as many bytes of body as the header says.
+
+priv const RT_DOCUMENT: u64 = 0x03E8
+priv const RT_DOCUMENT_ATOM: u64 = 0x03E9
+priv const RT_SLIDE: u64 = 0x03EE
+priv const RT_SLIDE_ATOM: u64 = 0x03EF
+priv const RT_NOTES: u64 = 0x03F0
+priv const RT_SLIDE_PERSIST_ATOM: u64 = 0x03F3
+priv const RT_EXTERNAL_OBJECT_LIST: u64 = 0x0409
+priv const RT_DRAWING: u64 = 0x040C
+priv const RT_EXTERNAL_OBJECT_REF_ATOM: u64 = 0x0BC1
+priv const RT_PLACEHOLDER_ATOM: u64 = 0x0BC3
+priv const RT_OUTLINE_TEXT_REF_ATOM: u64 = 0x0F9E
+priv const RT_TEXT_HEADER_ATOM: u64 = 0x0F9F
+priv const RT_TEXT_CHARS_ATOM: u64 = 0x0FA0
+priv const RT_TEXT_BYTES_ATOM: u64 = 0x0FA8
+priv const RT_CSTRING: u64 = 0x0FBA
+priv const RT_SLIDE_NUMBER_MC: u64 = 0x0FD8
+priv const RT_HEADERS_FOOTERS: u64 = 0x0FD9
+priv const RT_HEADERS_FOOTERS_ATOM: u64 = 0x0FDA
+priv const RT_SLIDE_LIST_WITH_TEXT: u64 = 0x0FF0
+priv const RT_USER_EDIT_ATOM: u64 = 0x0FF5
+priv const RT_CURRENT_USER_ATOM: u64 = 0x0FF6
+priv const RT_DATE_TIME_MC: u64 = 0x0FF7
+priv const RT_GENERIC_DATE_MC: u64 = 0x0FF8
+priv const RT_HEADER_MC: u64 = 0x0FF9
+priv const RT_FOOTER_MC: u64 = 0x0FFA
+priv const RT_EXTERNAL_MEDIA_ATOM: u64 = 0x1004
+priv const RT_EXTERNAL_VIDEO: u64 = 0x1005
+priv const RT_EXTERNAL_AVI_MOVIE: u64 = 0x1006
+priv const RT_EXTERNAL_MCI_MOVIE: u64 = 0x1007
+priv const RT_RTF_DATE_TIME_MC: u64 = 0x1015
+priv const RT_PERSIST_DIRECTORY_ATOM: u64 = 0x1772
+priv const RT_CRYPT_SESSION: u64 = 0x2F14
+priv const RT_DRAWING_CONTAINER: u64 = 0xF002
+priv const RT_GROUP_CONTAINER: u64 = 0xF003
+priv const RT_SHAPE_CONTAINER: u64 = 0xF004
+priv const RT_SHAPE_ATOM: u64 = 0xF00A
+priv const RT_OPTIONS: u64 = 0xF00B
+priv const RT_CLIENT_TEXTBOX: u64 = 0xF00D
+priv const RT_CHILD_ANCHOR: u64 = 0xF00F
+priv const RT_CLIENT_ANCHOR: u64 = 0xF010
+priv const RT_CLIENT_DATA: u64 = 0xF011
+priv const RT_SECONDARY_OPTIONS: u64 = 0xF121
+priv const RT_TERTIARY_OPTIONS: u64 = 0xF122
+
+/// A part of a stream, from `at` up to `end`.
+@derive(Copy, Eq, Show)
+priv struct Span {
+    at: u64 = 0
+    end: u64 = 0
+}
+
+/// One record. `body` leaves out the header.
+@derive(Copy, Eq, Show)
+priv struct Record {
+    kind: u64
+    instance: u64
+    body: Span
+}
+
+priv const HEADER: u64 = 8
+
+priv fn size(s: Span) -> u64 requires s.at <= s.end { s.end - s.at }
+
+/// Whether `s` is a part of `d`.
+priv fn holds(d: [u8], s: Span) -> bool { s.at <= s.end && s.end <= d.len() }
+
+priv fn u16_at(d: [u8], at: u64) -> u64 requires at <= d.len() && d.len() - at >= 2 {
+    d[at].to_u64() | (d[at + 1].to_u64() << 8)
+}
+
+priv fn u32_at(d: [u8], at: u64) -> u32 requires at <= d.len() && d.len() - at >= 4 {
+    d[at].to_u32() | (d[at + 1].to_u32() << 8) | (d[at + 2].to_u32() << 16) | (d[at + 3].to_u32() << 24)
+}
+
+priv fn i32_at(d: [u8], at: u64) -> i64 requires at <= d.len() && d.len() - at >= 4 { u32_at(d, at).to_i32().to_i64() }
+
+/// Whether a record's header fits between `at` and `end`.
+priv fn has_record(at: u64, end: u64) -> bool { at <= end && end - at >= HEADER }
+
+/// The record at `at`. One that says it is longer than what is left ends at `end`.
+priv fn record_at(d: [u8], at: u64, end: u64) -> Record
+    requires end <= d.len() && has_record(at, end)
+    ensures { r => r.body.at > at && r.body.at <= r.body.end && r.body.end <= end }
+{
+    let from = at + HEADER
+    let len = u32_at(d, at + 4).to_u64()
+    Record {
+        kind: u16_at(d, at + 2)
+        instance: u16_at(d, at) >> 4
+        body: Span { at: from, end: if len <= end - from { from + len } else { end } }
+    }
+}
+
+/// The first record of type `kind` directly in `s`.
+priv fn child(d: [u8], s: Span, kind: u64) -> Option<Record> requires s.at <= s.end && s.end <= d.len() {
+    let at = s.at
+    while has_record(at, s.end) {
+        let r = record_at(d, at, s.end)
+        if r.kind == kind { return .Some(r) }
+        at = r.body.end
+    }
+    .None
+}
