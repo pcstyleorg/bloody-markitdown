@@ -3,8 +3,8 @@
   python generate.py
 
 Each block starts with `== NAME MODE`. In the mode `images`, `_image_to_html` answers a line
-about the picture it was given. A failure is written as `!Exception: message`; the wording of XML
-errors is left out, because the parsers differ.
+about the picture it was given. A failure is written as `!Exception: message`; the wording of lxml's
+errors is left out, because the parser differs.
 """
 import io, pathlib, warnings, zlib
 
@@ -28,7 +28,7 @@ def run(converter, data):
         return converter.convert(io.BytesIO(data), StreamInfo(extension=".xlsx")).markdown
     except Exception as e:
         name = type(e).__name__
-        return f"!{name}" if name in ("ParseError", "XMLSyntaxError", "EntitiesForbidden") else f"!{name}: {e}"
+        return f"!{name}" if name == "XMLSyntaxError" else f"!{name}: {e}"
 
 
 out = ""

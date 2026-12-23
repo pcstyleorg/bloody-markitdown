@@ -26,7 +26,7 @@ priv fn described(data: [u8], info: markitdown.core.StreamInfo) -> Option<str> {
 priv fn outcome(result: Result<str, markitdown.core.Error>) -> str {
     match result {
         .Ok(text) => text.clone(),
-        .Err(.Failed { kind, message }) => if names_one_of(["ParseError", "XMLSyntaxError", "EntitiesForbidden"], kind) { "!$kind" } else { "!$kind: $message" },
+        .Err(.Failed { kind, message }) => if kind == "XMLSyntaxError" { "!$kind" } else { "!$kind: $message" },
         .Err(.Limit(message)) => "!Limit: $message",
         .Err(_) => "!other",
     }
@@ -51,7 +51,7 @@ test "workbooks convert as the original converts them" {
             assert "${head[0]} ${head[1]}\n$got" == "${head[0]} ${head[1]}\n$want"
             seen += 1
         }
-        assert seen == 70
+        assert seen == 80
     }
 }
 

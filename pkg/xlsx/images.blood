@@ -31,7 +31,7 @@ priv fn read_pictures(data: [u8], mut budget: markitdown.core.Budget) -> Picture
 
 /// `defusedxml.ElementTree.fromstring`.
 priv fn parse_tree(data: [u8]) -> markitdown.xmldom.Doc fails { markitdown.core.Error } {
-    markitdown.xmldom.parse(data) catch { e => fail tree_error(e.message) }
+    markitdown.xmldom.parse_with(data, markitdown.xmldom.Options.element_tree()) catch { e => fail tree_error(e) }
 }
 
 priv fn must_have(d: markitdown.xmldom.Doc, id: u64, name: str) -> str fails { markitdown.core.Error } {
