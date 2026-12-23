@@ -86,21 +86,12 @@ pub fn ascii85_decode(data: [u8]) -> Vec<u8> fails { markitdown.core.Error } {
             if count > 0 { fail py_error("ValueError", "z inside Ascii85 5-tuple") }
             out.push_u32_be(0)
         } else if !(c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 11) {
-            let message = "Non-Ascii85 digit found: "
-            message.push(latin1(c))
-            fail py_error("ValueError", message)
+            fail py_error("ValueError", "Non-Ascii85 digit found: ${latin1([c])}")
         }
     }
     let padding = 4 - count
     out.truncate(out.len() - std.num.min<u64>(padding, out.len()))
     out
-}
-
-/// The character with this code.
-priv fn latin1(c: u8) -> str {
-    let b: Vec<u8> = []
-    let _ = b.push_scalar(c.to_u32())
-    b.to_str() ?? ""
 }
 
 /// Strips `^\s*<?\s*~\s*` and `\s*~\s*>?\s*$`.
@@ -179,9 +170,8 @@ pub fn runlength_decode(data: [u8]) -> Vec<u8> fails { markitdown.core.Error } {
 /// machine does.
 priv const MAX_COLUMNS: i64 = 536_870_912
 
-/// `apply_tiff_predictor`.
-pub fn tiff_predictor(colors: i64, columns: i64, bits: i64, move data: Vec<u8>) -> Vec<u8> fails { markitdown.core.Error } {
-    if bits != 8 { fail py_error("PDFValueError", "Unsupported `bitspercomponent': $bits") }
+/// `apply_tiff_predictor` for components of 8 bits.
+pub fn tiff_predictor(colors: i64, columns: i64, move data: Vec<u8>) -> Vec<u8> fails { markitdown.core.Error } {
     let row = colors.saturating_mul(columns)
     if row == 0 { fail py_error("ValueError", "range() arg 3 must not be zero") }
     if row < 0 || data.is_empty() { return [] }
@@ -195,11 +185,10 @@ pub fn tiff_predictor(colors: i64, columns: i64, bits: i64, move data: Vec<u8>) 
     data
 }
 
-/// `apply_png_predictor`, with its quirks: the row above the first one is `columns` bytes long, not
-/// the length of a row, and a one bit pixel counts as zero bytes, which only `None` and `Up` rows
-/// survive.
+/// `apply_png_predictor` for components of 8 or 1 `bits`, with its quirks: the row above the first
+/// one is `columns` bytes long, not the length of a row, and a one bit pixel counts as zero bytes,
+/// which only `None` and `Up` rows survive.
 pub fn png_predictor(colors: i64, columns: i64, bits: i64, data: [u8]) -> Vec<u8> fails { markitdown.core.Error } {
-    if bits != 8 && bits != 1 { fail py_error("PDFValueError", "Unsupported `bitspercomponent': $bits") }
     if columns == std.i64.MAX || columns == -std.i64.MAX { fail py_error("OverflowError", "cannot fit 'int' into an index-sized integer") }
     if columns > MAX_COLUMNS { fail py_error("MemoryError", "") }
     let row = colors.saturating_mul(columns).saturating_mul(bits) >> 3

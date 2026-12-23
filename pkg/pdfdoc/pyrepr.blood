@@ -37,33 +37,43 @@ priv fn push_hex2(mut out: std.bytes.Bytes, c: u8) {
     out.push_byte(HEX[(c & 15).to_u64()])
 }
 
-/// `repr()` of a str. Characters above ASCII are taken to be printable.
-priv fn py_str(s: str) -> str {
+/// `repr()` of a str.
+pub fn py_str(s: str) -> str {
     let b: [u8] = s
     let quote: u8 = '\''
     if has_byte(b, '\'') && !has_byte(b, '"') { quote = '"' }
     let out = std.bytes.Bytes.with_capacity(b.len() + 2)
     out.push_byte(quote)
-    for c in b {
+    for c: u32 in s.chars() {
         if c == quote || c == '\\' {
             out.push_byte('\\')
-            out.push_byte(c)
+            out.push_byte(c.to_u8())
         } else if c == '\n' {
             out.push_str("\\n")
         } else if c == '\r' {
             out.push_str("\\r")
         } else if c == '\t' {
             out.push_str("\\t")
-        } else if c < 32 || c == 127 {
-            out.push_str("\\x")
-            push_hex2(mut out, c)
+        } else if c >= 32 && c != 127 && (c < 127 || is_printable(c)) {
+            out.push_str(std.text.from_scalar(c))
         } else {
-            out.push_byte(c)
+            let size: u32 = if c < 0x100 { 1 } else if c < 0x10000 { 2 } else { 4 }
+            out.push_str(if size == 1 { "\\x" } else if size == 2 { "\\u" } else { "\\U" })
+            for i in 0..size { push_hex2(mut out, (c >> (8 * (size - 1 - i))).to_u8()) }
         }
     }
     out.push_byte(quote)
     out.to_str() ?? ""
 }
+
+/// `str.isprintable` for a character above ASCII.
+priv fn is_printable(c: u32) -> bool {
+    let after = UNPRINTABLE[..].partition_point { r => r.0 <= c }
+    after == 0 || UNPRINTABLE[after - 1].1 < c
+}
+
+/// Whether a name's text stands for bytes that are not UTF-8 (see [[Token]]).
+pub fn is_bytes_name(name: str) -> bool { (name.starts_with("b'") || name.starts_with("b\"")) && name.contains("\\x") }
 
 /// `repr()` of a float.
 pub fn py_float(x: f64) -> str {
@@ -119,16 +129,19 @@ pub fn py_float(x: f64) -> str {
     "$sign${text[..e.to_u64()]}.${text[e.to_u64()..]}"
 }
 
-/// `repr()` of an object as pdfminer builds it. A keyword inside an array or dictionary is lost
-/// (see [[Obj]]), so it prints as `None`.
+/// `repr()` of a keyword.
+priv fn keyword_repr(s: str) -> str { "/${py_bytes(keyword_bytes(s))}" }
+
+/// `repr()` of an object as pdfminer builds it.
 pub fn Obj.py_repr(o: Obj) -> str {
     match o {
         .Null => "None",
         .Bool(b) => if b { "True" } else { "False" },
         .Int(n) => "$n",
+        .Big(s) => s.clone(),
         .Real(x) => py_float(x),
         .Str(b) => py_bytes(b),
-        .Name(s) => if s.starts_with("b'") || s.starts_with("b\"") { "/$s" } else { "/${py_str(s)}" },
+        .Name(s) => if is_bytes_name(s) { "/$s" } else { "/${py_str(s)}" },
         .Array(v) => {
             let out = "["
             for i in 0..v.len() {
@@ -143,7 +156,8 @@ pub fn Obj.py_repr(o: Obj) -> str {
             let id = match s.num { .Some(n) => "$n", .None => "None" }
             "<PDFStream($id): raw=${s.raw.len()}, ${s.dict.py_repr()}>"
         },
-        .Ref { num, .. } => "<PDFObjRef:${num.to_i64()}>",
+        .Ref { num, big, .. } => "<PDFObjRef:${big ?? "${num.to_i64()}"}>",
+        .Keyword(s) => keyword_repr(s),
     }
 }
 
@@ -161,11 +175,11 @@ pub fn Dict.py_repr(d: Dict) -> str {
 }
 
 /// The name of the Python type pdfminer uses for an object.
-priv fn py_type(o: Obj) -> str {
+pub fn Obj.py_type(o: Obj) -> str {
     match o {
         .Null => "NoneType",
         .Bool(_) => "bool",
-        .Int(_) => "int",
+        .Int(_) | .Big(_) => "int",
         .Real(_) => "float",
         .Str(_) => "bytes",
         .Name(_) => "PSLiteral",
@@ -173,6 +187,7 @@ priv fn py_type(o: Obj) -> str {
         .Dict(_) => "dict",
         .Stream(_) => "PDFStream",
         .Ref { .. } => "PDFObjRef",
+        .Keyword(_) => "PSKeyword",
     }
 }
 
@@ -200,13 +215,92 @@ priv fn py_int(b: [u8]) -> Option<i64> {
     .Some(if neg { -acc } else { acc })
 }
 
-/// `int(x)`, or `.None` where Python raises `TypeError` or `ValueError`: `safe_int`.
-priv fn safe_int(o: Obj) -> Option<i64> {
+/// `float(b)` for a bytes object. It allows whitespace around the number and single underscores
+/// between digits.
+pub fn float_text(b: [u8]) -> Option<f64> {
+    let (from, to) = strip_range(b, 0, b.len())
+    let text = std.bytes.Bytes.with_capacity(to - from)
+    for i in from..to {
+        if b[i] == '_' {
+            if i == from || i + 1 == to || !is_digit(b[i - 1]) || !is_digit(b[i + 1]) { return .None }
+        } else {
+            text.push_byte(b[i])
+        }
+    }
+    let x = std.num.parse_f64_bytes(text) catch { std.Malformed { .. } => return .None }
+    .Some(x)
+}
+
+/// The exception for `left op right` where Python cannot do that. Between two numbers only an integer
+/// that no float can hold is in the way.
+pub fn operand_error(left: Obj, op: str, right: Obj) -> markitdown.core.Error {
+    if is_number(left) && is_number(right) { return py_error("OverflowError", "int too large to convert to float") }
+    let (a, b) = (left.py_type(), right.py_type())
+    py_error("TypeError", match left {
+        .Str(_) if op == "+" => "can't concat $b to bytes",
+        .Array(_) if op == "+" => "can only concatenate list (not \"$b\") to list",
+        .Str(_) | .Array(_) if op == "*" => "can't multiply sequence by non-int of type '$b'",
+        _ => if op == "*" && right is .Str(_) | .Array(_) { "can't multiply sequence by non-int of type '$a'" } else { "unsupported operand type(s) for $op: '$a' and '$b'" },
+    })
+}
+
+priv fn is_number(o: Obj) -> bool { o is .Int(_) | .Big(_) | .Bool(_) | .Real(_) }
+
+/// The exception for `o[key]` with a name for a key, where `o` is not a dictionary or has no `key`.
+pub fn subscript_error(o: Obj, key: str) -> markitdown.core.Error {
     match o {
-        .Int(n) => .Some(n),
-        .Bool(b) => .Some(if b { 1 } else { 0 }),
-        .Real(x) => .Some(x.to_i64()),
-        .Str(b) => py_int(b),
+        .Dict(_) => py_error("KeyError", py_str(key)),
+        .Stream(s) => stream_key_error(s, key),
+        .Str(_) => py_error("TypeError", "byte indices must be integers or slices, not str"),
+        .Array(_) => py_error("TypeError", "list indices must be integers or slices, not str"),
+        _ => py_error("TypeError", "'${o.py_type()}' object is not subscriptable"),
+    }
+}
+
+/// The values of `(a, b, ..) = o` for `n` names, or the exception it raises.
+pub fn unpack(o: Obj, n: u64) -> Vec<Obj> fails { markitdown.core.Error } {
+    let v: Vec<Obj> = match o {
+        .Array(v) => v.clone(),
+        .Str(b) => [Obj.Int(c.to_i64()) for c in b],
+        .Dict(d) => [Obj.Str(std.bytes.of_str(e.0)) for e in d.entries],
+        // Python asks for the element 0.
+        .Stream(s) => fail stream_key_error(s, "0"),
+        _ => fail py_error("TypeError", "cannot unpack non-iterable ${o.py_type()} object"),
+    }
+    if v.len() > n { fail py_error("ValueError", "too many values to unpack (expected $n)") }
+    if v.len() < n { fail py_error("ValueError", "not enough values to unpack (expected $n, got ${v.len()})") }
+    v
+}
+
+/// `safe_int`: `int(x)` as an `Int` or a `Big`, or `.None` where Python raises `TypeError` or
+/// `ValueError`.
+priv fn safe_int(o: Obj) -> Option<Obj> fails { markitdown.core.Error } {
+    let digits: Vec<u8> = match o {
+        .Int(_) | .Big(_) => return .Some(o.clone()),
+        .Bool(b) => return .Some(.Int(if b { 1 } else { 0 })),
+        .Real(x) => {
+            if x.is_infinite() { fail py_error("OverflowError", "cannot convert float infinity to integer") }
+            if x.abs() < 9.0e18 { return .Some(.Int(x.to_i64())) }
+            std.bytes.of_str(std.text.fmt_f64_fixed(x, 0))
+        },
+        .Str(b) => {
+            if py_int(b).is_none() { return .None }
+            [c for c in b if is_digit(c) || c == '-']
+        },
+        _ => return .None,
+    }
+    match int_token(digits) {
+        .Some(.Int(n)) => .Some(.Int(n)),
+        .Some(.Big(s)) => .Some(.Big(s.clone())),
         _ => .None,
     }
+}
+
+/// What `int(s) % m` gives for the digits of a `Big`: never negative for a positive `m`.
+priv fn big_mod(s: str, m: i64) -> i64 {
+    let r: i64 = 0
+    for c in std.bytes.of_str(s) {
+        if c != '-' { r = (r * 10 + (c - '0').to_i64()) % m }
+    }
+    if s.starts_with("-") { (m - r) % m } else { r }
 }

@@ -2,7 +2,7 @@ namespace markitdown.pdfinterp
 
 // Each expression keeps the order of pdfminer's `utils.py`: another order can round differently.
 
-const IDENTITY: Matrix = Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 }
+const IDENTITY: Matrix = Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0, whole: true }
 
 /// `mult_matrix(m1, m0)`.
 priv fn mult_matrix(m1: Matrix, m0: Matrix) -> Matrix {
@@ -13,6 +13,7 @@ priv fn mult_matrix(m1: Matrix, m0: Matrix) -> Matrix {
         d: m0.b * m1.c + m0.d * m1.d
         e: m0.a * m1.e + m0.c * m1.f + m0.e
         f: m0.b * m1.e + m0.d * m1.f + m0.f
+        whole: m0.whole && m1.whole
     }
 }
 

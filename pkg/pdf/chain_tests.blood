@@ -88,5 +88,5 @@ priv fn check_cases() -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.M
 }
 
 test "made-up inputs and limits give the original's answers" {
-    provide { std.sys.SystemFs } { assert check_cases()? == 22 }
+    provide { std.sys.SystemFs } { assert check_cases()? == 23 }
 }

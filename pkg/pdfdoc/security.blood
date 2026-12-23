@@ -51,7 +51,7 @@ priv fn digest_md5(d: [u8]) -> Vec<u8> {
 
 /// `_initialize_password("")`: `param` is the resolved `/Encrypt` dictionary, `ids` the file's `/ID`.
 priv fn open_security(mut d: Document, ids: Vec<Obj>, param: Dict) -> Security fails { markitdown.core.Error } {
-    let filter = if param.has("Filter") { literal_name_of(param.get("Filter")) } else { "None" }
+    let filter = if param.has("Filter") { param.get("Filter").literal_name() } else { "None" }
     if filter != "Standard" { fail py_error("PDFEncryptionError", "Unknown filter: param=${param.py_repr()}") }
     let v = int_of(mut d, param, "V", 0)?
     if v != 1 && v != 2 && v != 4 && v != 5 { fail py_error("PDFEncryptionError", "Unknown algorithm: param=${param.py_repr()}") }
@@ -98,16 +98,16 @@ priv fn Document.crypt_method(mut d: Document, param: Dict, v: i64) -> Method fa
     for key in ["StmF", "StrF"] {
         if !param.has(key) { fail key_error(key) }
     }
-    let name = literal_name_of(param.get("StmF"))
-    if name != literal_name_of(param.get("StrF")) { fail py_error("PDFEncryptionError", "Unsupported crypt filter: param=${param.py_repr()}") }
+    let name = param.get("StmF").literal_name()
+    if name != param.get("StrF").literal_name() { fail py_error("PDFEncryptionError", "Unsupported crypt filter: param=${param.py_repr()}") }
     let found: Option<Method> = .None
     for e in filters.entries {
         let cfm = match e.1 {
             .Dict(f) => {
                 if !f.has("CFM") { fail key_error("CFM") }
-                literal_name_of(f.get("CFM"))
+                f.get("CFM").literal_name()
             },
-            o => fail py_error("TypeError", "'${py_type(o)}' object is not subscriptable"),
+            o => fail subscript_error(o, "CFM"),
         }
         let method: Method = match cfm {
             "V2" if v == 4 => .Rc4,
@@ -243,7 +243,7 @@ priv fn password_hash(revision: i64, salt: [u8], vector: [u8]) -> Vec<u8> fails 
 priv fn decrypt(s: Security, num: i64, generation: i64, data: [u8], attrs: Option<view Dict>) -> Vec<u8> fails { markitdown.core.Error } {
     let copy: Vec<u8> = []
     if !s.metadata && attrs is .Some(a) {
-        if a.has("Type") && literal_name_of(a.get("Type")) == "Metadata" {
+        if a.has("Type") && a.get("Type").literal_name() == "Metadata" {
             copy.push_bytes(data)
             return copy
         }

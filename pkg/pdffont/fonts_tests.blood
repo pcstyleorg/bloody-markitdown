@@ -22,6 +22,10 @@ priv fn describe_font(mut doc: markitdown.pdfdoc.Document, num: u64, shown: [u8]
             out.push("-")
         }
         out.push(" ")
+        if g.fault is .Some(e) {
+            if e is .Failed { message, .. } { out.push("$message\n") }
+            continue
+        }
         out.push_f64_shortest(g.width + 0.0)
         if g.disp is .Some(d) {
             out.push(" ")
@@ -45,7 +49,7 @@ test "every kind of font loads as in pdfminer" {
         let doc = markitdown.pdfdoc.open(std.sys.Fs.read("pkg/pdffont/testdata/fonts.pdf")?)?
         let expected = std.sys.Fs.read_text("pkg/pdffont/testdata/fonts.txt")?
         let fonts = expected.split("font ")
-        assert fonts.len() == 17
+        assert fonts.len() == 18
         for i in 1..fonts.len() {
             let head = fonts[i].lines()[0].split(" ")
             let shown = std.text.from_hex(head[1])?

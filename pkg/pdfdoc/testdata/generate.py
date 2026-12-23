@@ -34,9 +34,7 @@ PDFStream.__init__ = init
 
 
 def show(o):
-    if o is None or isinstance(o, PSKeyword):
-        return "None"
-    if isinstance(o, PSLiteral):
+    if isinstance(o, (PSKeyword, PSLiteral)):
         return "/" + repr(o.name)
     if isinstance(o, (list, tuple)):
         return "[" + ", ".join(map(show, o)) + "]"
@@ -242,6 +240,26 @@ def page_tree(more=b""):
     return f.data
 
 
+def odd_values():
+    """Keywords where values belong, names and keywords that are not UTF-8, and integers past 64 bits."""
+    f = File()
+    for num, body in enumerate(
+        [
+            CATALOG, PAGES, PAGE, stream(b"q"),
+            b"[foo \xb3 \xc3\xa9 /\xb3 /\xc2\xad /\xc3\xa9 /b'x]",
+            b"[9223372036854775807 9223372036854775808 -0099999999999999999999 +99999999999999999999 99999999999999999999 0 R]",
+            b"<</A foo/B null/\xff 1/A \xb3>>",
+            b"<</A \xb3 0/B 99999999999999999999>>",
+            stream(b"x", b"/Filter 99999999999999999999"),
+            stream(b"x", b"/Filter \xb3"),
+        ],
+        1,
+    ):
+        f.add(num, body)
+    f.all()
+    return f.data
+
+
 def no_page_tree():
     """Without a usable `/Pages`, pdfminer looks at every object."""
     f = File()
@@ -345,6 +363,7 @@ FILES = {
     "lengths": lengths(),
     "page_tree": page_tree(),
     "page_box_error": page_tree(b" 13 0 R"),
+    "odd_values": odd_values(),
     "no_page_tree": no_page_tree(),
     "filters": filters(),
     "not_a_pdf": b"Just some text.\n",

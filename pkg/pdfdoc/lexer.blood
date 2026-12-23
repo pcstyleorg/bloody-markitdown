@@ -5,13 +5,16 @@ namespace markitdown.pdfdoc
 @derive(Eq, Show)
 pub enum Token {
     Int(i64)
+    /// An integer that does not fit an `i64`, as Python prints it.
+    Big(str)
     Real(f64)
     Bool(bool)
     Str(Vec<u8>)
     /// Without its slash, with `#xx` resolved. A name that is not UTF-8 is written the way Python
     /// prints the bytes, `b'\xff'`, because that is what pdfminer's `literal_name` makes of it.
     Name(str)
-    /// Bytes that are not UTF-8 become U+FFFD.
+    /// One character per byte, as in Latin-1: a keyword can be any bytes, and pdfminer's messages show
+    /// them. [[keyword_name]] reads it as UTF-8.
     Keyword(str)
 }
 
@@ -384,13 +387,20 @@ priv fn int_token(text: [u8]) -> Option<Token> {
     if from == text.len() || text.len() - from > MAX_INT_DIGITS { return .None }
     let acc: u64 = 0
     for c in text[from..] {
-        // Python's integers have no limit. Past 64 bits the value becomes a `Real`.
-        if acc > 922_337_203_685_477_580 { return real_token(text) }
+        if acc > 922_337_203_685_477_580 { return .Some(big_token(text)) }
         acc = acc * 10 + (c - '0').to_u64()
     }
-    if acc > std.i64.MAX.to_u64() { return real_token(text) }
+    if acc > std.i64.MAX.to_u64() { return .Some(big_token(text)) }
     let n = acc.to_i64()
     .Some(.Int(if text[0] == '-' { -n } else { n }))
+}
+
+/// The number without a plus sign and leading zeros. It is not zero.
+priv fn big_token(text: [u8]) -> Token {
+    let from: u64 = if text[0] == '-' || text[0] == '+' { 1 } else { 0 }
+    while from + 1 < text.len() && text[from] == '0' { from += 1 }
+    let digits = std.bytes.to_str(text[from..]) ?? ""
+    .Big(if text[0] == '-' { "-$digits" } else { digits })
 }
 
 /// Powers of ten that a double holds exactly.
@@ -430,12 +440,45 @@ priv fn real_token(text: [u8]) -> Option<Token> {
 }
 
 priv fn keyword_token(text: [u8]) -> Token {
-    let s = std.bytes.to_str(text) catch {
-        std.Malformed { .. } => return .Keyword(std.text.from_utf8_lossy(text)),
-    }
+    let s = latin1(text)
     if s == "true" { return .Bool(true) }
     if s == "false" { return .Bool(false) }
     .Keyword(s)
+}
+
+/// The bytes as characters of the same number.
+priv fn latin1(b: [u8]) -> str {
+    let s = std.bytes.to_str(b) ?? ""
+    if s.len() == b.len() && std.text.is_ascii(s) { return s }
+    let out = ""
+    for c in b { out.push_scalar(c.to_u32()) }
+    out
+}
+
+/// The bytes of a [[Token]]'s keyword.
+priv fn keyword_bytes(s: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(s.len())
+    for c: u32 in s.chars() { out.push_byte(c.to_u8()) }
+    out
+}
+
+/// `keyword_name`: a [[Token]]'s keyword read as UTF-8, without the bytes that do not decode.
+pub fn keyword_name(s: str) -> str {
+    if std.text.is_ascii(s) { return s.clone() }
+    let b = keyword_bytes(s)
+    let out = ""
+    let i: u64 = 0
+    while i < b.len() {
+        let next = std.bytes.decode_utf8_at(b, i) catch {
+            std.Malformed { .. } => {
+                i += 1
+                continue
+            },
+        }
+        out.push_scalar(next.c)
+        i += next.len
+    }
+    out
 }
 
 priv fn name_text(text: [u8]) -> str {

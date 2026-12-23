@@ -30,9 +30,8 @@ pub fn ContentParser.from_data(move data: Vec<u8>) -> ContentParser {
 }
 
 /// The next operand or operator, or `.None` at the end. An inline image is a stream, whose
-/// dictionary has the keys as written, followed by the operator `EI`. An operator loses the bytes
-/// that are not UTF-8, as `keyword_name` drops them. What an unclosed array or dictionary held at
-/// the end is lost.
+/// dictionary has the keys as written, followed by the operator `EI`. What an unclosed array or
+/// dictionary held at the end is lost.
 pub fn ContentParser.next(mut p: ContentParser, mut d: Document) -> Option<Val> fails { markitdown.core.Error } {
     loop {
         if p.ready.try_pop() is .Some(v) { return .Some(move v) }
@@ -49,7 +48,7 @@ pub fn ContentParser.next(mut p: ContentParser, mut d: Document) -> Option<Val> 
                 } else if kw == "ID" {
                     p.inline_image(mut d)?
                 } else {
-                    p.parser.push(.Keyword(if kw.contains("\u{FFFD}") { kw.replace("\u{FFFD}", "") } else { move kw }))
+                    p.parser.push(.Keyword(move kw))
                 }
             },
             .None => {},
@@ -117,9 +116,7 @@ priv fn ContentParser.inline_image(mut p: ContentParser, mut d: Document) fails 
             false
         },
         .Some(.Dict(_)) => fail py_error("KeyError", "0"),
-        // `null` is a keyword like any other in a content stream.
-        .Some(.Null) => fail py_error("TypeError", "'PSKeyword' object is not subscriptable"),
-        .Some(o) => fail py_error("TypeError", "'${py_type(o)}' object is not subscriptable"),
+        .Some(o) => fail py_error("TypeError", "'${o.py_type()}' object is not subscriptable"),
         .None => false,
     }
     let target: [u8; 2] = if ascii85 { b"~>" } else { b"EI" }

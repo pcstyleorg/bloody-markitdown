@@ -16,16 +16,16 @@ priv fn predefined(name: str) -> Option<ColorSpace> {
 /// `get_colorspace`: the space that an entry of the `ColorSpace` resources names, or `.None` when
 /// pdfminer ignores the entry.
 priv fn color_space(mut doc: markitdown.pdfdoc.Document, spec: markitdown.pdfdoc.Obj) -> Option<ColorSpace> fails { markitdown.core.Error } {
-    let .Array(parts) = spec else { return predefined(literal_name(spec)) }
+    let .Array(parts) = spec else { return predefined(spec.literal_name()) }
     if parts.is_empty() { fail markitdown.core.failed("IndexError", "list index out of range") }
-    let name = literal_name(parts[0])
+    let name = parts[0].literal_name()
     if parts.len() >= 2 && name == "ICCBased" {
-        let profile = doc.try_resolve(parts[1])?
-        if profile is .Stream(s) {
-            if s.dict.has("N") { return .Some(ColorSpace { name, n: s.dict.get("N") }) }
+        let profile: markitdown.pdfdoc.Stream = match move doc.try_resolve(parts[1])? {
+            .Stream(s) => s,
+            _ => markitdown.pdfdoc.Stream { dict: markitdown.pdfdoc.Dict { entries: [] }, raw: [] },
         }
-        let id = if profile is .Stream(_) { object_name(parts[1]) } else { "None" }
-        fail markitdown.core.failed("PDFKeyError", "\"PDF stream object $id does not have attribute 'N'\"")
+        if !profile.dict.has("N") { fail markitdown.pdfdoc.stream_key_error(profile, "N") }
+        return .Some(ColorSpace { name, n: profile.dict.get("N") })
     }
     if parts.len() >= 2 && name == "DeviceN" {
         let n = doc.list_value(parts[1])?.len()
@@ -34,19 +34,16 @@ priv fn color_space(mut doc: markitdown.pdfdoc.Document, spec: markitdown.pdfdoc
     predefined(name)
 }
 
-priv fn object_name(o: markitdown.pdfdoc.Obj) -> str {
-    if o is .Ref { num, .. } { "$num" } else { "None" }
-}
-
 /// `do_SCN` and `do_scn`: takes the space's number of operands and answers the color they make, or
 /// `.None` when the color stays as it was.
 priv fn scn(cs: ColorSpace, mut args: Vec<markitdown.pdfdoc.Obj>) -> Option<Color> fails { markitdown.core.Error } {
     let n: i64 = match cs.n {
         .Int(n) => n,
+        .Big(s) => if s.starts_with("-") { -std.i64.MAX } else { std.i64.MAX },
         .Bool(b) => if b { 1 } else { 0 },
         .Real(x) if x == 0.0 => 0,
         .Real(_) => fail markitdown.core.failed("TypeError", "slice indices must be integers or None or have an __index__ method"),
-        _ => fail markitdown.core.failed("TypeError", "bad operand type for unary -: '${type_name(cs.n)}'"),
+        _ => fail markitdown.core.failed("TypeError", "bad operand type for unary -: '${cs.n.py_type()}'"),
     }
     // Python's `argstack[-n:]`, which for a negative count leaves out the first operands.
     let have = args.len().to_i64()

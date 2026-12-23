@@ -25,9 +25,29 @@ pub struct CidCodes {
     priv split: CidSplit
     priv text: CidText
     priv widths: Pages<Option<f64>>
-    priv default_width: f64
-    /// A vertical font's displacements and the default y displacement.
-    priv disps: Option<(Pages<Option<(Option<f64>, f64)>>, f64)>
+    /// Numbers in every sound font. pdfminer looks at the type only when it places a character.
+    priv default_width: markitdown.pdfdoc.Obj
+    /// A vertical font's displacements.
+    priv disps: Option<Disps>
+}
+
+/// Where a vertical font puts its characters: `disps` and `default_disp`.
+@derive(Show)
+priv struct Disps {
+    places: Pages<Place>
+    /// What pdfminer raises for the places that are not numbers.
+    faults: Vec<markitdown.core.Error>
+    /// The y displacement of the other characters.
+    default_y: markitdown.pdfdoc.Obj
+}
+
+@derive(Copy, Show)
+priv enum Place {
+    Default
+    /// The x displacement, `.None` for the default, and the y displacement.
+    At(Option<f64>, f64)
+    /// An index into `faults`.
+    Fault(u64)
 }
 
 priv fn CidCodes.glyph(c: CidCodes, cid: u64) -> Glyph {
@@ -36,11 +56,23 @@ priv fn CidCodes.glyph(c: CidCodes, cid: u64) -> Glyph {
         .Identity => .Some(if cid >= 0xD800 && cid < 0xE000 { "?" } else { std.text.from_scalar(cid.to_u32()) }),
         .Map(map) => unicode_of(map, cid),
     }
-    let disp: Option<(Option<f64>, f64)> = match c.disps {
-        .None => .None,
-        .Some(d) => .Some(page_get(d.0, cid) ?? (Option<f64>.None, d.1)),
+    let fault: Option<markitdown.core.Error> = .None
+    let width = page_get(c.widths, cid)
+    if width.is_none() { width = markitdown.pdfdoc.number_of(c.default_width) }
+    if width.is_none() { fault = .Some(markitdown.pdfdoc.operand_error(c.default_width, "*", .Real(0.001))) }
+    let disp: Option<(Option<f64>, f64)> = .None
+    if c.disps is .Some(d) {
+        match page_get(d.places, cid) {
+            .At(x, y) => { disp = .Some((x, y)) },
+            .Fault(i) => { if fault.is_none() { fault = .Some(d.faults[i].clone()) } },
+            .Default => {
+                let y = markitdown.pdfdoc.number_of(d.default_y)
+                if y.is_none() && fault.is_none() { fault = .Some(markitdown.pdfdoc.operand_error(.Int(1000), "-", d.default_y)) }
+                disp = .Some((Option<f64>.None, y ?? 0.0))
+            },
+        }
     }
-    Glyph { cid, text, width: (page_get(c.widths, cid) ?? c.default_width) * 0.001, disp }
+    Glyph { cid, text, width: (width ?? 0.0) * 0.001, disp, fault }
 }
 
 /// The first `limit` glyphs of `bytes`.
@@ -70,7 +102,7 @@ priv fn load_cid(mut doc: markitdown.pdfdoc.Document, spec: markitdown.pdfdoc.Di
             text = .Map(parse_to_unicode(doc.stream_data(s)?)?)
         } else {
             if !present(spec, "Encoding") { fail missing("Encoding") }
-            let named = says_identity(spec.get("ToUnicode"), 0) || says_identity(spec.get("Encoding"), 0)
+            let named = spec.get("ToUnicode").literal_name().contains("Identity") || spec.get("Encoding").literal_name().contains("Identity")
             if named || ordering.contains("Identity") { text = .Identity }
         }
     } else if coding == "Adobe-Identity" || coding == "Adobe-UCS" {
@@ -82,25 +114,23 @@ priv fn load_cid(mut doc: markitdown.pdfdoc.Document, spec: markitdown.pdfdoc.Di
     }
 
     let widths: Pages<Option<f64>> = new_pages(Option<f64>.None)
-    let default_width: f64 = 1000.0
-    let disps: Option<(Pages<Option<(Option<f64>, f64)>>, f64)> = .None
+    let default_width: markitdown.pdfdoc.Obj = .Int(1000)
+    let disps: Option<Disps> = .None
     if vertical {
-        let places: Pages<Option<(Option<f64>, f64)>> = new_pages(Option<(Option<f64>, f64)>.None)
-        vertical_metrics(mut doc, list_value(mut doc, spec, "W2"), mut widths, mut places)?
-        let default_y: f64 = 880.0
-        default_width = -1000.0
+        let d = Disps { places: new_pages(Place.Default), faults: [], default_y: .Int(880) }
+        vertical_metrics(mut doc, list_value(mut doc, spec, "W2"), mut widths, mut d)?
+        default_width = .Int(-1000)
         if present(spec, "DW2") {
-            let .Array(pair) = doc.lookup(spec, "DW2") else { fail markitdown.core.failed("TypeError", "cannot unpack non-iterable object") }
-            if pair.len() != 2 { fail markitdown.core.failed("ValueError", "expected 2 values to unpack") }
-            default_y = number(pair[0]) ?? 0.0
-            default_width = number(doc.resolve(pair[1])) ?? 0.0
+            let pair = markitdown.pdfdoc.unpack(doc.lookup(spec, "DW2"), 2)?
+            d.default_y = pair[0].clone()
+            default_width = doc.resolve(pair[1])
         }
-        disps = .Some((places, default_y))
+        disps = .Some(move d)
     } else {
         horizontal_widths(mut doc, list_value(mut doc, spec, "W"), mut widths)?
-        if present(spec, "DW") { default_width = num_value(mut doc, spec, "DW") }
+        if present(spec, "DW") { default_width = doc.lookup(spec, "DW") }
     }
-    let d = descriptor(mut doc, dict)
+    let d = descriptor(mut doc, dict)?
     Font {
         name: d.name.clone()
         vertical
@@ -114,9 +144,8 @@ priv fn load_cid(mut doc: markitdown.pdfdoc.Document, spec: markitdown.pdfdoc.Di
 /// `resolve1(cidsysteminfo.get(key, b"unknown")).decode("latin1")`.
 priv fn system_name(mut doc: markitdown.pdfdoc.Document, info: markitdown.pdfdoc.Dict, key: str) -> str fails { markitdown.core.Error } {
     if !present(info, key) { return "unknown" }
-    let .Str(b) = doc.lookup(info, key) else {
-        fail markitdown.core.failed("AttributeError", "the $key of a CIDSystemInfo has no attribute 'decode'")
-    }
+    let o = doc.lookup(info, key)
+    let .Str(b) = o else { fail markitdown.core.failed("AttributeError", "'${o.py_type()}' object has no attribute 'decode'") }
     let out = ""
     for x in b { out.push_scalar(x.to_u32()) }
     out
@@ -125,41 +154,20 @@ priv fn system_name(mut doc: markitdown.pdfdoc.Document, info: markitdown.pdfdoc
 /// `_get_cmap_name`. An embedded CMap counts only by the predefined one it names: pdfminer does
 /// not read its contents.
 priv fn cmap_name(spec: markitdown.pdfdoc.Dict) -> str fails { markitdown.core.Error } {
+    if !present(spec, "Encoding") { return "unknown" }
     let name = match spec.get("Encoding") {
-        .Null => "unknown",
         .Name(n) => n.clone(),
+        // A keyword has a name too, but not one that a CMap has.
+        .Keyword(_) => "unknown",
         .Dict(d) => literal(d.get("CMapName")),
         .Stream(s) => literal(s.dict.get("CMapName")),
-        _ => fail markitdown.core.failed("TypeError", "the Encoding of a CID font is not subscriptable"),
+        o => fail markitdown.pdfdoc.subscript_error(o, "CMapName"),
     }
     match name {
         "DLIdent-H" => "Identity-H",
         "DLIdent-V" => "Identity-V",
         _ => name,
     }
-}
-
-/// `"Identity" in literal_name(o)`: Python prints what is not a name, with everything inside it.
-priv fn says_identity(o: markitdown.pdfdoc.Obj, depth: u64) -> bool {
-    if depth > 100 { return false }
-    match o {
-        .Name(n) => n.contains("Identity"),
-        .Str(b) => std.text.from_utf8_lossy(b).contains("Identity"),
-        .Array(items) => {
-            for x in items { if says_identity(x, depth + 1) { return true } }
-            false
-        },
-        .Dict(d) => dict_says_identity(d, depth),
-        .Stream(s) => dict_says_identity(s.dict, depth),
-        _ => false,
-    }
-}
-
-priv fn dict_says_identity(d: markitdown.pdfdoc.Dict, depth: u64) -> bool {
-    for e in d.entries {
-        if e.0.contains("Identity") || says_identity(e.1, depth + 1) { return true }
-    }
-    false
 }
 
 /// The id a `W` or `W2` list starts at. A whole number written with a point is the same key.
@@ -175,17 +183,20 @@ priv fn first_id(r: Vec<markitdown.pdfdoc.Obj>) -> Option<i64> {
 priv fn horizontal_widths(mut doc: markitdown.pdfdoc.Document, items: Vec<markitdown.pdfdoc.Obj>, mut widths: Pages<Option<f64>>) fails { markitdown.core.Error } {
     let pending: Vec<markitdown.pdfdoc.Obj> = []
     let writes: u64 = 0
-    for item in items {
-        let v = doc.resolve(item)
+    // pdfminer follows the references in the lists after those to the lists.
+    let resolved = [doc.resolve(item) for item in items]
+    for v in resolved {
         if v is .Array(list) {
-            if first_id(pending) is .Some(first) {
+            if !pending.is_empty() {
+                let first = first_id(pending) ?? CID_LIMIT.to_i64()
                 for i in 0..list.len() {
-                    if usable(first, i) is .Some(cid) { page_set(mut widths, cid, float(doc.resolve(list[i]))) }
+                    let w = float(doc.resolve_all(list[i]))
+                    if usable(first, i) is .Some(cid) { page_set(mut widths, cid, w) }
                 }
             }
             pending = []
         } else if number(v) is .Some(_) {
-            pending.push(move v)
+            pending.push(v.clone())
             if pending.len() == 3 {
                 if integer(pending[0]) is .Some(first) {
                     if integer(pending[1]) is .Some(last) {
@@ -205,17 +216,20 @@ priv fn vertical_metrics(
     mut doc: markitdown.pdfdoc.Document,
     items: Vec<markitdown.pdfdoc.Obj>,
     mut widths: Pages<Option<f64>>,
-    mut places: Pages<Option<(Option<f64>, f64)>>,
+    mut disps: Disps,
 ) fails { markitdown.core.Error } {
     let pending: Vec<markitdown.pdfdoc.Obj> = []
     let writes: u64 = 0
     for v in items {
         if v is .Array(list) {
-            if first_id(pending) is .Some(first) {
+            if !pending.is_empty() {
+                let first = first_id(pending) ?? CID_LIMIT.to_i64()
                 for i in 0..list.len() / 3 {
+                    let w = float(doc.resolve_all(list[i * 3]))
                     if usable(first, i) is .Some(cid) {
-                        page_set(mut widths, cid, float(doc.resolve(list[i * 3])))
-                        page_set(mut places, cid, .Some((number(list[i * 3 + 1]), number(list[i * 3 + 2]) ?? 0.0)))
+                        page_set(mut widths, cid, w)
+                        let place = displacement(mut disps, list[i * 3 + 1], list[i * 3 + 2])
+                        page_set(mut disps.places, cid, place)
                     }
                 }
             }
@@ -226,16 +240,28 @@ priv fn vertical_metrics(
                 let .Some(first) = integer(pending[0]) else { fail not_an_index() }
                 let .Some(last) = integer(pending[1]) else { fail not_an_index() }
                 let w = number(pending[2])
-                let place = (number(pending[3]), number(pending[4]) ?? 0.0)
+                let place = displacement(mut disps, pending[3], pending[4])
                 let (from, to) = usable_range(first, last, mut writes)?
                 for cid in from..to {
                     page_set(mut widths, cid, w)
-                    page_set(mut places, cid, .Some(place))
+                    page_set(mut disps.places, cid, place)
                 }
                 pending = []
             }
         }
     }
+}
+
+/// A displacement, or the exception that `LTChar` raises when it calculates with one.
+priv fn displacement(mut disps: Disps, x: markitdown.pdfdoc.Obj, y: markitdown.pdfdoc.Obj) -> Place {
+    if number(x).is_none() && !(x is .Null) {
+        disps.faults.push(markitdown.pdfdoc.operand_error(x, "*", .Real(1.0)))
+    } else if number(y) is .Some(vy) {
+        return .At(number(x), vy)
+    } else {
+        disps.faults.push(markitdown.pdfdoc.operand_error(.Int(1000), "-", y))
+    }
+    .Fault(disps.faults.len() - 1)
 }
 
 priv fn not_an_index() -> markitdown.core.Error {

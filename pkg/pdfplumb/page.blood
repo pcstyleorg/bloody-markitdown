@@ -111,10 +111,14 @@ priv fn number(o: markitdown.pdfdoc.Obj) -> Option<f64> {
     }
 }
 
-/// The first four numbers under `key`. Numbers after them are ignored. A string fails too, though
-/// Python would take its bytes for numbers.
+/// The first four numbers under `key`. Numbers after them are ignored.
 priv fn raw_box(mut doc: markitdown.pdfdoc.Document, dict: markitdown.pdfdoc.Dict, key: str) -> markitdown.pdfinterp.Box fails { markitdown.core.Error } {
-    let .Array(items) = doc.lookup(dict, key) else { fail markitdown.core.failed("TypeError", "$key is not a list") }
+    let items: Vec<markitdown.pdfdoc.Obj> = match move doc.lookup(dict, key) {
+        .Array(v) => v,
+        // Python takes the bytes of a string for numbers.
+        .Str(b) => [markitdown.pdfdoc.Obj.Int(c.to_i64()) for c in b],
+        _ => fail markitdown.core.failed("TypeError", "$key is not a list"),
+    }
     let xs: Vec<f64> = []
     for item in items {
         let .Some(x) = number(doc.resolve(item)) else { fail markitdown.core.failed("MalformedPDFException", "Bounding box contains non-number coordinate(s): $key") }
