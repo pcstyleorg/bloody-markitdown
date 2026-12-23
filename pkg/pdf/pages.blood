@@ -77,7 +77,6 @@ priv fn read_pages(move hand: Hand, sheets: Sheets, most: u64, mut budget: marki
     let count = sheets.refs.len()
     let out: Vec<Reading> = []
     let has_form = false
-    let most_threads = std.num.min<u64>(std.num.min<u64>(std.tasks.Tasks.width(), MAX_THREADS), most)
     let threads: u64 = 1
     let start = std.perf.now_ns()
     let page_time: u64 = 0
@@ -92,7 +91,7 @@ priv fn read_pages(move hand: Hand, sheets: Sheets, most: u64, mut budget: marki
         if reading is .Form(_) { has_form = true }
         out.push(move reading)
         page_time = (std.perf.now_ns() - start) / out.len()
-        threads = std.num.min<u64>(most_threads, 1 + page_time.saturating_mul(count - out.len()) / THREAD_WORK)
+        threads = threads_for(page_time.saturating_mul(count - out.len()), most)
         if threads > 1 && count - out.len() > 1 { break }
     }
     budget.pdf_chars = hand.budget.pdf_chars
@@ -101,14 +100,21 @@ priv fn read_pages(move hand: Hand, sheets: Sheets, most: u64, mut budget: marki
     let want = if out.any({ r => r is .Form(_) }) { Want.Plain } else { Want.Prose }
     let open = [i for i in 0..count if out[i] is .Held(_) || (want is .Plain && out[i] is .Prose(_))]
     // Laying a page out takes about as long as interpreting it.
-    let again = std.num.min<u64>(most_threads, 1 + page_time.saturating_mul(open.len()) / THREAD_WORK)
-    let texts = share_pages(hand, sheets, out, open, want, if open.len() < 2 { 1 } else { again }, mut budget)?
+    let again = if open.len() < 2 { 1 } else { threads_for(page_time.saturating_mul(open.len()), most) }
+    let texts = share_pages(hand, sheets, out, open, want, again, mut budget)?
     let k: u64 = 0
     for r in move texts {
         out[open[k]] = move r
         k += 1
     }
     out
+}
+
+/// How many threads `work` nanoseconds are worth, up to `most`. The pool is asked only when it is
+/// more than one, because its first answer takes as long as a short page.
+priv fn threads_for(work: u64, most: u64) -> u64 needs { std.tasks.Tasks } requires most > 0 ensures { r => r > 0 } {
+    let wanted = std.num.min<u64>(std.num.min<u64>(1 + work / THREAD_WORK, MAX_THREADS), most)
+    if wanted == 1 { 1 } else { std.num.max<u64>(std.num.min<u64>(wanted, std.tasks.Tasks.width()), 1) }
 }
 
 /// What to make of a page without a form.
@@ -118,53 +124,35 @@ priv enum Want { Plain, Prose, Hold }
 /// Whether to hold another page after `chars` characters.
 priv fn held_yet(chars: u64) -> Want { if chars > MAX_HELD { .Prose } else { .Hold } }
 
+/// What threads that read pages have in common.
+priv struct Shared {
+    /// The place in the list of the next page to take.
+    next: std.sync.Atomic<u64>
+    /// Whether a page with a form was found.
+    form: std.sync.Atomic<bool>
+    /// The characters of all threads, and how many there were at the start.
+    chars: std.sync.Atomic<u64>
+    first: u64
+}
+
 /// Makes the readings of the pages `which` on up to `threads` threads, each of which takes the
 /// next page when it is done with one. Pages that `known` holds are not interpreted again. The
 /// answer, or the failure of the first page that has one, does not depend on how the threads share
 /// the work.
 priv fn share_pages(hand: Hand, sheets: Sheets, known: Vec<Reading>, which: Vec<u64>, want: Want, threads: u64, mut budget: markitdown.core.Budget) -> Vec<Reading> needs { std.tasks.Tasks } fails { markitdown.core.Error } {
     if which.is_empty() { return [] }
-    let next = std.sync.Atomic.new(0u64)
-    let form = std.sync.Atomic.new(false)
-    let chars = std.sync.Atomic.new(budget.pdf_chars)
-    let first = budget.pdf_chars
-    let done = std.tasks.run_workers(std.num.min<u64>(threads, which.len())) { _ =>
-        // Empty until a page has to be interpreted.
-        let mine: Vec<Hand> = []
-        let found: Vec<(u64, Result<Reading, markitdown.core.Error>)> = []
-        loop {
-            let k = next.fetch_add(1, .Relaxed)
-            if k >= which.len() { break }
-            let i = which[k]
-            if i < known.len() {
-                if known[i] is .Held(page) {
-                    found.push((k, .Ok(sheets.text_of(page, i, want))))
-                    continue
-                }
-            }
-            if mine.is_empty() { mine.push(hand.clone()) }
-            // The limit on characters is for the document: count those of the other threads.
-            let before = chars.load(.Relaxed)
-            mine[0].budget.pdf_chars = before
-            mine[0].budget.failure = .None
-            let now = if want is .Hold {
-                if form.load(.Relaxed) { Want.Plain } else { held_yet(before - first) }
-            } else {
-                want
-            }
-            let reading = try mine[0].read(sheets, i, now)
-            let _ = chars.fetch_add(mine[0].budget.pdf_chars - before, .Relaxed)
-            if reading is .Ok(.Form(_)) { form.store(true, .Relaxed) }
-            // A limit counts even where a parser took it for a failure of its own.
-            found.push((k, if mine[0].budget.failure is .Some(message) { .Err(.Limit(message.clone())) } else { move reading }))
-        }
-        found
+    let shared = Shared { next: std.sync.Atomic.new(0u64), form: std.sync.Atomic.new(false), chars: std.sync.Atomic.new(budget.pdf_chars), first: budget.pdf_chars }
+    let workers = std.num.min<u64>(threads, which.len())
+    let done: Vec<Vec<(u64, Result<Reading, markitdown.core.Error>)>> = if workers == 1 {
+        [take_pages(hand, sheets, known, which, want, shared)]
+    } else {
+        std.tasks.run_workers(workers) { _ => take_pages(hand, sheets, known, which, want, shared) }
     }
     let slots: Vec<Option<Result<Reading, markitdown.core.Error>>> = [.None for _ in which]
     for found in move done {
         for (k, r) in move found { slots[k] = .Some(move r) }
     }
-    budget.pdf_chars = chars.load(.Relaxed)
+    budget.pdf_chars = shared.chars.load(.Relaxed)
     // Threads that read at the same time do not see each other's characters.
     if budget.pdf_chars > budget.pdf.max_total_chars { fail budget.exceeded("PDF total character limit exceeded") }
     let out: Vec<Reading> = []
@@ -177,6 +165,39 @@ priv fn share_pages(hand: Hand, sheets: Sheets, known: Vec<Reading>, which: Vec<
         }
     }
     out
+}
+
+/// One thread's part of `share_pages`: its readings, and their places in `which`.
+priv fn take_pages(hand: Hand, sheets: Sheets, known: Vec<Reading>, which: Vec<u64>, want: Want, shared: Shared) -> Vec<(u64, Result<Reading, markitdown.core.Error>)> {
+    // Empty until a page has to be interpreted.
+    let mine: Vec<Hand> = []
+    let found: Vec<(u64, Result<Reading, markitdown.core.Error>)> = []
+    loop {
+        let k = shared.next.fetch_add(1, .Relaxed)
+        if k >= which.len() { return found }
+        let i = which[k]
+        if i < known.len() {
+            if known[i] is .Held(page) {
+                found.push((k, .Ok(sheets.text_of(page, i, want))))
+                continue
+            }
+        }
+        if mine.is_empty() { mine.push(hand.clone()) }
+        // The limit on characters is for the document: count those of the other threads.
+        let before = shared.chars.load(.Relaxed)
+        mine[0].budget.pdf_chars = before
+        mine[0].budget.failure = .None
+        let now = if want is .Hold {
+            if shared.form.load(.Relaxed) { Want.Plain } else { held_yet(before - shared.first) }
+        } else {
+            want
+        }
+        let reading = try mine[0].read(sheets, i, now)
+        let _ = shared.chars.fetch_add(mine[0].budget.pdf_chars - before, .Relaxed)
+        if reading is .Ok(.Form(_)) { shared.form.store(true, .Relaxed) }
+        // A limit counts even where a parser took it for a failure of its own.
+        found.push((k, if mine[0].budget.failure is .Some(message) { .Err(.Limit(message.clone())) } else { move reading }))
+    }
 }
 
 /// Interprets page `i` and reads it.
