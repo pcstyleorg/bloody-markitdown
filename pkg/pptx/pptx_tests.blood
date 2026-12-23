@@ -20,7 +20,7 @@ priv fn shown(r: Result<markitdown.core.Converted, markitdown.core.Error>) -> st
 
 priv fn run_native(data: [u8], keep: bool) -> str {
     let budget = markitdown.core.Budget.new()
-    provide { markitdown.core.Llm.None } {
+    provide { markitdown.core.Llm.None, std.tasks.Tasks.Deterministic } {
         shown(try convert(data, pptx_info(), markitdown.core.Options { keep_data_uris: keep }, mut budget))
     }
 }
@@ -79,14 +79,14 @@ test "the image hook replaces pictures in reading order and sees each picture's 
         let data = std.sys.Fs.read("pkg/pptx/testdata/hook_deck.pptx")?
         let budget = markitdown.core.Budget.new()
         let opts = markitdown.core.Options {}
-        let got = provide { markitdown.core.Llm.None } {
-            try convert_with_images<markitdown.core.Error>(data, pptx_info(), opts, mut budget) { d, i =>
+        let got = provide { markitdown.core.Llm.None, std.tasks.Tasks.Deterministic } {
+            try convert_with_images(data, pptx_info(), opts, mut budget) { d, i =>
                 .Some("<p><strong>${i.mimetype ?? ""}</strong> ${i.extension ?? ""} ${i.filename ?? ""} ${d.len()} a_b</p>")
             }
         }
         assert shown(got) == expected("describe")?
-        let some = provide { markitdown.core.Llm.None } {
-            try convert_with_images<markitdown.core.Error>(data, pptx_info(), opts, mut budget) { _, i =>
+        let some = provide { markitdown.core.Llm.None, std.tasks.Tasks.Deterministic } {
+            try convert_with_images(data, pptx_info(), opts, mut budget) { _, i =>
                 if i.extension == Option.Some(".gif") {
                     .Some("<h2>Image heading</h2><p>A_B &amp; &lt;literal&gt;<br>second</p><img src=\"generated.png\" alt=\"generated\"><script>discard</script>")
                 } else {
@@ -96,8 +96,8 @@ test "the image hook replaces pictures in reading order and sees each picture's 
         }
         assert shown(some) == expected("gif_only")?
         let svg = std.sys.Fs.read("testdata/files/test_svg_no_fallback.pptx")?
-        let described = provide { markitdown.core.Llm.None } {
-            try convert_with_images<markitdown.core.Error>(svg, pptx_info(), opts, mut budget) { d, i =>
+        let described = provide { markitdown.core.Llm.None, std.tasks.Tasks.Deterministic } {
+            try convert_with_images(svg, pptx_info(), opts, mut budget) { d, i =>
                 .Some("<p>${i.mimetype ?? ""} ${i.extension ?? ""} ${i.filename ?? ""} ${d.len()}</p>")
             }
         }
@@ -110,14 +110,14 @@ test "a blank fragment keeps the picture and a whole document is refused" {
         let data = std.sys.Fs.read("pkg/pptx/testdata/hook_deck.pptx")?
         let budget = markitdown.core.Budget.new()
         let opts = markitdown.core.Options {}
-        provide { markitdown.core.Llm.None } {
-            let blank = try convert_with_images<markitdown.core.Error>(data, pptx_info(), opts, mut budget) { _, _ => .Some(" \r\n\t") }
+        provide { markitdown.core.Llm.None, std.tasks.Tasks.Deterministic } {
+            let blank = try convert_with_images(data, pptx_info(), opts, mut budget) { _, _ => .Some(" \r\n\t") }
             assert shown(blank) == expected("decline")?
-            let document = try convert_with_images<markitdown.core.Error>(data, pptx_info(), opts, mut budget) { _, _ => .Some("<body>document</body>") }
+            let document = try convert_with_images(data, pptx_info(), opts, mut budget) { _, _ => .Some("<body>document</body>") }
             assert shown(document) == expected("document")?
-            let doctype = try convert_with_images<markitdown.core.Error>(data, pptx_info(), opts, mut budget) { _, _ => .Some("<!DOCTYPE html><p>document</p>") }
+            let doctype = try convert_with_images(data, pptx_info(), opts, mut budget) { _, _ => .Some("<!DOCTYPE html><p>document</p>") }
             assert shown(doctype) == expected("doctype")?
-            let keep = try convert_with_images<markitdown.core.Error>(data, pptx_info(), markitdown.core.Options { keep_data_uris: true }, mut budget) { _, _ => .None }
+            let keep = try convert_with_images(data, pptx_info(), markitdown.core.Options { keep_data_uris: true }, mut budget) { _, _ => .None }
             assert shown(keep) == expected("native_keep")?
         }
     }
@@ -128,12 +128,12 @@ test "a caption goes before the alt text, and a failed caption falls back to the
         let data = std.sys.Fs.read("pkg/pptx/testdata/hook_deck.pptx")?
         let budget = markitdown.core.Budget.new()
         let opts = markitdown.core.Options {}
-        let captioned = provide { markitdown.core.Llm.PptxCaption } {
-            try convert_with_images<markitdown.core.Error>(data, pptx_info(), opts, mut budget) { _, _ => .Some("<p>hook</p>") }
+        let captioned = provide { markitdown.core.Llm.PptxCaption, std.tasks.Tasks.Deterministic } {
+            try convert_with_images(data, pptx_info(), opts, mut budget) { _, _ => .Some("<p>hook</p>") }
         }
         assert shown(captioned) == expected("caption")?
-        let failed = provide { markitdown.core.Llm.PptxCaptionFails } {
-            try convert_with_images<markitdown.core.Error>(data, pptx_info(), opts, mut budget) { _, _ => .Some("<p>hook</p>") }
+        let failed = provide { markitdown.core.Llm.PptxCaptionFails, std.tasks.Tasks.Deterministic } {
+            try convert_with_images(data, pptx_info(), opts, mut budget) { _, _ => .Some("<p>hook</p>") }
         }
         assert shown(failed) == expected("caption_fails")?
     }
@@ -145,7 +145,7 @@ test "damaged input fails the way Python fails" {
 }
 
 test "a document that is not a presentation is refused by the name it was opened with" {
-    provide { std.sys.SystemFs, markitdown.core.Llm.None } {
+    provide { std.sys.SystemFs, markitdown.core.Llm.None, std.tasks.Tasks.Deterministic } {
         let data = std.sys.Fs.read("testdata/files/test.docx")?
         let info = markitdown.core.StreamInfo { extension: .Some(".pptx"), local_path: .Some("d/it's.docx") }
         let budget = markitdown.core.Budget.new()

@@ -45,21 +45,16 @@ pub fn convert(format: Format, data: [u8], info: markitdown.core.StreamInfo, opt
                 if on { image_fragment(picture, pinfo, prompt, limits, mut cache)? } else { .None }
             }?
         },
-        .Pptx => try {
-            markitdown.pptx.convert_with_images<markitdown.core.Error>(data, info, opts, mut budget) { picture, pinfo =>
-                if on { image_fragment(picture, pinfo, prompt, limits, mut cache)? } else { .None }
-            }?
-        },
         _ => {
             // The first failure stops the pictures, and is raised once the converter returns.
             let failure: Option<markitdown.core.Error> = .None
-            let read: Result<markitdown.core.Converted, markitdown.core.Error> = try markitdown.xlsx.convert_with_images(data, info, opts, mut budget) { picture, pinfo =>
-                if !on || failure.is_some() { return .None }
-                image_fragment(picture, pinfo, prompt, limits, mut cache) catch {
-                    e => {
-                        failure = .Some(e)
-                        .None
-                    },
+            let read: Result<markitdown.core.Converted, markitdown.core.Error> = if format is .Pptx {
+                try markitdown.pptx.convert_with_images(data, info, opts, mut budget) { picture, pinfo =>
+                    if on { until_failure(picture, pinfo, prompt, limits, mut cache, mut failure) } else { .None }
+                }
+            } else {
+                try markitdown.xlsx.convert_with_images(data, info, opts, mut budget) { picture, pinfo =>
+                    if on { until_failure(picture, pinfo, prompt, limits, mut cache, mut failure) } else { .None }
                 }
             }
             if failure is .Some(e) { read = .Err(e.clone()) }
@@ -71,6 +66,17 @@ pub fn convert(format: Format, data: [u8], info: markitdown.core.StreamInfo, opt
         .Err(e) => match e {
             markitdown.core.Error.Limit(m) => fail budget.exceeded(m),
             _ => fail e,
+        },
+    }
+}
+
+/// `image_fragment`, until one fails. That one is kept in `failure`.
+priv fn until_failure(picture: [u8], info: markitdown.core.StreamInfo, prompt: str, limits: Limits, mut cache: FragmentCache, mut failure: Option<markitdown.core.Error>) -> Option<str> needs { markitdown.core.Llm } {
+    if failure.is_some() { return .None }
+    image_fragment(picture, info, prompt, limits, mut cache) catch {
+        e => {
+            failure = .Some(e)
+            .None
         },
     }
 }

@@ -1,8 +1,8 @@
 namespace markitdown.pptx
 
-// The Open Packaging Convention layer of python-pptx 1.0.2 (`pptx.opc.package`): the package is
-// read by walking relationships from `/_rels/.rels`, every reachable part gets a content type,
-// and the XML parts python-pptx gives a class of their own are parsed as they load.
+// The Open Packaging Convention layer of python-pptx 1.0.2 (`pptx.opc.package`). python-pptx reads
+// and parses everything it can reach from `/_rels/.rels`. This reads a part when a slide needs it, so
+// that damage to one that no slide shows goes unnoticed.
 
 priv const NS_P: str = "http://schemas.openxmlformats.org/presentationml/2006/main"
 priv const NS_A: str = "http://schemas.openxmlformats.org/drawingml/2006/main"
@@ -21,28 +21,43 @@ priv const CT_PRS_MACRO: str = "application/vnd.ms-powerpoint.presentation.macro
 /// The most all parts of a presentation may hold.
 priv const MAX_DECK_BYTES: u64 = 1_073_741_824
 
-/// One relationship. `target` indexes `Package.parts` and means nothing for an external one.
+/// A part that a relationship leads to.
+priv struct Target {
+    name: str
+    /// Its place in `Deck.members`.
+    member: u64
+    /// `.None` when `[Content_Types].xml` has none for it.
+    content_type: Option<str>
+}
+
+/// One relationship. An external one has no target.
 priv struct Rel {
     id: str
     reltype: str
-    external: bool
-    target: u64
+    target: Option<Target>
 }
 
-/// One loaded part. `doc` holds the parsed XML of the parts python-pptx parses on load.
+/// What is known about the file before a slide is read.
+priv struct Deck {
+    members: Vec<markitdown.archive.Member>
+    /// The last member of each name, by part name.
+    by_name: Map<str, u64>
+    types: ContentTypes
+}
+
+/// A part that was read and parsed.
 priv struct Part {
     name: str
-    content_type: str
-    blob: Vec<u8>
-    /// Indexes `Package.docs`.
-    doc: Option<u64> = .None
-    rels: Vec<Rel> = []
+    doc: markitdown.xmldom.Doc
+    /// Read only for slides and their layouts.
+    rels: Vec<Rel>
 }
 
+/// The parts that one slide needs. The layouts and masters come first, and stay for the next slide.
 priv struct Package {
-    parts: Vec<Part>
-    docs: Vec<markitdown.xmldom.Doc>
-    rels: Vec<Rel>
+    parts: Vec<Part> = []
+    /// How many of the parts stay.
+    kept: u64 = 0
 }
 
 /// A relationship as written, before its target is resolved. python-pptx reads the attributes
@@ -57,12 +72,6 @@ priv struct RawRel {
 priv fn needed(value: Option<str>, name: str, element: str) -> str fails { markitdown.core.Error } {
     if value is .Some(v) { return v.clone() }
     fail py("InvalidXmlError", "required '$name' attribute not present on element $element")
-}
-
-/// The rels of one partname reached by the walk.
-priv struct RelsEntry {
-    name: str
-    rels: Vec<RawRel>
 }
 
 /// The python-pptx class a content type loads as, which decides what a part can do.
@@ -167,23 +176,22 @@ priv fn parse_xml(data: [u8]) -> markitdown.xmldom.Doc fails { markitdown.core.E
     parsed.tree
 }
 
-/// `_ZipPkgReader._blobs`: every member of the archive by partname, read in archive order, the
-/// last of duplicate names standing for all of them. python-pptx reads them without a limit, so
+/// Reads the directory and `[Content_Types].xml`. python-pptx reads every member without a limit, so
 /// `MAX_DECK_BYTES` only keeps a hostile file from filling memory.
-priv fn read_blobs(reader: markitdown.archive.Reader, mut budget: markitdown.core.Budget) -> Map<str, Vec<u8>> fails { markitdown.core.Error } {
-    let last: Map<str, u64> = Map.new()
-    for i in 0..reader.members.len() { last.insert(reader.members[i].name.clone(), i) }
-    let blobs: Map<str, Vec<u8>> = Map.new()
-    let left = MAX_DECK_BYTES
-    for m in reader.members {
-        let name = "/${m.name}"
-        if blobs.contains(name) { continue }
-        let .Some(i) = last.lookup(m.name) else { continue }
-        let blob = reader.read_plain(i, left, mut budget)?
-        left -= blob.len()
-        blobs.insert(name, blob)
-    }
-    blobs
+priv fn open_deck(data: [u8], mut budget: markitdown.core.Budget) -> Deck fails { markitdown.core.Error } {
+    let members = markitdown.archive.directory(data)?
+    let by_name: Map<str, u64> = Map.new()
+    for i in 0..members.len() { by_name.insert("/${members[i].name}", i) }
+    let total: u64 = 0
+    for i in by_name.values() { total = total.saturating_add(members[i].size) }
+    if total > MAX_DECK_BYTES { fail budget.exceeded("Presentation size limit exceeded") }
+    let .Some(i) = by_name.lookup("/[Content_Types].xml") else { fail key_error("no member '/[Content_Types].xml' in package") }
+    let types = content_types(parse_xml(markitdown.archive.read_from(data, members[i], MAX_DECK_BYTES, mut budget)?)?)?
+    Deck { members, by_name, types }
+}
+
+priv fn read_part(deck: Deck, data: [u8], member: u64, mut budget: markitdown.core.Budget) -> Vec<u8> fails { markitdown.core.Error } requires member < deck.members.len() {
+    markitdown.archive.read_from(data, deck.members[member], MAX_DECK_BYTES, mut budget)?
 }
 
 /// Fails where the root is not the element python-pptx has a class for, as `attribute` is then
@@ -201,10 +209,35 @@ priv fn raw_rels(doc: markitdown.xmldom.Doc) -> Vec<RawRel> fails { markitdown.c
     out
 }
 
-/// `_xml_rels_for`, up to the relationships it holds.
-priv fn rels_for(blobs: Map<str, Vec<u8>>, partname: str) -> Vec<RawRel> fails { markitdown.core.Error } {
-    let .Some(data) = blobs.get_view(rels_uri(partname)) else { return [] }
-    raw_rels(parse_xml(data[..])?)?
+/// `_xml_rels_for` and `_Relationships.load_from_xml`: the relationships of a part. An internal one
+/// whose target is missing is dropped, and a repeated `Id` replaces the earlier one in place, as in the
+/// rels dict.
+priv fn rels_of(deck: Deck, data: [u8], partname: str, mut budget: markitdown.core.Budget) -> Vec<Rel> fails { markitdown.core.Error } {
+    let .Some(member) = deck.by_name.lookup(rels_uri(partname)) else { return [] }
+    let base = base_uri(partname)
+    let out: Vec<Rel> = []
+    let places: Map<str, u64> = Map.new()
+    for r in raw_rels(parse_xml(read_part(deck, data, member, mut budget)?)?)? {
+        let target_ref = needed(r.target_ref, "Target", REL_TAG)?
+        let target: Option<Target> = .None
+        if r.mode != "External" {
+            let name = from_rel_ref(base, target_ref)
+            match deck.by_name.lookup(name) {
+                .Some(at) => target = .Some(Target { content_type: deck.types.lookup(name), name, member: at }),
+                // Only a target mode that is neither of the two gets this far without a part.
+                .None => if r.mode == "Internal" { continue } else { fail key_error(name) },
+            }
+        }
+        let id = needed(r.id, "Id", REL_TAG)?
+        let rel = Rel { id: id.clone(), reltype: needed(r.reltype, "Type", REL_TAG)?, target }
+        if places.lookup(id) is .Some(at) {
+            out[at] = rel
+        } else {
+            places.insert(id, out.len())
+            out.push(rel)
+        }
+    }
+    out
 }
 
 /// `_ContentTypeMap`: overrides by lowercased partname, then defaults by lowercased extension.
@@ -229,117 +262,88 @@ priv fn content_types(doc: markitdown.xmldom.Doc) -> ContentTypes fails { markit
     types
 }
 
-priv fn ContentTypes.lookup(t: ContentTypes, partname: str) -> str fails { markitdown.core.Error } {
-    if t.overrides.get_view(std.text.lower(partname)) is .Some(ct) { return ct.to_owned() }
-    if t.defaults.get_view(std.text.lower(partname_ext(partname))) is .Some(ct) { return ct.to_owned() }
-    fail key_error("no content-type for partname '$partname' in [Content_Types].xml")
+priv fn ContentTypes.lookup(t: ContentTypes, partname: str) -> Option<str> {
+    if t.overrides.get_view(std.text.lower(partname)) is .Some(ct) { return .Some(ct.to_owned()) }
+    if t.defaults.get_view(std.text.lower(partname_ext(partname))) is .Some(ct) { return .Some(ct.to_owned()) }
+    .None
 }
 
-/// `_PackageLoader._xml_rels`: the rels of the package and of every partname it reaches,
-/// depth first, in the order Python's recursion visits them.
-priv fn walk_rels(blobs: Map<str, Vec<u8>>) -> Vec<RelsEntry> fails { markitdown.core.Error } {
-    let entries: Vec<RelsEntry> = [RelsEntry { name: "/", rels: rels_for(blobs, "/")? }]
-    let visited: Set<str> = Set.new()
-    let _ = visited.insert("/")
-    // Each frame is an entry and the next of its rels to follow.
-    let stack: Vec<(u64, u64)> = [(0, 0)]
-    while stack.len() > 0 {
-        let top = stack.len() - 1
-        let (entry, next) = stack[top]
-        if next >= entries[entry].rels.len() {
-            stack.truncate(top)
-            continue
-        }
-        stack[top] = (entry, next + 1)
-        let rel = entries[entry].rels.get_view(next)
-        let .Some(r) = rel else { continue }
-        if r.mode == "External" { continue }
-        let target = from_rel_ref(base_uri(entries[entry].name), needed(r.target_ref, "Target", REL_TAG)?)
-        if visited.contains(target) { continue }
-        let _ = visited.insert(target.clone())
-        let rels = rels_for(blobs, target)?
-        entries.push(RelsEntry { name: target, rels })
-        stack.push((entries.len() - 1, 0))
-    }
-    entries
+/// The class python-pptx loads the part as.
+priv fn class_of(t: Target) -> str fails { markitdown.core.Error } {
+    let .Some(ct) = t.content_type else { fail key_error("no content-type for partname '${t.name}' in [Content_Types].xml") }
+    part_class(ct)
 }
 
-/// `_Relationships.load_from_xml`: resolves raw rels against the loaded parts, dropping internal
-/// ones whose target is missing and letting a repeated `Id` replace the earlier one in place, as
-/// the rels dict does.
-priv fn resolve_rels(base: str, raw: Vec<RawRel>, by_name: Map<str, u64>) -> Vec<Rel> fails { markitdown.core.Error } {
-    let out: Vec<Rel> = []
-    for r in raw {
-        let external = r.mode == "External"
-        let target: u64 = 0
-        let target_ref = needed(r.target_ref, "Target", REL_TAG)?
-        if !external {
-            let name = from_rel_ref(base, target_ref)
-            match by_name.lookup(name) {
-                .Some(t) => target = t,
-                // Only a target mode that is neither of the two gets this far without a part.
-                .None => if r.mode == "Internal" { continue } else { fail key_error(name) },
-            }
-        }
-        let id = needed(r.id, "Id", REL_TAG)?
-        let rel = Rel { id: id.clone(), reltype: needed(r.reltype, "Type", REL_TAG)?, external, target }
-        let found: Option<u64> = .None
-        for i in 0..out.len() {
-            if out[i].id == id { found = .Some(i) }
-        }
-        if found is .Some(i) { out[i] = rel } else { out.push(rel) }
-    }
-    out
+/// Fails unless the part loads as `class`, because the original then asks it for `attribute`.
+priv fn require_class(t: Target, class: str, attribute: str) fails { markitdown.core.Error } {
+    let actual = class_of(t)?
+    if actual != class { fail no_attribute(actual, attribute) }
 }
 
-/// `OpcPackage.open`: loads every part reachable by relationships from an opened archive.
-priv fn open_package(reader: markitdown.archive.Reader, mut budget: markitdown.core.Budget) -> Package fails { markitdown.core.Error } {
-    let blobs = read_blobs(reader, mut budget)?
-    let .Some(manifest) = blobs.get_view("/[Content_Types].xml") else { fail key_error("no member '/[Content_Types].xml' in package") }
-    let types = content_types(parse_xml(manifest[..])?)?
-    let entries = walk_rels(blobs)?
-    let parts: Vec<Part> = []
-    let by_name: Map<str, u64> = Map.new()
-    let part_entries: Vec<u64> = []
-    let docs: Vec<markitdown.xmldom.Doc> = []
-    for i in 1..entries.len() {
-        let name = entries[i].name.clone()
-        let .Some(blob) = blobs.remove(name) else { continue }
-        let ct = types.lookup(name)?
-        let doc: Option<u64> = .None
-        if is_xml_class(part_class(ct)) {
-            docs.push(parse_xml(blob)?)
-            doc = .Some(docs.len() - 1)
+/// Reads a part unless it is there already.
+priv fn add_part(mut pkg: Package, deck: Deck, data: [u8], t: Target, with_rels: bool, mut budget: markitdown.core.Budget) -> u64 fails { markitdown.core.Error }
+    requires t.member < deck.members.len()
+    ensures { at => at < pkg.parts.len() }
+{
+    for i in 0..pkg.parts.len() {
+        if pkg.parts[i].name == t.name { return i }
+    }
+    let rels = if with_rels { rels_of(deck, data, t.name, mut budget)? } else { [] }
+    let doc = parse_xml(read_part(deck, data, t.member, mut budget)?)?
+    pkg.parts.push(Part { name: t.name.clone(), doc, rels })
+    pkg.parts.len() - 1
+}
+
+/// Reads a slide and what it shows: its layout, the master of that, its notes and its charts. Parts of
+/// the slide before it are dropped.
+priv fn load_slide(mut pkg: Package, deck: Deck, data: [u8], slide: Target, mut budget: markitdown.core.Budget) -> u64 fails { markitdown.core.Error }
+    requires slide.member < deck.members.len()
+    ensures { at => at < pkg.parts.len() }
+{
+    pkg.parts.truncate(pkg.kept)
+    let rels = rels_of(deck, data, slide.name, mut budget)?
+    if only_related(rels, "slideLayout", "SlideLayoutPart") is .Some(layout) {
+        let at = add_part(mut pkg, deck, data, layout, true, mut budget)?
+        if only_related(pkg.parts[at].rels, "slideMaster", "SlideMasterPart") is .Some(master) {
+            let _ = add_part(mut pkg, deck, data, master, false, mut budget)?
         }
-        by_name.insert(name.clone(), parts.len())
-        parts.push(Part { name, content_type: ct, blob, doc })
-        part_entries.push(i)
     }
-    for p in 0..parts.len() {
-        let base = base_uri(parts[p].name)
-        parts[p].rels = resolve_rels(base, entries[part_entries[p]].rels, by_name)?
+    pkg.kept = pkg.parts.len()
+    let doc = parse_xml(read_part(deck, data, slide.member, mut budget)?)?
+    let shown = [r.target.clone() for r in rels]
+    pkg.parts.push(Part { name: slide.name.clone(), doc, rels })
+    for target in shown {
+        let .Some(t) = target else { continue }
+        if (try class_of(t)) is .Ok("NotesSlidePart" | "ChartPart") { let _ = add_part(mut pkg, deck, data, t, false, mut budget)? }
     }
-    let rels = resolve_rels("/", entries[0].rels, by_name)?
-    Package { parts, docs, rels }
+    pkg.kept
+}
+
+/// Where `add_part` put a part.
+priv fn find_part(pkg: Package, t: Target) -> u64 fails { markitdown.core.Error } ensures { at => at < pkg.parts.len() } {
+    for i in 0..pkg.parts.len() {
+        if pkg.parts[i].name == t.name { return i }
+    }
+    fail key_error(t.name)
+}
+
+/// The only part with a type of relationship, if it loads as `class`.
+priv fn only_related(rels: Vec<Rel>, reltype: str, class: str) -> Option<Target> {
+    let found = (try related_by(rels, reltype)).ok()?
+    if (try class_of(found)).ok()? == class { .Some(found) } else { .None }
 }
 
 /// `_Relationships.part_with_reltype`.
-priv fn related_by(rels: Vec<Rel>, reltype: str) -> u64 fails { markitdown.core.Error } {
+priv fn related_by(rels: Vec<Rel>, reltype: str) -> Target fails { markitdown.core.Error } {
     let full = "$RT_BASE$reltype"
-    let found: Vec<u64> = []
-    let external = false
-    for r in rels {
-        if r.reltype != full { continue }
-        found.push(r.target)
-        external = r.external
-    }
+    let found = [i for i in 0..rels.len() if rels[i].reltype == full]
     if found.is_empty() { fail key_error("no relationship of type '$full' in collection") }
     if found.len() > 1 { fail py("ValueError", "multiple relationships of type '$full' in collection") }
-    if external { fail external_target() }
-    found[0]
+    let .Some(t) = rels[found[0]].target else { fail external_target() }
+    t.clone()
 }
 
-/// Whether `part_with_reltype` finds exactly one, without failing when it finds none.
+/// How many relationships of a type there are.
 priv fn count_related(rels: Vec<Rel>, reltype: str) -> u64 {
     let full = "$RT_BASE$reltype"
     let n: u64 = 0
@@ -354,11 +358,11 @@ priv fn external_target() -> markitdown.core.Error {
 }
 
 /// `Part.related_part(rId)`.
-priv fn related_part(rels: Vec<Rel>, id: str) -> u64 fails { markitdown.core.Error } {
+priv fn related_part(rels: Vec<Rel>, id: str) -> Target fails { markitdown.core.Error } {
     for r in rels {
         if r.id == id {
-            if r.external { fail external_target() }
-            return r.target
+            let .Some(t) = r.target else { fail external_target() }
+            return t.clone()
         }
     }
     fail key_error("no relationship with key '$id'")
@@ -366,20 +370,11 @@ priv fn related_part(rels: Vec<Rel>, id: str) -> u64 fails { markitdown.core.Err
 
 /// The part reached by `related_by`, required to load as `class` because the original then
 /// asks it for `attribute`.
-priv fn related_as(pkg: Package, from: u64, reltype: str, class: str, attribute: str) -> u64 fails { markitdown.core.Error } requires from < pkg.parts.len() {
-    let p = related_by(pkg.parts[from].rels, reltype)?
-    require_class(pkg, p, class, attribute)?
-    p
-}
-
-priv fn require_class(pkg: Package, p: u64, class: str, attribute: str) fails { markitdown.core.Error } requires p < pkg.parts.len() {
-    let actual = part_class(pkg.parts[p].content_type)
-    if actual != class {
-        fail no_attribute(actual, attribute)
-    }
-}
-
-/// The parsed XML of a part whose class parses it.
-priv fn doc_of(pkg: Package, p: u64) -> u64 requires p < pkg.parts.len() ensures { r => r < pkg.docs.len() } {
-    pkg.parts[p].doc ?? 0
+priv fn related_as(pkg: Package, from: u64, reltype: str, class: str, attribute: str) -> u64 fails { markitdown.core.Error }
+    requires from < pkg.parts.len()
+    ensures { at => at < pkg.parts.len() }
+{
+    let t = related_by(pkg.parts[from].rels, reltype)?
+    require_class(t, class, attribute)?
+    find_part(pkg, t)?
 }

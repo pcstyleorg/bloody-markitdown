@@ -2,8 +2,8 @@
 Package {
     name: "markitdown.pptx"
     src: "."
-    caps: []
-    test_caps: [.Fs]
+    caps: [.Scheduler]
+    test_caps: [.Fs, .Scheduler]
     deps: [
         Dep { name: "markitdown.core" }
         Dep { name: "markitdown.archive" }

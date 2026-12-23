@@ -22,7 +22,7 @@ Package {
         Dep { name: "markitdown.odf", caps: [.Scheduler] }
         Dep { name: "markitdown.pdf", caps: [.Scheduler] }
         Dep { name: "markitdown.ppt" }
-        Dep { name: "markitdown.pptx" }
+        Dep { name: "markitdown.pptx", caps: [.Scheduler] }
         Dep { name: "markitdown.rtf" }
         Dep { name: "markitdown.sniff" }
         Dep { name: "markitdown.text" }

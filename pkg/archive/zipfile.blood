@@ -17,6 +17,12 @@ priv enum Halt {
     TooLong
 }
 
+/// The members of `ZipFile(stream)`, to read with `read_from`. Nothing of the file is copied.
+pub fn directory(data: [u8]) -> Vec<Member> fails { markitdown.core.Error } {
+    let comment: Vec<u8> = []
+    read_directory(data, mut comment)?
+}
+
 /// `ZipFile(stream)`. Read its members with `Reader.read_plain`; there is nothing to close.
 pub fn open_plain(data: [u8]) -> Reader fails { markitdown.core.Error } {
     let comment: Vec<u8> = []
@@ -30,17 +36,22 @@ pub fn open_plain(data: [u8]) -> Reader fails { markitdown.core.Error } {
 /// unpacks to more than `max_bytes`, or that does unpack to more than 1 GiB, fails as a limit.
 pub fn Reader.read_plain(r: Reader, i: u64, max_bytes: u64, mut budget: markitdown.core.Budget) -> Vec<u8> fails { markitdown.core.Error } {
     let .Some(info) = r.members.get_view(i) else { fail markitdown.core.failed("IndexError", "list index out of range") }
-    let start = member_start(r.data, info, py_repr(info.name))?
+    read_from(r.data, info, max_bytes, mut budget)?
+}
+
+/// `Reader.read_plain` for a member of `directory(data)`.
+pub fn read_from(data: [u8], info: Member, max_bytes: u64, mut budget: markitdown.core.Budget) -> Vec<u8> fails { markitdown.core.Error } {
+    let start = member_start(data, info, py_repr(info.name))?
     if info.method != 0 && info.method != 8 && info.method != 12 && info.method != 14 {
         fail markitdown.core.failed("NotImplementedError", "That compression method is not supported")
     }
     let too_long = "Archive member size limit exceeded: ${py_repr(info.name)}"
     if info.size > std.num.min<u64>(max_bytes, MAX_STEP) { fail budget.exceeded(too_long) }
-    if inflate_sound(r.data, info) is .Some(bytes) { return bytes }
-    let from = std.num.min<u64>(start, r.data.len())
-    let got = std.num.min<u64>(info.compressed_size, r.data.len() - from)
+    if inflate_sound(data, info) is .Some(bytes) { return bytes }
+    let from = std.num.min<u64>(start, data.len())
+    let got = std.num.min<u64>(info.compressed_size, data.len() - from)
     if got == 0 && info.compressed_size > 0 { fail markitdown.core.failed("EOFError", "") }
-    let packed = r.data.view_of()[from..from + got]
+    let packed = data[from..from + got]
     let out: Vec<u8> = []
     let ended = match info.method {
         0 => {

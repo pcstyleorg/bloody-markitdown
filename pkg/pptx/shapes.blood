@@ -176,14 +176,14 @@ priv fn sp_tree(d: markitdown.xmldom.Doc) -> u64 fails { markitdown.core.Error }
 /// A shape's position, inherited through the layout and master for slide placeholders
 /// (`_InheritsDimensions._effective_value`).
 priv fn coord(pkg: Package, part: u64, e: u64, cls: Cls, axis: Axis) -> Option<i64> fails { markitdown.core.Error } requires part < pkg.parts.len() {
-    let d = pkg.docs[doc_of(pkg, part)]
+    let d = pkg.parts[part].doc
     let own = own_coord(d, e, cls, axis)?
     if own is .Some(_) { return own }
     if !(cls is .SlidePh | .PhPicture) { return own }
     let layout = related_as(pkg, part, "slideLayout", "SlideLayoutPart", "slide_layout")?
     let .Some(ph) = ph_elm(d, e)? else { return .None }
     let idx = ph_idx_of(d, ph)?
-    let ld = pkg.docs[doc_of(pkg, layout)]
+    let ld = pkg.parts[layout].doc
     for s in shape_elms(ld, sp_tree(ld)?) {
         let .Some(lph) = ph_elm(ld, s)? else { continue }
         if ph_idx_of(ld, lph)? != idx { continue }
@@ -207,7 +207,7 @@ priv fn master_coord(pkg: Package, layout: u64, layout_type: str, axis: Axis) ->
         _ => fail py("KeyError", "<PP_PLACEHOLDER_TYPE.SLIDE_IMAGE: 101>"),
     }
     let master = related_as(pkg, layout, "slideMaster", "SlideMasterPart", "slide_master")?
-    let md = pkg.docs[doc_of(pkg, master)]
+    let md = pkg.parts[master].doc
     for s in shape_elms(md, sp_tree(md)?) {
         let .Some(mph) = ph_elm(md, s)? else { continue }
         if local_of(md, s) != "sp" { fail no_attribute(base_class_name(base_class(md, s)), "ph_type") }
@@ -252,7 +252,7 @@ priv struct Placed { e: u64, cls: Cls, top: Key, left: Key }
 /// `sorted(shapes, key=(top, left))`, stable, for the children of `tree`. `top_level` picks
 /// `SlideShapeFactory` over `BaseShapeFactory`.
 priv fn sorted_shapes(pkg: Package, part: u64, tree: u64, top_level: bool) -> Vec<Placed> fails { markitdown.core.Error } requires part < pkg.parts.len() {
-    let d = pkg.docs[doc_of(pkg, part)]
+    let d = pkg.parts[part].doc
     let placed: Vec<Placed> = []
     for e in shape_elms(d, tree) {
         let cls = if top_level { slide_class(d, e)? } else { base_class(d, e) }

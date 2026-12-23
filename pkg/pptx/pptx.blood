@@ -6,46 +6,83 @@ pub fn accepts(data: [u8], info: markitdown.core.StreamInfo) -> bool {
     info.matches([".pptx"], ["application/vnd.openxmlformats-officedocument.presentationml"])
 }
 
+/// The most threads that read slides, and how many bytes of slides are worth another one.
+priv const MAX_THREADS: u64 = 8
+priv const THREAD_BYTES: u64 = 98_304
+
 /// `PptxConverter.convert`.
-pub fn convert(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options, mut budget: markitdown.core.Budget) -> markitdown.core.Converted needs { markitdown.core.Llm } fails { markitdown.core.Error } {
-    convert_with_images<markitdown.core.Error>(data, info, opts, mut budget, { _, _ => .None })?
+pub fn convert(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options, mut budget: markitdown.core.Budget) -> markitdown.core.Converted needs { markitdown.core.Llm, std.tasks.Tasks } fails { markitdown.core.Error } {
+    let look = opts.keep_data_uris || markitdown.core.Llm.configured()
+    convert_deck(data, info, opts, look, mut budget, { _, _ => .None })?
 }
 
 /// `convert` with `PptxConverter._image_to_html` overridden: `image` answers the HTML fragment
 /// that replaces a picture, or `.None` to keep the picture.
-pub fn convert_with_images<E>(
+pub fn convert_with_images(
     data: [u8],
     info: markitdown.core.StreamInfo,
     opts: markitdown.core.Options,
     mut budget: markitdown.core.Budget,
-    image: ([u8], markitdown.core.StreamInfo) -> Option<str> fails E,
-) -> markitdown.core.Converted needs { markitdown.core.Llm } fails { markitdown.core.Error, E } {
+    image: ([u8], markitdown.core.StreamInfo) -> Option<str>,
+) -> markitdown.core.Converted needs { markitdown.core.Llm, std.tasks.Tasks } fails { markitdown.core.Error } {
+    convert_deck(data, info, opts, true, mut budget, image)?
+}
+
+/// Reads the slides on several threads, then looks at the pictures one after the other. `look` says
+/// whether anything depends on their bytes.
+priv fn convert_deck(
+    data: [u8],
+    info: markitdown.core.StreamInfo,
+    opts: markitdown.core.Options,
+    look: bool,
+    mut budget: markitdown.core.Budget,
+    image: ([u8], markitdown.core.StreamInfo) -> Option<str>,
+) -> markitdown.core.Converted needs { markitdown.core.Llm, std.tasks.Tasks } fails { markitdown.core.Error } {
     budget.check()?
-    let pieces = read_deck(data, info, opts, mut budget)?
+    let deck = open_deck(data, mut budget)?
+    let slides = slide_targets(deck, data, info, mut budget)?
     let md = ""
-    for piece in pieces {
-        match piece {
-            .Text(t) => md.push(t),
-            .Strip => md = markitdown.core.strip(md).to_owned(),
-            .Fail(e) => fail e.clone(),
-            .Picture(p) => md.push(picture_markdown<E>(p, opts, image)?),
+    // What was written since the last `Strip`.
+    let tail = ""
+    for pieces in read_slides(deck, data, slides, opts, budget) {
+        for piece in pieces {
+            match piece {
+                .Text(t) => tail.push(t),
+                .Strip => {
+                    md.push(markitdown.core.rstrip(tail))
+                    tail = ""
+                },
+                .Fail(e) => {
+                    if e is .Limit(message) { fail budget.exceeded(message) }
+                    fail e.clone()
+                },
+                .Picture(p) => tail.push(picture_markdown(p, if look { seen(deck, data, p, mut budget)? } else { Seen {} }, opts, image)?),
+            }
         }
     }
+    md.push(tail)
     markitdown.core.Converted { markdown: markitdown.core.strip(md).to_owned() }
 }
 
-/// What a picture needs once the deck has been read: `_get_image_info` and the shape's names.
+/// A picture as its slide describes it.
 priv struct Pic {
-    blob: Option<Vec<u8>>
-    content_type: Option<str>
-    filename: Option<str>
+    /// The image part, and the part of an SVG that stands in where that has no known type.
+    image: Option<Target>
+    svg: Option<Target>
     descr: str
     /// `shape.name`, or why reading it raised.
     name: Result<str, markitdown.core.Error>
 }
 
+/// What `_get_image_info` finds out from the bytes of a picture.
+priv struct Seen {
+    blob: Option<Vec<u8>> = .None
+    content_type: Option<str> = .None
+    filename: Option<str> = .None
+}
+
 /// The converter's output in order. Pictures wait for the second pass, which may call the
-/// vision model and the image hook; `Fail` is where reading the deck raised.
+/// vision model and the image hook; `Fail` is where reading the slide raised.
 priv enum Piece {
     Text(str)
     Strip
@@ -53,54 +90,78 @@ priv enum Piece {
     Fail(markitdown.core.Error)
 }
 
-/// Reads the whole deck. A Python exception stops it with a `Fail` piece, so that pictures
-/// before it still reach the hook as they do in the original; a resource limit fails at once.
-priv fn read_deck(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options, mut budget: markitdown.core.Budget) -> Vec<Piece> fails { markitdown.core.Error } {
-    let pieces: Vec<Piece> = []
-    let r = try walk_deck(data, info, opts, mut budget, mut pieces)
-    if r is .Err(e) {
-        if e is .Limit(_) { fail e.clone() }
-        pieces.push(.Fail(e.clone()))
-    }
-    pieces
-}
-
-/// `Presentation(file_stream)` and the slide loop of `PptxConverter.convert`. The error for a
-/// main part that is not a presentation names the open file, or `<_io.BytesIO object>` without the
-/// address Python prints.
-priv fn walk_deck(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options, mut budget: markitdown.core.Budget, mut pieces: Vec<Piece>) fails { markitdown.core.Error } {
-    let reader = markitdown.archive.open_plain(data)?
-    let pkg = open_package(reader, mut budget)?
-    let prs = related_by(pkg.rels, "officeDocument")?
-    let ct = pkg.parts[prs].content_type.clone()
+/// `Presentation(file_stream).slides`. The error for a main part that is not a presentation names the
+/// open file, or `<_io.BytesIO object>` without the address Python prints.
+priv fn slide_targets(deck: Deck, data: [u8], info: markitdown.core.StreamInfo, mut budget: markitdown.core.Budget) -> Vec<Target> fails { markitdown.core.Error } {
+    let prs = related_by(rels_of(deck, data, "/", mut budget)?, "officeDocument")?
+    let _ = class_of(prs)?
+    let ct = prs.content_type ?? ""
     if ct != CT_PRS_MAIN && ct != CT_PRS_MACRO {
         let stream = if info.local_path is .Some(path) { "<_io.BufferedReader name=${py_repr(path)}>" } else { "<_io.BytesIO object>" }
         fail py("ValueError", "file '$stream' is not a PowerPoint file, content type is '$ct'")
     }
-    let pd = pkg.docs[doc_of(pkg, prs)]
-    require_root(pd, NS_P, "presentation", "get_or_add_sldIdLst")?
-    let ids: Vec<u64> = []
-    if pd.child(pd.root, NS_P, "sldIdLst") is .Some(lst) { ids = pd.children_named(lst, NS_P, "sldId") }
-    // `Presentation.slides` looks all of them up before the first is read.
-    let rids: Vec<str> = []
-    for sid in ids {
-        let .Some(rid) = pd.attr_ns(sid, NS_R, "id") else { fail missing_attr(pd, sid, "r:id") }
-        rids.push(rid)
+    let d = parse_xml(read_part(deck, data, prs.member, mut budget)?)?
+    require_root(d, NS_P, "presentation", "get_or_add_sldIdLst")?
+    let .Some(list) = d.child(d.root, NS_P, "sldIdLst") else { return [] }
+    let rels = rels_of(deck, data, prs.name, mut budget)?
+    let slides: Vec<Target> = []
+    for sid in d.children_named(list, NS_P, "sldId") {
+        let .Some(rid) = d.attr_ns(sid, NS_R, "id") else { fail missing_attr(d, sid, "r:id") }
+        slides.push(related_part(rels, rid)?)
     }
-    let slides: Vec<u64> = []
-    for rid in rids { slides.push(related_part(pkg.parts[prs].rels, rid)?) }
-    let n: u64 = 0
-    for slide in slides {
-        require_class(pkg, slide, "SlidePart", "slide")?
-        n += 1
-        pieces.push(.Text("\n\n<!-- Slide number: $n -->\n"))
-        let d = pkg.docs[doc_of(pkg, slide)]
-        let tree = sp_tree(d)?
-        let title = title_elm(d, tree)?
-        walk_shapes(pkg, slide, tree, true, title, opts, mut pieces, 0)?
-        pieces.push(.Strip)
-        notes(pkg, slide, mut pieces)?
+    slides
+}
+
+/// How many threads the slides are worth. The pool is asked only when it is more than one, because
+/// its first answer takes as long as a small deck.
+priv fn threads_for(deck: Deck, slides: Vec<Target>) -> u64 needs { std.tasks.Tasks } ensures { r => r > 0 } {
+    let size: u64 = 0
+    for s in slides { size = size.saturating_add(deck.members[s.member].size) }
+    let wanted = std.num.min<u64>(std.num.min<u64>(1 + size / THREAD_BYTES, MAX_THREADS), slides.len())
+    if wanted <= 1 { 1 } else { std.num.max<u64>(std.num.min<u64>(wanted, std.tasks.Tasks.width()), 1) }
+}
+
+/// The pieces of every slide in order. A slide that raised ends with a `Fail`.
+priv fn read_slides(deck: Deck, data: [u8], slides: Vec<Target>, opts: markitdown.core.Options, budget: markitdown.core.Budget) -> Vec<Vec<Piece>> needs { std.tasks.Tasks } ensures { r => r.len() == slides.len() } {
+    let next = std.sync.Atomic.new(0u64)
+    let threads = threads_for(deck, slides)
+    let done: Vec<Vec<(u64, Vec<Piece>)>> = if threads == 1 {
+        [take_slides(deck, data, slides, opts, budget, next)]
+    } else {
+        std.tasks.run_workers(threads) { _ => take_slides(deck, data, slides, opts, budget, next) }
     }
+    let out: Vec<Vec<Piece>> = [[] for _ in slides]
+    for found in move done {
+        for (k, pieces) in move found { out[k] = move pieces }
+    }
+    out
+}
+
+/// One thread's part of `read_slides`: the pieces of the slides it took, and their places.
+priv fn take_slides(deck: Deck, data: [u8], slides: Vec<Target>, opts: markitdown.core.Options, budget: markitdown.core.Budget, next: std.sync.Atomic<u64>) -> Vec<(u64, Vec<Piece>)> {
+    let own = budget.clone()
+    let pkg = Package {}
+    let found: Vec<(u64, Vec<Piece>)> = []
+    loop {
+        let k = next.fetch_add(1, .Relaxed)
+        if k >= slides.len() { return found }
+        let pieces: Vec<Piece> = []
+        if (try read_slide(deck, data, slides[k], k + 1, opts, mut own, mut pkg, mut pieces)) is .Err(e) { pieces.push(.Fail(e.clone())) }
+        found.push((k, pieces))
+    }
+}
+
+/// The slide loop of `PptxConverter.convert`, for one slide.
+priv fn read_slide(deck: Deck, data: [u8], target: Target, number: u64, opts: markitdown.core.Options, mut budget: markitdown.core.Budget, mut pkg: Package, mut pieces: Vec<Piece>) fails { markitdown.core.Error } {
+    require_class(target, "SlidePart", "slide")?
+    let slide = load_slide(mut pkg, deck, data, target, mut budget)?
+    pieces.push(.Text("\n\n<!-- Slide number: $number -->\n"))
+    let d = pkg.parts[slide].doc
+    let tree = sp_tree(d)?
+    let title = title_elm(d, tree)?
+    walk_shapes(pkg, slide, tree, true, title, opts, mut pieces, 0)?
+    pieces.push(.Strip)
+    notes(pkg, slide, mut pieces)?
 }
 
 /// The deepest group nesting followed, where Python would hit its recursion limit.
@@ -109,7 +170,7 @@ priv const MAX_GROUP_DEPTH: u64 = 300
 /// `get_shape_content` for each shape of `tree`, in position order.
 priv fn walk_shapes(pkg: Package, slide: u64, tree: u64, top_level: bool, title: Option<u64>, opts: markitdown.core.Options, mut pieces: Vec<Piece>, depth: u64) fails { markitdown.core.Error } requires slide < pkg.parts.len() && depth <= MAX_GROUP_DEPTH + 1 {
     if depth > MAX_GROUP_DEPTH { fail py("RecursionError", "maximum recursion depth exceeded") }
-    let d = pkg.docs[doc_of(pkg, slide)]
+    let d = pkg.parts[slide].doc
     for s in sorted_shapes(pkg, slide, tree, top_level)? {
         let st = shape_type(d, s.e, s.cls)?
         if is_picture(pkg, slide, s.e, s.cls, st) {
@@ -118,7 +179,7 @@ priv fn walk_shapes(pkg: Package, slide: u64, tree: u64, top_level: bool, title:
         if st is .Table { pieces.push(.Text(table_markdown(d, s.e, opts)?)) }
         if s.cls is .Frame && st is .Chart {
             let chart = chart_part(pkg, slide, s.e)?
-            pieces.push(.Text(chart_markdown(pkg.docs[doc_of(pkg, chart)])?))
+            pieces.push(.Text(chart_markdown(pkg.parts[chart].doc)?))
         } else if s.cls is .Shape | .SlidePh {
             let text = shape_text(d, s.e)?
             if title == Option.Some(s.e) {
@@ -133,13 +194,13 @@ priv fn walk_shapes(pkg: Package, slide: u64, tree: u64, top_level: bool, title:
 
 /// `GraphicFrame.chart_part`.
 priv fn chart_part(pkg: Package, slide: u64, e: u64) -> u64 fails { markitdown.core.Error } requires slide < pkg.parts.len() {
-    let d = pkg.docs[doc_of(pkg, slide)]
+    let d = pkg.parts[slide].doc
     let gd = graphic_data(d, e)?
     let .Some(c) = d.child(gd, NS_C, "chart") else { fail py("ValueError", "this graphic frame does not contain a chart") }
     let .Some(rid) = d.attr_ns(c, NS_R, "id") else { fail missing_attr(d, c, "r:id") }
-    let p = related_part(pkg.parts[slide].rels, rid)?
-    require_class(pkg, p, "ChartPart", "chart")?
-    p
+    let chart = related_part(pkg.parts[slide].rels, rid)?
+    require_class(chart, "ChartPart", "chart")?
+    find_part(pkg, chart)?
 }
 
 /// `_convert_table_to_markdown`.
@@ -163,8 +224,8 @@ priv fn table_markdown(d: markitdown.xmldom.Doc, e: u64, opts: markitdown.core.O
 }
 
 /// `_find_svg_blip_part`: the part an `asvg:svgBlip` embeds, or `.None` where finding it raises.
-priv fn svg_part(pkg: Package, slide: u64, e: u64) -> Option<u64> requires slide < pkg.parts.len() {
-    let d = pkg.docs[doc_of(pkg, slide)]
+priv fn svg_part(pkg: Package, slide: u64, e: u64) -> Option<Target> requires slide < pkg.parts.len() {
+    let d = pkg.parts[slide].doc
     for b in d.descendants(e, NS_ASVG, "svgBlip") {
         let rid = d.attr_ns(b, NS_R, "embed") ?? ""
         if rid == "" { continue }
@@ -174,8 +235,8 @@ priv fn svg_part(pkg: Package, slide: u64, e: u64) -> Option<u64> requires slide
 }
 
 /// `Picture.image`, up to the image part it reads.
-priv fn image_part(pkg: Package, slide: u64, e: u64) -> u64 fails { markitdown.core.Error } requires slide < pkg.parts.len() {
-    let d = pkg.docs[doc_of(pkg, slide)]
+priv fn image_part(pkg: Package, slide: u64, e: u64) -> Target fails { markitdown.core.Error } requires slide < pkg.parts.len() {
+    let d = pkg.parts[slide].doc
     let fill = req_child(d, e, NS_P, "p:blipFill")?
     let rid: Option<str> = match d.child(fill, NS_A, "blip") {
         .Some(blip) => d.attr_ns(blip, NS_R, "embed"),
@@ -183,7 +244,7 @@ priv fn image_part(pkg: Package, slide: u64, e: u64) -> u64 fails { markitdown.c
     }
     let .Some(id) = rid else { fail py("ValueError", "no embedded image") }
     let p = related_part(pkg.parts[slide].rels, id)?
-    require_class(pkg, p, "ImagePart", "image")?
+    require_class(p, "ImagePart", "image")?
     p
 }
 
@@ -197,29 +258,22 @@ priv fn is_picture(pkg: Package, slide: u64, e: u64, cls: Cls, st: ShapeType) ->
     svg_part(pkg, slide, e) is .Some(_)
 }
 
-/// `_get_image_info`, plus the names `_convert_picture_to_markdown` reads.
+/// The parts `_get_image_info` reads, plus the names `_convert_picture_to_markdown` reads.
 priv fn picture_info(pkg: Package, slide: u64, e: u64, cls: Cls) -> Pic requires slide < pkg.parts.len() {
-    let d = pkg.docs[doc_of(pkg, slide)]
-    let pic = Pic { blob: .None, content_type: .None, filename: .None, descr: shape_descr(d, e), name: try shape_name(d, e) }
-    if cls is .PhPicture | .Picture {
-        let found = (try image_part(pkg, slide, e)).ok()
-        if found is .Some(p) {
-            let blob = pkg.parts[p].blob.clone()
-            if image_content_type(blob) is .Some(ct) {
-                pic.content_type = .Some(ct)
-                pic.filename = .Some("image.${partname_ext(pkg.parts[p].name)}")
-                pic.blob = .Some(blob)
-                return pic
-            }
-        }
+    let d = pkg.parts[slide].doc
+    let image: Option<Target> = if cls is .PhPicture | .Picture { (try image_part(pkg, slide, e)).ok() } else { .None }
+    Pic { image, svg: svg_part(pkg, slide, e), descr: shape_descr(d, e), name: try shape_name(d, e) }
+}
+
+/// The rest of `_get_image_info`, which needs the bytes.
+priv fn seen(deck: Deck, data: [u8], p: Pic, mut budget: markitdown.core.Budget) -> Seen fails { markitdown.core.Error } {
+    if p.image is .Some(t) {
+        let blob = read_part(deck, data, t.member, mut budget)?
+        if image_content_type(blob) is .Some(ct) { return Seen { blob: .Some(blob), content_type: .Some(ct), filename: .Some("image.${partname_ext(t.name)}") } }
     }
-    if svg_part(pkg, slide, e) is .Some(p) {
-        let name: str = markitdown.core.basename(pkg.parts[p].name).clone()
-        pic.filename = if name == "" { .None } else { .Some(name) }
-        pic.blob = .Some(pkg.parts[p].blob.clone())
-        pic.content_type = .Some("image/svg+xml")
-    }
-    pic
+    let .Some(t) = p.svg else { return Seen {} }
+    let name: str = markitdown.core.basename(t.name).clone()
+    Seen { blob: .Some(read_part(deck, data, t.member, mut budget)?), content_type: .Some("image/svg+xml"), filename: if name == "" { .None } else { .Some(name) } }
 }
 
 /// The notes of a slide that has a notes slide with text.
@@ -227,7 +281,7 @@ priv fn notes(pkg: Package, slide: u64, mut pieces: Vec<Piece>) fails { markitdo
     let count = count_related(pkg.parts[slide].rels, "notesSlide")
     if count == 0 { return }
     let part = related_as(pkg, slide, "notesSlide", "NotesSlidePart", "notes_slide")?
-    let d = pkg.docs[doc_of(pkg, part)]
+    let d = pkg.parts[part].doc
     let text = ""
     for s in shape_elms(d, sp_tree(d)?) {
         let .Some(ph) = ph_elm(d, s)? else { continue }
@@ -243,18 +297,18 @@ priv fn notes(pkg: Package, slide: u64, mut pieces: Vec<Piece>) fails { markitdo
 }
 
 /// `_convert_picture_to_markdown`, from the point where the deck no longer matters.
-priv fn picture_markdown<E>(p: Pic, opts: markitdown.core.Options, image: ([u8], markitdown.core.StreamInfo) -> Option<str> fails E) -> str needs { markitdown.core.Llm } fails { markitdown.core.Error, E } {
+priv fn picture_markdown(p: Pic, seen: Seen, opts: markitdown.core.Options, image: ([u8], markitdown.core.StreamInfo) -> Option<str>) -> str needs { markitdown.core.Llm } fails { markitdown.core.Error } {
     let info = markitdown.core.StreamInfo {
-        mimetype: p.content_type.clone()
-        extension: match p.filename {
+        mimetype: seen.content_type.clone()
+        extension: match seen.filename {
             .Some(f) => .Some(markitdown.core.splitext(f)),
             .None => .None,
         }
-        filename: p.filename.clone()
+        filename: seen.filename.clone()
     }
     let caption = ""
-    if p.blob is .Some(blob) && markitdown.core.Llm.configured() {
-        let mime = p.content_type.clone() ?? "application/octet-stream"
+    if seen.blob is .Some(blob) && markitdown.core.Llm.configured() {
+        let mime = seen.content_type.clone() ?? "application/octet-stream"
         // The original swallows every exception from the model; a resource limit still stops.
         let answer = try markitdown.core.llm_caption(blob, mime, opts.llm_prompt)
         match answer {
@@ -263,8 +317,8 @@ priv fn picture_markdown<E>(p: Pic, opts: markitdown.core.Options, image: ([u8],
             _ => {},
         }
     }
-    if markitdown.core.strip(caption) == "" && p.blob is .Some(blob) {
-        let fragment = image(blob, info)?
+    if markitdown.core.strip(caption) == "" && seen.blob is .Some(blob) {
+        let fragment = image(blob, info)
         if fragment is .Some(html) {
             if image_html(html, opts)? is .Some(md) { return "\n$md\n" }
         }
@@ -280,8 +334,8 @@ priv fn picture_markdown<E>(p: Pic, opts: markitdown.core.Options, image: ([u8],
         }
     }
     alt = clean_alt(alt)
-    if opts.keep_data_uris && p.blob is .Some(blob) {
-        let ct = p.content_type.clone() ?? "image/png"
+    if opts.keep_data_uris && seen.blob is .Some(blob) {
+        let ct = seen.content_type.clone() ?? "image/png"
         return "\n![$alt](data:$ct;base64,${std.enc.base64_str(blob, std.enc.Base64.Standard)})\n"
     }
     let name = match p.name {
