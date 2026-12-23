@@ -12,7 +12,7 @@ priv fn check_params(len: u64, width: u64) fails { AudioopError } {
 }
 
 /// The signed sample of `width` bytes at `at`, little-endian.
-priv fn get_raw(d: [u8], width: u64, at: u64) -> i64 {
+priv fn get_raw(d: [u8], width: u64, at: u64) -> i64 requires width >= 1 && width <= 4 && at <= d.len() && d.len() - at >= width {
     match width {
         1 => d[at].to_i8().to_i64(),
         2 => (d[at].to_u16() | (d[at + 1].to_u16() << 8)).to_i16().to_i64(),
@@ -33,7 +33,7 @@ priv fn put_raw(mut out: std.bytes.Bytes, width: u64, v: i64) {
 }
 
 /// `GETSAMPLE32`: the sample scaled to 32 bits.
-priv fn get32(d: [u8], width: u64, at: u64) -> i64 {
+priv fn get32(d: [u8], width: u64, at: u64) -> i64 requires width >= 1 && width <= 4 && at <= d.len() && d.len() - at >= width {
     let v = get_raw(d, width, at)
     match width {
         1 => v * 16_777_216,
@@ -55,7 +55,7 @@ priv fn put32(mut out: std.bytes.Bytes, width: u64, v: i64) {
 }
 
 /// `audioop.bias(data, 1, b)`: adds `b` to every byte, wrapping.
-pub fn bias8(data: [u8], b: i64) -> Vec<u8> {
+pub fn bias8(data: [u8], b: i64) -> Vec<u8> ensures { r => r.len() == data.len() } {
     let add = b.to_u8()
     let out: Vec<u8> = Vec.with_capacity(data.len())
     for x in data { out.push(x.wrapping_add(add)) }
@@ -96,7 +96,7 @@ pub fn lin2lin(data: [u8], width: u64, new_width: u64) -> Vec<u8> fails { Audioo
     std.bytes.Bytes.into_vec(move out)
 }
 
-priv fn gcd(a: u64, b: u64) -> u64 {
+priv fn gcd(a: u64, b: u64) -> u64 requires b > 0 ensures { r => r > 0 } {
     loop (x: u64 = a, y: u64 = b) {
         if y == 0 { break x }
         continue(y, x % y)
@@ -105,7 +105,7 @@ priv fn gcd(a: u64, b: u64) -> u64 {
 
 /// `audioop.ratecv(data, width, 1, inrate, outrate, None)[0]`: CPython's linear interpolation
 /// for one channel, weights `1` and `0`.
-pub fn ratecv(data: [u8], width: u64, inrate: u64, outrate: u64) -> Vec<u8> fails { AudioopError } {
+pub fn ratecv(data: [u8], width: u64, inrate: u64, outrate: u64) -> Vec<u8> fails { AudioopError } requires outrate > 0 {
     check_params(0, width)?
     if data.len() % width != 0 { fail AudioopError { message: "not a whole number of frames" } }
     let d0 = gcd(inrate, outrate)

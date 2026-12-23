@@ -316,11 +316,11 @@ priv struct SubChunk {
     size: u64
 }
 
-priv fn u32_at(d: [u8], at: u64) -> u64 {
+priv fn u32_at(d: [u8], at: u64) -> u64 requires at <= d.len() && d.len() - at >= 4 {
     d[at].to_u64() | (d[at + 1].to_u64() << 8) | (d[at + 2].to_u64() << 16) | (d[at + 3].to_u64() << 24)
 }
 
-priv fn tag(s: [u8]) -> u32 { s[0].to_u32() | (s[1].to_u32() << 8) | (s[2].to_u32() << 16) | (s[3].to_u32() << 24) }
+priv fn tag(s: [u8]) -> u32 requires s.len() >= 4 { s[0].to_u32() | (s[1].to_u32() << 8) | (s[2].to_u32() << 16) | (s[3].to_u32() << 24) }
 
 /// `extract_wav_headers`: at most ten chunks after the RIFF header, stopping at `data`.
 priv fn wav_headers(d: [u8]) -> Vec<SubChunk> {
@@ -345,7 +345,8 @@ priv fn fix_wav_headers(mut d: Vec<u8>) fails { markitdown.core.Error } {
     put_u32(mut d, pos + 4, d.len() - pos - 8)
 }
 
-priv fn put_u32(mut d: Vec<u8>, at: u64, v: u64) {
+/// Writes `v` little-endian over four bytes that `wav_headers` found inside `d`.
+priv fn put_u32(mut d: Vec<u8>, at: u64, v: u64) requires at <= d.len() && d.len() - at >= 4 {
     d[at] = v.to_u8()
     d[at + 1] = (v >> 8).to_u8()
     d[at + 2] = (v >> 16).to_u8()

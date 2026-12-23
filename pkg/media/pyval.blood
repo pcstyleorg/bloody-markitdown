@@ -129,7 +129,7 @@ priv fn push_char(mut out: str, c: u32) {
     out.push(b.finish())
 }
 
-priv fn push_hex(mut out: str, v: u64, width: u64) {
+priv fn push_hex(mut out: str, v: u64, width: u64) requires width <= 16 {
     let digits: [u8; 16] = b"0123456789abcdef"
     for i in 0..width {
         let shift = (width - 1 - i) * 4
@@ -215,7 +215,7 @@ pub fn py_decode_utf8(b: [u8]) -> str fails { markitdown.core.Error } {
     std.text.from_utf8_slice(b) catch { _ => fail markitdown.core.failed("UnicodeDecodeError", "invalid utf-8") }
 }
 
-priv fn utf8_error(first: u8, at: u64, len: u64, why: str) -> markitdown.core.Error {
+priv fn utf8_error(first: u8, at: u64, len: u64, why: str) -> markitdown.core.Error requires len >= 1 {
     let msg = "'utf-8' codec can't decode "
     if len == 1 {
         msg.push("byte 0x")

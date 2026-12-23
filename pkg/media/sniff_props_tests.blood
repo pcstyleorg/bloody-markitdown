@@ -1,0 +1,41 @@
+/// Properties of telling the new formats apart, over drawn headers and noise.
+namespace markitdown.media
+
+/// A header for format `k` and what sniffing it must answer: a MIME type for a picture, an
+/// ffmpeg demuxer for audio.
+priv fn drawn_header(k: u64) -> (Vec<u8>, str) {
+    match k {
+        0 => (b"GIF87a", "image/gif"),
+        1 => (b"RIFF\x10\x00\x00\x00WEBP", "image/webp"),
+        2 => (b"II*\x00", "image/tiff"),
+        3 => (b"BM\x00\x00\x00\x00\x00\x00\x00\x00\x36\x00\x00\x00\x7c\x00\x00\x00", "image/bmp"),
+        4 => (b"\x00\x00\x00\x10ftypheix\x00\x00\x00\x00", "image/heic"),
+        5 => (b"\x00\x00\x00\x10ftypavis\x00\x00\x00\x00", "image/avif"),
+        6 => (b"fLaC", "flac"),
+        7 => (b"OggS\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x1e\x01vorbis", "ogg"),
+        8 => (b"FORM\x00\x00\x00\x00AIFF", "aiff"),
+        9 => (b"\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9\x00\xaa\x00\x62\xce\x6c", "asf"),
+        _ => (b"\xff\xf9\x50\x80\x02\x1f\xfc", "aac"),
+    }
+}
+
+priv fn sniffed(data: [u8]) -> str {
+    let audio = more_audio_format(data)
+    if audio != "" { return audio }
+    more_image_mimetype(data) ?? ""
+}
+
+test "a drawn header is told apart whatever follows it, and noise that starts no format is not" {
+    verify.property(.{ name: "sniff", seed: 7, trials: 500 }) { mut t =>
+        let (head, want) = drawn_header(t.pick(11))
+        let data: Vec<u8> = head.clone()
+        data.push_bytes(t.bytes(40))
+        let ok = sniffed(data) == want
+        // No format starts with these bytes.
+        let noise = t.bytes(64)
+        if noise.len() > 0 && noise[0] >= 'a' && noise[0] <= 'e' { ok = ok && sniffed(noise) == "" }
+        // A cut header never traps, whatever it answers.
+        let _ = sniffed(data.view_of()[..t.pick(data.len() + 1)])
+        ok
+    }
+}
