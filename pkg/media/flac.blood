@@ -1,0 +1,67 @@
+namespace markitdown.media
+
+// FLAC sound, and the comments it shares with Ogg.
+
+priv fn read_flac(mut tags: Tags, d: [u8]) {
+    if !has_at(d, 0, b"fLaC") { return }
+    let at: u64 = 4
+    while has(d, at, 4) {
+        let kind = d[at] & 0x7F
+        let last = d[at] & 0x80 != 0
+        let size = be32(d, at) & 0xFFFFFF
+        at += 4
+        if !has(d, at, size) { return }
+        let body = d[at..at + size]
+        if kind == 0 && size >= 18 {
+            tags.add("SampleRate", "${be32(body, 10) >> 12}")
+            tags.add("BitsPerSample", "${((be16(body, 12) >> 4) & 0x1F) + 1}")
+        } else if kind == 2 && has_at(body, 0, b"riff") && !has_at(body, 4, b"RIFF") {
+            // A chunk of the WAV file this was made from.
+            read_riff_chunks(mut tags, body[4..])
+        } else if kind == 4 { read_vorbis_comments(mut tags, body) }
+        if last { return }
+        at += size
+    }
+}
+
+/// Vorbis comments: `NAME=value` texts, each after its length.
+priv fn read_vorbis_comments(mut tags: Tags, d: [u8]) {
+    if !has(d, 0, 4) { return }
+    let vendor = le32_at(d, 0)
+    if !has(d, 4, vendor) || !has(d, 4 + vendor, 4) { return }
+    let outer = tags.enter("Vorbis")
+    let count = le32_at(d, 4 + vendor)
+    let at = 8 + vendor
+    while count > 0 && has(d, at, 4) {
+        let size = le32_at(d, at)
+        at += 4
+        if !has(d, at, size) { break }
+        let text = d[at..at + size]
+        at += size
+        count -= 1
+        let equals = std.bytes.find_byte(text, 0, size, '=')
+        if equals == size { break }
+        let name = made_name(text[..equals])
+        let value = utf8_text(text[equals + 1..])
+        // Several artists each have a comment.
+        if name == "Artist" { tags.add_item("Vorbis:Artist", name, move value, false) } else { tags.add(name, move value) }
+    }
+    tags.directory = outer
+}
+
+/// The name exiftool makes for a tag it does not know: lowercase, except where a word starts.
+priv fn made_name(name: [u8]) -> str {
+    let out: Vec<u8> = []
+    let upper = true
+    for i in 0..name.len() {
+        let c = std.text.ascii_lower(name[i])
+        let is_word = std.text.is_ascii_alnum(c)
+        if c == '_' && out.len() > 0 && std.text.is_ascii_alnum(out[out.len() - 1]) && i + 1 < name.len() && std.text.is_ascii_alpha(name[i + 1]) {
+            upper = true
+        } else if is_word || c == '_' || c == '-' {
+            out.push(if upper { std.text.ascii_upper(c) } else { c })
+            upper = false
+        } else { upper = true }
+    }
+    utf8_text(out)
+}

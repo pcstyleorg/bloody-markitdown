@@ -1,0 +1,224 @@
+namespace markitdown.media
+
+// What a native reader found in a picture or sound, kept under the names and the rules of
+// exiftool, so that the converters print the same lines whichever of the two read the file.
+
+/// The names that are kept: the fields the converters print, and what the fields are made from.
+const KEPT_NAMES: [str; 32] = [
+    "ImageSize", "Title", "Caption", "Description", "Keywords", "Artist", "Author", "DateTimeOriginal", "CreateDate",
+    "GPSPosition", "Band", "Album", "Genre", "Track", "NumChannels", "SampleRate", "AvgBytesPerSec", "BitsPerSample",
+    "ImageWidth", "ImageHeight", "GPSLatitude", "GPSLongitude", "EXIF:GPSLatitude", "EXIF:GPSLongitude", "DateCreated", "TimeCreated",
+    "IPTC:DateCreated", "IPTC:TimeCreated", "ID3:RecordingTime", "ID3:Year", "ID3:Date", "ID3:Time",
+]
+
+priv fn is_kept(name: str) -> bool {
+    for known in KEPT_NAMES { if known == name { return true } }
+    false
+}
+
+pub struct Tag {
+    name: str
+    /// More than one only in a list.
+    values: Vec<str>
+    priority: i64
+    /// Tells this value from the ones it replaced, so that a list grows only while it is shown.
+    id: u64
+}
+
+pub struct Tags {
+    found: Vec<Tag> = []
+    /// The lists of the directory being read, each with the id of its tag.
+    lists: Vec<(str, u64)> = []
+    count: u64 = 0
+    /// The directory being read, and the one that describes the main picture of a TIFF file.
+    directory: str = ""
+    main: str = ""
+    /// Whether the directory being read gives way to values that are already there.
+    weak: bool = false
+    /// What EXIF and IPTC mean differs a little in JPEG pictures, whose thumbnail has a directory.
+    is_jpeg: bool = false
+    /// Whether an IPTC record was read. Later ones only fill gaps, as all do in formats that have
+    /// no place of their own for one.
+    seen_iptc: bool = false
+    /// The title in the signed history of the file.
+    history_title: Option<str> = .None
+    /// The bytes that may still be read where the file only points at them, or unpacked.
+    budget: u64 = 33_554_432
+    /// The EXIF directories read so far.
+    directories: u64 = 0
+    /// Whether the file holds something that is not read here and could be a field. exiftool is
+    /// asked then, when there is one.
+    unsure: bool = false
+}
+
+/// Starts a directory, which ends the lists of the one before. Returns the outer directory, for
+/// `directory` when this one ends.
+pub fn Tags.enter(mut t: Tags, name: str) -> str {
+    t.lists.clear()
+    std.mem.replace(mut t.directory, name.clone())
+}
+
+/// Whether to read `size` bytes that the file points at. Many pointers can lead to the same bytes,
+/// so a small file could make much work.
+pub fn Tags.afford(mut t: Tags, size: u64) -> bool {
+    // Even an empty value costs something.
+    let cost = std.num.min(size, t.budget) + 64
+    if cost > t.budget {
+        t.unsure = true
+        return false
+    }
+    t.budget -= cost
+    true
+}
+
+pub fn Tags.has(t: Tags, name: str) -> bool { t.text(name) is .Some(_) }
+
+/// The value shown for `name`, or the first of a list.
+pub fn Tags.text(t: Tags, name: str) -> Option<view str> {
+    for i in 0..t.found.len() {
+        if t.found[i].name == name && t.found[i].values.len() > 0 { return .Some(t.found[i].values[0]) }
+    }
+    .None
+}
+
+/// A value of ordinary priority: the last one in a file is shown.
+pub fn Tags.add(mut t: Tags, name: str, move value: str) {
+    let priority: i64 = if t.weak { 0 } else { 1 }
+    let _ = t.put(name, move value, priority)
+}
+
+/// A value that is shown only when there is no other, or in the directory of the main picture.
+pub fn Tags.add_weak(mut t: Tags, name: str, move value: str) {
+    let _ = t.put(name, move value, t.weak_priority())
+}
+
+priv fn Tags.weak_priority(t: Tags) -> i64 { if t.main != "" && t.directory == t.main { 1 } else { 0 } }
+
+/// One item of the list `source` holds. Items after the first join it, also when it is not shown.
+pub fn Tags.add_item(mut t: Tags, source: str, name: str, move value: str, weak: bool) {
+    for i in 0..t.lists.len() {
+        if t.lists[i].0 != source { continue }
+        let id = t.lists[i].1
+        for tag in mut t.found {
+            if tag.id == id {
+                tag.values.push(move value)
+                return
+            }
+        }
+        return
+    }
+    let priority: i64 = if weak { t.weak_priority() } else if t.weak { 0 } else { 1 }
+    let id = t.put(name, move value, priority)
+    // Real files have a handful of lists.
+    if t.lists.len() < 100 { t.lists.push((source.clone(), id)) } else { t.unsure = true }
+}
+
+/// `FoundTag`: a new value replaces an old one of no higher priority, but nothing is replaced by
+/// a value of priority 0. Returns the id of the new value, whether it is shown or not.
+pub fn Tags.put(mut t: Tags, name: str, move value: str, priority: i64) -> u64 {
+    t.count += 1
+    if !is_kept(name) { return t.count }
+    for tag in mut t.found {
+        if tag.name != name { continue }
+        let old = if tag.priority == 0 { 1 } else { tag.priority }
+        if priority >= old {
+            tag.values = [move value]
+            tag.priority = priority
+            tag.id = t.count
+        }
+        return t.count
+    }
+    t.found.push(Tag { name: name.clone(), values: [move value], priority, id: t.count })
+    t.count
+}
+
+/// The tags as the object `exiftool -json` prints, with the fields it makes out of others.
+pub fn Tags.to_json(move t: Tags) -> std.json.Value {
+    t.weak = false
+    t.main = ""
+    if t.history_title is .Some(title) && !t.has("Title") { t.add("Title", title.clone()) }
+    if t.text("ImageWidth") is .Some(w) && t.text("ImageHeight") is .Some(h) && is_float(w) && is_float(h) {
+        t.add("ImageSize", "${w}x$h")
+    }
+    if composite_date(t) is .Some(date) { t.add("DateTimeOriginal", move date) }
+    if !t.has("DateTimeOriginal") && id3_date(t) is .Some(date) { t.add("DateTimeOriginal", move date) }
+    if t.text("EXIF:GPSLatitude") is .Some(angle) { t.add("GPSLatitude", angle.to_owned()) }
+    if t.text("EXIF:GPSLongitude") is .Some(angle) { t.add("GPSLongitude", angle.to_owned()) }
+    if gps_position(t) is .Some(position) { t.add_weak("GPSPosition", move position) }
+    let keys: Vec<str> = []
+    let values: Vec<std.json.Value> = []
+    for tag in t.found {
+        keys.push(tag.name.clone())
+        if tag.values.len() == 1 {
+            values.push(json_scalar(tag.values[0]))
+            continue
+        }
+        let items: Vec<std.json.Value> = []
+        for v in tag.values { items.push(json_scalar(v)) }
+        values.push(std.json.Value.List { items: move items.items })
+    }
+    std.json.Value.Object { keys: move keys.items, values: move values.items }
+}
+
+/// A picture without a `DateTimeOriginal` gets it from the date and the time it was created, of
+/// IPTC if it has both.
+priv fn composite_date(t: Tags) -> Option<str> {
+    if t.has("DateTimeOriginal") { return .None }
+    let .Some(date) = t.text("DateCreated") else { return .None }
+    let .Some(time) = t.text("TimeCreated") else { return .None }
+    if t.text("IPTC:DateCreated") is .Some(d) && t.text("IPTC:TimeCreated") is .Some(h) { return .Some("$d $h") }
+    .Some("$date $time")
+}
+
+/// The date of a sound: ID3's recording time, else its year with the day and time of old tags.
+priv fn id3_date(t: Tags) -> Option<str> {
+    if t.text("ID3:RecordingTime") is .Some(time) && time != "" && time != "0" { return .Some(time.to_owned()) }
+    let .Some(year) = t.text("ID3:Year") else { return .None }
+    if year == "" || year == "0" { return .None }
+    let date = year.to_owned()
+    let .Some(day) = t.text("ID3:Date") else { return .Some(date) }
+    if !four_digits(day) { return .Some(date) }
+    date.push(":${day[..2]}:${day[2..]}")
+    if t.text("ID3:Time") is .Some(time) && four_digits(time) { date.push(" ${time[..2]}:${time[2..]}") }
+    .Some(date)
+}
+
+priv fn four_digits(s: str) -> bool { s.len() == 4 && digits_at(std.bytes.of_str(s), 0, 4) }
+
+priv fn gps_position(t: Tags) -> Option<str> {
+    let .Some(lat) = t.text("GPSLatitude") else { return .None }
+    let .Some(long) = t.text("GPSLongitude") else { return .None }
+    if lat == "" && long == "" { return .None }
+    .Some("$lat, $long")
+}
+
+/// `EscapeJSON`: text that looks like a number or a boolean is written as one.
+priv fn json_scalar(text: str) -> std.json.Value {
+    if text.len() <= 5 && (std.text.ascii_lower_str(text) == "true" || std.text.ascii_lower_str(text) == "false") {
+        return .Bool { value: text.len() == 4 }
+    }
+    if is_json_number(text) { return .Number { value: std.json.Number { text: text.clone() } } }
+    .Str { value: if text.contains("\0") { text.replace("\0", "") } else { text.clone() } }
+}
+
+/// `-?(\d|[1-9]\d{1,14})(\.\d{1,16})?(e[-+]?\d{1,3})?`, in either case.
+priv fn is_json_number(text: str) -> bool {
+    let b = std.bytes.of_str(text)
+    let at: u64 = if text.starts_with("-") { 1 } else { 0 }
+    let whole = digits_from(b, at)
+    if whole == 0 || whole > 15 || whole > 1 && b[at] == '0' { return false }
+    at += whole
+    if at < b.len() && b[at] == '.' {
+        let part = digits_from(b, at + 1)
+        if part == 0 || part > 16 { return false }
+        at += 1 + part
+    }
+    if at < b.len() && (b[at] == 'e' || b[at] == 'E') {
+        at += 1
+        if at < b.len() && (b[at] == '-' || b[at] == '+') { at += 1 }
+        let power = digits_from(b, at)
+        if power == 0 || power > 3 { return false }
+        at += power
+    }
+    at == b.len()
+}

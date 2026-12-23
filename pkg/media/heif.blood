@@ -1,0 +1,205 @@
+namespace markitdown.media
+
+// The items of HEIC and AVIF files: pictures, and the EXIF and XMP that describe them.
+
+/// Items with metadata in one file. Phones write one or two.
+const MAX_METADATA_ITEMS: u64 = 32
+
+priv struct MetadataItem {
+    id: u64
+    is_xmp: bool
+    /// Whether it describes only pictures other than the main one.
+    of_others: bool = false
+    data: Vec<u8> = []
+}
+
+/// Reads the items that the `meta` atom `d` of `file` lists.
+priv fn read_items(mut tags: Tags, d: [u8], file: [u8]) {
+    let none: [u8] = b""
+    let info = none
+    let places = none
+    let references = none
+    let properties = none
+    let stored = none
+    let primary: u64 = 0
+    let at: u64 = 4
+    while next_atom(d, at, d.len()) is .Some(a) {
+        at = a.end
+        let body = d[a.at..a.end]
+        if is_atom(d, a, b"iinf") { info = body }
+        if is_atom(d, a, b"iloc") { places = body }
+        if is_atom(d, a, b"iref") { references = body }
+        if is_atom(d, a, b"iprp") { properties = body }
+        if is_atom(d, a, b"idat") { stored = body }
+        if is_atom(d, a, b"pitm") && body.len() >= 6 { primary = if body[0] == 0 { be16(body, 4) } else if body.len() >= 8 { be32(body, 4) } else { 0 } }
+    }
+    let items = metadata_items(mut tags, info)
+    if items.len() > 0 {
+        items.sort_by { a, b => a.id.cmp(b.id) }
+        mark_references(mut items, references, primary)
+        read_places(mut tags, mut items, places, file, stored)
+    }
+    for item in items {
+        let outer = tags.weak
+        if item.of_others { tags.weak = true }
+        if item.is_xmp { read_xmp(mut tags, item.data) } else { read_exif_item(mut tags, item.data) }
+        tags.weak = outer
+    }
+    read_picture_size(mut tags, properties, primary)
+}
+
+/// The items with EXIF or XMP, from the `iinf` atom.
+priv fn metadata_items(mut tags: Tags, d: [u8]) -> Vec<MetadataItem> {
+    let out: Vec<MetadataItem> = []
+    let at: u64 = if has_at(d, 0, b"\x00") { 6 } else { 8 }
+    while next_atom(d, at, d.len()) is .Some(a) {
+        at = a.end
+        let body = d[a.at..a.end]
+        if !is_atom(d, a, b"infe") || body.len() < 12 || body[0] != 2 && (body[0] != 3 || body.len() < 14) { continue }
+        let id = if body[0] == 2 { be16(body, 4) } else { be32(body, 4) }
+        let from: u64 = if body[0] == 2 { 6 } else { 8 }
+        let is_exif = has_at(body, from + 2, b"Exif")
+        let (_, rest) = split_at_nul(d[std.num.min(a.at + from + 6, a.end)..a.end])
+        let (kind, encoding) = split_at_nul(rest)
+        let is_xmp = has_at(body, from + 2, b"mime") && kind == b"application/rdf+xml"[..]
+        if !is_exif && !is_xmp { continue }
+        // Encrypted or compressed.
+        if be16(body, from) != 0 || is_xmp && encoding.len() > 0 && encoding[0] != 0 || out.len() == MAX_METADATA_ITEMS {
+            tags.unsure = true
+            continue
+        }
+        out.push(MetadataItem { id, is_xmp })
+    }
+    out
+}
+
+/// Marks the items whose references, from the `iref` atom, leave out the main picture.
+priv fn mark_references(mut items: Vec<MetadataItem>, d: [u8], primary: u64) {
+    if d.len() < 4 { return }
+    let width: u64 = if d[0] == 0 { 2 } else { 4 }
+    let at: u64 = 4
+    while next_atom(d, at, d.len()) is .Some(a) {
+        at = a.end
+        if !is_atom(d, a, b"cdsc") || a.end - a.at < width + 2 { continue }
+        let from = item_number(d, a.at, width)
+        for item in mut items {
+            if item.id != from { continue }
+            item.of_others = true
+            let to = a.at + width + 2
+            while a.end >= to && a.end - to >= width {
+                if item_number(d, to, width) == primary { item.of_others = false }
+                to += width
+            }
+        }
+    }
+}
+
+/// A big-endian number of up to 8 bytes.
+priv fn item_number(d: [u8], at: u64, width: u64) -> u64 requires width <= 8 && at <= d.len() && d.len() - at >= width {
+    let n: u64 = 0
+    for i in at..at + width { n = (n << 8) | d[i].to_u64() }
+    n
+}
+
+/// Collects the data of `items` from where the `iloc` atom says: in `file`, or in the `idat`
+/// atom `stored`.
+priv fn read_places(mut tags: Tags, mut items: Vec<MetadataItem>, d: [u8], file: [u8], stored: [u8]) {
+    if d.len() < 10 { return }
+    let version = d[0]
+    let offset_width = (d[4] >> 4).to_u64()
+    let size_width = (d[4] & 15).to_u64()
+    let base_width = (d[5] >> 4).to_u64()
+    let index_width: u64 = if version == 1 || version == 2 { (d[5] & 15).to_u64() } else { 0 }
+    if offset_width > 8 || size_width > 8 || base_width > 8 || index_width > 8 { return }
+    let id_width: u64 = if version < 2 { 2 } else { 4 }
+    let at: u64 = if version < 2 { 8 } else { 10 }
+    let extent = index_width + offset_width + size_width
+    let head = id_width + (if version == 1 || version == 2 { 2 } else { 0 }) + 2 + base_width + 2
+    while has(d, at, head) {
+        let id = item_number(d, at, id_width)
+        let method = if version == 1 || version == 2 { be16(d, at + id_width) & 15 } else { 0 }
+        let base = item_number(d, at + head - 2 - base_width, base_width)
+        let elsewhere = be16(d, at + head - 4 - base_width) != 0
+        let count = be16(d, at + head - 2)
+        at += head
+        if !has(d, at, count * extent) { return }
+        for item in mut items {
+            if item.id != id { continue }
+            if elsewhere || method > 1 {
+                tags.unsure = true
+                continue
+            }
+            let source = if method == 1 { stored } else { file }
+            for i in 0..(if size_width == 0 { 0 } else { count }) {
+                let from = item_number(d, at + i * extent + index_width, offset_width)
+                let size = item_number(d, at + i * extent + index_width + offset_width, size_width)
+                if from > source.len() || base > source.len() { break }
+                // A file that was cut off holds only the start of it.
+                let found = part(source, base + from, size)
+                if !tags.afford(found.len()) { return }
+                item.data.push_bytes(found)
+            }
+        }
+        at += count * extent
+    }
+}
+
+/// EXIF as an item starts with the length of a header before the EXIF data.
+priv fn read_exif_item(mut tags: Tags, d: [u8]) {
+    if has_at(d, 0, b"MM\x00\x2a") || has_at(d, 0, b"II\x2a\x00") {
+        read_exif(mut tags, d)
+    } else if has_at(d, 0, b"Exif\x00\x00") {
+        read_exif(mut tags, d[6..])
+    } else if d.len() >= 4 && has(d, 4, be32(d, 0)) { read_exif(mut tags, d[4 + be32(d, 0)..]) }
+}
+
+/// The size of the main picture, from the properties that the `iprp` atom gives it. One that
+/// belongs to no picture counts, too.
+priv fn read_picture_size(mut tags: Tags, d: [u8], primary: u64) {
+    let container: [u8] = b""
+    let links: [u8] = b""
+    let at: u64 = 0
+    while next_atom(d, at, d.len()) is .Some(a) {
+        at = a.end
+        if is_atom(d, a, b"ipco") { container = d[a.at..a.end] }
+        if is_atom(d, a, b"ipma") { links = d[a.at..a.end] }
+    }
+    let index: u64 = 0
+    at = 0
+    while next_atom(container, at, container.len()) is .Some(a) {
+        at = a.end
+        index += 1
+        // Real files have a dozen. Each costs a look at all links.
+        if index > 200 {
+            tags.unsure = true
+            return
+        }
+        if !is_atom(container, a, b"ispe") || a.end - a.at < 12 || be32(container, a.at) != 0 { continue }
+        if !belongs_to_main(links, index, primary) { continue }
+        tags.add("ImageWidth", "${be32(container, a.at + 4)}")
+        tags.add("ImageHeight", "${be32(container, a.at + 8)}")
+    }
+}
+
+/// Whether the `ipma` atom `d` links property `index` to the main picture, or to none.
+priv fn belongs_to_main(d: [u8], index: u64, primary: u64) -> bool {
+    if d.len() < 8 { return true }
+    let id_width: u64 = if d[0] == 0 { 2 } else { 4 }
+    let link_width: u64 = if d[3] & 1 != 0 { 2 } else { 1 }
+    let linked = false
+    let at: u64 = 8
+    while has(d, at, id_width + 1) {
+        let id = item_number(d, at, id_width)
+        let count = d[at + id_width].to_u64()
+        at += id_width + 1
+        if !has(d, at, count * link_width) { break }
+        for i in 0..count {
+            let link = item_number(d, at + i * link_width, link_width) & (if link_width == 2 { 0x7FFF } else { 0x7F })
+            if link != index { continue }
+            if id == primary { return true }
+            linked = true
+        }
+        at += count * link_width
+    }
+    !linked
+}

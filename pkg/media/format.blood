@@ -1,0 +1,276 @@
+namespace markitdown.media
+
+// How exiftool writes text, numbers, dates and positions.
+
+/// Whether `n` bytes lie in `d` at `at`.
+priv fn has(d: [u8], at: u64, n: u64) -> bool
+    ensures { r => !r || at <= d.len() && d.len() - at >= n }
+{
+    at <= d.len() && d.len() - at >= n
+}
+
+/// The `n` bytes at `at`, or as many of them as there are.
+priv fn part(d: [u8], at: u64, n: u64) -> [u8] ensures { r => r.len() <= n } {
+    let from = std.num.min(at, d.len())
+    d[from..from + std.num.min(n, d.len() - from)]
+}
+
+priv fn be16(d: [u8], at: u64) -> u64 requires at <= d.len() && d.len() - at >= 2 ensures { v => v <= 65535 } {
+    (d[at].to_u64() << 8) | d[at + 1].to_u64()
+}
+
+/// `b` up to its first NUL.
+priv fn before_nul(b: [u8]) -> [u8] { b[..std.bytes.find_byte(b, 0, b.len(), 0)] }
+
+/// UTF-8 text, with a question mark for every byte that is not part of a character.
+priv fn utf8_text(b: [u8]) -> str {
+    if std.bytes.is_valid_utf8(b) { return std.text.from_utf8_slice(b) ?? "" }
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at < b.len() {
+        let c = b[at]
+        let n: u64 = if c < 0x80 { 1 } else if c >= 0xC2 && c < 0xE0 { 2 } else if c >= 0xE0 && c < 0xF0 { 3 } else if c >= 0xF0 { 4 } else { 0 }
+        if n > 0 && has(b, at, n) && std.bytes.is_valid_utf8(b[at..at + n]) {
+            out.push_bytes(b[at..at + n])
+            at += n
+        } else {
+            out.push('?')
+            at += 1
+        }
+    }
+    std.text.from_utf8(out) ?? ""
+}
+
+/// Windows-1252 text up to its first NUL, which exiftool calls Latin.
+priv fn latin_text(b: [u8]) -> str { std.text.from_windows_1252(before_nul(b)) }
+
+/// UTF-16 text up to its first NUL. A byte left over at the end is dropped.
+priv fn utf16_text(b: [u8], big: bool) -> str {
+    let units: Vec<u16> = []
+    let at: u64 = 0
+    while has(b, at, 2) {
+        let unit = if big { be16(b, at) } else { le16(b, at) }
+        if unit == 0 { break }
+        units.push(unit.to_u16())
+        at += 2
+    }
+    utf8_text(std.utf16.utf16_to_wtf8(units))
+}
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// How many digits `b` holds from `at` on.
+priv fn digits_from(b: [u8], at: u64) -> u64 {
+    let end = at
+    while end < b.len() && is_digit(b[end]) { end += 1 }
+    end - at
+}
+
+priv fn digits_at(b: [u8], at: u64, n: u64) -> bool {
+    if !has(b, at, n) { return false }
+    for i in at..at + n { if !is_digit(b[i]) { return false } }
+    true
+}
+
+/// Perl's `sprintf("%.{digits}g", x)`: exiftool's rationals have 10 digits, and Perl itself
+/// prints numbers with 15.
+priv fn fmt_g(x: f64, digits: u64) -> str requires digits >= 1 && digits <= 17 {
+    if x == 0.0 { return "0" }
+    if x.is_nan() { return "NaN" }
+    if x > std.f64.MAX || x < 0.0 - std.f64.MAX { return if x > 0.0 { "Inf" } else { "-Inf" } }
+    let sci = std.text.fmt_f64_sci(x, digits - 1)
+    let e = sci.find("e") ?? sci.len()
+    let exponent: str = sci[std.num.min(e + 1, sci.len())..].clone()
+    let power = std.num.parse_i64(exponent.replace("+", "")) ?? 0
+    if power >= -4 && power < digits.to_i64() {
+        let places = (digits.to_i64() - 1 - power).to_u64()
+        return without_zeros(std.text.fmt_f64_fixed_ties_even(x, places))
+    }
+    let out = without_zeros(sci[..e].clone())
+    out.push(if power < 0 { "e-" } else { "e+" })
+    let size = if power < 0 { (0 - power).to_u64() } else { power.to_u64() }
+    if size < 10 { out.push("0") }
+    out.push_u64(size)
+    out
+}
+
+/// `text` without the zeros that end its fraction.
+priv fn without_zeros(text: str) -> str {
+    if !text.contains(".") { return text.clone() }
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) == '0' { end -= 1 }
+    if end > 0 && text.byte(end - 1) == '.' { end -= 1 }
+    text[..end].clone()
+}
+
+/// `IsFloat`.
+priv fn is_float(text: str) -> bool {
+    let (from, end) = number_at(text, 0)
+    from == 0 && end > 0 && end == text.len()
+}
+
+/// Where the first number at or after `from` starts and ends, or twice the length of `b`.
+priv fn number_at(b: [u8], from: u64) -> (u64, u64)
+    ensures { r => r.0 <= r.1 && r.1 <= b.len() }
+{
+    let at = std.num.min(from, b.len())
+    while at < b.len() {
+        let end = at
+        if b[end] == '+' || b[end] == '-' { end += 1 }
+        let whole = digits_from(b, end)
+        end += whole
+        if end < b.len() && b[end] == '.' && (whole > 0 || digits_from(b, end + 1) > 0) { end += 1 + digits_from(b, end + 1) } else if whole == 0 {
+            at += 1
+            continue
+        }
+        if end < b.len() && (b[end] == 'e' || b[end] == 'E') {
+            let sign = end + 1
+            if sign < b.len() && (b[sign] == '+' || b[sign] == '-') { sign += 1 }
+            let power = digits_from(b, sign)
+            if power > 0 { end = sign + power }
+        }
+        return (at, end)
+    }
+    (b.len(), b.len())
+}
+
+/// `ExifDate`: colons between the year, month and day that end the text.
+priv fn exif_date(text: str) -> str {
+    for i in 0..text.len() {
+        if !digits_at(text, i, 4) { continue }
+        let month = after_other(text, i + 4)
+        if !digits_at(text, month, 2) { continue }
+        let day = after_other(text, month + 2)
+        if !digits_at(text, day, 2) || day + 2 != text.len() { continue }
+        return "${text[..i + 4]}:${text[month..month + 2]}:${text[day..]}"
+    }
+    text.clone()
+}
+
+/// Where the next digit is, at or after `at`.
+priv fn after_other(b: [u8], at: u64) -> u64 {
+    let i = at
+    while i < b.len() && !is_digit(b[i]) { i += 1 }
+    i
+}
+
+/// `ExifTime`: colons in the time, and in the time zone after it.
+priv fn exif_time(text: str) -> str {
+    let t = text.replace(" ", ":")
+    if digits_at(t, 0, 6) { t = "${t[..2]}:${t[2..4]}:${t[4..]}" }
+    let end = t.len()
+    while end > 0 && std.text.is_ascii_space(t.byte(end - 1)) { end -= 1 }
+    if end >= 5 && digits_at(t, end - 4, 4) && (t.byte(end - 5) == '+' || t.byte(end - 5) == '-') {
+        t = "${t[..end - 2]}:${t[end - 2..end]}"
+    }
+    t
+}
+
+/// `ConvertXMPDate`: `2004-01-02T03:04:05Z` as `2004:01:02 03:04:05Z`. A date without a time is
+/// converted only when the property is known to be a date.
+priv fn xmp_date(text: str, known: bool) -> str {
+    let day = digits_at(text, 0, 4) && has_at(text, 4, b"-") && digits_at(text, 5, 2) && has_at(text, 7, b"-") && digits_at(text, 8, 2)
+    if day && (has_at(text, 10, b"T") || has_at(text, 10, b" ")) && digits_at(text, 11, 2) && has_at(text, 13, b":") && digits_at(text, 14, 2) {
+        let end: u64 = if has_at(text, 16, b":") && digits_at(text, 17, 2) { 19 } else { 16 }
+        let zone = text[end..].trim_start()
+        if !zone.contains(" ") && !zone.contains("\n") && !zone.contains("\t") && !zone.contains("\r") {
+            return "${text[..4]}:${text[5..7]}:${text[8..10]} ${text[11..end]}$zone"
+        }
+    }
+    if known && digits_at(text, 0, 4) { return text.replace("-", ":") }
+    text.clone()
+}
+
+/// `ConvertRational`, for a property exiftool does not know.
+priv fn quotient(text: str) -> Option<str> {
+    let slash = text.find("/") catch { NotFound { .. } => return .None }
+    let a = whole_number(text[..slash]) ?? return .None
+    let b = whole_number(text[slash + 1..]) ?? return .None
+    if b == 0.0 { return .Some(if a == 0.0 { "undef" } else { "inf" }) }
+    .Some(fmt_g(a / b, 15))
+}
+
+/// The value of `-?\d+`.
+priv fn whole_number(text: str) -> Option<f64> {
+    let from: u64 = if text.starts_with("-") { 1 } else { 0 }
+    if text.len() == from || digits_from(text, from) != text.len() - from { return .None }
+    (try std.num.parse_f64(text)).ok()
+}
+
+/// `ToDegrees`: up to three numbers in `text`, as degrees, minutes and seconds. When `signed`,
+/// an S or W at the end makes them negative. `.None` for numbers that are not finite.
+priv fn to_degrees(text: str, signed: bool) -> Option<f64> {
+    if text.contains("inf") || text.contains("undef") { return .None }
+    let parts: [f64; 3] = [0.0, 0.0, 0.0]
+    let at: u64 = 0
+    let count: u64 = 0
+    while count < 3 {
+        let (from, end) = number_at(text, at)
+        if from == end { break }
+        let number: str = text[from..end].clone()
+        parts[count] = std.num.parse_f64(number.replace("+", "")) ?? 0.0
+        count += 1
+        at = end
+    }
+    if count == 0 { return .None }
+    let degrees = parts[0] + (parts[1] + parts[2] / 60.0) / 60.0
+    if signed && ends_south_or_west(text) { degrees = 0.0 - degrees }
+    .Some(degrees)
+}
+
+/// `/[^A-Z](S(outh)?|W(est)?)\s*$/i`.
+priv fn ends_south_or_west(text: str) -> bool {
+    let t = std.text.ascii_lower_str(text.trim())
+    for word in ["south", "west", "s", "w"] {
+        if t.ends_with(word) {
+            let at = t.len() - word.len()
+            return at > 0 && !std.text.is_ascii_alpha(t.byte(at - 1))
+        }
+    }
+    false
+}
+
+/// `ToDMS`: `51 deg 30' 12.34" N`. `letters` names the two directions, and is empty when the
+/// file does not say which one it is.
+priv fn to_dms(value: f64, letters: (str, str)) -> str {
+    let x = if value < 0.0 { 0.0 - value } else { value }
+    let whole = x.to_u64()
+    let minutes = ((x - whole.to_f64()) * 60.0).to_u64()
+    let seconds = std.text.fmt_f64_fixed_ties_even((x - whole.to_f64() - minutes.to_f64() / 60.0) * 3600.0, 2)
+    // Rounding can make 60 seconds, which belong to the next minute.
+    if seconds == "60.00" {
+        seconds = "0.00"
+        minutes += 1
+        if minutes >= 60 {
+            minutes -= 60
+            whole = if whole < std.u64.MAX { whole + 1 } else { whole }
+        }
+    }
+    let letter = if value < 0.0 { letters.1 } else { letters.0 }
+    let out = "$whole deg $minutes' $seconds\""
+    if letter != "" { out.push(" $letter") }
+    out
+}
+
+/// What the bytes from 0x80 on mean in Mac OS Roman.
+const MAC_ROMAN: str = "ÄÅÇÉÑÖÜáàâäãåçéèêëíìîïñóòôöõúùûü†°¢£§•¶ß®©™´¨≠ÆØ∞±≤≥¥µ∂∑∏π∫ªºΩæø¿¡¬√ƒ≈∆«»… ÀÃÕŒœ–—“”‘’÷◊ÿŸ⁄€‹›ﬁﬂ‡·‚„‰ÂÊÁËÈÍÎÏÌÓÔÒÚÛÙıˆ˜¯˘˙˚¸˝˛ˇ"
+
+/// Mac OS Roman text without the NULs that end it.
+priv fn mac_text(b: [u8]) -> str {
+    let out = ""
+    for c in without_final_nuls(b) {
+        if c < 0x80 {
+            push_char(mut out, c.to_u32())
+            continue
+        }
+        let left = c - 0x80
+        for upper in MAC_ROMAN.chars() {
+            if left == 0 {
+                push_char(mut out, upper)
+                break
+            }
+            left -= 1
+        }
+    }
+    out
+}

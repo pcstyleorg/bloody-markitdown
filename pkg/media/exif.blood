@@ -1,0 +1,321 @@
+namespace markitdown.media
+
+// EXIF, which is a TIFF file in miniature: directories of tagged values that point at each other.
+
+/// exiftool gives up on a directory with more faults than this.
+const MAX_FAULTS: u64 = 10
+/// Directories in one file. Pictures have about five, and raw files a dozen.
+const MAX_DIRECTORIES: u64 = 200
+
+@derive(Copy)
+priv struct Entry {
+    id: u64
+    format: u64
+    count: u64
+    /// Where the value starts.
+    at: u64
+}
+
+/// A TIFF file or an EXIF block. Every offset in it counts from the start of `data`.
+priv struct Tiff {
+    data: [u8]
+    big: bool
+    /// Whether this is a whole file. exiftool leaves a directory of a file at the first value it
+    /// cannot read, and skips the value in a block.
+    file: bool
+    /// Where the directories read so far start. None is read twice.
+    seen: Vec<u64> = []
+}
+
+priv fn Tiff.short(t: Tiff, at: u64) -> u64 requires at <= t.data.len() && t.data.len() - at >= 2 ensures { v => v <= 65535 } {
+    if t.big { be16(t.data, at) } else { le16(t.data, at) }
+}
+
+priv fn Tiff.long(t: Tiff, at: u64) -> u64 requires at <= t.data.len() && t.data.len() - at >= 4 ensures { v => v <= 0xFFFFFFFF } {
+    if t.big { (be16(t.data, at) << 16) | be16(t.data, at + 2) } else { le16(t.data, at) | (le16(t.data, at + 2) << 16) }
+}
+
+/// Reads the EXIF block `data`, which starts with its byte order.
+priv fn read_exif(mut tags: Tags, data: [u8]) { read_tiff(mut tags, data, false) }
+
+priv fn read_tiff(mut tags: Tags, data: [u8], file: bool) {
+    if data.len() < 8 { return }
+    let big = has_at(data, 0, b"MM")
+    if !big && !has_at(data, 0, b"II") { return }
+    let t = Tiff { data, big, file }
+    let first = t.long(4)
+    if first < 8 { return }
+    // Raw files of Canon and Phase One take their size from elsewhere.
+    if file && (has_at(data, 8, b"CR\x02\x00") || has_at(data, 8, b"IIII") || has_at(data, 8, b"MMMM")) { tags.unsure = true }
+    t.chain(mut tags, first, "IFD0")
+}
+
+/// The directory at `at` and those linked after it, which are numbered.
+priv fn Tiff.chain(mut t: Tiff, mut tags: Tags, at: u64, name: str) {
+    let next = at
+    let number: u64 = 0
+    loop {
+        let label = if name == "IFD0" { "IFD$number" } else if number == 0 { "$name" } else { "$name$number" }
+        let .Some(link) = t.directory(mut tags, next, label) else { return }
+        if link == 0 { return }
+        next = link
+        number += 1
+    }
+}
+
+/// Reads the directory at `at`. Returns the link after it, or `.None` when it is broken.
+priv fn Tiff.directory(mut t: Tiff, mut tags: Tags, at: u64, name: str) -> Option<u64> {
+    if t.seen.contains(at) { return .None }
+    tags.directories += 1
+    if tags.directories > MAX_DIRECTORIES {
+        tags.unsure = true
+        return .None
+    }
+    t.seen.push(at)
+    if !has(t.data, at, 2) { return .None }
+    let count = t.short(at)
+    let end = at + 2 + 12 * count
+    if !has(t.data, at, 2 + 12 * count) { return .None }
+    let after = t.data.len() - end
+    if after == 1 || after == 3 { return .None }
+    let outer = tags.enter(name)
+    let outer_weak = tags.weak
+    // The second directory of a JPEG picture describes its thumbnail.
+    if name == "IFD1" && tags.is_jpeg { tags.weak = true }
+    let whole = t.entries(mut tags, at, count, name)
+    tags.weak = outer_weak
+    tags.directory = outer
+    if !whole { return .None }
+    .Some(if after >= 4 { t.long(end) } else { 0 })
+}
+
+/// The entries of one directory. Returns whether exiftool would read all of them.
+priv fn Tiff.entries(mut t: Tiff, mut tags: Tags, at: u64, count: u64, name: str) -> bool requires at <= t.data.len() && t.data.len() - at >= 2 + 12 * count && count <= 65535 {
+    let faults: u64 = 0
+    let gps = GpsPosition {}
+    let end = at + 2 + 12 * count
+    for i in 0..count {
+        if faults > MAX_FAULTS { return false }
+        let entry = at + 2 + 12 * i
+        let format = t.short(entry + 2)
+        let width = format_size(format)
+        if width == 0 {
+            if i == 0 { return false }
+            if format != 0 { faults += 1 }
+            continue
+        }
+        let e = Entry { id: t.short(entry), format, count: t.long(entry + 4), at: entry + 8 }
+        let size = e.count * width
+        if size > 4 {
+            e.at = t.long(entry + 8)
+            if size > 0x7FFFFFFF || e.at < 8 || e.at < end && e.at + size > at {
+                faults += 1
+                continue
+            }
+            if !has(t.data, e.at, size) {
+                if t.file { return false }
+                faults += 1
+                continue
+            }
+        }
+        if name == "GPS" { t.gps_entry(mut tags, mut gps, e) } else { t.entry(mut tags, e, size, name) }
+    }
+    gps.finish(mut tags)
+    true
+}
+
+priv fn format_size(format: u64) -> u64 ensures { r => r <= 8 } {
+    match format {
+        1 | 2 | 6 | 7 | 129 => 1,
+        3 | 8 => 2,
+        4 | 9 | 11 | 13 => 4,
+        5 | 10 | 12 => 8,
+        _ => 0,
+    }
+}
+
+priv fn is_whole(format: u64) -> bool {
+    match format {
+        1 | 3 | 4 | 6 | 8 | 9 | 13 => true,
+        _ => false,
+    }
+}
+
+priv fn Tiff.entry(mut t: Tiff, mut tags: Tags, e: Entry, size: u64, name: str) requires e.at <= t.data.len() && t.data.len() - e.at >= size {
+    let body = t.data[e.at..e.at + size]
+    match e.id {
+        0xFE => if e.count > 0 && is_whole(e.format) {
+            let kind = t.whole(e, 0)
+            if tags.main == "" && (kind == 0 || kind == 2) { tags.main = name.clone() }
+        },
+        0xFF => if e.count > 0 && is_whole(e.format) && tags.main == "" && t.whole(e, 0) == 1 { tags.main = name.clone() },
+        0x100 => tags.add_weak("ImageWidth", t.text(mut tags, e)),
+        0x101 => tags.add_weak("ImageHeight", t.text(mut tags, e)),
+        0x102 => tags.add_weak("BitsPerSample", t.text(mut tags, e)),
+        0xBC80 => tags.add("ImageWidth", t.text(mut tags, e)),
+        0xBC81 => tags.add("ImageHeight", t.text(mut tags, e)),
+        0x13B => {
+            let artist = t.text(mut tags, e)
+            tags.add("Artist", artist.trim_end())
+        },
+        0x9003 => tags.add("DateTimeOriginal", t.text(mut tags, e)),
+        0x9004 => tags.add("CreateDate", t.text(mut tags, e)),
+        0x8769 => if e.count == 1 { t.follow(mut tags, e, "ExifIFD", 1) },
+        0x8825 => t.follow(mut tags, e, "GPS", 1),
+        0xA005 => t.follow(mut tags, e, "InteropIFD", 1),
+        0x14A => t.follow(mut tags, e, "SubIFD", 10),
+        0x2BC => if size > 0 && tags.afford(size) { read_xmp(mut tags, body) },
+        0x83BB => if size > 0 && tags.afford(size) { read_iptc(mut tags, body) },
+        0x8649 => if size > 0 && tags.afford(size) {
+            let outer = tags.weak
+            // Of the resources in a JPEG picture, only those in their own segment count in full.
+            if tags.is_jpeg { tags.weak = true }
+            read_photoshop(mut tags, body)
+            tags.weak = outer
+        },
+        // The IPTC record of AXS files.
+        0x8568 => tags.unsure = true,
+        0x927C => t.maker_note(mut tags, e.at, size),
+        _ => if e.id > 0xF000 && e.format == 2 && tags_itself(utf8_text(before_nul(part(body, 0, 40)))) { tags.unsure = true },
+    }
+}
+
+/// Kodak's raw files hold values of the form `Name: value` under numbers that change.
+priv fn tags_itself(text: str) -> bool {
+    let colon = text.find(": ") catch { NotFound { .. } => return false }
+    let name: str = text[..colon].clone()
+    is_kept(name.replace(" ", ""))
+}
+
+/// Reads the directories that the values of `e` point to, `most` of them.
+priv fn Tiff.follow(mut t: Tiff, mut tags: Tags, e: Entry, name: str, most: u64) requires e.at <= t.data.len() {
+    if !is_whole(e.format) || !has(t.data, e.at, format_size(e.format) * std.num.min(e.count, most)) { return }
+    for i in 0..std.num.min(e.count, most) {
+        let at = t.whole(e, i)
+        if at < 0 { continue }
+        if i == 0 && name == "SubIFD" { t.chain(mut tags, at.to_u64(), name) } else {
+            let _ = t.directory(mut tags, at.to_u64(), if i == 0 { "$name" } else { "$name$i" })
+        }
+    }
+}
+
+/// The whole number `i` of the values of `e`, or 0 past the end of the data.
+priv fn Tiff.whole(t: Tiff, e: Entry, i: u64) -> i64 {
+    let width = format_size(e.format)
+    let at = e.at + i * width
+    if !has(t.data, at, width) { return 0 }
+    match e.format {
+        1 => t.data[at].to_i64(),
+        6 => t.data[at].to_i8().to_i64(),
+        3 => t.short(at).to_i64(),
+        8 => t.short(at).to_u16().to_i16().to_i64(),
+        9 => t.long(at).to_u32().to_i32().to_i64(),
+        4 | 13 => t.long(at).to_i64(),
+        _ => 0,
+    }
+}
+
+/// A value as exiftool prints it. Numbers are separated by spaces.
+priv fn Tiff.text(t: Tiff, mut tags: Tags, e: Entry) -> str {
+    let body = part(t.data, e.at, e.count * format_size(e.format))
+    if !tags.afford(body.len()) { return "" }
+    if e.format == 2 { return utf8_text(before_nul(body)) }
+    if e.format == 7 && e.count != 1 || e.format == 129 { return utf8_text(body) }
+    let out = ""
+    // No field has more than a few numbers.
+    for i in 0..std.num.min(e.count, 100) {
+        if i > 0 { out.push(" ") }
+        match e.format {
+            5 | 10 => out.push(t.rational(e, i)),
+            11 | 12 => tags.unsure = true,
+            7 => if body.len() > 0 { out.push_u64(body[0].to_u64()) },
+            _ => out.push_i64(t.whole(e, i)),
+        }
+    }
+    if e.count > 100 { tags.unsure = true }
+    out
+}
+
+/// `GetRational64u` and `GetRational64s`.
+priv fn Tiff.rational(t: Tiff, e: Entry, i: u64) -> str {
+    let part = Entry { format: if e.format == 10 { 9 } else { 4 }, ..e }
+    let above = t.whole(part, 2 * i)
+    let below = t.whole(part, 2 * i + 1)
+    if below == 0 { return if above == 0 { "undef" } else { "inf" } }
+    fmt_g(above.to_f64() / below.to_f64(), 10)
+}
+
+/// A position as its directory gives it: two angles, and the letters for their directions.
+priv struct GpsPosition {
+    latitude: Option<str> = .None
+    longitude: Option<str> = .None
+    north_south: Option<str> = .None
+    east_west: Option<str> = .None
+}
+
+priv fn Tiff.gps_entry(t: Tiff, mut tags: Tags, mut gps: GpsPosition, e: Entry) {
+    match e.id {
+        1 => gps.north_south = .Some(t.text(mut tags, e)),
+        2 => gps.latitude = .Some(t.text(mut tags, e)),
+        3 => gps.east_west = .Some(t.text(mut tags, e)),
+        4 => gps.longitude = .Some(t.text(mut tags, e)),
+        _ => {},
+    }
+}
+
+/// A direction makes an angle win over any other source. Without one it has no letter.
+priv fn GpsPosition.finish(g: GpsPosition, mut tags: Tags) {
+    if g.latitude is .Some(text) { gps_angle(mut tags, "GPSLatitude", text, g.north_south, ("N", "S")) }
+    if g.longitude is .Some(text) { gps_angle(mut tags, "GPSLongitude", text, g.east_west, ("E", "W")) }
+}
+
+priv fn gps_angle(mut tags: Tags, name: str, text: str, direction: Option<str>, letters: (str, str)) {
+    let degrees = to_degrees(text, false)
+    let plain = if degrees is .Some(x) { to_dms(x, ("", "")) } else { "" }
+    tags.add(name, move plain)
+    let .Some(letter) = direction else { return }
+    let signed = if degrees is .Some(x) {
+        let size = if x < 0.0 { 0.0 - x } else { x }
+        to_dms(if std.text.ascii_upper_str(letter).starts_with(letters.1) { 0.0 - size } else { size }, letters)
+    } else { "" }
+    tags.add("EXIF:$name", move signed)
+}
+
+/// The notes of camera makers are not read, except for the few that hold a field.
+priv fn Tiff.maker_note(t: Tiff, mut tags: Tags, at: u64, size: u64) requires at <= t.data.len() && t.data.len() - at >= size {
+    let note = t.data[at..at + size]
+    if has_at(note, 0, b"Panasonic") {
+        if t.maker_entry(mut tags, at + 12, 0x65) is .Some((r, e)) {
+            if e.at >= at && e.at + e.count <= at + size { tags.add("Title", utf8_text(before_nul(part(r.data, e.at, e.count)))) } else { tags.unsure = true }
+        }
+    } else if has_at(note, 0, b"LEICA") {
+        if t.maker_entry(mut tags, at + (if has_at(note, 0, b"LEICA CAMERA AG") { 18 } else { 8 }), 0x65) is .Some(_) { tags.unsure = true }
+    } else if has_at(note, 0, b"AOC\x00") || has_at(note, 0, b"PENTAX \x00") || has_at(note, 0, b"RICOH\x00") {
+        let from: u64 = if note[0] == 'A' { 6 } else if note[0] == 'P' { 10 } else { 8 }
+        if t.maker_entry(mut tags, at + from, 0x22E) is .Some(_) { tags.unsure = true }
+    } else if has_at(note, 0, b"IIII\x02\x00") || has_at(note, 0, b"IIII\x03\x00") || has_at(note, 0, b"IIII.waR") || has_at(note, 0, b"MMMMRaw") {
+        // Kodak and Phase One.
+        tags.unsure = true
+    } else if (has_at(note, 0, b"\x01\xf1\x02\x00") || has_at(note, 0, b"\x01\xf1\x03\x00") || has_at(note, 0, b"RECONYX")) && !tags.has("DateTimeOriginal") {
+        tags.unsure = true
+    }
+}
+
+/// The entry `wanted` of the directory at `at`: the title is 0x65 for Panasonic, and the artist
+/// 0x22E for Pentax. The byte order may differ from the file's, and shows in the entry count.
+priv fn Tiff.maker_entry(t: Tiff, mut tags: Tags, at: u64, wanted: u64) -> Option<(Tiff, Entry)> {
+    if !has(t.data, at, 2) { return .None }
+    let r = Tiff { data: t.data, big: t.data[at] < t.data[at + 1], file: false }
+    let count = r.short(at)
+    if !tags.afford(12 * count) { return .None }
+    for i in 0..count {
+        let entry = at + 2 + 12 * i
+        if !has(r.data, entry, 12) { return .None }
+        let id = r.short(entry)
+        if id != wanted { continue }
+        let format = r.short(entry + 2)
+        let size = r.long(entry + 4) * format_size(format)
+        return .Some((r, Entry { id, format, count: size, at: if size > 4 { r.long(entry + 8) } else { entry + 8 } }))
+    }
+    .None
+}

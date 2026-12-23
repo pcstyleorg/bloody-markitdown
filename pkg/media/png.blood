@@ -1,0 +1,134 @@
+namespace markitdown.media
+
+// PNG pictures: a list of chunks. Text, EXIF, XMP and the profiles ImageMagick writes as
+// hexadecimal text hold the tags.
+
+priv fn read_png(mut tags: Tags, d: [u8]) {
+    // A PNG file has no usual place for IPTC, so an IPTC record only fills gaps.
+    tags.seen_iptc = true
+    let at: u64 = 8
+    while has(d, at, 8) {
+        let size = be32(d, at)
+        // The checksum after a chunk must be there too.
+        if size > 0x7FFFFFFF || !has(d, at, 12 + size) { return }
+        let kind = d[at + 4..at + 8]
+        read_chunk(mut tags, kind, d[at + 8..at + 8 + size])
+        at += 12 + size
+    }
+}
+
+priv fn read_chunk(mut tags: Tags, kind: [u8], body: [u8]) requires kind.len() == 4 {
+    if kind == b"IDAT"[..] { return }
+    if kind == b"IHDR"[..] && body.len() >= 8 {
+        tags.add("ImageWidth", "${be32(body, 0)}")
+        tags.add("ImageHeight", "${be32(body, 4)}")
+    } else if kind == b"tEXt"[..] {
+        let (keyword, text) = split_at_nul(body)
+        read_text_chunk(mut tags, latin_text(keyword), text, false, "")
+    } else if kind == b"zTXt"[..] {
+        let (keyword, rest) = split_at_nul(body)
+        if rest.len() == 0 { return }
+        if inflated(mut tags, rest[0], rest[1..]) is .Some(text) { read_text_chunk(mut tags, latin_text(keyword), text, false, "") }
+    } else if kind == b"iTXt"[..] {
+        let (keyword, rest) = split_at_nul(body)
+        if rest.len() < 4 { return }
+        let (language, translated) = split_at_nul(rest[2..])
+        let (_, text) = split_at_nul(translated)
+        if rest[0] == 0 {
+            read_text_chunk(mut tags, latin_text(keyword), text, true, latin_text(language))
+        } else if inflated(mut tags, rest[1], text) is .Some(plain) {
+            read_text_chunk(mut tags, latin_text(keyword), plain, true, latin_text(language))
+        }
+    } else if std.bytes.eq_ignore_ascii_case(kind, 0, 4, "exif") || std.bytes.eq_ignore_ascii_case(kind, 0, 4, "zxif") {
+        let exif = if has_at(body, 0, b"Exif\x00\x00") { body[6..] } else { body }
+        if exif.len() > 5 && exif[0] == 0 {
+            if inflated(mut tags, 0, exif[5..]) is .Some(plain) { read_exif(mut tags, plain) }
+        } else { read_exif(mut tags, exif) }
+    } else if kind == b"tXMP"[..] {
+        read_xmp(mut tags, body)
+    } else if kind == b"caBX"[..] {
+        read_c2pa(mut tags, body)
+    } else if kind == b"meTa"[..] || kind == b"cpIp"[..] {
+        // XML of an unknown kind, and an OLE file.
+        tags.unsure = true
+    }
+}
+
+/// What lies before and after the first NUL.
+priv fn split_at_nul(b: [u8]) -> ([u8], [u8]) {
+    let at = std.bytes.find_byte(b, 0, b.len(), 0)
+    (b[..at], b[std.num.min(at + 1, b.len())..])
+}
+
+priv fn inflated(mut tags: Tags, method: u8, packed: [u8]) -> Option<Vec<u8>> {
+    if method == 0 && tags.budget > 0 {
+        let plain = try std.compress.deflate.inflate_zlib(packed, std.compress.deflate.Options { max_out: tags.budget, size_hint: std.num.min(packed.len() * 4, tags.budget) })
+        if plain is .Ok(text) {
+            tags.budget -= std.num.min(text.len(), tags.budget)
+            return .Some(text.clone())
+        }
+    }
+    tags.unsure = true
+    .None
+}
+
+priv fn read_text_chunk(mut tags: Tags, keyword: str, text: [u8], utf8: bool, language: str) {
+    if capitalized(keyword) == "XML:com.adobe.xmp" {
+        read_xmp(mut tags, text)
+        return
+    }
+    if capitalized(keyword).starts_with("Raw profile type ") {
+        read_profile(mut tags, keyword[17..], text)
+        return
+    }
+    // Text in a stated language has the language in the name of its tag.
+    if language != "" { return }
+    let value = if utf8 { utf8_text(text) } else { latin_text(text) }
+    if keyword == "create-date" || keyword == "Create-date" {
+        tags.add("CreateDate", xmp_date(value, true))
+        return
+    }
+    let name = ""
+    for word in keyword.split(" ") { name.push(if name == "" { word.clone() } else { capitalized(word) }) }
+    tags.add(capitalized(name), move value)
+}
+
+/// A profile as ImageMagick writes it: a line with its kind, one with its length, and the bytes
+/// in hexadecimal.
+priv fn read_profile(mut tags: Tags, kind: str, text: [u8]) {
+    if !has_at(text, 0, b"\n") { return }
+    let first = std.bytes.find_byte(text, 1, text.len(), '\n')
+    let at = first
+    while at < text.len() && std.text.is_ascii_space(text[at]) { at += 1 }
+    let second = std.bytes.find_byte(text, at, text.len(), '\n')
+    if second == text.len() { return }
+    let data: Vec<u8> = Vec.with_capacity((text.len() - second) / 2)
+    let high: Option<u8> = .None
+    for b in text[second..] {
+        if std.text.is_ascii_space(b) { continue }
+        let c = std.text.ascii_lower(b)
+        let digit = if is_digit(c) { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else {
+            tags.unsure = true
+            return
+        }
+        if high is .Some(h) {
+            data.push(h * 16 + digit)
+            high = .None
+        } else { high = .Some(digit) }
+    }
+    match kind {
+        "exif" | "APP1" => {
+            if has_at(data, 0, b"Exif\x00\x00") {
+                read_exif(mut tags, data.view_of()[6..])
+            } else if has_at(data, 0, XMP_HEADER) {
+                read_xmp(mut tags, data.view_of()[29..])
+            } else if has_at(data, 0, b"MM\x00\x2a") || has_at(data, 0, b"II\x2a\x00") {
+                read_exif(mut tags, data)
+            }
+        },
+        "iptc" => if has_at(data, 0, b"\x1c") { read_iptc(mut tags, data) } else { read_photoshop(mut tags, data) },
+        "8bim" => read_photoshop(mut tags, data),
+        "xmp" => read_xmp(mut tags, data),
+        _ => {},
+    }
+}

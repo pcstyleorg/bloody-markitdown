@@ -1,0 +1,91 @@
+namespace markitdown.media
+
+// Ogg files: streams of packets, cut into pages. The first packets of Vorbis, Opus and FLAC
+// streams describe the sound.
+
+/// Streams in one file. Real ones have one or two.
+const MAX_STREAMS: u64 = 16
+
+priv struct OggStream {
+    serial: u64
+    /// The packet being put together.
+    packet: Vec<u8> = []
+    open: bool = false
+}
+
+priv fn read_ogg(mut tags: Tags, d: [u8]) {
+    let streams: Vec<OggStream> = []
+    let started: u64 = 0
+    let packets: u64 = 0
+    // How many more packets the headers of a FLAC stream have.
+    let flac_headers: Option<u64> = .None
+    let at: u64 = 0
+    loop {
+        if !has(d, at, 28) { break }
+        if !has_at(d, at, b"OggS") { return }
+        let flags = d[at + 5]
+        let continued = flags & 1 != 0
+        let serial = le32_at(d, at + 14)
+        let segments = d[at + 26].to_u64()
+        let body = at + 27 + segments
+        if flags & 2 != 0 { started += 1 }
+        if !continued { packets += 1 }
+        let mine = streams.len()
+        for i in 0..streams.len() { if streams[i].serial == serial { mine = i } }
+        if mine == streams.len() {
+            if mine == MAX_STREAMS {
+                tags.unsure = true
+                return
+            }
+            streams.push(OggStream { serial })
+        }
+        if flac_headers is .Some(n) {
+            flac_headers = .Some(if n > 0 { n - 1 } else { 0 })
+        } else {
+            if streams[mine].open && !continued { finish_packet(mut tags, mut streams[mine]) }
+            if packets > 2 * started && !any_open(streams) { return }
+        }
+        if !has(d, at + 27, segments) { return }
+        let size: u64 = 0
+        for n in d[at + 27..body] { size += n.to_u64() }
+        if !has(d, body, size) { return }
+        let page = d[body..body + size]
+        if streams[mine].open {
+            streams[mine].packet.push_bytes(page)
+        } else if !continued {
+            if has_at(page, 0, b"\x7fFLAC") && size >= 9 {
+                flac_headers = .Some(be16(page, 7))
+                streams[mine].packet = page[9..].to_vec()
+                streams[mine].open = true
+            } else if has_at(page, 1, b"vorbis") || has_at(page, 1, b"theora") || has_at(page, 0, b"OpusHead") || has_at(page, 0, b"OpusTags") {
+                streams[mine].packet = page.to_vec()
+                streams[mine].open = true
+            }
+        }
+        if flac_headers is .Some(n) {
+            if n == 0 { break }
+        } else if streams[mine].open && flags & 4 != 0 { finish_packet(mut tags, mut streams[mine]) }
+        at = body + size
+    }
+    for s in mut streams {
+        if !s.open { continue }
+        if flac_headers is .Some(_) { read_flac(mut tags, s.packet) } else { finish_packet(mut tags, mut s) }
+    }
+}
+
+priv fn any_open(streams: Vec<OggStream>) -> bool {
+    for s in streams { if s.open { return true } }
+    false
+}
+
+priv fn finish_packet(mut tags: Tags, mut s: OggStream) {
+    let p = std.mem.replace(mut s.packet, [])
+    s.open = false
+    if has_at(p, 0, b"\x01vorbis") {
+        if p.len() >= 16 { tags.add("SampleRate", "${le32_at(p, 12)}") }
+    } else if has_at(p, 0, b"\x03vorbis") || has_at(p, 0, b"\x81theora") {
+        read_vorbis_comments(mut tags, p.view_of()[7..])
+    } else if has_at(p, 0, b"OpusHead") {
+        if p.len() >= 16 { tags.add("SampleRate", "${le32_at(p, 12)}") }
+    } else if has_at(p, 0, b"OpusTags") { read_vorbis_comments(mut tags, p.view_of()[8..]) }
+}
