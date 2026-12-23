@@ -73,21 +73,26 @@ test "an exiftool that prints no version fails the version check" {
 }
 
 test "only an exiftool found in a trusted directory is used" {
-    assert trusted_exiftool("/usr/bin/exiftool", "/x") == .Some("/usr/bin/exiftool")
-    assert trusted_exiftool("/usr//local/bin/./exiftool", "/x") == .Some("/usr/local/bin/exiftool")
-    assert trusted_exiftool("exiftool", "/opt") == .Some("/opt/exiftool")
-    assert trusted_exiftool("/USR/BIN/exiftool", "/x") == .None
-    assert trusted_exiftool("/home/user/bin/exiftool", "/x") == .None
-    assert trusted_exiftool("/usr/bin/tools/exiftool", "/x") == .None
-    assert trusted_exiftool("C:\\Windows\\Temp\\exiftool.exe", "/x") == .None
+    assert is_trusted("/usr/bin/exiftool", false)
+    assert is_trusted("/usr/local/bin/exiftool", false)
+    assert !is_trusted("/USR/BIN/exiftool", false)
+    assert !is_trusted("/home/user/bin/exiftool", false)
+    assert !is_trusted("/usr/bin/tools/exiftool", false)
+    assert !is_trusted("exiftool", false)
+    assert is_trusted("C:\\Windows\\System32\\exiftool.exe", true)
+    assert !is_trusted("C:\\Windows\\Temp\\exiftool.exe", true)
 }
 
-test "the option, then EXIFTOOL_PATH, then PATH name the exiftool" {
-    provide { std.sys.Env.Test, std.sys.Fs.Empty } {
-        std.sys.Env.TestControl.set("EXIFTOOL_PATH", "/env/exiftool")
-        assert find_exiftool(.Some("")) == .Some("")
-        assert find_exiftool(.None) == .Some("/env/exiftool")
+test "without an exiftool the file itself is read, and an empty path means no metadata" {
+    let png: [u8; 33] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x02\x00\x00\x00\x03\x08\x02\x00\x00\x00\x00\x00\x00\x00"
+    provide { std.sys.Process.Test, std.sys.Env.Test, std.sys.Fs.Empty } {
+        assert metadata_lines(metadata(png, .None)?, IMAGE_FIELDS)? == "ImageSize: 2x3\n"
+        assert metadata(png, .Some(""))? == .None
         std.sys.Env.TestControl.set("EXIFTOOL_PATH", "")
-        assert find_exiftool(.None) == .Some("")
+        assert metadata(png, .None)? == .None
+        // An exiftool that is named is used, and its failure is not hidden.
+        std.sys.Env.TestControl.set("EXIFTOOL_PATH", "/env/exiftool")
+        assert (try metadata(png, .None)) is .Err(_)
+        assert (try metadata(png, .Some("/opt/exiftool"))) is .Err(_)
     }
 }

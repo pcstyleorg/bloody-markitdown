@@ -86,7 +86,5 @@ pub fn MarkItDown.convert_bytes(
 ) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { markitdown.core.Error } {
     let ready = constructed(md)?
     let budget = markitdown.core.Budget { archive: md.archive_limits.clone(), pdf: md.pdf_limits.clone() }
-    let all = opts.clone()
-    if all.exiftool_path is .None && md.enable_builtins { all.exiftool_path = find_exiftool() }
-    convert_shared(ready, data, hint, all, mut budget)?
+    convert_shared(ready, data, hint, opts, mut budget)?
 }

@@ -46,41 +46,6 @@ pub fn run_piped(argv: [str], stdin: [u8]) -> ProcOut needs { std.sys.Process } 
     ProcOut { exit, stdout: std.bytes.Bytes.into_vec(move out), stderr: std.bytes.Bytes.into_vec(move err) }
 }
 
-/// Python's `os.path.normpath` on POSIX.
-pub fn normpath(path: str) -> str {
-    if path == "" { return "." }
-    let initial: u64 = if path.starts_with("//") && !path.starts_with("///") { 2 } else if path.starts_with("/") { 1 } else { 0 }
-    let parts: Vec<str> = []
-    for comp in path.split("/") {
-        if comp == "" || comp == "." { continue }
-        if comp == ".." && (initial == 0 && parts.len() == 0 || parts.len() > 0 && parts[parts.len() - 1] == "..") {
-            parts.push(comp.clone())
-        } else if comp == ".." {
-            if parts.len() > 0 { parts.truncate(parts.len() - 1) }
-        } else {
-            parts.push(comp.clone())
-        }
-    }
-    let out = ""
-    for _ in 0..initial { out.push("/") }
-    out.push(std.text.join(parts, "/"))
-    if out == "" { "." } else { out }
-}
-
-/// Python's `os.path.dirname` on POSIX.
-pub fn dirname(path: str) -> str {
-    let at = (std.text.rfind(path, "/") catch { NotFound { .. } => return "" }) + 1
-    let head: str = path[..at].clone()
-    let all_slashes = true
-    for b in std.bytes.of_str(head) {
-        if b != '/' { all_slashes = false }
-    }
-    if all_slashes { return head }
-    let end = head.len()
-    while end > 0 && head.byte(end - 1) == '/' { end -= 1 }
-    head[..end].clone()
-}
-
 /// Whether `path` names something that is not a directory and has an execute bit, following
 /// symbolic links: `os.path.exists`, `os.access(X_OK)` and `not os.path.isdir` together. The
 /// access check reads the mode bits rather than asking the kernel about this process.

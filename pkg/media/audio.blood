@@ -41,12 +41,11 @@ pub fn audio_format(info: markitdown.core.StreamInfo) -> str {
     ""
 }
 
-/// `AudioConverter.convert`: exiftool's fields, then the transcript, stripped. The original's
+/// `AudioConverter.convert`: the metadata fields, then the transcript, stripped. The original's
 /// `language` keyword has no option here, so transcription always asks for `en-US`. Audio the
 /// original refuses is decoded by ffmpeg with the demuxer its bytes call for.
 pub fn convert_audio(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options) -> markitdown.core.Converted needs { http.Client, std.sys.Process, std.sys.Fs, std.sys.Env } fails { markitdown.core.Error } {
-    let tool = find_exiftool(opts.exiftool_path)
-    let md = metadata_lines(exiftool_metadata(data, tool)?, AUDIO_FIELDS)?
+    let md = metadata_lines(metadata(data, opts.exiftool_path)?, AUDIO_FIELDS)?
     let format = audio_format(info)
     let more = if format == "" && !accepts_audio(data, info) { more_audio_format(data) } else { "" }
     if format != "" || more != "" {

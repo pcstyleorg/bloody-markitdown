@@ -25,11 +25,10 @@ pub fn accepts_more_images(data: [u8]) -> bool {
     more_image_mimetype(data) is .Some(_)
 }
 
-/// `ImageConverter.convert`: exiftool's fields, then the model's caption when one is configured.
+/// `ImageConverter.convert`: the metadata fields, then the model's caption when one is configured.
 /// For a picture the original refuses, the caption request names the type its bytes show.
 pub fn convert_image(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options) -> markitdown.core.Converted needs { markitdown.core.Llm, std.sys.Process, std.sys.Fs, std.sys.Env } fails { markitdown.core.Error } {
-    let tool = find_exiftool(opts.exiftool_path)
-    let md = metadata_lines(exiftool_metadata(data, tool)?, IMAGE_FIELDS)?
+    let md = metadata_lines(metadata(data, opts.exiftool_path)?, IMAGE_FIELDS)?
     if markitdown.core.Llm.configured() {
         let sniffed: Option<str> = if accepts_image(data, info) { .None } else { more_image_mimetype(data) }
         let mime = sniffed ?? caption_mimetype(info)
