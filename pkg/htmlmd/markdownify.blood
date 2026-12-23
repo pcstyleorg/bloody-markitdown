@@ -223,11 +223,10 @@ priv fn next_stop(b: [u8], from: u64, to: u64, escape: bool) -> u64 requires fro
         let low = std.simd.u8x32.in_range(v, 0, ' ').bitmask() & within
         let space = (v == ' ').bitmask()
         let stops = (low & ~space) | (space & (low >> 1))
-        if escape { stops |= ((v == '*') | (v == '_')).bitmask() & within }
-        // The byte after the last one is not known, so that is left to the next round.
-        if to - i >= 32 { stops &= 0x7FFF_FFFF }
+        if escape { stops |= ((v == '*') | (v == '_')).bitmask() }
         if stops != 0 { return std.num.min(i + stops.trailing_zeros().to_u64(), to) }
         if to - i < 32 { return to }
+        // The next round looks at the last byte again, with the one after it.
         i += 31
     }
     while i < to {

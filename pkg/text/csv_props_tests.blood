@@ -1,0 +1,41 @@
+/// A property of the CSV reader over drawn tables, which the test writes both ways.
+namespace markitdown.text
+
+test "a drawn table reads back however its cells are quoted" {
+    let pieces = ["a", "é", " ", "|", "\\|", "\\a", ",", "\n", "\r\n", "\""]
+    let shown = ["a", "é", " ", "\\|", "\\\\\\|", "\\a", ",", " ", " ", "\""]
+    verify.property(.{ name: "csv", seed: 11, trials: 1000 }) { mut t =>
+        let csv = ""
+        let rows: Vec<Vec<str>> = []
+        let widest: u64 = 0
+        for r in 0..t.pick(5) + 1 {
+            if r > 0 { csv.push(["\n", "\r\n", "\r"][t.pick(3)]) }
+            let cells: Vec<str> = []
+            for c in 0..t.pick(4) + 1 {
+                // A row of one empty cell would be a blank line.
+                let cell = if c == 0 { "x" } else { "" }
+                let want = cell.clone()
+                for _ in 0..t.pick(4) {
+                    let k = t.pick(pieces.len())
+                    cell.push(pieces[k])
+                    want.push(shown[k])
+                }
+                if c > 0 { csv.push(",") }
+                let quoted = cell.contains(",") || cell.contains("\n") || cell.starts_with("\"") || t.bool()
+                csv.push(if quoted { "\"${cell.replace("\"", "\"\"")}\"" } else { cell })
+                cells.push(want)
+            }
+            widest = std.num.max(widest, cells.len())
+            rows.push(cells)
+        }
+        let want = ""
+        for r in 0..rows.len() {
+            while rows[r].len() < widest { rows[r].push("") }
+            if r > 0 { want.push("\n") }
+            want.push("| ${std.text.join(rows[r], " | ")} |")
+            if r == 0 { want.push("\n|${" --- |".repeat(widest)}") }
+        }
+        t.show("csv", csv)
+        if (try csv_md(std.bytes.of_str(csv))) is .Ok(got) { got == want } else { false }
+    }
+}

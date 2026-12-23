@@ -1,0 +1,29 @@
+/// A property of the shortcut in `accepts` over drawn documents: it agrees with the parser.
+namespace markitdown.feed
+
+test "the root element's name is the one the parser finds" {
+    let before = ["\n", "<!-- <rss> -->", "<!-- a > b -->", "<?go <rss> ?>", "<?a b=\">\"?>"]
+    let types = ["<!DOCTYPE rss>", "<!DOCTYPE x SYSTEM \"a.dtd\">", "<!DOCTYPE x [<!-- ]><b> -->]>", "<!DOCTYPE x [<!ELEMENT x ANY> <?p ]><b> ?>]>", "<!DOCTYPE x [<!NOTATION n SYSTEM \"]><b>\">]>", "<!DOCTYPE x [<!ENTITY a \"]>\">]>"]
+    let roots = ["rss", "feed", "a:feed", "html", "rssx", "été"]
+    let parsed: u64 = 0
+    verify.property(.{ name: "root", seed: 10, trials: 2000 }) { mut t =>
+        let xml = if t.bool() { "<?xml version=\"1.0\"?>" } else { "" }
+        for _ in 0..t.pick(3) { xml.push(before[t.pick(before.len())]) }
+        if t.bool() { xml.push(types[t.pick(types.len())]) }
+        for _ in 0..t.pick(3) { xml.push(before[t.pick(before.len())]) }
+        let root = roots[t.pick(roots.len())]
+        let space = if t.bool() { " xmlns=\"$ATOM_NAMESPACE\"" } else { "" }
+        xml.push("<$root xmlns:a=\"$ATOM_NAMESPACE\"$space${["/>", "><entry/></$root>", "\n></$root>"][t.pick(3)]}")
+        t.show("xml", xml)
+        let data = std.bytes.of_str(xml)
+        let accepted = accepts(data, markitdown.core.StreamInfo { extension: .Some(".xml") })
+        match (try markitdown.xmldom.parse(data)) {
+            .Ok(doc) => {
+                parsed += 1
+                (root_name(data) ?? root) == doc.qname(doc.root) && accepted == (feed_type(doc) != "")
+            },
+            .Err(_) => !accepted,
+        }
+    }
+    assert parsed > 1000
+}
