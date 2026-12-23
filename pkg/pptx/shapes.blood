@@ -167,6 +167,10 @@ priv fn own_coord(d: markitdown.xmldom.Doc, e: u64, cls: Cls, axis: Axis) -> Opt
 
 /// `cSld/spTree` of a slide-like part.
 priv fn sp_tree(d: markitdown.xmldom.Doc) -> u64 fails { markitdown.core.Error } {
+    match local_of(d, d.root) {
+        "sld" | "notes" | "sldLayout" | "sldMaster" | "notesMaster" if d.nodes[d.root].uri == NS_P => {},
+        _ => fail no_attribute("lxml.etree._Element", "spTree"),
+    }
     let c = req_child(d, d.root, NS_P, "p:cSld")?
     req_child(d, c, NS_P, "p:spTree")?
 }

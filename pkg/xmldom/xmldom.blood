@@ -27,6 +27,9 @@ pub struct Options {
     /// parameter entity reference, as ElementTree does with `undefined entity &name;`. minidom
     /// drops it.
     pub skipped_entity_error: bool = false
+    /// Take entity declarations and expand references to them, as minidom does by itself.
+    /// `defusedxml` refuses them. Entities outside the document are never read.
+    pub entities: bool = false
     /// The separator expat splits expanded names with: `' '` for minidom, `'}'` for ElementTree.
     /// A namespace URI holding it is a syntax error.
     pub namespace_separator: u32 = ' '

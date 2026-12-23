@@ -79,12 +79,19 @@ priv fn walk_deck(data: [u8], opts: markitdown.core.Options, mut budget: markitd
         fail py("ValueError", "file '<_io.BytesIO object>' is not a PowerPoint file, content type is '$ct'")
     }
     let pd = pkg.docs[doc_of(pkg, prs)]
+    require_root(pd, NS_P, "presentation", "get_or_add_sldIdLst")?
     let ids: Vec<u64> = []
     if pd.child(pd.root, NS_P, "sldIdLst") is .Some(lst) { ids = pd.children_named(lst, NS_P, "sldId") }
-    let n: u64 = 0
+    // `Presentation.slides` looks all of them up before the first is read.
+    let rids: Vec<str> = []
     for sid in ids {
         let .Some(rid) = pd.attr_ns(sid, NS_R, "id") else { fail missing_attr(pd, sid, "r:id") }
-        let slide = related_part(pkg.parts[prs].rels, rid)?
+        rids.push(rid)
+    }
+    let slides: Vec<u64> = []
+    for rid in rids { slides.push(related_part(pkg.parts[prs].rels, rid)?) }
+    let n: u64 = 0
+    for slide in slides {
         require_class(pkg, slide, "SlidePart", "slide")?
         n += 1
         pieces.push(.Text("\n\n<!-- Slide number: $n -->\n"))

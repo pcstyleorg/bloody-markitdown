@@ -74,3 +74,32 @@ test "UTF-16 with a byte order mark, and attribute values normalized" {
     let doc = parse(data)?
     assert doc.attr(doc.root, "b") == Option.Some(" x y z ")
 }
+
+test "entities expand as minidom expands them, and errors inside one are placed at the reference" {
+    let options = Options { entities: true }
+    let doc = parse_with(b"<!DOCTYPE a [<!ENTITY e 'v'><!ENTITY t '<b>t&e;</b>'><!ENTITY x SYSTEM 'u'><!ENTITY l '&#38;#60;'>]><a k='1&e;&#10;&l;'>x&t;&x;&l;</a>", options)?
+    assert doc.attr(doc.root, "k") == Option.Some("1v\n<")
+    assert doc.text(doc.root) == "xtv<"
+    assert doc.descendants(doc.root, "", "b").len() == 1
+    let cases: [([u8], str); 6] = [
+        (b"<!DOCTYPE a [<!ENTITY r '&q;'><!ENTITY q '&r;'>]>\n<a>&r;</a>", "recursive entity reference: line 2, column 3"),
+        (b"<!DOCTYPE a [<!ENTITY o '<b>'>]>\n<a>&o;</b></a>", "asynchronous entity: line 2, column 3"),
+        (b"<!DOCTYPE a [<!ENTITY o '<b c=>'>]>\n<a>&o;</a>", "not well-formed (invalid token): line 2, column 3"),
+        (b"<!DOCTYPE a [<!ENTITY x SYSTEM 'u'>]>\n<a k='&x;'/>", "reference to external entity in attribute: line 2, column 6"),
+        (b"<!DOCTYPE a [<!ENTITY n SYSTEM 'u' NDATA g>]>\n<a>&n;</a>", "reference to binary entity: line 2, column 3"),
+        (b"<!DOCTYPE a [<!ENTITY e '%p;'>]><a/>", "illegal parameter entity reference: line 1, column 25"),
+    ]
+    for (data, want) in cases {
+        let r = try parse_with(data, options)
+        let .Err(e) = r else { assert false; continue }
+        assert e.message == want
+    }
+}
+
+test "entities that grow a document out of proportion are refused" {
+    let dtd = "<!DOCTYPE a [<!ENTITY e0 '${std.text.repeat("x", 1000)}'>"
+    for i in 1..8 { dtd.push("<!ENTITY e$i '${std.text.repeat("&e${i - 1};", 10)}'>") }
+    let r = try parse_with(std.bytes.of_str("$dtd]><a>&e7;</a>"), Options { entities: true })
+    let .Err(e) = r else { assert false; return }
+    assert e.message.starts_with("limit on input amplification factor (from DTD and entities) breached")
+}

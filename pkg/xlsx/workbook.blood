@@ -23,6 +23,11 @@ priv fn open_workbook(data: [u8], filename: str, mut budget: markitdown.core.Bud
     let action = "read manifest"
     try { load(move p, mut action, mut budget)? } catch {
         e => {
+            // A file on disk raises `OSError` here, not the `ValueError` of a stream in memory. It is
+            // passed on as it is, for `markitdown.as_file_error` to translate.
+            if filename != "None" && e is markitdown.core.Error.Failed { message, .. } {
+                if message.starts_with("negative seek value ") { fail e }
+            }
             // These three are all `ValueError` to Python.
             if !is_failure(e, "ValueError") && !is_failure(e, "EntitiesForbidden") && !is_failure(e, "UnicodeDecodeError") { fail e }
             fail value_error("Unable to read workbook: could not $action from $filename.\nThis is most probably because the workbook source files contain some invalid XML.\nPlease see the exception for more details.")

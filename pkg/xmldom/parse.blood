@@ -2,7 +2,8 @@ namespace markitdown.xmldom
 
 // A port of the part of expat that Python's ElementTree and minidom reach, with defusedxml's
 // refusal of entity declarations: well-formedness, namespaces, the internal DTD subset, and
-// expat's messages and positions. It works on the document decoded to UTF-8, without recursion.
+// expat's messages and positions. It works on the document decoded to UTF-8. Only entities inside
+// entities make it recurse.
 
 const XMLNS_URI: str = "http://www.w3.org/2000/xmlns/"
 
@@ -22,6 +23,31 @@ priv struct RawAttr {
     at: u64
 }
 
+/// A general entity of the internal subset. `text` is `.None` for one outside the document, whose
+/// content is not read.
+priv struct Entity {
+    text: Option<str>
+    /// It names a notation, as `NDATA` declares.
+    unparsed: bool
+    /// A reference to it is being expanded.
+    open: bool = false
+}
+
+/// The entities a reference may name, and what expansion has added to the document so far.
+priv struct Entities {
+    all: Vec<Entity> = []
+    names: Map<str, u64> = Map.new()
+    /// References to names that are not declared are left out, not refused.
+    skips: bool = false
+    /// The length of the document, and of all expansions together.
+    direct: u64
+    expanded: u64 = 0
+    depth: u64 = 0
+}
+
+/// expat has no limit of its own on entities inside entities.
+const MAX_ENTITY_DEPTH: u64 = 1000
+
 /// Where decoded input ends, and whether bytes that do not decode follow.
 @derive(Copy)
 priv struct Lim {
@@ -34,6 +60,10 @@ priv struct Lim {
     latin1: bool = false
     /// The bytes that do not decode are a character cut off by the end of the input.
     partial: bool = false
+    /// The input ends in half of a UTF-16 unit, which expat waits to see the rest of.
+    half: bool = false
+    /// Reading the text of an entity, where a carriage return is no line end any more.
+    inside: bool = false
 }
 
 priv struct Parser {
@@ -41,6 +71,10 @@ priv struct Parser {
     limit: u64
     bad: bool
     partial: bool
+    half: bool
+    /// The bytes that do not decode start as a longer character does (`Decoded.lead`).
+    lead: bool
+    inside: bool
     /// The input was decoded with a one-byte codec (`Decoded.single`), or from UTF-16.
     single: bool
     utf16: bool
@@ -53,6 +87,7 @@ priv struct Parser {
     scopes: Vec<Binding>
     marks: Vec<u64>
     decls: Vec<AttDecl>
+    entities: Entities
     /// The DTD has an external subset or a parameter entity reference, so expat skips
     /// undefined entities instead of refusing them, unless the document is standalone.
     external: bool
@@ -107,10 +142,11 @@ priv fn sub(s: str, from: u64, to: u64) -> str {
 /// stopped decoding: a partial character at `at`, else an invalid token there.
 priv fn fail_eof(lim: Lim, s: str, at: u64, message: str) -> Error {
     if lim.partial { return error_at(s, at, "partial character") }
+    if lim.half { return error_at(s, at, "unclosed token") }
     if lim.bad { error_at(s, lim.limit, invalid()) } else { error_at(s, at, message) }
 }
 
-priv fn Parser.lim(p: Parser) -> Lim { Lim { limit: p.limit, bad: p.bad, partial: p.partial, latin1: p.latin1 } }
+priv fn Parser.lim(p: Parser) -> Lim { Lim { limit: p.limit, bad: p.bad, partial: p.partial, half: p.half, inside: p.inside, latin1: p.latin1 } }
 
 priv fn Parser.fail_eof(p: Parser, s: str, at: u64, message: str) -> Error { fail_eof(p.lim(), s, at, message) }
 
@@ -166,10 +202,10 @@ priv fn scan_qname(lim: Lim, s: str, at: u64, tok: u64) -> u64 fails { Error } {
     i
 }
 
-/// Reads one reference at `at` (the `&`), appending its text to `out`; input that ends inside it
-/// is an unclosed token at `tok`. Answers the position
-/// after it. An undefined entity is returned for the caller to judge.
-priv fn reference(lim: Lim, s: str, at: u64, tok: u64, mut out: str, mut undefined: str) -> u64 fails { Error } {
+/// Reads one reference at `at` (the `&`), appending the character it stands for to `out`; input
+/// that ends inside it is an unclosed token at `tok`. Answers the position after it. `name` becomes
+/// the name of an entity that XML itself does not define, or `#` for a number no character has.
+priv fn reference(lim: Lim, s: str, at: u64, tok: u64, mut out: str, mut name: str) -> u64 fails { Error } {
     let i = at + 1
     if i >= lim.limit { fail ref_eof(lim, s, at, tok) }
     if s.byte(i) == '#' {
@@ -190,27 +226,26 @@ priv fn reference(lim: Lim, s: str, at: u64, tok: u64, mut out: str, mut undefin
             digits += 1
             i += 1
         }
-        if v == 0 || v > 0x10_FFFF || (v >= 0xD800 && v <= 0xDFFF) || !xml_char(v.to_u32()) { fail error_at(s, at, "reference to invalid character number") }
-        out.push_scalar(v.to_u32())
+        if v == 0 || v > 0x10_FFFF || (v >= 0xD800 && v <= 0xDFFF) || !xml_char(v.to_u32()) { name = "#" } else { out.push_scalar(v.to_u32()) }
         return i + 1
     }
     if i >= lim.limit { fail ref_eof(lim, s, at, tok) }
     let end = scan_entity_name(lim, s, i, tok)?
     if end >= lim.limit { fail ref_eof(lim, s, at, tok) }
     if s.byte(end) != ';' { fail error_at(s, end, invalid()) }
-    let name: view str = s[i..end]
-    if name == "amp" {
+    let word: view str = s[i..end]
+    if word == "amp" {
         out.push("&")
-    } else if name == "lt" {
+    } else if word == "lt" {
         out.push("<")
-    } else if name == "gt" {
+    } else if word == "gt" {
         out.push(">")
-    } else if name == "quot" {
+    } else if word == "quot" {
         out.push("\"")
-    } else if name == "apos" {
+    } else if word == "apos" {
         out.push("'")
     } else {
-        undefined.push(name)
+        name = word.to_owned()
     }
     end + 1
 }
@@ -237,6 +272,102 @@ priv fn scan_entity_name(lim: Lim, s: str, at: u64, tok: u64) -> u64 fails { Err
 /// Whether an undefined entity is skipped rather than refused.
 priv fn Parser.skips_entities(p: Parser) -> bool { p.external && !p.standalone }
 
+const BAD_CHAR: str = "reference to invalid character number"
+
+/// Starts to expand entity `id` and answers its text, or what is wrong with that.
+priv fn Entities.enter(mut e: Entities, id: u64) -> Result<Option<str>, str> {
+    if e.all[id].open { return .Err("recursive entity reference") }
+    if e.all[id].unparsed { return .Err("reference to binary entity") }
+    let text = e.all[id].text.clone()
+    if text is .Some(t) {
+        e.expanded += t.len()
+        // expat's guard against documents that grow out of all proportion.
+        let total = e.direct + e.expanded
+        if total > 8 << 20 && total / std.num.max<u64>(e.direct, 1) >= 100 { return .Err("limit on input amplification factor (from DTD and entities) breached") }
+        if e.depth == MAX_ENTITY_DEPTH { return .Err("out of memory") }
+        e.depth += 1
+        e.all[id].open = true
+    }
+    .Ok(text)
+}
+
+priv fn Entities.leave(mut e: Entities, id: u64) {
+    e.depth -= 1
+    e.all[id].open = false
+}
+
+/// What is wrong with a reference in an attribute value, and where unless at its tag. expat tells
+/// only once it has read the whole tag.
+priv struct Trouble { message: str = "", at: Option<u64> = .None }
+
+/// Adds the text of entity `name`, referred to at `at`, to an attribute value.
+priv fn expand_in_value(mut e: Entities, name: str, at: u64, mut out: str) -> Trouble {
+    let .Some(id) = e.names.lookup(name) else { return Trouble { message: if e.skips { "" } else { "undefined entity" } } }
+    let text = match e.enter(id) {
+        .Ok(.Some(t)) => t.clone(),
+        .Ok(.None) => return Trouble { message: "reference to external entity in attribute", at: .Some(at) },
+        .Err(message) => return Trouble { message: message.clone(), at: .Some(at) },
+    }
+    let trouble = Trouble {}
+    let r = try value_text(Lim { limit: text.len(), bad: false, dtd: true, inside: true }, text, 0, 0, 0, mut out, mut trouble, mut e)
+    e.leave(id)
+    // Trouble inside the entity is placed at the tag.
+    Trouble { message: if r is .Err(_) { invalid() } else { trouble.message } }
+}
+
+/// Reads the value of an entity declaration, whose quotes are at `from - 1` and `to`: character
+/// references are replaced, and references to entities stay for when the entity is used.
+priv fn entity_value(latin1: bool, s: str, from: u64, to: u64) -> str fails { Error } {
+    let lim = Lim { limit: to, bad: false, dtd: true, latin1 }
+    let out = ""
+    let i = from
+    let kept = from
+    while i < to {
+        let b = s.byte(i)
+        if b == '%' {
+            if i + 1 < to {
+                let (c, _) = char_at(s, i + 1)
+                if name_start(latin1, c) {
+                    let end = scan_entity_name(lim, s, i + 1, i)?
+                    if end >= to { fail error_at(s, i, invalid()) }
+                    fail error_at(s, if s.byte(end) == ';' { i } else { end }, if s.byte(end) == ';' { "illegal parameter entity reference" } else { invalid() })
+                }
+            }
+            fail error_at(s, if i + 1 < to { i + 1 } else { i }, invalid())
+        }
+        if b == '&' {
+            let text = ""
+            let name = ""
+            let next = reference(lim, s, i, i, mut text, mut name)?
+            if name == "#" { fail error_at(s, i, BAD_CHAR) }
+            if s.byte(i + 1) == '#' {
+                out.push(s[kept..i])
+                out.push(text)
+                kept = next
+            }
+            i = next
+            continue
+        }
+        if b == '\r' {
+            out.push(s[kept..i])
+            out.push("\n")
+            if i + 1 < to && s.byte(i + 1) == '\n' { i += 1 }
+            kept = i + 1
+        }
+        i += 1
+    }
+    out.push(s[kept..to])
+    out
+}
+
+/// Notes a general entity. The first declaration of a name counts.
+priv fn Parser.declare(mut p: Parser, name: Option<str>, text: Option<str>, unparsed: bool) {
+    let .Some(n) = name else { return }
+    if p.entities.names.contains(n) { return }
+    p.entities.names.insert(n.clone(), p.entities.all.len())
+    p.entities.all.push(Entity { text: text.clone(), unparsed })
+}
+
 /// Parses the whole document.
 priv fn parse_document(d: Decoded, options: Options) -> Doc fails { Error } {
     let s = d.text
@@ -245,6 +376,9 @@ priv fn parse_document(d: Decoded, options: Options) -> Doc fails { Error } {
         limit: s.len()
         bad: d.bad_at is .Some(_)
         partial: d.partial
+        half: d.half
+        lead: d.lead
+        inside: false
         single: d.single
         utf16: d.utf16 != ""
         latin1: d.latin1 || d.utf16 != ""
@@ -254,6 +388,7 @@ priv fn parse_document(d: Decoded, options: Options) -> Doc fails { Error } {
         scopes: [Binding { prefix: "xml", uri: XML_URI }]
         marks: []
         decls: []
+        entities: Entities { direct: s.len() }
         external: false
         standalone: false
         pe_seen: false
@@ -262,10 +397,10 @@ priv fn parse_document(d: Decoded, options: Options) -> Doc fails { Error } {
         text: ""
     }
     if has_at(s, p.pos, p.limit, "<?xml") && (p.pos + 5 == p.limit || is_ws(s.byte(p.pos + 5)) || s.byte(p.pos + 5) == '?') {
-        p.xml_decl(s, d.utf16, d.pending, d.decl_bad)?
+        p.xml_decl(s, d.utf16, d.pending)?
     }
     p.prolog(s)?
-    p.content(s)?
+    p.content(s, 0)?
     p.epilog(s)?
     p.doc
 }
@@ -339,22 +474,25 @@ priv fn pseudo_attribute(s: str, at: u64, end: u64) -> Pseudo {
 /// Reads `<?xml ... ?>` at the start as expat's `doParseXmlDecl` and `processXmlDecl` do.
 /// `pending` is the encoding failure found while decoding, raised only for a well-formed
 /// declaration that names an encoding.
-priv fn Parser.xml_decl(mut p: Parser, s: str, utf16: str, pending: Option<Error>, decl_bad: Option<u64>) fails { Error } {
+priv fn Parser.xml_decl(mut p: Parser, s: str, utf16: str, pending: Option<Error>) fails { Error } {
     let start = p.pos
     // expat reads the declaration as a processing instruction first.
     let end = start + 5
     loop {
-        if end + 1 >= p.limit { fail p.fail_eof(s, start, "unclosed token") }
-        let b = s.byte(end)
-        if b == '?' && s.byte(end + 1) == '>' { break }
+        if end >= p.limit { fail p.fail_eof(s, start, "unclosed token") }
+        if s.byte(end) == '?' {
+            if end + 1 >= p.limit { fail p.fail_eof(s, start, "unclosed token") }
+            if s.byte(end + 1) == '>' { break }
+            if end == start + 5 { fail error_at(s, end + 1, invalid()) }
+        }
         let (c, l) = char_at(s, end)
-        if !xml_char(c) || decl_bad == .Some(end) { fail error_at(s, end, invalid()) }
+        if !xml_char(c) { fail error_at(s, end, invalid()) }
         end += l
     }
     let bad = "XML declaration not well-formed"
     let a = pseudo_attribute(s, start + 5, end)
     if a.bad is .Some(at) { fail error_at(s, at, bad) }
-    if a.name_at == a.name_end { fail error_at(s, a.next, bad) }
+    if a.name_at == a.name_end { fail error_at(s, start + 5, bad) }
     if sub(s, a.name_at, a.name_end) != "version" { fail error_at(s, a.name_at, bad) }
     if a.val_at == a.next - 1 { fail error_at(s, a.val_at, bad) }
     let a = pseudo_attribute(s, a.next, end)
@@ -384,7 +522,7 @@ priv fn Parser.xml_decl(mut p: Parser, s: str, utf16: str, pending: Option<Error
             let l = std.text.ascii_lower_str(encoding)
             if l != "utf-16" && l != utf16 {
                 if l == "utf-8" || l == "iso-8859-1" || l == "us-ascii" || l == "utf-16le" || l == "utf-16be" { fail error_at(s, v_at, "encoding specified in XML declaration is incorrect") }
-                if markitdown.charset.lookup(encoding) is .None { fail Error { message: "unknown encoding: $encoding", kind: "LookupError" } }
+                let _ = codec_map(encoding)?
                 fail error_at(s, v_at, "encoding specified in XML declaration is incorrect")
             }
         }
@@ -406,10 +544,10 @@ priv fn Parser.bang_error(p: Parser, s: str) -> Error {
     }
     if s.byte(i) == '[' {
         // expat's scanCdataSection wants all six bytes of `CDATA[` before it compares them.
-        if i + 7 > p.limit { return p.fail_eof(s, p.pos, "unclosed token") }
+        if i + 7 > p.limit && !p.bad { return p.fail_eof(s, p.pos, "unclosed token") }
         let want = "CDATA["
         for k in 0..6 {
-            if s.byte(i + 1 + k) != want.byte(k) { return error_at(s, i + 1 + k, invalid()) }
+            if i + 1 + k >= p.limit || s.byte(i + 1 + k) != want.byte(k) { return error_at(s, i + 1 + k, invalid()) }
         }
     }
     error_at(s, i, invalid())
@@ -556,18 +694,24 @@ priv fn Parser.declaring(p: Parser) -> bool { !p.pe_seen || p.standalone }
 priv fn Parser.default_value(mut p: Parser, s: str, cdata: bool, close: u64) -> str fails { Error } {
     let start = p.pos
     let out = ""
-    let undefined = ""
-    let end = attr_value(Lim { limit: close, bad: false, dtd: true, latin1: p.latin1 }, s, p.pos, start, mut out, mut undefined)?
-    if !undefined.is_empty() && !p.skips_entities() { fail error_at(s, start, "undefined entity") }
+    let trouble = Trouble {}
+    p.entities.skips = p.skips_entities()
+    p.entities.direct = start
+    let end = attr_value(Lim { limit: close, bad: false, dtd: true, latin1: p.latin1 }, s, p.pos, start, mut out, mut trouble, mut p.entities)?
+    if trouble.message != "" { fail error_at(s, trouble.at ?? start, trouble.message) }
     p.pos = end
     if cdata { out } else { collapse_spaces(out) }
 }
 
 /// Reads a quoted attribute value at `at`, normalizing white space and references into `out`.
-/// Answers the position after the closing quote. Undefined entity names collect in `undefined`.
-priv fn attr_value(lim: Lim, s: str, at: u64, tok: u64, mut out: str, mut undefined: str) -> u64 fails { Error } {
-    let q = s.byte(at)
-    let i = at + 1
+/// Answers the position after the closing quote.
+priv fn attr_value(lim: Lim, s: str, at: u64, tok: u64, mut out: str, mut trouble: Trouble, mut entities: Entities) -> u64 fails { Error } {
+    value_text(lim, s, at + 1, s.byte(at), tok, mut out, mut trouble, mut entities)? + 1
+}
+
+/// The value's text from `at` up to the quote `q`, whose position it answers.
+priv fn value_text(lim: Lim, s: str, at: u64, q: u8, tok: u64, mut out: str, mut trouble: Trouble, mut entities: Entities) -> u64 fails { Error } {
+    let i = at
     let from = i
     loop {
         if i >= lim.limit {
@@ -579,14 +723,20 @@ priv fn attr_value(lim: Lim, s: str, at: u64, tok: u64, mut out: str, mut undefi
         if b == '<' { fail error_at(s, i, invalid()) }
         if b == '&' {
             out.push(s[from..i])
-            i = reference(lim, s, i, tok, mut out, mut undefined)?
+            let name = ""
+            let next = reference(lim, s, i, tok, mut out, mut name)?
+            if name != "" && trouble.message == "" {
+                trouble = if name == "#" { Trouble { message: BAD_CHAR, at: .Some(i) } } else { expand_in_value(mut entities, name, i, mut out) }
+                if lim.dtd && trouble.message != "" { return i }
+            }
+            i = next
             from = i
             continue
         }
         if b == '\t' || b == '\n' || b == '\r' {
             out.push(s[from..i])
             out.push(" ")
-            if b == '\r' && i + 1 < lim.limit && s.byte(i + 1) == '\n' { i += 1 }
+            if b == '\r' && !lim.inside && i + 1 < lim.limit && s.byte(i + 1) == '\n' { i += 1 }
             i += 1
             from = i
             continue
@@ -600,7 +750,7 @@ priv fn attr_value(lim: Lim, s: str, at: u64, tok: u64, mut out: str, mut undefi
         i += 1
     }
     out.push(s[from..i])
-    i + 1
+    i
 }
 
 /// The normalization of a value whose declared type is not CDATA.
@@ -628,16 +778,60 @@ priv fn Parser.flush_text(mut p: Parser) {
     let _ = p.doc.append(.Some(parent), Node { kind: .Text, text })
 }
 
-/// Reads elements and their content until the root element closes.
-priv fn Parser.content(mut p: Parser, s: str) fails { Error } {
+/// Puts the text of the entity referred to at `at` in the place of the reference.
+priv fn Parser.entity(mut p: Parser, s: str, at: u64, name: str) fails { Error } {
+    let .Some(id) = p.entities.names.lookup(name) else {
+        if !p.skips_entities() { fail error_at(s, at, "undefined entity") }
+        if p.options.skipped_entity_error { fail error_at(s, at, "undefined entity &$name;") }
+        return
+    }
+    p.entities.direct = std.num.max<u64>(p.entities.direct, at)
+    let text = match p.entities.enter(id) {
+        .Ok(.Some(t)) => t.clone(),
+        .Ok(.None) => return,
+        .Err(message) => fail error_at(s, at, message),
+    }
+    let outer = p.lim()
+    let after = p.pos
+    p.pos = 0
+    p.limit = text.len()
+    p.bad = false
+    p.partial = false
+    p.half = false
+    p.inside = true
+    p.latin1 = false
+    let r = try p.content(text, p.open.len())
+    p.pos = after
+    p.limit = outer.limit
+    p.bad = outer.bad
+    p.partial = outer.partial
+    p.half = outer.half
+    p.inside = outer.inside
+    p.latin1 = outer.latin1
+    p.entities.leave(id)
+    // expat places an error inside an entity at the reference in the document.
+    if r is .Err(e) { fail error_at(s, at, e.message[..std.text.rfind(e.message, ": line ") ?? e.message.len()]) }
+}
+
+/// Reads elements and their content until the root element closes, or with `level` elements open,
+/// until the entity ends.
+priv fn Parser.content(mut p: Parser, s: str, level: u64) fails { Error } {
     loop {
-        if p.pos >= p.limit { fail p.fail_eof(s, p.limit, "no element found") }
+        if p.pos >= p.limit {
+            if level > 0 {
+                if p.open.len() != level { fail error_at(s, p.limit, "asynchronous entity") }
+                return
+            }
+            // A carriage return at the very end is a token of its own.
+            let whole = !p.bad && !p.half && s.byte(p.limit - 1) == '\r'
+            fail p.fail_eof(s, if whole { p.limit - 1 } else { p.limit }, "no element found")
+        }
         let b = s.byte(p.pos)
         if b == '<' {
             if p.pos + 1 >= p.limit { fail p.fail_eof(s, p.pos, "unclosed token") }
             let n = s.byte(p.pos + 1)
             if n == '/' {
-                p.end_tag(s)?
+                p.end_tag(s, level)?
                 if p.open.is_empty() { return }
             } else if n == '!' {
                 if p.starts(s, p.pos, "<!--") {
@@ -659,13 +853,11 @@ priv fn Parser.content(mut p: Parser, s: str) fails { Error } {
                 if empty && p.open.is_empty() { return }
             }
         } else if b == '&' {
-            let undefined = ""
+            let name = ""
             let at = p.pos
-            p.pos = reference(p.lim(), s, p.pos, p.pos, mut p.text, mut undefined)?
-            if !undefined.is_empty() {
-                if !p.skips_entities() { fail error_at(s, at, "undefined entity") }
-                if p.options.skipped_entity_error { fail error_at(s, at, "undefined entity &$undefined;") }
-            }
+            p.pos = reference(p.lim(), s, at, at, mut p.text, mut name)?
+            if name == "#" { fail error_at(s, at, BAD_CHAR) }
+            if name != "" { p.entity(s, at, name)? }
         } else {
             p.char_data(s)?
         }
@@ -685,7 +877,7 @@ priv fn Parser.char_data(mut p: Parser, s: str) fails { Error } {
             i += 1
             continue
         }
-        if b == '\r' {
+        if b == '\r' && !p.inside {
             p.text.push(s[from..i])
             p.text.push("\n")
             if i + 1 < limit && s.byte(i + 1) == '\n' { i += 1 }
@@ -694,7 +886,7 @@ priv fn Parser.char_data(mut p: Parser, s: str) fails { Error } {
             continue
         }
         if b < 0x20 {
-            if b != '\t' && b != '\n' { fail error_at(s, i, invalid()) }
+            if !is_ws(b) { fail error_at(s, i, invalid()) }
         } else if b == 0xEF {
             let (c, _) = char_at(s, i)
             if !xml_char(c) { fail error_at(s, i, invalid()) }
@@ -721,7 +913,7 @@ priv fn Parser.cdata(mut p: Parser, s: str) fails { Error } {
         }
         let b = s.byte(i)
         if b == ']' && i + 2 < p.limit && s.byte(i + 1) == ']' && s.byte(i + 2) == '>' { break }
-        if b == '\r' {
+        if b == '\r' && !p.inside {
             text.push(s[from..i])
             text.push("\n")
             if i + 1 < p.limit && s.byte(i + 1) == '\n' { i += 1 }
@@ -743,7 +935,7 @@ priv fn Parser.cdata(mut p: Parser, s: str) fails { Error } {
 }
 
 /// Reads an end tag and closes the open element.
-priv fn Parser.end_tag(mut p: Parser, s: str) fails { Error } {
+priv fn Parser.end_tag(mut p: Parser, s: str, level: u64) fails { Error } {
     let start = p.pos
     let name_at = start + 2
     // expat's scanEndTag does not check the name's colons: the tag only has to match.
@@ -761,6 +953,7 @@ priv fn Parser.end_tag(mut p: Parser, s: str) fails { Error } {
     let _ = p.skip_ws(s)
     if p.pos >= p.limit { fail p.fail_eof(s, start, "unclosed token") }
     if s.byte(p.pos) != '>' { fail error_at(s, p.pos, invalid()) }
+    if p.open.len() == level { fail error_at(s, start, "asynchronous entity") }
     let top = p.open[p.open.len() - 1]
     let name: view str = s[name_at..end]
     if name != p.doc.nodes[top].qname { fail error_at(s, name_at, "mismatched tag") }
@@ -810,7 +1003,9 @@ priv fn Parser.start_tag(mut p: Parser, s: str) -> bool fails { Error } {
     let lim = p.lim()
     let name_end = scan_qname(lim, s, start + 1, start)?
     let raw: Vec<RawAttr> = []
-    let undefined_in: Vec<bool> = []
+    let troubles: Vec<Trouble> = []
+    p.entities.skips = p.skips_entities()
+    p.entities.direct = std.num.max<u64>(p.entities.direct, start)
     let i = name_end
     let empty = false
     loop {
@@ -845,10 +1040,10 @@ priv fn Parser.start_tag(mut p: Parser, s: str) -> bool fails { Error } {
         let q = s.byte(i)
         if q != '"' && q != '\'' { fail error_at(s, i, invalid()) }
         let value = ""
-        let undefined = ""
-        i = attr_value(lim, s, i, start, mut value, mut undefined)?
+        let trouble = Trouble {}
+        i = attr_value(lim, s, i, start, mut value, mut trouble, mut p.entities)?
         raw.push(RawAttr { qname: sub(s, at, an_end), value, at })
-        undefined_in.push(!undefined.is_empty())
+        troubles.push(trouble)
     }
     p.pos = i
     let qname: view str = s[start + 1..name_end]
@@ -858,7 +1053,7 @@ priv fn Parser.start_tag(mut p: Parser, s: str) -> bool fails { Error } {
         for j in 0..k {
             if raw[j].qname == raw[k].qname { fail error_at(s, raw[k].at, "duplicate attribute") }
         }
-        if undefined_in[k] && !p.skips_entities() { fail error_at(s, start, "undefined entity") }
+        if troubles[k].message != "" { fail error_at(s, troubles[k].at ?? start, troubles[k].message) }
         let a = raw.get_view(k) ?? continue
         if a.qname == "xmlns" {
             p.bind(s, start, "", a.value.clone())?
@@ -980,7 +1175,7 @@ priv fn tok(kind: Tok, next: u64) -> Token { Token { kind, next } }
 /// `kind` ending there.
 priv fn Parser.at_end(p: Parser, kind: Tok) -> Token {
     let k: Tok = kind
-    if p.partial { k = .PartialChar } else if p.bad { k = .Invalid }
+    if p.partial { k = .PartialChar } else if p.half && kind is .Eof { k = .Partial } else if p.bad { k = .Invalid }
     Token { kind: k, next: p.limit }
 }
 
@@ -1010,7 +1205,8 @@ priv fn Parser.prolog_tok(p: Parser, s: str, at: u64) -> Token {
     if b == '"' || b == '\'' { return p.scan_lit(s, at + 1, b) }
     if b == '<' {
         let i = at + 1
-        if i >= lim { return p.at_end(.Partial) }
+        // expat looks at one byte to tell that an element starts.
+        if i >= lim { return if p.lead { tok(.InstanceStart, at) } else { p.at_end(.Partial) } }
         let c = s.byte(i)
         if c == '!' { return p.scan_decl(s, at, i + 1) }
         if c == '?' { return tok(.Pi, at) }
@@ -1328,7 +1524,11 @@ priv fn Parser.prolog(mut p: Parser, s: str) fails { Error } {
                 role = if role == .Entity2 { .Entity3 } else { .Entity8 }
             } else if kind == .Literal {
                 // defusedxml's handler refuses the entity as soon as expat reports its value.
-                if entity.name is .Some(_) { fail forbidden(entity) }
+                if entity.name is .Some(_) && !p.options.entities { fail forbidden(entity) }
+                if p.declaring() {
+                    let value = entity_value(p.latin1, s, start + 1, next - 1)?
+                    if role == .Entity2 { p.declare(entity.name, .Some(value), false) }
+                }
                 role = .DeclClose
             } else {
                 ok = false
@@ -1346,7 +1546,8 @@ priv fn Parser.prolog(mut p: Parser, s: str) fails { Error } {
             role = if role == .Entity4 { .Entity5 } else { .Entity10 }
         } else if role == .Entity5 || role == .Entity10 {
             if kind == .DeclClose {
-                if entity.name is .Some(_) { fail forbidden(entity) }
+                if entity.name is .Some(_) && !p.options.entities { fail forbidden(entity) }
+                if role == .Entity5 { p.declare(entity.name, .None, false) }
                 role = .Subset
             } else if role == .Entity5 && kind == .Name && text == "NDATA" {
                 role = .Entity6
@@ -1355,7 +1556,8 @@ priv fn Parser.prolog(mut p: Parser, s: str) fails { Error } {
             }
         } else if role == .Entity6 {
             ok = kind == .Name
-            if ok && entity.name is .Some(_) { fail forbidden(entity) }
+            if ok && entity.name is .Some(_) && !p.options.entities { fail forbidden(entity) }
+            p.declare(entity.name, .None, true)
             role = .DeclClose
         } else if role == .Notation0 {
             ok = kind == .Name

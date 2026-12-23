@@ -49,7 +49,7 @@ priv fn convert_name(uri: str, local: str) -> str {
 
 /// `office_xml.read`: parses a part and collapses `mc:AlternateContent` to its `mc:Fallback`.
 priv fn parse_xml(data: [u8]) -> XTree fails { markitdown.core.Error } {
-    let src = markitdown.xmldom.parse_with(data, markitdown.xmldom.Options { cdata: false }) catch { e => fail markitdown.core.failed(if e.kind == "" { "ExpatError" } else { e.kind }, e.message) }
+    let src = markitdown.xmldom.parse_with(data, markitdown.xmldom.Options { cdata: false, entities: true }) catch { e => fail markitdown.core.failed(if e.kind == "" { "ExpatError" } else { e.kind }, e.message) }
     let t = XTree { nodes: [], root: 0 }
     let top = convert(src, src.root, true, mut t, 0)?
     let .Some(root) = top.get_cloned(0) else { fail markitdown.core.failed("IndexError", "list index out of range") }
