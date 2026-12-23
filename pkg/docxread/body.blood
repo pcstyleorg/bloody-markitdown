@@ -440,12 +440,15 @@ priv struct GridRow { is_header: bool, cells: Vec<TableCell> }
 /// `calculate_row_spans`: folds vertically merged cells into the cell above. A table holding
 /// anything but rows of cells keeps every cell.
 priv fn calculate_row_spans(move rows: Vec<Element>) -> Vec<Element> {
+    let merges = false
     for r in rows {
         let .Row(row) = r else { return rows }
         for c in row.children {
-            if !(c is .Cell(_)) { return rows }
+            let .Cell(cell) = c else { return rows }
+            merges = merges || cell.vmerge
         }
     }
+    if !merges { return rows }
     let grid: Vec<GridRow> = []
     for r in move rows {
         if r is .Row(row) {

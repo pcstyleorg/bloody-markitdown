@@ -68,6 +68,8 @@ priv struct Scan {
     /// How many `oMath` and `oMathPara` elements are open, and the equations read in the second.
     math: u64 = 0
     equations: Vec<(u64, u64)> = []
+    /// It has XML too deep for mammoth, which would not get over that whatever else there is.
+    too_deep: bool = false
 }
 
 priv const LEFT_OUT: u32 = std.u32.MAX
@@ -97,13 +99,10 @@ priv fn class_at(b: [u8], at: u64) -> u8 { if at < b.len() { CLASS[b[at].to_u64(
 priv fn scan(move data: Vec<u8>) -> Result<Tree, Vec<u8>> fails { markitdown.core.Error } {
     let s = Scan {}
     let read = try s.part(data)
-    match read {
-        .Ok(_) => {
-            data.append_copy(s.added)
-            .Ok(Tree { nodes: s.out.nodes, attrs: s.out.attrs, bytes: data })
-        },
-        .Err(_) => .Err(data),
-    }
+    if s.too_deep { fail recursion_error() }
+    if read is .Err(_) { return .Err(data) }
+    data.append_copy(s.added)
+    .Ok(Tree { nodes: s.out.nodes, attrs: s.out.attrs, bytes: data })
 }
 
 /// Whether every byte is one that XML allows as it is, and what is left to check is only markup.
@@ -136,6 +135,11 @@ priv fn Scan.part(mut s: Scan, b: [u8]) fails { Unusual } {
             _ => at = s.start_tag(b, at)?,
         }
         if s.open.is_empty() { break }
+        if s.open.len() > MAX_XML_DEPTH && !std.bytes.starts_with(b[at..], b"</") {
+            // An equation is gone before mammoth sees the part.
+            s.too_deep = s.math == 0
+            fail Unusual {}
+        }
         let from = at
         let raw = false
         while at < b.len() && b[at] != '<' {
@@ -386,14 +390,12 @@ priv fn Scan.start_tag(mut s: Scan, b: [u8], from: u64) -> u64 fails { Unusual }
     }
     let node = if left_out { LEFT_OUT } else { open_node(mut s.out, name, first).to_u32() }
     s.open.push(Open { written: written.to_u32(), name, node, from: from.to_u32(), scopes, bindings })
-    // Too deep for mammoth. The slow way finds that too, and says so.
-    if s.open.len() > MAX_XML_DEPTH { fail Unusual {} }
     if empty { s.close(b, at)? } else if !left_out && holds_text(name) { s.text = .Some(node.to_u64()) }
     at
 }
 
 /// Reads the end tag at `from`, and past it.
-priv fn Scan.end_tag(mut s: Scan, b: [u8], from: u64) -> u64 fails { Unusual } requires s.open.len() > 0 {
+priv fn Scan.end_tag(mut s: Scan, b: [u8], from: u64) -> u64 fails { Unusual } requires s.open.len() > 0 ensures { r => r <= b.len() } {
     let w = s.names[s.open[s.open.len() - 1].written.to_u64()]
     let at = from + 2
     let len = w.len.to_u64()

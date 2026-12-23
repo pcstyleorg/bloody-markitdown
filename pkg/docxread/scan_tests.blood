@@ -35,7 +35,7 @@ priv fn compared(part: [u8]) -> str {
     match scanned {
         .Ok(.Err(_)) => "gave up",
         .Ok(.Ok(t)) => if shown(t) == whole { "same" } else { "${std.text.from_utf8_lossy(part)}\n${shown(t)}\n$whole" },
-        .Err(e) => show(e),
+        .Err(e) => if show(e) == whole { "same" } else { show(e) },
     }
 }
 
@@ -128,4 +128,19 @@ test "what the scanner does not know is left to the slow way" {
     assert compared(b"") == "gave up"
     assert compared(b"<!DOCTYPE a><a/>") == "gave up"
     assert compared(b"<?xml version=\"1.0\" encoding=\"latin1\"?><a/>") == "gave up"
+}
+
+priv fn nested(tag: str, levels: u64) -> str {
+    let out = ""
+    for _ in 0..levels { out.push("<$tag>") }
+    for _ in 0..levels { out.push("</$tag>") }
+    out
+}
+
+test "XML too deep for mammoth fails at once, unless it is in an equation" {
+    assert compared(std.bytes.of_str("$OPENING${nested("w:p", 487)}</w:document>")) == "same"
+    assert compared(std.bytes.of_str("$OPENING${nested("w:p", 488)}</w:document>")) == "same"
+    assert compared(std.bytes.of_str("$OPENING${nested("w:p", 488).replace("<w:p></w:p>", "<w:p> </w:p>")}</w:document>")) == "same"
+    assert compared(std.bytes.of_str("$OPENING${nested("w:p", 489)}</w:document>")) == "same"
+    assert compared(std.bytes.of_str("$OPENING<m:oMath>${nested("m:r", 488)}</m:oMath></w:document>")) == "gave up"
 }
