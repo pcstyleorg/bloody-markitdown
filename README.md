@@ -39,6 +39,19 @@ pub fn main() fails { markitdown.core.Error, markitdown.net.Error, std.sys.IoErr
 
 Image captions and OCR need a vision model. Provide `markitdown.llm.Live(config)` in place of `Llm.None`. As in the original, the command line cannot set one.
 
+## Speed
+
+Median times on a 16-core Linux machine, for 98 public files of ten formats and the 35 files in `testdata/files` that are not audio:
+
+| | Original | Port | Speedup |
+|---|---|---|---|
+| Public files | 927 ms | 13 ms | 70x |
+| `testdata/files` | 1,053 ms | 17 ms | 61x |
+| All 133, one after another | 135.8 s | 3.3 s | 41x |
+| The same, with the original already loaded in Python | 12.3 s | 3.3 s | 3.7x |
+
+Most of the difference is the second that Python takes to load the original. The port's times include starting the program, so on 72 of the 133 files an already loaded original was faster. Pictures gain only about 5.5x, since both programs wait for `exiftool`. On small files the original takes about 168 MB of memory and the port 8 to 14 MB.
+
 ## Differences from the original
 
 Plugins:
