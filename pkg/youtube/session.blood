@@ -461,7 +461,7 @@ pub fn py_json_loads(text: str) -> std.json.Value fails { markitdown.core.Error 
 
 /// What Python's string scanner says about the string starting at `quote`, and where, or
 /// `.None` when the string itself is well formed.
-priv fn string_error(text: str, quote: u64) -> Option<(str, u64)> {
+priv fn string_error(text: str, quote: u64) -> Option<(str, u64)> requires quote < text.len() {
     let n = text.len()
     let i = quote + 1
     loop {

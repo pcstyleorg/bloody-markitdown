@@ -386,7 +386,7 @@ pub fn parse_transcript(raw: str) -> Vec<Snippet> fails { markitdown.core.Error 
 
 /// ElementTree's `element.text`: the character data before the first child element, or
 /// `.None` when there is none. Comments and processing instructions do not end it.
-priv fn element_text(doc: markitdown.xmldom.Doc, el: u64) -> Option<str> {
+priv fn element_text(doc: markitdown.xmldom.Doc, el: u64) -> Option<str> requires el < doc.len() {
     let text: Option<str> = .None
     for c in doc.children(el) {
         match doc.kind(c) {
