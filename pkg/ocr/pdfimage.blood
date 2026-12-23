@@ -98,7 +98,7 @@ priv struct Space {
     indexed: bool = false
 }
 
-priv fn color_space(mut doc: markitdown.pdfdoc.Document, cs: markitdown.pdfdoc.Obj, depth: u64) -> Space fails { markitdown.core.Error } {
+priv fn color_space(mut doc: markitdown.pdfdoc.Document, cs: markitdown.pdfdoc.Obj, depth: u64) -> Space fails { markitdown.core.Error } requires depth <= 5 {
     if depth > 4 { fail markitdown.core.failed("NotImplementedError", "nested color spaces") }
     match cs {
         .Name(n) => named_space(n)?,
@@ -163,7 +163,7 @@ priv fn named_space(n: str) -> Space fails { markitdown.core.Error } {
 }
 
 /// The `Decode` array, or the default for the space. An image mask paints its 0 samples black.
-priv fn decode_array(mut doc: markitdown.pdfdoc.Document, dict: markitdown.pdfdoc.Dict, space: Space, bpc: u64, mask: bool) -> Vec<f64> {
+priv fn decode_array(mut doc: markitdown.pdfdoc.Document, dict: markitdown.pdfdoc.Dict, space: Space, bpc: u64, mask: bool) -> Vec<f64> requires space.comps <= 4 && bpc >= 1 && bpc <= 16 {
     let out: Vec<f64> = []
     let given = entry(mut doc, dict, "Decode", "D")
     if given is .Array(items) {
@@ -183,7 +183,7 @@ priv fn decode_array(mut doc: markitdown.pdfdoc.Document, dict: markitdown.pdfdo
 }
 
 /// Decoded components as 8-bit RGB. CMYK converts the way Pillow's `convert("RGB")` does.
-priv fn to_rgb(space: Space, comp: Vec<f64>) -> (u8, u8, u8) {
+priv fn to_rgb(space: Space, comp: Vec<f64>) -> (u8, u8, u8) requires space.comps >= 1 && comp.len() == space.comps && (space.comps == 1 || space.comps == 3 || space.comps == 4) {
     if space.indexed {
         let hival = space.palette.len() / 3
         let i = std.num.clamp<f64>(std.f64.round(comp[0]), 0.0, (hival - 1).to_f64()).to_u64()

@@ -175,7 +175,7 @@ priv fn sp_tree(d: markitdown.xmldom.Doc) -> u64 fails { markitdown.core.Error }
 
 /// A shape's position, inherited through the layout and master for slide placeholders
 /// (`_InheritsDimensions._effective_value`).
-priv fn coord(pkg: Package, part: u64, e: u64, cls: Cls, axis: Axis) -> Option<i64> fails { markitdown.core.Error } {
+priv fn coord(pkg: Package, part: u64, e: u64, cls: Cls, axis: Axis) -> Option<i64> fails { markitdown.core.Error } requires part < pkg.parts.len() {
     let d = pkg.docs[doc_of(pkg, part)]
     let own = own_coord(d, e, cls, axis)?
     if own is .Some(_) { return own }
@@ -196,7 +196,7 @@ priv fn coord(pkg: Package, part: u64, e: u64, cls: Cls, axis: Axis) -> Option<i
 }
 
 /// `LayoutPlaceholder._base_placeholder` and the master placeholder's own position.
-priv fn master_coord(pkg: Package, layout: u64, layout_type: str, axis: Axis) -> Option<i64> fails { markitdown.core.Error } {
+priv fn master_coord(pkg: Package, layout: u64, layout_type: str, axis: Axis) -> Option<i64> fails { markitdown.core.Error } requires layout < pkg.parts.len() {
     let base_type = match layout_type {
         "body" | "chart" | "clipArt" | "dgm" | "media" | "obj" | "pic" | "subTitle" | "tbl" => "body",
         "ctrTitle" | "title" => "title",
@@ -251,7 +251,7 @@ priv struct Placed { e: u64, cls: Cls, top: Key, left: Key }
 
 /// `sorted(shapes, key=(top, left))`, stable, for the children of `tree`. `top_level` picks
 /// `SlideShapeFactory` over `BaseShapeFactory`.
-priv fn sorted_shapes(pkg: Package, part: u64, tree: u64, top_level: bool) -> Vec<Placed> fails { markitdown.core.Error } {
+priv fn sorted_shapes(pkg: Package, part: u64, tree: u64, top_level: bool) -> Vec<Placed> fails { markitdown.core.Error } requires part < pkg.parts.len() {
     let d = pkg.docs[doc_of(pkg, part)]
     let placed: Vec<Placed> = []
     for e in shape_elms(d, tree) {

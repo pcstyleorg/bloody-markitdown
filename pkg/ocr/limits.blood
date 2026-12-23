@@ -99,12 +99,13 @@ priv fn starts(data: [u8], at: u64, magic: [u8]) -> bool {
     true
 }
 
-priv fn u16le(data: [u8], at: u64) -> i64 { std.bytes.load_u16_le(data, at).to_i64() }
-priv fn u16be(data: [u8], at: u64) -> i64 { std.bytes.load_u16_be(data, at).to_i64() }
-priv fn u32le(data: [u8], at: u64) -> i64 { std.bytes.load_u32_le(data, at).to_i64() }
-priv fn u32be(data: [u8], at: u64) -> i64 { std.bytes.load_u32_be(data, at).to_i64() }
-priv fn s16le(data: [u8], at: u64) -> i64 { std.bytes.load_u16_le(data, at).to_i16().to_i64() }
-priv fn s32le(data: [u8], at: u64) -> i64 { std.bytes.load_u32_le(data, at).to_i32().to_i64() }
+// The readers below are called only where the caller has checked that the bytes are there.
+priv fn u16le(data: [u8], at: u64) -> i64 requires at <= data.len() && data.len() - at >= 2 { std.bytes.load_u16_le(data, at).to_i64() }
+priv fn u16be(data: [u8], at: u64) -> i64 requires at <= data.len() && data.len() - at >= 2 { std.bytes.load_u16_be(data, at).to_i64() }
+priv fn u32le(data: [u8], at: u64) -> i64 requires at <= data.len() && data.len() - at >= 4 { std.bytes.load_u32_le(data, at).to_i64() }
+priv fn u32be(data: [u8], at: u64) -> i64 requires at <= data.len() && data.len() - at >= 4 { std.bytes.load_u32_be(data, at).to_i64() }
+priv fn s16le(data: [u8], at: u64) -> i64 requires at <= data.len() && data.len() - at >= 2 { std.bytes.load_u16_le(data, at).to_i16().to_i64() }
+priv fn s32le(data: [u8], at: u64) -> i64 requires at <= data.len() && data.len() - at >= 4 { std.bytes.load_u32_le(data, at).to_i32().to_i64() }
 
 /// `BmpImagePlugin.BmpImageFile._open` and `_bitmap`: the header, the bit field masks and the
 /// palette size, which Pillow checks before it reads any pixel.
@@ -158,8 +159,8 @@ priv fn open_bmp(data: [u8]) -> Probe {
     .Found { format: "BMP", w, h: ht }
 }
 
-/// The bit field layouts `_bitmap` reads.
-priv fn bmp_masks_supported(bits: i64, m: Vec<i64>) -> bool {
+/// The bit field layouts `_bitmap` reads, from the red, green, blue and alpha masks.
+priv fn bmp_masks_supported(bits: i64, m: Vec<i64>) -> bool requires m.len() == 4 {
     if bits == 32 {
         let known: [[i64; 4]; 8] = [
             [0xFF0000, 0xFF00, 0xFF, 0], [0xFF000000, 0xFF0000, 0xFF00, 0], [0xFF000000, 0xFF00, 0xFF, 0],
@@ -396,8 +397,8 @@ priv fn ppm_int(data: [u8], mut at: u64) -> Option<i64> {
     py_int(token)
 }
 
-/// Python's `int(token)` for a token of at most 11 bytes: an optional sign and decimal digits.
-priv fn py_int(token: [u8]) -> Option<i64> {
+/// Python's `int(token)`: an optional sign and decimal digits.
+priv fn py_int(token: [u8]) -> Option<i64> requires token.len() <= 11 {
     let i: u64 = 0
     let negative = token.len() > 0 && token[0] == '-'
     if token.len() > 0 && (token[0] == '-' || token[0] == '+') { i = 1 }
@@ -479,9 +480,9 @@ priv fn open_tiff(data: [u8]) -> Probe {
     .Found { format: "TIFF", w, h }
 }
 
-priv fn rd16(data: [u8], at: u64, le: bool) -> i64 { if le { u16le(data, at) } else { u16be(data, at) } }
-priv fn rd32(data: [u8], at: u64, le: bool) -> i64 { if le { u32le(data, at) } else { u32be(data, at) } }
-priv fn rd64(data: [u8], at: u64, le: bool) -> u64 {
+priv fn rd16(data: [u8], at: u64, le: bool) -> i64 requires at <= data.len() && data.len() - at >= 2 { if le { u16le(data, at) } else { u16be(data, at) } }
+priv fn rd32(data: [u8], at: u64, le: bool) -> i64 requires at <= data.len() && data.len() - at >= 4 { if le { u32le(data, at) } else { u32be(data, at) } }
+priv fn rd64(data: [u8], at: u64, le: bool) -> u64 requires at <= data.len() && data.len() - at >= 8 {
     if le { std.bytes.load_u64_le(data, at) } else { std.bytes.load_u64_be(data, at) }
 }
 
@@ -528,8 +529,8 @@ priv fn open_wmf(data: [u8]) -> Probe {
     .Found { format: "WMF", w, h }
 }
 
-/// Python's `//` on integers.
-priv fn floor_div(a: i64, b: i64) -> i64 {
+/// Python's `//` on integers, for a positive divisor.
+priv fn floor_div(a: i64, b: i64) -> i64 requires b > 0 {
     let q = a / b
     if (a % b != 0) && ((a < 0) != (b < 0)) { q - 1 } else { q }
 }
