@@ -1,0 +1,265 @@
+/// Properties of reading drawn documents, which the writer below puts together from the
+/// specification. The Markdown to expect is made from the same draws, not from the file.
+namespace markitdown.doc
+
+/// A character with its formatting: the property list set on it, and the style of its paragraph.
+@derive(Copy)
+priv struct Char { c: u32, look: u8, style: u8 }
+
+const PLAIN: u8 = 0
+const BOLD: u8 = 1
+const ITALIC: u8 = 2
+const GONE: u8 = 4
+
+priv struct Drawn { chars: Vec<Char> = [], markdown: str = "" }
+
+priv fn put(mut d: Drawn, text: str, look: u8, style: u8) {
+    for c in text.chars() { d.chars.push(Char { c, look, style }) }
+}
+
+/// A few paragraphs, some of them headings, of words that are plain, bold, italic or links, with
+/// deleted words between them.
+priv fn draw_document(mut t: std.Tape) -> Drawn {
+    let letters: Vec<str> = ["a", "k", "z", "é", "€", "Ł"]
+    let d = Drawn {}
+    for p in 0..t.pick(6) + 1 {
+        let style = t.pick(4).to_u8()
+        if p > 0 { d.markdown.push("\n\n") }
+        for _ in 0..style { d.markdown.push("#") }
+        if style > 0 { d.markdown.push(" ") }
+        for w in 0..t.pick(5) + 1 {
+            if w > 0 {
+                put(mut d, " ", PLAIN, style)
+                d.markdown.push(" ")
+            }
+            let word = "w"
+            for _ in 0..t.pick(8) { word.push(letters[t.pick(6)]) }
+            match t.pick(5) {
+                0 => {
+                    put(mut d, word, BOLD, style)
+                    d.markdown.push("**$word**")
+                },
+                1 => {
+                    put(mut d, word, ITALIC, style)
+                    d.markdown.push("*$word*")
+                },
+                2 => {
+                    put(mut d, "\u{13} HYPERLINK \"http://h.test/$w\" \u{14}$word\u{15}", PLAIN, style)
+                    d.markdown.push("[$word](http://h.test/$w)")
+                },
+                3 => {
+                    put(mut d, "gone", GONE, style)
+                    put(mut d, word, PLAIN, style)
+                    d.markdown.push(word)
+                },
+                _ => {
+                    put(mut d, word, PLAIN, style)
+                    d.markdown.push(word)
+                },
+            }
+        }
+        put(mut d, "\r", PLAIN, style)
+    }
+    d
+}
+
+priv fn put_u16(mut out: Vec<u8>, at: u64, v: u64) {
+    out[at] = (v & 0xFF).to_u8()
+    out[at + 1] = (v >> 8 & 0xFF).to_u8()
+}
+
+priv fn put_u32(mut out: Vec<u8>, at: u64, v: u64) {
+    put_u16(mut out, at, v & 0xFFFF)
+    put_u16(mut out, at + 2, v >> 16)
+}
+
+priv fn add_u16(mut out: Vec<u8>, v: u64) {
+    out.push((v & 0xFF).to_u8())
+    out.push((v >> 8 & 0xFF).to_u8())
+}
+
+priv fn add_u32(mut out: Vec<u8>, v: u64) {
+    add_u16(mut out, v & 0xFFFF)
+    add_u16(mut out, v >> 16)
+}
+
+priv fn pad(mut out: Vec<u8>, size: u64) {
+    while out.len() % size != 0 { out.push(0) }
+}
+
+/// Text with the same formatting, from byte `at` of the stream to the next one's.
+@derive(Copy)
+priv struct Stretch { at: u64, look: u8, style: u8 }
+
+/// Writes formatting pages of up to 6 stretches each, then their table. `par` pages hold the
+/// style, the others the character properties.
+priv fn add_pages(mut main: Vec<u8>, mut table: Vec<u8>, runs: [Stretch], end: u64, par: bool) -> Span {
+    let starts: Vec<u64> = []
+    let numbers: Vec<u64> = []
+    let i: u64 = 0
+    while i < runs.len() {
+        let count = std.num.min(runs.len() - i, 6)
+        let page: Vec<u8> = Vec.filled(512, 0u8)
+        starts.push(runs[i].at)
+        numbers.push(main.len() / 512)
+        // The lists grow from the page's end towards its start.
+        let free: u64 = 510
+        let entry: u64 = if par { 13 } else { 1 }
+        for k in 0..count {
+            let run = runs[i + k]
+            put_u32(mut page, k * 4, run.at)
+            let list: Vec<u8> = []
+            if par {
+                // Both ways to give the length: in words less a byte, and in whole words.
+                if run.style % 2 == 0 { list.push_bytes([2, run.style, 0, 0]) } else { list.push_bytes([0, 1, run.style, 0]) }
+            } else {
+                list.push(0)
+                if run.look & BOLD != 0 { list.push_bytes([0x35, 0x08, 1]) }
+                if run.look & ITALIC != 0 { list.push_bytes([0x36, 0x08, 1]) }
+                if run.look & GONE != 0 { list.push_bytes([0x00, 0x08, 1]) }
+                list[0] = (list.len() - 1).to_u8()
+                if list.len() == 1 { continue }
+            }
+            free = (free - list.len()) / 2 * 2
+            for b in 0..list.len() { page[free + b] = list[b] }
+            page[(count + 1) * 4 + k * entry] = (free / 2).to_u8()
+        }
+        i += count
+        put_u32(mut page, count * 4, if i < runs.len() { runs[i].at } else { end })
+        page[511] = count.to_u8()
+        main.push_bytes(page)
+    }
+    let at = table.len()
+    for start in starts { add_u32(mut table, start) }
+    add_u32(mut table, end)
+    for number in numbers { add_u32(mut table, number) }
+    Span { at, end: table.len() }
+}
+
+/// Code page 1252, for the characters that are drawn.
+priv fn one_byte(c: u32) -> Option<u8> {
+    if c == 0x20AC { return .Some(0x80) }
+    if c < 0x100 { .Some(c.to_u8()) } else { .None }
+}
+
+/// The document as a Word 97 file. The text is cut into pieces that lie in the file in any
+/// order, as fast saves leave it, each in one byte or two bytes for each character.
+priv fn write_document(chars: [Char], mut t: std.Tape) -> Vec<u8> {
+    let cuts: Vec<u64> = [0]
+    while cuts[cuts.len() - 1] < chars.len() {
+        cuts.push(std.num.min(cuts[cuts.len() - 1] + 1 + t.pick(30), chars.len()))
+    }
+    let order: Vec<u64> = [i for i in 0..cuts.len() - 1]
+    for i in 0..order.len() {
+        let k = i + t.pick(order.len() - i)
+        let held = order[i]
+        order[i] = order[k]
+        order[k] = held
+    }
+    let main: Vec<u8> = Vec.filled(1024, 0u8)
+    let places: Vec<u64> = Vec.filled(order.len(), 0)
+    let looks: Vec<Stretch> = []
+    let styles: Vec<Stretch> = []
+    for piece in order {
+        let part = chars[cuts[piece]..cuts[piece + 1]]
+        let wide = t.bool()
+        for x in part { wide = wide || one_byte(x.c) is .None }
+        places[piece] = if wide { main.len() } else { main.len() * 2 | 0x40000000 }
+        for x in part {
+            let run = Stretch { at: main.len(), look: x.look, style: x.style }
+            if looks.is_empty() || looks[looks.len() - 1].look != x.look { looks.push(run) }
+            if styles.is_empty() || styles[styles.len() - 1].style != x.style { styles.push(run) }
+            if wide { add_u16(mut main, x.c.to_u64()) } else { main.push(one_byte(x.c) ?? 0) }
+        }
+    }
+    let end = main.len()
+    pad(mut main, 512)
+
+    // The style sheet: styles 1 to 3 are the headings, under names that do not say so.
+    let table: Vec<u8> = Vec.filled(20, 0u8)
+    put_u16(mut table, 0, 18)
+    put_u16(mut table, 2, 4)
+    put_u16(mut table, 4, 10)
+    for i in 0u64..4 {
+        let base: u64 = if i == 0 { 0xFFF } else { 0 }
+        let std: Vec<u64> = [26, i, base << 4 | 1, 2, 26, 0, 2, 'S', 'a' + i, 0, 2, i, 0, 0]
+        for v in std { add_u16(mut table, v) }
+    }
+    let sheet = Span { at: 0, end: table.len() }
+    let char_pages = add_pages(mut main, mut table, looks, end, false)
+    let par_pages = add_pages(mut main, mut table, styles, end, true)
+    let clx = table.len()
+    table.push(2)
+    add_u32(mut table, cuts.len() * 4 + places.len() * 8)
+    for cut in cuts { add_u32(mut table, cut) }
+    for place in places {
+        add_u16(mut table, 0)
+        add_u32(mut table, place)
+        add_u16(mut table, 0)
+    }
+    put_u16(mut main, 0, 0xA5EC)
+    put_u16(mut main, 2, 0xC1)
+    put_u16(mut main, 10, 0x200)
+    put_u32(mut main, 76, chars.len())
+    for (which, s) in [(STYLES, sheet), (CHAR_PAGES, char_pages), (PAR_PAGES, par_pages), (CLX, Span { at: clx, end: table.len() })] {
+        put_u32(mut main, 154 + which * 8, s.at)
+        put_u32(mut main, 158 + which * 8, s.end - s.at)
+    }
+    compound_file(move main, move table)
+}
+
+/// A compound file with the two streams a document needs, both too long for the small sectors.
+priv fn compound_file(move main: Vec<u8>, move table: Vec<u8>) -> Vec<u8> {
+    while main.len() < 4096 { main.push(0) }
+    while table.len() < 4096 { table.push(0) }
+    pad(mut main, 512)
+    pad(mut table, 512)
+    let file: Vec<u8> = Vec.filled(1536, 0u8)
+    let head = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1"
+    for i in 0..head.len() { file[i] = head[i] }
+    let sizes: Vec<(u64, u64)> = [(24, 0x3E), (26, 3), (28, 0xFFFE), (30, 9), (32, 6), (44, 1), (48, 1), (56, 4096)]
+    for (at, v) in sizes { put_u16(mut file, at, v) }
+    put_u32(mut file, 60, 0xFFFFFFFE)
+    put_u32(mut file, 68, 0xFFFFFFFE)
+    for i in 1u64..109 { put_u32(mut file, 76 + i * 4, 0xFFFFFFFF) }
+    // Sector 0 is the allocation table and sector 1 the directory. The streams follow.
+    let main_end = 2 + main.len() / 512
+    let table_end = main_end + table.len() / 512
+    for i in 0u64..128 {
+        let next = if i == 0 { 0xFFFFFFFD } else if i == 1 || i + 1 == main_end || i + 1 == table_end { 0xFFFFFFFE } else if i < table_end { i + 1 } else { 0xFFFFFFFF }
+        put_u32(mut file, 512 + i * 4, next)
+    }
+    let names: Vec<str> = ["Root Entry", "1Table", "WordDocument"]
+    let starts: Vec<u64> = [0xFFFFFFFE, main_end, 2]
+    let lengths: Vec<u64> = [0, table.len(), main.len()]
+    for i in 0..names.len() {
+        let at = 1024 + i * 128
+        for k in 0..names[i].len() { file[at + k * 2] = names[i].byte(k) }
+        put_u16(mut file, at + 64, names[i].len() * 2 + 2)
+        file[at + 66] = if i == 0 { 5 } else { 2 }
+        file[at + 67] = 1
+        put_u32(mut file, at + 68, if i == 2 { 1 } else { 0xFFFFFFFF })
+        put_u32(mut file, at + 72, 0xFFFFFFFF)
+        put_u32(mut file, at + 76, if i == 0 { 2 } else { 0xFFFFFFFF })
+        put_u32(mut file, at + 116, starts[i])
+        put_u32(mut file, at + 120, lengths[i])
+    }
+    file.push_bytes(main)
+    file.push_bytes(table)
+    file
+}
+
+test "a drawn document in shuffled pieces reads back, and damage never stops the program" {
+    verify.property(.{ name: "doc", seed: 5, trials: 300 }) { mut t =>
+        let drawn = draw_document(mut t)
+        let file = write_document(drawn.chars, mut t)
+        let ok = accepts(file)
+        let got = try convert(file)
+        ok = ok && if got is .Ok(c) { c.markdown == drawn.markdown } else { false }
+        // The answer no longer counts here, but its size does.
+        for _ in 0..t.pick(4) + 1 { file[t.pick(file.len())] = t.pick(256).to_u8() }
+        let damaged = try convert(file)
+        if damaged is .Ok(c) { ok = ok && c.markdown.len() < 1 << 20 }
+        ok
+    }
+}

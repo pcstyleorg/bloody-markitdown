@@ -1,0 +1,214 @@
+namespace markitdown.doc
+
+// Pictures and form fields. Pictures show in Markdown as their type alone, so their bytes are not
+// read.
+
+/// The bytes of the structure at `at`, behind its header, by the lengths it starts with.
+priv fn data_at(data: [u8], at: u64) -> Span
+    ensures { r => r.at <= r.end && r.end <= data.len() }
+{
+    if at > data.len() || data.len() - at < 68 { return NOWHERE }
+    let len = u32_at(data, at)
+    let header = u16_at(data, at + 4)
+    let end = at + std.num.min(len, data.len() - at)
+    if header < 68 || at + header > end { NOWHERE } else { Span { at: at + header, end } }
+}
+
+/// Whether the form field described at `at` is a checked box (`FFData`).
+priv fn is_checked(data: [u8], at: u64) -> bool {
+    let s = data_at(data, at)
+    if s.end - s.at < 12 { return false }
+    let state = u16_at(data, s.at + 4) >> 2 & 31
+    if state != 25 { return state == 1 }
+    // The state is not set: the default follows the field's name and the zero behind it.
+    let value = s.at + 12 + u16_at(data, s.at + 10) * 2 + 2
+    value < s.end && data[value] == 1
+}
+
+/// One record of the drawing format: its type and flags, and its contents.
+@derive(Copy)
+priv struct Record { kind: u64, flags: u64, body: Span }
+
+priv fn record_at(data: [u8], s: Span) -> Option<Record>
+    requires s.at <= s.end && s.end <= data.len()
+    ensures { r => match r { .Some(x) => x.body.at > s.at && x.body.at <= x.body.end && x.body.end <= s.end, .None => true } }
+{
+    if s.end - s.at < 8 { return .None }
+    let at = s.at + 8
+    let len = std.num.min(u32_at(data, s.at + 4), s.end - at)
+    .Some(Record { kind: u16_at(data, s.at + 2), flags: u16_at(data, s.at), body: Span { at, end: at + len } })
+}
+
+const PICTURE_STORE: u64 = 0xF001
+const DRAWING: u64 = 0xF002
+const SHAPE_GROUP: u64 = 0xF003
+const STORED_PICTURE: u64 = 0xF007
+const SHAPE_ID: u64 = 0xF00A
+const SHAPE_PROPERTIES: u64 = 0xF00B
+
+/// The picture described at `at` (`PICFAndOfficeArtData`), without its bytes, or `.None` if the
+/// file only has a link to it. What is read counts against `limits`, because any number of
+/// characters can name the same picture.
+priv fn picture(data: [u8], at: u64, mut limits: Limits) -> Option<markitdown.docxread.Image> fails { markitdown.core.Error } {
+    let s = data_at(data, at)
+    if s.end == s.at { return .None }
+    let mapping = u16_at(data, at + 6)
+    if mapping == 8 { return .Some(markitdown.docxread.Image { content_type: .Some("image/x-wmf") }) }
+    if mapping == 0x66 {
+        // The path of the picture's file comes first.
+        s.at = std.num.min(s.at + 1 + data[s.at].to_u64(), s.end)
+    }
+    let alt: Option<str> = .None
+    while record_at(data, s) is .Some(rec) {
+        spend(mut limits, after(rec) - s.at)?
+        s.at = after(rec)
+        if rec.kind == SHAPE_PROPERTIES {
+            alt = shape_look(data, rec).alt
+            let size = (alt ?? "").len()
+            if size <= limits.spare { limits.spare -= size } else { alt = .None }
+        } else if picture_type(data, rec) is .Some(kind) {
+            return .Some(markitdown.docxread.Image { alt_text: alt, content_type: .Some(kind.clone()) })
+        }
+    }
+    .None
+}
+
+/// Where to go on after `rec` to see every record: a container's records lie inside it.
+priv fn after(rec: Record) -> u64 {
+    if rec.flags & 15 == 15 { rec.body.at } else { rec.body.end }
+}
+
+priv fn picture_type(data: [u8], rec: Record) -> Option<str> {
+    let kind = rec.kind
+    if kind == STORED_PICTURE {
+        // 36 bytes and a name, then the picture itself.
+        if rec.body.end - rec.body.at < 36 { return .None }
+        let at = rec.body.at + 36 + data[rec.body.at + 33].to_u64()
+        if at > rec.body.end { return .None }
+        kind = (record_at(data, Span { at, end: rec.body.end })?).kind
+    }
+    match kind {
+        0xF01A => .Some("image/x-emf"),
+        0xF01B => .Some("image/x-wmf"),
+        0xF01C => .Some("image/pict"),
+        0xF01D | 0xF02A => .Some("image/jpeg"),
+        0xF01E => .Some("image/png"),
+        0xF01F => .Some("image/bmp"),
+        0xF029 => .Some("image/tiff"),
+        _ => .None,
+    }
+}
+
+/// The properties of a shape read here: its picture, as a number counted from 1, and the
+/// description a user gave it.
+priv struct ShapeLook { picture: u64 = 0, alt: Option<str> = .None }
+
+priv fn shape_look(data: [u8], rec: Record) -> ShapeLook
+    requires rec.body.at <= rec.body.end && rec.body.end <= data.len()
+{
+    let look = ShapeLook {}
+    let count = std.num.min(rec.flags >> 4, (rec.body.end - rec.body.at) / 6)
+    // Behind the table of properties comes the data of those whose value is a length.
+    let extra = rec.body.at + count * 6
+    for i in 0..count {
+        let id = u16_at(data, rec.body.at + i * 6)
+        let value = u32_at(data, rec.body.at + i * 6 + 2)
+        if id & 0x3FFF == 0x104 { look.picture = value }
+        if id & 0x8000 == 0 { continue }
+        if rec.body.end - extra < value { break }
+        if id & 0x3FFF == 0x381 { look.alt = .Some(utf16_name(data[extra..extra + value])) }
+        extra += value
+    }
+    look
+}
+
+/// A shape that floats beside the text, by its number, with the pictures in it.
+priv struct Shape { id: u64, pictures: Vec<markitdown.docxread.Image> = [] }
+
+/// The shapes of the main text that have pictures (`OfficeArtContent`), in order of their
+/// numbers.
+priv fn read_shapes(table: [u8], s: Span) -> Vec<Shape>
+    requires s.at <= s.end && s.end <= table.len()
+{
+    let out: Vec<Shape> = []
+    let .Some(shared) = record_at(table, s) else { return out }
+    let kinds = stored_types(table, shared.body)
+    let at = shared.body.end
+    while at < s.end {
+        // One byte tells the drawing of the main text (0) from the one of the headers.
+        let of_text = table[at] == 0
+        let .Some(drawing) = record_at(table, Span { at: at + 1, end: s.end }) else { break }
+        at = drawing.body.end
+        if of_text && drawing.kind == DRAWING { read_drawing(table, drawing.body, kinds, mut out) }
+    }
+    out.sort_by { a, b => a.id.cmp(b.id) }
+    out
+}
+
+/// The type of each picture in the store that all drawings share.
+priv fn stored_types(table: [u8], s: Span) -> Vec<Option<str>>
+    requires s.at <= s.end && s.end <= table.len()
+{
+    let out: Vec<Option<str>> = []
+    let at = s
+    while record_at(table, at) is .Some(rec) {
+        at.at = if rec.kind == PICTURE_STORE { rec.body.at } else { rec.body.end }
+        if rec.kind != STORED_PICTURE { continue }
+        // The picture itself may be elsewhere, but the entry starts with its type.
+        out.push(match if rec.body.at < rec.body.end { table[rec.body.at] } else { 0 } {
+            2 => .Some("image/x-emf"),
+            3 => .Some("image/x-wmf"),
+            4 => .Some("image/pict"),
+            5 | 18 => .Some("image/jpeg"),
+            6 => .Some("image/png"),
+            7 => .Some("image/bmp"),
+            17 => .Some("image/tiff"),
+            _ => .None,
+        })
+    }
+    out
+}
+
+/// Adds the shapes in a drawing that have pictures. A group counts as one shape.
+priv fn read_drawing(table: [u8], s: Span, kinds: [Option<str>], mut out: Vec<Shape>)
+    requires s.at <= s.end && s.end <= table.len()
+{
+    let at = s
+    let inside = false
+    while record_at(table, at) is .Some(rec) {
+        // The outermost group holds the shapes of the whole drawing.
+        if rec.kind == SHAPE_GROUP && !inside {
+            inside = true
+            at = rec.body
+            continue
+        }
+        at.at = rec.body.end
+        if rec.flags & 15 != 15 { continue }
+        let shape = Shape { id: 0 }
+        let part = rec.body
+        while record_at(table, part) is .Some(item) {
+            part.at = after(item)
+            if item.kind == SHAPE_ID && shape.id == 0 && item.body.end - item.body.at >= 4 {
+                shape.id = u32_at(table, item.body.at)
+            } else if item.kind == SHAPE_PROPERTIES {
+                let look = shape_look(table, item)
+                if look.picture == 0 || look.picture > kinds.len() { continue }
+                if kinds[look.picture - 1] is .Some(kind) {
+                    shape.pictures.push(markitdown.docxread.Image { alt_text: look.alt.clone(), content_type: .Some(kind.clone()) })
+                }
+            }
+        }
+        if !shape.pictures.is_empty() { out.push(shape) }
+    }
+}
+
+/// Takes the pictures of shape `id`: each shape is in one place only.
+priv fn take_pictures(mut shapes: Vec<Shape>, id: u64) -> Vec<markitdown.docxread.Image> {
+    let lo: u64 = 0
+    let hi = shapes.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if shapes[mid].id < id { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < shapes.len() && shapes[lo].id == id { std.mem.take(mut shapes[lo].pictures) } else { [] }
+}

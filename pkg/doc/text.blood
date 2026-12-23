@@ -1,0 +1,289 @@
+namespace markitdown.doc
+
+// Characters into runs, links and fields.
+
+/// The formatting that shows in Markdown.
+@derive(Copy, Eq, Default)
+priv struct Format {
+    bold: bool = false
+    italic: bool = false
+    strike: bool = false
+    underline: bool = false
+    raised: u8 = 0
+    /// In the character style Strong.
+    strong: bool = false
+}
+
+/// The paragraph being read. Fields stay open from one paragraph to the next.
+priv struct Text {
+    done: Vec<markitdown.docxread.Element> = []
+    /// The contents of the link being read, if `link` is one.
+    linked: Vec<markitdown.docxread.Element> = []
+    link: Option<u64> = .None
+    run: Vec<markitdown.docxread.Element> = []
+    chars: std.text.Builder = std.text.Builder.new()
+    now: Format = Format {}
+    /// The first half of a surrogate pair.
+    half: u32 = 0
+    fields: Vec<Field> = []
+    /// Every link in this part of the document.
+    links: Vec<Link> = []
+    /// Whether each field start in this part of the document, in order, has its end.
+    closed: Vec<bool>
+    starts: u64 = 0
+}
+
+priv struct Link { href: Option<str>, anchor: Option<str> }
+
+priv struct Field {
+    /// What the file says the field is. Its name is in the language of the user's Word.
+    kind: u8
+    /// The field's instruction, which is not shown.
+    code: str = ""
+    /// The field whose instruction the text goes to at this point, or `.None` if it is shown.
+    into: Option<u64>
+    /// The link around the text at this point.
+    link: Option<u64>
+    /// Where the `Data` stream describes a form field.
+    form: Option<u64> = .None
+}
+
+const FIELD_START: u32 = 0x13
+const FIELD_END: u32 = 0x15
+
+/// For each field start in `story`, whether a field end belongs to it. The text after one that
+/// has none would be lost as its instruction.
+priv fn closed_fields(d: Doc, story: Story) -> Vec<bool> {
+    let out: Vec<bool> = []
+    let open: Vec<u64> = []
+    for i in piece_from(d.pieces, story.at)..d.pieces.len() {
+        let p = d.pieces[i]
+        if p.cp >= story.end { break }
+        for cp in std.num.max(p.cp, story.at)..std.num.min(p.end, story.end) {
+            let c = unit_at(d.main, p, cp)
+            if c == FIELD_START {
+                open.push(out.len())
+                out.push(false)
+            } else if c == FIELD_END {
+                if (try open.pop()).ok() is .Some(start) { out[start] = true }
+            }
+        }
+    }
+    out
+}
+
+/// Sets the formatting of the characters that follow.
+priv fn set_format(mut t: Text, f: Format) {
+    if f == t.now { return }
+    end_run(mut t)
+    t.now = f
+}
+
+priv fn end_chars(mut t: Text) {
+    if t.half != 0 {
+        t.half = 0
+        let _ = t.chars.push_scalar(0xFFFD)
+    }
+    if t.chars.is_empty() { return }
+    t.run.push(.Text(std.mem.replace(mut t.chars, std.text.Builder.new()).finish()))
+}
+
+priv fn end_run(mut t: Text) {
+    end_chars(mut t)
+    if t.run.is_empty() { return }
+    let run = markitdown.docxread.Element.Run(markitdown.docxread.Run {
+        children: std.mem.take(mut t.run)
+        style_name: if t.now.strong { .Some("Strong") } else { .None }
+        is_bold: t.now.bold
+        is_italic: t.now.italic
+        is_underline: t.now.underline
+        is_strikethrough: t.now.strike
+        vertical_alignment: match t.now.raised {
+            1 => .Superscript,
+            2 => .Subscript,
+            _ => .Baseline,
+        }
+    })
+    if t.link is .Some(_) { t.linked.push(run) } else { t.done.push(run) }
+}
+
+/// Ends the link being read, if there is one. An address that repeats in paragraph after
+/// paragraph counts against `limits`, and is left out in the end.
+priv fn end_link(mut t: Text, mut limits: Limits) {
+    end_run(mut t)
+    let .Some(which) = t.link else { return }
+    t.link = .None
+    if t.linked.is_empty() { return }
+    let children = std.mem.take(mut t.linked)
+    let href = t.links[which].href.clone()
+    let anchor = t.links[which].anchor.clone()
+    let size = (href ?? "").len() + (anchor ?? "").len()
+    if size > limits.spare {
+        t.done.append_move(children)
+        return
+    }
+    limits.spare -= size
+    t.done.push(.Hyperlink(markitdown.docxread.Hyperlink { children, href, anchor }))
+}
+
+/// Goes on with the link that the innermost field is in.
+priv fn follow_link(mut t: Text, mut limits: Limits) {
+    let want: Option<u64> = if t.fields.is_empty() { .None } else { t.fields[t.fields.len() - 1].link }
+    if want == t.link { return }
+    end_link(mut t, mut limits)
+    t.link = want
+}
+
+/// The contents of the paragraph that ends here.
+priv fn take_paragraph(mut t: Text, mut limits: Limits) -> Vec<markitdown.docxread.Element> {
+    end_link(mut t, mut limits)
+    follow_link(mut t, mut limits)
+    std.mem.take(mut t.done)
+}
+
+/// The field whose instruction is being read, or `.None` where text is shown.
+priv fn instruction(t: Text) -> Option<u64>
+    ensures { r => match r { .Some(i) => i < t.fields.len(), .None => true } }
+{
+    if t.fields.is_empty() { .None } else { t.fields[t.fields.len() - 1].into }
+}
+
+/// Adds one UTF-16 unit.
+priv fn push_unit(mut t: Text, unit: u32) {
+    if instruction(t) is .Some(i) {
+        // An address outside the Basic Multilingual Plane is not worth the bookkeeping here.
+        t.fields[i].code.push(std.text.from_scalar(unit))
+        return
+    }
+    let half = t.half
+    t.half = 0
+    if half != 0 {
+        if unit >= 0xDC00 && unit <= 0xDFFF {
+            let _ = t.chars.push_scalar(0x10000 + ((half - 0xD800) << 10) + (unit - 0xDC00))
+            return
+        }
+        let _ = t.chars.push_scalar(0xFFFD)
+    }
+    if unit >= 0xD800 && unit <= 0xDBFF { t.half = unit } else { let _ = t.chars.push_scalar(unit) }
+}
+
+priv fn push_text(mut t: Text, s: str) {
+    if instruction(t) is .Some(_) { return }
+    if t.half != 0 { end_chars(mut t) }
+    t.chars.push_str(s)
+}
+
+/// Adds something other than text.
+priv fn push_element(mut t: Text, move element: markitdown.docxread.Element) {
+    if instruction(t) is .Some(_) { return }
+    end_chars(mut t)
+    t.run.push(element)
+}
+
+// Fields: a start, the instruction, and optionally a separator and the result, then an end.
+
+const CHECKBOX: u8 = 71
+const HYPERLINK: u8 = 88
+
+priv fn begin_field(mut t: Text, kind: u8) {
+    let closed = t.starts < t.closed.len() && t.closed[t.starts]
+    t.starts += 1
+    if !closed { return }
+    let link: Option<u64> = if t.fields.is_empty() { .None } else { t.fields[t.fields.len() - 1].link }
+    t.fields.push(Field { kind, into: .Some(t.fields.len()), link })
+}
+
+priv fn split_field(mut t: Text, mut limits: Limits) {
+    if t.fields.is_empty() { return }
+    let top = t.fields.len() - 1
+    if t.fields[top].into != .Some(top) { return }
+    t.fields[top].into = if top == 0 { .None } else { t.fields[top - 1].into }
+    if t.fields[top].kind != HYPERLINK && first_word(t.fields[top].code) != "HYPERLINK" { return }
+    if link_target(t.fields[top].code) is .Some(link) {
+        t.links.push(link)
+        t.fields[top].link = .Some(t.links.len() - 1)
+        follow_link(mut t, mut limits)
+    }
+}
+
+priv fn end_field(mut t: Text, data: [u8], mut limits: Limits) {
+    let .Some(field) = (try t.fields.pop()).ok() else { return }
+    follow_link(mut t, mut limits)
+    if field.kind == CHECKBOX || first_word(field.code) == "FORMCHECKBOX" {
+        push_element(mut t, .Checkbox(if field.form is .Some(at) { is_checked(data, at) } else { false }))
+    }
+}
+
+/// Notes where the `Data` stream describes the form field whose instruction is being read.
+priv fn note_form(mut t: Text, at: u64) {
+    if instruction(t) is .Some(i) { t.fields[i].form = .Some(at) }
+}
+
+priv fn first_word(code: str) -> str {
+    for word in code.split(" ") {
+        if !word.is_empty() { return std.text.ascii_upper_str(word) }
+    }
+    ""
+}
+
+/// The target of a `HYPERLINK` instruction: an address, a place in the document after `\l`, or
+/// both.
+priv fn link_target(code: str) -> Option<Link> {
+    let href = ""
+    let anchor = ""
+    // The switch whose argument comes next.
+    let switch: u8 = 0
+    let words: u64 = 0
+    let at: u64 = 0
+    while at < code.len() {
+        let c = code.byte(at)
+        if c <= ' ' {
+            at += 1
+            continue
+        }
+        if c == '\\' && at + 1 < code.len() && code.byte(at + 1) != '\\' && (at == 0 || code.byte(at - 1) <= ' ') {
+            switch = std.text.ascii_lower(code.byte(at + 1))
+            // `\m` and `\n` have no argument.
+            if switch == 'm' || switch == 'n' { switch = 0 }
+            at = code.skip_bytes(at + 1, { b => b > ' ' && b != '"' })
+            continue
+        }
+        let (word, next) = argument(code, at)
+        at = next
+        match switch {
+            0 => {
+                if words == 1 { href = word }
+                words += 1
+            },
+            'l' => anchor = word,
+            _ => {},
+        }
+        switch = 0
+    }
+    if !href.is_empty() && !anchor.is_empty() {
+        return .Some(Link { href: .Some("${href[..href.find("#") ?? href.len()]}#$anchor"), anchor: .None })
+    }
+    if !href.is_empty() { return .Some(Link { href: .Some(href), anchor: .None }) }
+    if !anchor.is_empty() { return .Some(Link { href: .None, anchor: .Some(anchor) }) }
+    .None
+}
+
+/// The argument at `at`, in quotes or up to the next space, and where the text goes on. A
+/// backslash stands in front of a quote or another backslash.
+priv fn argument(code: str, at: u64) -> (str, u64)
+    requires at < code.len()
+    ensures { r => r.1 > at && r.1 <= code.len() }
+{
+    let quoted = code.byte(at) == '"'
+    let out = std.bytes.Bytes.new()
+    let i = if quoted { at + 1 } else { at }
+    while i < code.len() {
+        let c = code.byte(i)
+        if (quoted && c == '"') || (!quoted && c <= ' ') { break }
+        if c == '\\' && i + 1 < code.len() && (code.byte(i + 1) == '\\' || code.byte(i + 1) == '"') { i += 1 }
+        out.push_byte(code.byte(i))
+        i += 1
+    }
+    if quoted && i < code.len() { i += 1 }
+    (std.text.from_utf8_lossy(out), i)
+}

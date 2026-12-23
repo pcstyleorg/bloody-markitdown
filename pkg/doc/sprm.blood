@@ -1,0 +1,380 @@
+namespace markitdown.doc
+
+// Property lists: each entry is a 16-bit code, a "sprm", and an operand whose size the code gives.
+
+/// One entry of a property list: its operand is bytes `at..end`, and the next entry follows.
+@derive(Copy, Show)
+priv struct Prl { op: u64, at: u64, end: u64 }
+
+// Character properties.
+const C_DELETED: u64 = 0x0800
+const C_DATA: u64 = 0x0806
+const C_BOLD: u64 = 0x0835
+const C_ITALIC: u64 = 0x0836
+const C_STRIKE: u64 = 0x0837
+const C_SPECIAL: u64 = 0x0855
+const C_PLAIN: u64 = 0x2A33
+const C_UNDERLINE: u64 = 0x2A3E
+const C_RAISED: u64 = 0x2A48
+const C_DOUBLE_STRIKE: u64 = 0x2A53
+const C_STYLE: u64 = 0x4A30
+const C_FONT: u64 = 0x4A4F
+const C_PICTURE: u64 = 0x6A03
+const C_SYMBOL: u64 = 0x6A09
+const C_STYLE_MAP: u64 = 0xCA31
+
+// Paragraph properties.
+const P_STYLE: u64 = 0x4600
+const P_STYLE_MAP: u64 = 0xC601
+const P_LEVEL_STEP: u64 = 0x2602
+const P_LIST_LEVEL: u64 = 0x260A
+const P_LIST: u64 = 0x460B
+const P_IN_TABLE: u64 = 0x2416
+const P_ROW_END: u64 = 0x2417
+const P_TABS: u64 = 0xC615
+const P_OUTLINE: u64 = 0x2640
+const P_FAR: u64 = 0x6646
+const P_FAR_OLD: u64 = 0x6645
+const P_FAR_TABLE: u64 = 0x646B
+const P_DEPTH: u64 = 0x6649
+const P_DEPTH_STEP: u64 = 0x664A
+const P_INNER_CELL_END: u64 = 0x244B
+const P_INNER_ROW_END: u64 = 0x244C
+
+// Table properties.
+const T_HEADER: u64 = 0x3404
+const T_CELLS: u64 = 0xD608
+const T_INSERT: u64 = 0x7621
+const T_DELETE: u64 = 0x5622
+const T_WIDTH: u64 = 0x7623
+const T_MERGE: u64 = 0x5624
+const T_SPLIT: u64 = 0x5625
+const T_VERTICAL_MERGE: u64 = 0xD62B
+
+/// The entry at `at`, or `.None` at the end of the list or where the rest of it is cut off.
+priv fn next_prl(g: [u8], at: u64) -> Option<Prl>
+    requires at <= g.len()
+    ensures { r => match r { .Some(p) => p.at > at && p.at < p.end && p.end <= g.len(), .None => true } }
+{
+    if g.len() - at < 3 { return .None }
+    let op = u16_at(g, at)
+    let from = at + 2
+    let first = g[from].to_u64()
+    let size: u64 = match op >> 13 {
+        0 | 1 => 1,
+        2 | 4 | 5 => 2,
+        3 => 4,
+        7 => 3,
+        _ => if op == T_CELLS {
+            // Two bytes hold the size of what follows them, plus one.
+            if g.len() - from < 2 { return .None }
+            std.num.max(u16_at(g, from), 1) + 1
+        } else if op == P_TABS && first == 255 {
+            if g.len() - from < 2 { return .None }
+            let added = 2 + g[from + 1].to_u64() * 4
+            if g.len() - from <= added { return .None }
+            added + 1 + g[from + added].to_u64() * 3
+        } else {
+            first + 1
+        },
+    }
+    if g.len() - from < size { return .None }
+    .Some(Prl { op, at: from, end: from + size })
+}
+
+/// A toggle is 0 (off), 1 (on), or one of these: as in the style, and the opposite of the style.
+const SAME: u8 = 0x80
+const OPPOSITE: u8 = 0x81
+
+/// Character properties set on some text or by a style.
+@derive(Copy, Eq, Show)
+priv struct CharProps {
+    bold: u8 = SAME
+    italic: u8 = SAME
+    strike: u8 = SAME
+    double_strike: bool = false
+    underline: bool = false
+    /// 1 for superscript, 2 for subscript.
+    raised: u8 = 0
+    /// Characters below U+0020, `(` and the like stand for objects.
+    special: bool = false
+    /// The picture is a form field's or a link's data.
+    data: bool = false
+    deleted: bool = false
+    style: u64 = NO_STYLE
+    font: u64 = 0
+    /// Where the picture is in the `Data` stream.
+    picture: Option<u64> = .None
+    /// A font and the character in it to show instead.
+    symbol: Option<(u64, u32)> = .None
+}
+
+/// The style index that means no style.
+const NO_STYLE: u64 = 0x0FFF
+
+/// Applies the character properties in `g`.
+priv fn apply_char(mut c: CharProps, g: [u8]) {
+    let at: u64 = 0
+    while next_prl(g, at) is .Some(p) {
+        at = p.end
+        let v = g[p.at]
+        match p.op {
+            C_BOLD => c.bold = v,
+            C_ITALIC => c.italic = v,
+            C_STRIKE => c.strike = v,
+            C_DOUBLE_STRIKE => c.double_strike = v & 1 != 0,
+            C_UNDERLINE => c.underline = v != 0,
+            C_RAISED => c.raised = v,
+            C_SPECIAL => c.special = v & 1 != 0,
+            C_DATA => c.data = v & 1 != 0,
+            C_DELETED => c.deleted = v & 1 != 0,
+            C_FONT => c.font = u16_at(g, p.at),
+            C_STYLE => c.style = u16_at(g, p.at),
+            C_STYLE_MAP => c.style = mapped_style(g[p.at..p.end], c.style),
+            C_PICTURE => {
+                c.picture = .Some(u32_at(g, p.at))
+                c.special = true
+            },
+            C_SYMBOL => {
+                c.symbol = .Some((u16_at(g, p.at), u16_at(g, p.at + 2).to_u32()))
+                c.special = true
+            },
+            C_PLAIN => c = CharProps { special: c.special, data: c.data, deleted: c.deleted, picture: c.picture, symbol: c.symbol },
+            _ => {},
+        }
+    }
+}
+
+/// An `SPPOperand`: new numbers for a range of styles, which fast saves add.
+priv fn mapped_style(g: [u8], style: u64) -> u64
+    requires style <= 0xFFFF
+    ensures { r => r <= 0xFFFF }
+{
+    if g.len() < 6 { return style }
+    let first = u16_at(g, 2)
+    if style < first || style > u16_at(g, 4) { return style }
+    let at = 6 + (style - first) * 2
+    if at <= g.len() && g.len() - at >= 2 { u16_at(g, at) } else { style }
+}
+
+/// How the cells of a table row are laid out. `edges` holds one more entry than `cells`.
+priv struct RowProps {
+    header: bool = false
+    /// Where each cell starts, and where the last one ends, in twentieths of a point.
+    edges: Vec<i64> = [0]
+    cells: Vec<CellMerge> = []
+}
+
+/// Whether a cell is hidden behind the one to its left, or continues the one above.
+@derive(Copy, Eq, Show, Default)
+priv struct CellMerge { left: bool = false, above: bool = false }
+
+/// A row has at most this many cells.
+const MAX_CELLS: u64 = 63
+
+priv struct ParProps {
+    style: u64 = 0
+    /// The list the paragraph is in, counted from 1, or 0. `.None` leaves it to the style.
+    list: Option<i64> = .None
+    level: Option<u64> = .None
+    outline: u64 = 9
+    in_table: bool = false
+    row_end: bool = false
+    inner_cell_end: bool = false
+    inner_row_end: bool = false
+    depth: Option<i64> = .None
+    row: RowProps = RowProps {}
+}
+
+/// Gives the paragraph a style, which decides anew what a style can decide.
+priv fn set_style(mut par: ParProps, style: u64) {
+    par.style = style
+    par.list = .None
+    par.level = .None
+    par.outline = 9
+}
+
+/// Applies the paragraph and table properties in `g`. Answers where in the `Data` stream the list
+/// goes on, if it does.
+priv fn apply_par(mut par: ParProps, g: [u8]) -> Option<u64> {
+    let at: u64 = 0
+    while next_prl(g, at) is .Some(p) {
+        at = p.end
+        let v = g[p.at].to_u64()
+        match p.op {
+            P_STYLE => set_style(mut par, u16_at(g, p.at)),
+            P_STYLE_MAP => {
+                let style = mapped_style(g[p.at..p.end], par.style)
+                if style != par.style { set_style(mut par, style) }
+            },
+            P_LEVEL_STEP => {
+                let step = g[p.at].to_i8().to_i64()
+                if par.style >= 1 && par.style <= 9 {
+                    par.style = std.num.clamp(par.style.to_i64() + step, 1, 9).to_u64()
+                } else if par.outline != 9 {
+                    par.outline = std.num.clamp(par.outline.to_i64() + step, 0, 9).to_u64()
+                }
+            },
+            P_LIST_LEVEL => par.level = .Some(v),
+            P_LIST => par.list = .Some(signed(u16_at(g, p.at))),
+            P_OUTLINE => par.outline = std.num.min(v, 9),
+            P_IN_TABLE => par.in_table = v != 0,
+            P_ROW_END => par.row_end = v != 0,
+            P_INNER_CELL_END => par.inner_cell_end = v != 0,
+            P_INNER_ROW_END => par.inner_row_end = v != 0,
+            P_DEPTH => par.depth = .Some(u32_at(g, p.at).to_i32().to_i64()),
+            P_DEPTH_STEP => par.depth = .Some((par.depth ?? 0) + u32_at(g, p.at).to_i32().to_i64()),
+            P_FAR | P_FAR_OLD | P_FAR_TABLE => return .Some(u32_at(g, p.at)),
+            _ => if p.op >> 10 & 7 == 5 { apply_row(mut par.row, p.op, g[p.at..p.end]) },
+        }
+    }
+    .None
+}
+
+/// Applies the table property `op` with operand `g`.
+priv fn apply_row(mut row: RowProps, op: u64, g: [u8])
+    requires g.len() >= 1 && row.edges.len() == row.cells.len() + 1 && row.cells.len() <= MAX_CELLS
+    ensures { _ => row.edges.len() == row.cells.len() + 1 && row.cells.len() <= MAX_CELLS }
+{
+    let count = row.cells.len()
+    // The operands that name a range of cells start with its ends.
+    let first = std.num.min(g[0].to_u64(), count)
+    let last = if g.len() >= 2 { std.num.clamp(g[1].to_u64(), first, count) } else { first }
+    match op {
+        T_HEADER => row.header = g[0] != 0,
+        T_CELLS => define_row(mut row, g),
+        T_INSERT => if g.len() >= 4 {
+            let width = u16_at(g, 2).to_i64()
+            for _ in 0..std.num.min(g[1].to_u64(), MAX_CELLS - count) {
+                row.cells.insert(first, CellMerge {}) catch { NotFound { .. } => return }
+                let at = row.edges[first]
+                for i in first..row.edges.len() { row.edges[i] = row.edges[i] + width }
+                row.edges.insert(first, at) catch { NotFound { .. } => return }
+            }
+        },
+        T_DELETE => for _ in first..last {
+            let width = row.edges[first + 1] - row.edges[first]
+            let _ = row.cells.remove(first) catch { NotFound { .. } => return }
+            let _ = row.edges.remove(first + 1) catch { NotFound { .. } => return }
+            for i in first + 1..row.edges.len() { row.edges[i] = row.edges[i] - width }
+        },
+        T_WIDTH => if g.len() >= 4 {
+            for cell in first..last {
+                let change = u16_at(g, 2).to_i64() - (row.edges[cell + 1] - row.edges[cell])
+                for i in cell + 1..row.edges.len() { row.edges[i] = row.edges[i] + change }
+            }
+        },
+        T_MERGE => for i in first..last { row.cells[i].left = i > first },
+        T_SPLIT => for i in first..last { row.cells[i].left = false },
+        T_VERTICAL_MERGE => if g.len() >= 3 && g[1].to_u64() < count {
+            row.cells[g[1].to_u64()].above = g[2] == 1
+        },
+        _ => {},
+    }
+}
+
+/// `TDefTableOperand`: the edges of the row's cells, then 20 bytes for each cell.
+priv fn define_row(mut row: RowProps, g: [u8])
+    ensures { _ => row.edges.len() == row.cells.len() + 1 && row.cells.len() <= MAX_CELLS }
+{
+    row.edges = [0]
+    row.cells = []
+    if g.len() < 5 { return }
+    let count = std.num.min(std.num.min(g[2].to_u64(), MAX_CELLS), (g.len() - 5) / 2)
+    row.edges[0] = signed(u16_at(g, 3))
+    for i in 0..count {
+        row.edges.push(signed(u16_at(g, 5 + i * 2)))
+        let at = 5 + count * 2 + i * 20
+        let flags = if at <= g.len() && g.len() - at >= 2 { u16_at(g, at) } else { 0 }
+        row.cells.push(CellMerge { left: flags & 3 == 1, above: flags >> 5 & 3 == 1 })
+    }
+}
+
+/// The code a `Prm0` stands for, where it is one read here. They all have a one-byte operand.
+priv fn short_op(isprm: u64) -> Option<u64> {
+    let op = match isprm {
+        0x04 => P_LEVEL_STEP,
+        0x0C => P_LIST_LEVEL,
+        0x18 => P_IN_TABLE,
+        0x19 => P_ROW_END,
+        0x78 => P_OUTLINE,
+        0x41 => C_DELETED,
+        0x47 => C_DATA,
+        0x53 => C_PLAIN,
+        0x55 => C_BOLD,
+        0x56 => C_ITALIC,
+        0x57 => C_STRIKE,
+        0x5E => C_UNDERLINE,
+        0x68 => C_RAISED,
+        0x73 => C_DOUBLE_STRIKE,
+        0x75 => C_SPECIAL,
+        _ => return .None,
+    }
+    .Some(op)
+}
+
+// Finding the property lists of a character or paragraph.
+
+/// The property list of the text around one byte of the `WordDocument` stream, and the byte just
+/// past the text it is for.
+@derive(Copy, Show)
+priv struct Found { list: Span, text_end: u64 }
+
+/// The last of the `count` positions from byte `at` on that is not past `fc`, or the first one.
+priv fn last_start(d: [u8], at: u64, count: u64, fc: u64) -> u64
+    requires count >= 1 && at <= d.len() && (d.len() - at) / 4 >= count
+    ensures { r => r < count }
+{
+    let lo: u64 = 0
+    let hi = count
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2
+        if u32_at(d, at + mid * 4) <= fc { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+/// Looks up byte `fc` of the text in a table of formatting pages (`PlcfBteChpx` or
+/// `PlcfBtePapx`), then in the page. `entry` is the size of a page's entries: 1 or 13.
+priv fn find_list(main: [u8], table: [u8], pages: Span, fc: u64, entry: u64) -> Option<Found>
+    requires pages.at <= pages.end && pages.end <= table.len() && entry <= 13
+    ensures { r => match r { .Some(f) => f.list.at <= f.list.end && f.list.end <= main.len() && f.text_end > fc, .None => true } }
+{
+    let size = pages.end - pages.at
+    if size < 12 { return .None }
+    let count = (size - 4) / 8
+    let lo = last_start(table, pages.at, count, fc)
+    if u32_at(table, pages.at + lo * 4) > fc || u32_at(table, pages.at + lo * 4 + 4) <= fc { return .None }
+    let page = (u32_at(table, pages.at + (count + 1) * 4 + lo * 4) & 0x3FFFFF) * 512
+    if page > main.len() || main.len() - page < 512 { return .None }
+    find_in_page(main, page, fc, entry)
+}
+
+/// Looks up byte `fc` of the text in the formatting page at `page`.
+priv fn find_in_page(main: [u8], page: u64, fc: u64, entry: u64) -> Option<Found>
+    requires page <= main.len() && main.len() - page >= 512 && entry <= 13
+    ensures { r => match r { .Some(f) => f.list.at <= f.list.end && f.list.end <= main.len() && f.text_end > fc, .None => true } }
+{
+    let runs = main[page + 511].to_u64()
+    if runs == 0 || (runs + 1) * 4 + runs * entry > 511 { return .None }
+    let lo = last_start(main, page, runs, fc)
+    let text_end = u32_at(main, page + lo * 4 + 4)
+    if u32_at(main, page + lo * 4) > fc || text_end <= fc { return .None }
+    // The list lies at an even offset in the page, behind its own size. Offset 0 means none.
+    let at = main[page + (runs + 1) * 4 + lo * entry].to_u64() * 2
+    let len: u64 = 0
+    if at != 0 {
+        let first = main[page + at].to_u64()
+        if entry == 1 {
+            len = first
+        } else if first != 0 {
+            len = first * 2 - 1
+        } else {
+            at += 1
+            len = main[page + at].to_u64() * 2
+        }
+    }
+    if at + 1 + len > 511 { len = 0 }
+    let from = if len == 0 { page } else { page + at + 1 }
+    .Some(Found { list: Span { at: from, end: from + len }, text_end })
+}

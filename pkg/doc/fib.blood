@@ -1,0 +1,228 @@
+namespace markitdown.doc
+
+// The file information block, and the tables it points to that only hold positions and pieces.
+
+/// Bytes `at..end` of a stream. Every span is made inside the stream it is for.
+@derive(Copy, Eq, Show)
+priv struct Span { at: u64, end: u64 }
+
+priv const NOWHERE: Span = Span { at: 0, end: 0 }
+
+/// What is read from the file information block at the start of the `WordDocument` stream.
+priv struct Fib {
+    second_table: bool
+    /// Character counts of the parts of the document, which follow one another in this order.
+    main_len: u64
+    foot_len: u64
+    header_len: u64
+    comment_len: u64
+    end_len: u64
+    /// `FibRgFcLcb97`: an offset and a length in the table stream for each structure.
+    places: Vec<(u64, u64)>
+}
+
+// Indexes into `FibRgFcLcb97`.
+const STYLES: u64 = 1
+const FOOT_REFS: u64 = 2
+const FOOT_TEXT: u64 = 3
+const SECTIONS: u64 = 6
+const CHAR_PAGES: u64 = 12
+const PAR_PAGES: u64 = 13
+const FONTS: u64 = 15
+const FIELDS: u64 = 16
+const FOOT_FIELDS: u64 = 18
+const CLX: u64 = 33
+const ANCHORS: u64 = 40
+const END_REFS: u64 = 46
+const END_TEXT: u64 = 47
+const END_FIELDS: u64 = 48
+const DRAWINGS: u64 = 50
+const LISTS: u64 = 73
+const LIST_USES: u64 = 74
+const PLACES: u64 = 93
+
+/// Where `FibRgFcLcb97` starts. The lengths of the parts in front of it are fixed.
+const PLACES_AT: u64 = 154
+
+const WORD_97: u64 = 0xC0
+
+priv fn u16_at(d: [u8], at: u64) -> u64
+    requires at <= d.len() && d.len() - at >= 2
+    ensures { r => r <= 0xFFFF }
+{
+    d[at].to_u64() | (d[at + 1].to_u64() << 8)
+}
+
+priv fn u32_at(d: [u8], at: u64) -> u64
+    requires at <= d.len() && d.len() - at >= 4
+    ensures { r => r <= 0xFFFFFFFF }
+{
+    u16_at(d, at) | (u16_at(d, at + 2) << 16)
+}
+
+/// The low 16 bits as a signed number.
+priv fn signed(v: u64) -> i64
+    ensures { r => r >= -32768 && r <= 32767 }
+{
+    v.to_i16().to_i64()
+}
+
+priv fn read_fib(d: [u8]) -> Fib fails { markitdown.core.Error } {
+    if d.len() < 32 { fail bad("the Word document is cut short") }
+    let magic = u16_at(d, 0)
+    if magic != 0xA5EC && magic != 0xA5DC { fail bad("this is not a Word document") }
+    let flags = u16_at(d, 10)
+    if magic != 0xA5EC || u16_at(d, 2) < WORD_97 { fail bad("the document is from Word 95 or older, which is not supported") }
+    if flags & 0x100 != 0 { fail bad("the Word document is encrypted") }
+    if d.len() < PLACES_AT + PLACES * 8 { fail bad("the Word document is cut short") }
+    let places: Vec<(u64, u64)> = Vec.with_capacity(PLACES)
+    for i in 0..PLACES {
+        places.push((u32_at(d, PLACES_AT + i * 8), u32_at(d, PLACES_AT + i * 8 + 4)))
+    }
+    Fib {
+        second_table: flags & 0x200 != 0
+        main_len: u32_at(d, 76)
+        foot_len: u32_at(d, 80)
+        header_len: u32_at(d, 84)
+        comment_len: u32_at(d, 92)
+        end_len: u32_at(d, 96)
+        places
+    }
+}
+
+/// Where structure `which` is in the table stream, or nowhere if it does not fit in it.
+priv fn place(f: Fib, table: [u8], which: u64) -> Span
+    requires which < f.places.len()
+    ensures { r => r.at <= r.end && r.end <= table.len() }
+{
+    let (at, len) = f.places[which]
+    if at <= table.len() && table.len() - at >= len { Span { at, end: at + len } } else { NOWHERE }
+}
+
+/// The character positions at the start of a PLC whose data elements take `size` bytes, up to
+/// the first one that goes backwards.
+priv fn read_positions(table: [u8], s: Span, size: u64) -> Vec<u64>
+    requires s.at <= s.end && s.end <= table.len() && size <= 64
+{
+    let out: Vec<u64> = []
+    if s.end - s.at < 4 { return out }
+    let count = (s.end - s.at - 4) / (4 + size) + 1
+    for i in 0..count {
+        let cp = u32_at(table, s.at + i * 4)
+        if i > 0 && cp < out[i - 1] { break }
+        out.push(cp)
+    }
+    out
+}
+
+/// Characters `cp..end` of the document, stored one after another from byte `at` of the
+/// `WordDocument` stream, all of them inside it.
+@derive(Copy, Show)
+priv struct Piece {
+    cp: u64
+    end: u64
+    at: u64
+    /// UTF-16 rather than one byte of code page 1252 per character.
+    wide: bool
+    /// Properties that apply to all of it.
+    prm: u64
+}
+
+priv fn unit_size(p: Piece) -> u64
+    ensures { r => r == 1 || r == 2 }
+{
+    if p.wide { 2 } else { 1 }
+}
+
+/// The piece table, and the property lists in front of it. Pieces past the end of the text's
+/// stream are cut there.
+priv fn read_clx(table: [u8], s: Span, text_len: u64) -> (Vec<Span>, Vec<Piece>) fails { markitdown.core.Error }
+    requires s.at <= s.end && s.end <= table.len()
+{
+    let prcs: Vec<Span> = []
+    let at = s.at
+    while s.end - at >= 3 && table[at] == 1 {
+        let len = u16_at(table, at + 1)
+        if s.end - at - 3 < len { fail bad("the Word document's piece table is damaged") }
+        prcs.push(Span { at: at + 3, end: at + 3 + len })
+        at += 3 + len
+    }
+    if s.end - at < 9 || table[at] != 2 { fail bad("the Word document has no piece table") }
+    let size = std.num.min(u32_at(table, at + 1), s.end - at - 5)
+    let first = at + 5
+    let count = if size < 4 { 0 } else { (size - 4) / 12 }
+    let pieces: Vec<Piece> = []
+    let bytes: u64 = 0
+    for i in 0..count {
+        let cp = u32_at(table, first + i * 4)
+        let next = u32_at(table, first + i * 4 + 4)
+        if next < cp { break }
+        let pcd = first + (count + 1) * 4 + i * 8
+        let fc = u32_at(table, pcd + 2)
+        let wide = fc & 0x40000000 == 0
+        let start = if wide { fc & 0x3FFFFFFF } else { (fc & 0x3FFFFFFF) / 2 }
+        if start >= text_len { continue }
+        let room = if wide { (text_len - start) / 2 } else { text_len - start }
+        let len = std.num.min(next - cp, room)
+        if len == 0 { continue }
+        bytes += if wide { len * 2 } else { len }
+        // Pieces may share text, but a table that repeats it over and over is no document.
+        if bytes > text_len * 4 { fail bad("the Word document's pieces hold more text than the file") }
+        pieces.push(Piece { cp, end: cp + len, at: start, wide, prm: u16_at(table, pcd + 6) })
+    }
+    (prcs, pieces)
+}
+
+/// The index of the piece that holds character `cp`, or of the first one after it.
+priv fn piece_from(pieces: [Piece], cp: u64) -> u64
+    ensures { r => r <= pieces.len() }
+{
+    let lo: u64 = 0
+    let hi = pieces.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if pieces[mid].end <= cp { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+/// The UTF-16 unit of character `cp`.
+priv fn unit_at(main: [u8], p: Piece, cp: u64) -> u32
+    requires p.cp <= cp && cp < p.end
+{
+    if p.wide { return u16_at(main, p.at + (cp - p.cp) * 2).to_u32() }
+    let b = main[p.at + (cp - p.cp)]
+    if b >= 0x80 && b < 0xA0 { CP1252[(b - 0x80).to_u64()] } else { b.to_u32() }
+}
+
+/// Code page 1252 from 0x80 to 0x9F. Undefined bytes stand for themselves.
+priv const CP1252: [u32; 32] = [
+    0x20AC, 0x81, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x8D, 0x017D, 0x8F,
+    0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x9D, 0x017E, 0x0178,
+]
+
+/// The font names of an `SttbfFfn`, which starts with their count and the size of extra data.
+priv fn read_fonts(table: [u8], s: Span) -> Vec<str>
+    requires s.at <= s.end && s.end <= table.len()
+{
+    let out: Vec<str> = []
+    if s.end - s.at < 4 { return out }
+    let at = s.at + 4
+    for _ in 0..u16_at(table, s.at) {
+        if at >= s.end { break }
+        let len = table[at].to_u64()
+        let next = std.num.min(at + 1 + len, s.end)
+        // Behind 39 bytes of measurements the name ends at a zero.
+        let from = std.num.min(at + 40, next)
+        out.push(utf16_name(table[from..next]))
+        at = next
+    }
+    out
+}
+
+/// UTF-16 text up to its first zero.
+priv fn utf16_name(d: [u8]) -> str {
+    let end: u64 = 0
+    while d.len() - end >= 2 && u16_at(d, end) != 0 { end += 2 }
+    markitdown.cfb.utf16le_replace(d[..end])
+}

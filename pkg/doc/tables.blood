@@ -1,0 +1,126 @@
+namespace markitdown.doc
+
+/// One level of tables around the text being read. The lowest level is the text outside tables,
+/// and uses `current` only.
+priv struct Level {
+    /// The paragraphs and tables of the cell being read.
+    current: Vec<markitdown.docxread.Element> = []
+    /// The cells of the row being read.
+    cells: Vec<Vec<markitdown.docxread.Element>> = []
+    rows: Vec<TableRow> = []
+}
+
+priv struct TableRow { props: RowProps, cells: Vec<Vec<markitdown.docxread.Element>> }
+
+/// What opening a table costs in bytes of output.
+const TABLE_COST: u64 = 64
+
+/// What a column costs in each table around it: the Markdown of a table has a heading and a rule
+/// for the columns of the tables inside it too.
+const COLUMN_COST: u64 = 9
+
+priv fn end_cell(mut l: Level) { l.cells.push(std.mem.take(mut l.current)) }
+
+/// Ends the row being read. What stands behind its last cell is a cell of its own, which only a
+/// damaged file has.
+priv fn end_row(mut l: Level, props: RowProps) {
+    if !l.current.is_empty() { end_cell(mut l) }
+    if l.cells.is_empty() { return }
+    // A row can define more cells than it has.
+    let kept = std.num.min(props.cells.len(), l.cells.len())
+    let row = RowProps { header: props.header, edges: props.edges[..kept + 1].to_vec(), cells: props.cells[..kept].to_vec() }
+    l.rows.push(TableRow { props: row, cells: std.mem.take(mut l.cells) })
+}
+
+/// Opens and closes tables until the text is `depth` tables deep.
+priv fn move_to_level(mut r: Reader, mut levels: Vec<Level>, depth: u64)
+    requires levels.len() >= 1
+    ensures { _ => levels.len() >= 1 && levels.len() <= depth + 1 }
+{
+    while levels.len() > depth + 1 {
+        let level = levels.pop() catch { NotFound { .. } => return }
+        end_row(mut level, RowProps {})
+        if level.rows.is_empty() { continue }
+        let top = levels.len() - 1
+        levels[top].current.push(build_table(move level.rows, levels.len() * COLUMN_COST, mut r.limits))
+    }
+    while levels.len() < depth + 1 && r.limits.spare >= TABLE_COST {
+        r.limits.spare -= TABLE_COST
+        levels.push(Level {})
+    }
+}
+
+/// The table made of `rows`, with merged cells as `docxread` leaves them: a cell that is merged
+/// into the one to its left or above it is dropped with what it holds. `cost` is what each
+/// further column of a cell counts against `limits`.
+priv fn build_table(move rows: Vec<TableRow>, cost: u64, mut limits: Limits) -> markitdown.docxread.Element
+    requires cost >= 1 && cost <= 1000
+{
+    let grid = column_edges(rows)
+    let out: Vec<markitdown.docxread.Element> = []
+    // Whether a cell that others can continue starts at each column.
+    let open: Set<u64> = Set.new()
+    let headers = true
+    for row in move rows {
+        let cells: Vec<markitdown.docxread.Element> = []
+        let column: u64 = 0
+        let count = row.cells.len()
+        let props = row.props
+        let i: u64 = 0
+        for children in move row.cells {
+            let merge = if i < props.cells.len() { props.cells[i] } else { CellMerge {} }
+            let last = i
+            while last + 1 < std.num.min(count, props.cells.len()) && props.cells[last + 1].left { last += 1 }
+            let hidden = merge.left && i > 0
+            let span: u64 = if hidden || last >= props.cells.len() { 1 } else { columns_between(grid, props.edges[i], props.edges[last + 1]) }
+            i += 1
+            if hidden { continue }
+            if span - 1 > limits.spare / cost { span = 1 }
+            limits.spare -= (span - 1) * cost
+            let start = column
+            column += span
+            if merge.above && open.contains(start) { continue }
+            open.insert(start)
+            cells.push(.Cell(markitdown.docxread.TableCell { children, colspan: span }))
+        }
+        // Only the rows at the top can be headers.
+        headers = headers && props.header
+        out.push(.Row(markitdown.docxread.TableRow { children: cells, is_header: headers }))
+    }
+    .Table(markitdown.docxread.Table { children: out })
+}
+
+/// Every place where a cell of the table starts or ends, in order.
+priv fn column_edges(rows: [TableRow]) -> Vec<i64> {
+    let all: Vec<i64> = []
+    for row in rows {
+        for edge in row.props.edges { all.push(edge) }
+    }
+    all.sort()
+    let out: Vec<i64> = []
+    for edge in all {
+        if out.is_empty() || edge > out[out.len() - 1] { out.push(edge) }
+    }
+    out
+}
+
+/// How many columns of the table lie between two edges, at least 1.
+priv fn columns_between(grid: [i64], left: i64, right: i64) -> u64
+    ensures { r => r >= 1 }
+{
+    let a = edges_below(grid, left)
+    let b = edges_below(grid, right)
+    if b > a { b - a } else { 1 }
+}
+
+priv fn edges_below(grid: [i64], edge: i64) -> u64
+    ensures { r => r <= grid.len() }
+{
+    let lo: u64 = 0
+    let hi = grid.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if grid[mid] < edge { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}

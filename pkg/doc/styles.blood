@@ -1,0 +1,138 @@
+namespace markitdown.doc
+
+/// A paragraph or character style, with what it takes from the styles it is based on.
+@derive(Show)
+priv struct Style {
+    /// Its English name for a built-in style read here, and otherwise the name the user sees.
+    name: str = ""
+    /// Toggles. A character style can leave them to the paragraph's style, or reverse that.
+    bold: u8 = SAME
+    italic: u8 = SAME
+    strike: u8 = SAME
+    /// As in `ParProps`.
+    list: i64 = 0
+    level: u64 = 0
+}
+
+/// A style as the file holds it.
+priv struct RawStyle {
+    name: str = ""
+    base: u64 = NO_STYLE
+    par: Span = NOWHERE
+    char: Span = NOWHERE
+    state: Reading = .Unread
+}
+
+@derive(Copy, Eq)
+priv enum Reading { Unread, Open, Read }
+
+/// How many styles may be based on one another.
+const MAX_BASES: u64 = 64
+
+const MAX_NAME: u64 = 64
+
+/// The style sheet (`STSH`), by style index. An index without a style holds an empty one.
+priv fn read_styles(d: [u8]) -> Vec<Style> {
+    let raw: Vec<RawStyle> = []
+    if d.len() >= 6 {
+        let at = 2 + u16_at(d, 0)
+        let base_len = u16_at(d, 4)
+        for _ in 0..u16_at(d, 2) {
+            if at > d.len() || d.len() - at < 2 { break }
+            let len = u16_at(d, at)
+            let end = std.num.min(at + 2 + len, d.len())
+            raw.push(if len == 0 { RawStyle {} } else { read_style(d, at + 2, end, base_len) })
+            at += 2 + len
+        }
+    }
+    let out: Vec<Style> = [Style {} for _ in raw]
+    for i in 0..raw.len() { resolve(d, mut raw, mut out, i, 0) }
+    out
+}
+
+/// One style (`STD`) in bytes `at..end`. Its fixed part takes `base_len` bytes.
+priv fn read_style(d: [u8], at: u64, end: u64, base_len: u64) -> RawStyle
+    requires at <= end && end <= d.len()
+{
+    if end - at < 10 || base_len < 10 || end - at - 2 < base_len { return RawStyle {} }
+    let built_in = u16_at(d, at) & 0x0FFF
+    let kind = u16_at(d, at + 2) & 15
+    let style = RawStyle { base: u16_at(d, at + 2) >> 4 }
+    let name_at = at + base_len + 2
+    let after_name = name_at + u16_at(d, name_at - 2) * 2
+    if after_name > end { return RawStyle {} }
+    style.name = style_name(built_in, markitdown.cfb.utf16le_replace(d[name_at..after_name]))
+    // Behind the zero that ends the name come the property lists: a paragraph style has one for
+    // paragraphs and one for characters, and a character style has the second only.
+    let next = after_name + 2
+    if kind == 1 {
+        let (par, rest) = property_list(d, next, end, at)
+        // It starts with the number of the style itself.
+        style.par = if par.end - par.at >= 2 { Span { at: par.at + 2, end: par.end } } else { NOWHERE }
+        next = rest
+    }
+    if kind == 1 || kind == 2 { style.char = property_list(d, next, end, at).0 }
+    style
+}
+
+/// The property list at `at`, behind its length, and where the next one starts: at an even
+/// distance from `start`.
+priv fn property_list(d: [u8], at: u64, end: u64, start: u64) -> (Span, u64)
+    requires start <= at && end <= d.len()
+    ensures { r => r.0.at <= r.0.end && r.0.end <= d.len() && r.1 >= at }
+{
+    if at > end || end - at < 2 { return (NOWHERE, at) }
+    let list = Span { at: at + 2, end: std.num.min(at + 2 + u16_at(d, at), end) }
+    (list, list.end + (list.end - start) % 2)
+}
+
+/// The primary name, without its aliases. Word translates the names of its built-in styles, so
+/// those that Markdown shows are told by their number. A name too long for any rule is dropped,
+/// because every paragraph gets a copy.
+priv fn style_name(built_in: u64, names: str) -> str
+    ensures { r => r.len() <= MAX_NAME }
+{
+    if built_in >= 1 && built_in <= 9 { return "heading $built_in" }
+    if built_in == 87 { return "Strong" }
+    let end = names.find(",") ?? names.len()
+    if end <= MAX_NAME { names[..end].clone() } else { "" }
+}
+
+/// Fills in `out[i]`, after the style it is based on.
+priv fn resolve(d: [u8], mut raw: Vec<RawStyle>, mut out: Vec<Style>, i: u64, depth: u64)
+    requires i < raw.len() && raw.len() == out.len() && depth <= MAX_BASES
+{
+    if raw[i].state != .Unread { return }
+    raw[i].state = .Open
+    let base = raw[i].base
+    if base < raw.len() && depth < MAX_BASES { resolve(d, mut raw, mut out, base, depth + 1) }
+    let style = if base < raw.len() && raw[base].state == .Read { out[base].clone() } else { Style {} }
+    let par = ParProps {}
+    let _ = apply_par(mut par, d[raw[i].par.at..raw[i].par.end])
+    let char = CharProps {}
+    apply_char(mut char, d[raw[i].char.at..raw[i].char.end])
+    style.name = raw[i].name.clone()
+    style.bold = toggled(char.bold, style.bold)
+    style.italic = toggled(char.italic, style.italic)
+    style.strike = toggled(char.strike, style.strike)
+    style.list = par.list ?? style.list
+    style.level = par.level ?? style.level
+    out[i] = style
+    raw[i].state = .Read
+}
+
+/// The toggle that has the effect of `base` with `toggle` on top.
+priv fn toggled(toggle: u8, base: u8) -> u8 {
+    match toggle {
+        SAME => base,
+        // The two values of each kind differ in the lowest bit.
+        OPPOSITE => base ^ 1,
+        _ => toggle & 1,
+    }
+}
+
+/// Whether a `.docx` would say that the text itself is bold, italic or struck through: only
+/// what is set on the text counts there, not what its styles give.
+priv fn set_directly(toggle: u8, par_style: u8, char_style: u8) -> bool {
+    toggle != SAME && toggled(toggle, toggled(char_style, toggled(par_style, 0))) == 1
+}
