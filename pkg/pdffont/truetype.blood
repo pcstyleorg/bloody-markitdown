@@ -1,7 +1,9 @@
 namespace markitdown.pdffont
 
 /// `struct.unpack(..., fp.read(n))`: the next `n` bytes, or `struct.error` past the end.
-priv fn take(data: [u8], mut at: u64, n: u64) -> [u8] from { data } fails { markitdown.core.Error } {
+priv fn take(data: [u8], mut at: u64, n: u64) -> [u8] from { data } fails { markitdown.core.Error }
+    ensures { r => r.len() == n }
+{
     if n == 0 { return data[..0] }
     if at >= data.len() || data.len() - at < n {
         fail markitdown.core.failed("error", "unpack requires a buffer of $n bytes")
@@ -16,7 +18,7 @@ priv fn take_u16(data: [u8], mut at: u64) -> u64 fails { markitdown.core.Error }
 priv fn take_u32(data: [u8], mut at: u64) -> u64 fails { markitdown.core.Error } { unpack_be(take(data, mut at, 4)?) }
 
 /// The `i`th 16-bit number of `b`.
-priv fn word(b: [u8], i: u64) -> u64 { b[i * 2].to_u64() * 256 + b[i * 2 + 1].to_u64() }
+priv fn word(b: [u8], i: u64) -> u64 requires i < b.len() / 2 { b[i * 2].to_u64() * 256 + b[i * 2 + 1].to_u64() }
 
 /// `char2gid`: the glyph of each character, in the order the characters first came.
 priv struct CharGlyphs {

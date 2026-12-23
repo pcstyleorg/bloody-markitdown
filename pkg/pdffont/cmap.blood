@@ -22,7 +22,7 @@ const LEAF: u32 = 0x8000_0000
 
 /// `CMap.decode`, up to `limit` ids. A byte that leads nowhere is dropped, along with those that
 /// led to it.
-pub fn CodeTable.decode(t: CodeTable, bytes: [u8], limit: u64) -> Vec<u32> {
+pub fn CodeTable.decode(t: CodeTable, bytes: [u8], limit: u64) -> Vec<u32> ensures { r => r.len() <= limit } {
     let out: Vec<u32> = []
     if t.rows.is_empty() { return out }
     let row: u32 = 0
@@ -164,8 +164,8 @@ priv fn recode(size: u64, code: u64, recoding: Recoding) -> (u64, u64) {
     (4, (0xF0 | c >> 18) << 24 | (0x80 | (c >> 12 & 63)) << 16 | middle)
 }
 
-/// Sets what the code of `size` bytes leads to.
-priv fn CodeTable.set(mut t: CodeTable, size: u64, code: u64, entry: u32) {
+/// Sets what the code of `size` bytes leads to. A CMap's codes are at most four bytes long.
+priv fn CodeTable.set(mut t: CodeTable, size: u64, code: u64, entry: u32) requires size <= 4 {
     let row: u64 = 0
     for i in 1..size {
         let slot = row * 256 + (code >> (8 * (size - i)) & 255)
