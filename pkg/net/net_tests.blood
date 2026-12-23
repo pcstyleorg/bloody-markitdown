@@ -21,6 +21,21 @@ test "file URIs become paths as file_uri_to_path makes them" {
     }
 }
 
+// Expected values come from `nturl2path` and `ntpath`, which are Python's Windows rules.
+test "Windows paths are read out of file URIs and named as ntpath names them" {
+    assert windows_path("/C:/Users/me/My Docs/a.b/report.pdf") == "C:\\Users\\me\\My Docs\\a.b\\report.pdf"
+    assert windows_path("/c:/a/../b/./x.txt") == "C:\\b\\x.txt"
+    assert windows_path("/tmp/x.txt") == "\\tmp\\x.txt"
+    let names = [
+        ("C:\\Users\\me\\a.b\\report.pdf", "report.pdf", ".pdf"), ("C:\\my.dir\\README", "README", ""),
+        ("C:report.pdf", "report.pdf", ".pdf"), ("docs/sub\\x.tar.gz", "x.tar.gz", ".gz"),
+    ]
+    for (path, name, extension) in names {
+        assert markitdown.core.basename(without_backslashes(path)) == name
+        assert markitdown.core.splitext(without_backslashes(path)) == extension
+    }
+}
+
 test "file URIs naming UNC and device paths are refused" {
     provide { std.sys.SystemFs } {
         let blocked = [

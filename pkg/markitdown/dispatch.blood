@@ -138,12 +138,19 @@ priv fn constructed(md: MarkItDown) -> MarkItDown needs { http.Client, std.sys.C
 
 /// The directories an `exiftool` found on `PATH` is trusted in.
 const EXIFTOOL_DIRS: [str; 6] = ["/usr/bin", "/usr/local/bin", "/opt", "/opt/bin", "/opt/local/bin", "/opt/homebrew/bin"]
+const EXIFTOOL_WINDOWS_DIRS: [str; 3] = ["c:\\windows\\system32", "c:\\program files", "c:\\program files (x86)"]
 
 /// `EXIFTOOL_PATH`, or the `exiftool` on `PATH` when it is in a well-known directory.
 priv fn find_exiftool() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     if std.sys.Env.var("EXIFTOOL_PATH") is .Some(path) { return .Some(path) }
     let .Some(found) = std.sys.which("exiftool", .BinaryOnly) else { return .None }
     let path = std.path.normalize(found)
+    if std.os.target() is .Windows {
+        for dir in EXIFTOOL_WINDOWS_DIRS {
+            if std.text.ascii_lower_str(path.replace("/", "\\")) == "$dir\\exiftool.exe" { return .Some(path) }
+        }
+        return .None
+    }
     for dir in EXIFTOOL_DIRS {
         if path == "$dir/exiftool" { return .Some(path) }
     }

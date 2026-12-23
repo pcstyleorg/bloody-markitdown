@@ -12,6 +12,7 @@ pub struct FilePath {
 /// `file_uri_to_path`. A relative path is made absolute against the working directory, which
 /// is read as `Fs.resolve(".")`: the original's `os.path.abspath` does not resolve symbolic links
 /// in it. Percent escapes that are not UTF-8 become U+FFFD; Python keeps them as raw bytes.
+/// On Windows a path without a drive letter is left to the current drive and directory.
 pub fn file_uri_to_path(file_uri: str) -> FilePath needs { std.sys.Fs } fails { Error } {
     let parsed = py_urlparse(file_uri)?
     if parsed.scheme != "file" { fail Error.BadUri("Not a file URL: $file_uri") }
@@ -20,6 +21,7 @@ pub fn file_uri_to_path(file_uri: str) -> FilePath needs { std.sys.Fs } fails { 
     if decoded.len() >= 2 && is_sep(decoded[0]) && is_sep(decoded[1]) { fail unc }
     let netloc: Option<str> = if parsed.netloc.len() > 0 { .Some(parsed.netloc.clone()) } else { .None }
     let path = unquote(parsed.path)
+    if std.os.target() is .Windows { return FilePath { netloc, path: windows_path(path) } }
     let abs = if path.starts_with("/") {
         py_normpath(path)
     } else {
@@ -28,6 +30,28 @@ pub fn file_uri_to_path(file_uri: str) -> FilePath needs { std.sys.Fs } fails { 
     }
     if abs.len() >= 2 && is_sep(abs.byte(0)) && is_sep(abs.byte(1)) { fail unc }
     FilePath { netloc, path: abs }
+}
+
+/// The Windows path that `url2pathname` and `normpath` make of the path of a file URI:
+/// `/C:/a%20b/../c.txt`, already unquoted, is `C:\c.txt`.
+priv fn windows_path(path: str) -> str {
+    let slashed = path.replace("\\", "/")
+    let from: u64 = if has_drive(slashed, 1) && slashed.starts_with("/") { 1 } else { 0 }
+    let drive_end = if has_drive(slashed, from) { from + 2 } else { from }
+    let drive = std.text.ascii_upper_str(slashed[from..drive_end].clone())
+    "$drive${py_normpath(slashed[drive_end..].clone())}".replace("/", "\\")
+}
+
+/// A Windows path with `/` between its parts and no drive letter, for the functions that take the
+/// name out of a path.
+priv fn without_backslashes(path: str) -> str {
+    let slashed = path.replace("\\", "/")
+    if has_drive(slashed, 0) { slashed[2..].clone() } else { slashed }
+}
+
+/// Whether a drive letter and its colon are at `at`.
+priv fn has_drive(path: str, at: u64) -> bool {
+    path.len() >= at + 2 && is_ascii_alpha(path.byte(at)) && path.byte(at + 1) == ':'
 }
 
 priv fn is_sep(b: u8) -> bool { b == '/' || b == '\\' }

@@ -47,10 +47,11 @@ pub fn read_local(path: str, limits: markitdown.core.PdfLimits) -> Fetched needs
 /// `read_local` with the caller's `stream_info`, which the original merges into its first guess
 /// before anything is read.
 pub fn read_local_hinted(path: str, hints: markitdown.core.StreamInfo, limits: markitdown.core.PdfLimits) -> Fetched needs { std.sys.Fs } fails { Error } {
+    let named: str = if std.os.target() is .Windows { without_backslashes(path) } else { path.clone() }
     let info = markitdown.core.StreamInfo {
         local_path: .Some(path.clone())
-        extension: .Some(markitdown.core.splitext(path))
-        filename: .Some(markitdown.core.basename(path).clone())
+        extension: .Some(markitdown.core.splitext(named))
+        filename: .Some(markitdown.core.basename(named).clone())
     }.updated(hints)
     if path.contains("\u{0}") { fail Error.BadUri("embedded null byte") }
     let fd = std.sys.Fs.open(path, .Read) catch { e => fail io_error(e, path) }
