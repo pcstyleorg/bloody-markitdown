@@ -5,8 +5,7 @@ priv fn page_of(bbox: markitdown.pdfinterp.Box, move items: Vec<markitdown.pdfin
 }
 
 priv fn char_at(bbox: markitdown.pdfinterp.Box, text: str) -> markitdown.pdfinterp.Item {
-    let matrix = markitdown.pdfinterp.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: bbox.x0, f: bbox.y0 }
-    .Char(markitdown.pdfinterp.Char { bbox, text: text.clone(), fontname: "F", size: bbox.y1 - bbox.y0, adv: bbox.x1 - bbox.x0, upright: true, matrix })
+    .Char(markitdown.pdfinterp.Char { bbox, text: text.clone(), upright: true })
 }
 
 /// A square character on a page of 200 by 200 points.
@@ -43,11 +42,10 @@ priv fn read_items(lines: Vec<str>, mut at: u64) -> Vec<markitdown.pdfinterp.Ite
         if f[0] == "C" { items.push(char_at(box_of(f)?, unhex(f[5])?)) }
         if f[0] == "F" {
             let bbox = box_of(f)?
-            let matrix = markitdown.pdfinterp.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 }
-            items.push(.Figure(markitdown.pdfinterp.Figure { bbox, name: "f", matrix, items: read_items(lines, mut at)? }))
+            items.push(.Figure(markitdown.pdfinterp.Figure { bbox, name: "f", items: read_items(lines, mut at)? }))
         }
         if f[0] == "O" {
-            items.push(.Line(markitdown.pdfinterp.Path { bbox: PAGE, pts: [], linewidth: 1.0, stroke: true, fill: false, evenodd: false }))
+            items.push(.Line(markitdown.pdfinterp.Path { bbox: PAGE, pts: [] }))
         }
     }
     items

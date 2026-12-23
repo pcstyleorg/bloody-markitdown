@@ -16,27 +16,12 @@ pub struct Matrix {
     pub whole: bool = false
 }
 
-/// pdfminer's `LTChar`.
+/// pdfminer's `LTChar`, without the parts that no converter reads: its font, color and marks.
 @derive(Eq, Show)
 pub struct Char {
     pub bbox: Box
     pub text: str
-    pub fontname: str
-    pub size: f64
-    pub adv: f64
     pub upright: bool
-    pub matrix: Matrix
-    /// Whether the font writes vertically.
-    pub vertical: bool = false
-    /// Marked content, as pdfplumber records it.
-    pub mcid: Option<i64> = .None
-    pub tag: Option<str> = .None
-    pub ncs: Option<str> = .None
-    pub stroking_color: Vec<f64> = []
-    pub non_stroking_color: Vec<f64> = []
-    /// The pattern's name when the color is a pattern, which has no components.
-    pub stroking_pattern: Option<str> = .None
-    pub non_stroking_pattern: Option<str> = .None
 }
 
 /// pdfminer's `LTCurve`, `LTLine` and `LTRect`.
@@ -44,19 +29,6 @@ pub struct Char {
 pub struct Path {
     pub bbox: Box
     pub pts: Vec<(f64, f64)>
-    /// Under a matrix that turns or skews, about one in 800 differs from Python's in the last bit.
-    /// Python takes `** 2` and `** 0.5` from the C library, whose rounding depends on the processor;
-    /// these are correctly rounded.
-    pub linewidth: f64
-    pub stroke: bool
-    pub fill: bool
-    pub evenodd: bool
-    pub stroking_color: Vec<f64> = []
-    pub non_stroking_color: Vec<f64> = []
-    pub stroking_pattern: Option<str> = .None
-    pub non_stroking_pattern: Option<str> = .None
-    pub mcid: Option<i64> = .None
-    pub tag: Option<str> = .None
 }
 
 /// pdfminer's `LTImage`.
@@ -64,13 +36,11 @@ pub struct Path {
 pub struct Image {
     pub bbox: Box
     pub name: str
-    /// `raw` is empty for an image the page has drawn before, once its copies of such images would
-    /// hold more than `MAX_IMAGE_COPIES` bytes.
-    pub stream: markitdown.pdfdoc.Stream
+    /// One stream. Its `raw` is empty for an image the page has drawn before, once its copies of
+    /// such images would hold more than `MAX_IMAGE_COPIES` bytes.
+    pub stream: std.Box<markitdown.pdfdoc.Stream>
     /// The resolved `Width` and `Height`.
     pub srcsize: (Option<f64>, Option<f64>)
-    pub mcid: Option<i64> = .None
-    pub tag: Option<str> = .None
 }
 
 /// One laid-out object, in drawing order.
@@ -90,7 +60,6 @@ pub struct Figure {
     pub bbox: Box
     /// The name its content uses for it, or `inline`.
     pub name: str
-    pub matrix: Matrix
     pub items: Vec<Item>
 }
 

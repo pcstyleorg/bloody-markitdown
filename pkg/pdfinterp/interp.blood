@@ -12,7 +12,7 @@ pub const MAX_DRAWN_OBJECTS: u64 = 1_000_000
 priv struct Saved { ctm: Matrix, text: TextState, graphics: Graphics }
 
 /// A figure that is being drawn, with the items that came before it.
-priv struct OpenFigure { name: str, bbox: Box, matrix: Matrix, below: Vec<Item> }
+priv struct OpenFigure { name: str, bbox: Box, below: Vec<Item> }
 
 /// One `PDFPageInterpreter`: a page's contents or a form.
 priv struct Frame {
@@ -34,9 +34,6 @@ priv struct Frame {
 priv struct Call { name: str, form: u64 }
 
 /// Runs one page's content streams. Each character is charged to `budget` before it is made.
-///
-/// Both readers of the original get their items from here: pdfplumber's, which wants all of them,
-/// and pdfminer's text converter, which ignores paths and images but runs the same operators.
 pub fn run_page(
     mut doc: markitdown.pdfdoc.Document,
     page: markitdown.pdfdoc.PageRef,
@@ -44,14 +41,16 @@ pub fn run_page(
     mut budget: markitdown.core.Budget,
 ) -> Page fails { markitdown.core.Error } {
     let cache = Cache.new()
-    run_page_cached(mut doc, page, number, mut cache, mut budget)?
+    run_page_cached(mut doc, page, number, true, mut cache, mut budget)?
 }
 
-/// `run_page` for one of several pages: fonts and forms loaded for one page serve the next.
+/// `run_page` for one of several pages: fonts and forms loaded for one page serve the next. Without
+/// `drawings` the page holds only text; the operators that draw can still fail.
 pub fn run_page_cached(
     mut doc: markitdown.pdfdoc.Document,
     page: markitdown.pdfdoc.PageRef,
     number: u64,
+    drawings: bool,
     mut cache: Cache,
     mut budget: markitdown.core.Budget,
 ) -> Page fails { markitdown.core.Error } {
@@ -82,7 +81,7 @@ pub fn run_page_cached(
             _ => {},
         }
     }
-    let dev = Device { ctm, images: Set.new() }
+    let dev = Device { ctm, drawings, images: Set.new() }
     let frames: Vec<Frame> = [new_frame(markitdown.pdfdoc.ContentParser.new(move streams), move ids, 0, ctm)]
     let drawn: u64 = 0
     while !frames.is_empty() {
@@ -115,7 +114,7 @@ pub fn run_page_cached(
 /// `init_state`.
 priv fn new_frame(move content: markitdown.pdfdoc.ContentParser, move ids: Vec<u64>, resources: u64, ctm: Matrix) -> Frame {
     let gray = ColorSpace { name: "DeviceGray", n: .Int(1) }
-    let graphics = Graphics { scolor: Color { parts: [0.0] }, ncolor: Color { parts: [0.0] }, scs: gray.clone(), ncs: gray }
+    let graphics = Graphics { scs: gray.clone(), ncs: gray }
     Frame { content, ids, resources, ctm, text: TextState {}, graphics }
 }
 
@@ -147,18 +146,19 @@ priv fn open_form(call: Call, frames: Vec<Frame>, mut dev: Device, mut doc: mark
 /// `begin_figure`.
 priv fn open_figure(mut dev: Device, name: str, matrix: Matrix, rect: Box) -> OpenFigure {
     let m = mult_matrix(matrix, dev.ctm)
-    OpenFigure { name: name.clone(), bbox: apply_rect(m, rect), matrix: m, below: std.mem.take(mut dev.items) }
+    OpenFigure { name: name.clone(), bbox: apply_rect(m, rect), below: std.mem.take(mut dev.items) }
 }
 
 /// `end_figure`.
 priv fn close_figure(mut dev: Device, move open: OpenFigure) {
-    let OpenFigure { name, bbox, matrix, below } = move open
+    let OpenFigure { name, bbox, below } = move open
     let items = std.mem.replace(mut dev.items, move below)
-    dev.items.push(.Figure(Figure { name, bbox, matrix, items }))
+    dev.items.push(.Figure(Figure { name, bbox, items }))
 }
 
 /// `render_image` in a figure of its own. `id` is the image's object number, if it has one.
 priv fn draw_image(mut dev: Device, name: str, move s: markitdown.pdfdoc.Stream, id: Option<u64>, mut doc: markitdown.pdfdoc.Document) {
+    if !dev.drawings { return }
     if id is .Some(n) {
         if !dev.images.insert(n) {
             dev.copied += s.raw.len()
@@ -171,10 +171,8 @@ priv fn draw_image(mut dev: Device, name: str, move s: markitdown.pdfdoc.Stream,
     dev.items.push(.Image(Image {
         bbox: open.bbox
         name: name.clone()
-        stream: s
+        stream: std.Box.new(move s)
         srcsize: (size_of(mut doc, width), size_of(mut doc, height))
-        mcid: dev.mcid
-        tag: dev.tag.clone()
     }))
     close_figure(mut dev, move open)
 }
@@ -194,12 +192,12 @@ priv fn first_of(d: markitdown.pdfdoc.Dict, a: str, b: str) -> markitdown.pdfdoc
 /// an operator it does not know.
 priv fn arity(op: str) -> Option<u64> {
     let n: u64 = match op {
-        "q" | "Q" | "h" | "S" | "s" | "f" | "F" | "f_a" | "B" | "B_a" | "b" | "b_a" | "n" | "W" | "W_a" => 0,
-        "SCN" | "scn" | "SC" | "sc" | "BT" | "ET" | "BX" | "EX" | "EMC" | "T_a" | "BI" | "ID" => 0,
+        "q" | "Q" | "h" | "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" | "n" | "W" | "W*" => 0,
+        "SCN" | "scn" | "SC" | "sc" | "BT" | "ET" | "BX" | "EX" | "EMC" | "T*" | "BI" | "ID" => 0,
         "w" | "J" | "j" | "M" | "ri" | "i" | "gs" | "CS" | "cs" | "G" | "g" | "sh" | "MP" | "BMC" => 1,
-        "Tc" | "Tw" | "Tz" | "TL" | "Tr" | "Ts" | "TJ" | "Tj" | "_q" | "EI" | "Do" => 1,
+        "Tc" | "Tw" | "Tz" | "TL" | "Tr" | "Ts" | "TJ" | "Tj" | "'" | "EI" | "Do" => 1,
         "d" | "m" | "l" | "DP" | "BDC" | "Tf" | "Td" | "TD" => 2,
-        "RG" | "rg" | "_w" => 3,
+        "RG" | "rg" | "\"" => 3,
         "v" | "y" | "re" | "K" | "k" => 4,
         "cm" | "c" | "Tm" => 6,
         _ => return .None,
@@ -223,7 +221,9 @@ priv fn Frame.run(
         match move step {
             .Obj(o) => f.args.push(move o),
             .Keyword(name) => {
-                let op = markitdown.pdfdoc.keyword_name(name).replace("*", "_a").replace("\"", "_w").replace("'", "_q")
+                let op = if std.text.is_ascii(name) { move name } else { markitdown.pdfdoc.keyword_name(name) }
+                // pdfminer looks for a method called `do_T_a`, so it takes `T_a` for `T*` too.
+                if op.contains("_") { op = op.replace("_a", "*").replace("_w", "\"").replace("_q", "'") }
                 let .Some(n) = arity(op) else { continue }
                 let have = f.args.len()
                 let args = if n == 0 { [] } else { split_off(mut f.args, if n < have { have - n } else { 0 }) }
@@ -234,7 +234,7 @@ priv fn Frame.run(
                     if drawn > MAX_DRAWN_OBJECTS { fail markitdown.core.failed("RecursionError", "maximum recursion depth exceeded") }
                     let call = f.do_object(args[0], mut dev, mut doc, mut cache)?
                     if call.is_some() { return move call }
-                } else if op == "TJ" || op == "Tj" || op == "_q" || op == "_w" || op == "Tf" {
+                } else if op == "TJ" || op == "Tj" || op == "'" || op == "\"" || op == "Tf" {
                     f.do_text(op, args, mut dev, mut doc, mut cache, mut budget)?
                 } else if op == "EI" {
                     if args[0] is .Stream(s) {
@@ -242,6 +242,11 @@ priv fn Frame.run(
                     }
                 } else {
                     f.do_state(op, args, cache.resources[f.resources], mut dev)?
+                }
+                // The next operator uses the room of these operands again.
+                if n > 0 && f.args.is_empty() {
+                    args.clear()
+                    f.args = move args
                 }
             },
         }
@@ -312,24 +317,24 @@ priv fn Frame.do_text(
         f.text.fontsize = safe_float(args[1]) ?? f.text.fontsize
         return
     }
-    if op == "_q" {
+    if op == "'" {
         next_line(mut f.text)
-    } else if op == "_w" {
+    } else if op == "\"" {
         // Unlike `'`, this does not move to the next line, although the operator should.
         f.text.wordspace = safe_float(args[0]) ?? f.text.wordspace
         f.text.charspace = safe_float(args[1]) ?? f.text.charspace
     }
     let .Some(font) = f.text.font else { return }
     if op != "TJ" {
-        render_string(mut dev, cache.fonts[font], mut f.text, args[args.len() - 1..], f.graphics, mut budget)?
+        render_string(mut dev, cache.fonts[font], mut f.text, args[args.len() - 1..], mut budget)?
         return
     }
     match args[0] {
-        .Array(seq) => render_string(mut dev, cache.fonts[font], mut f.text, seq, f.graphics, mut budget)?,
+        .Array(seq) => render_string(mut dev, cache.fonts[font], mut f.text, seq, mut budget)?,
         // Python iterates over whatever it gets: the bytes of a string are numbers to move by.
         .Str(s) => {
             let seq = [markitdown.pdfdoc.Obj.Int(b.to_i64()) for b in s]
-            render_string(mut dev, cache.fonts[font], mut f.text, seq, f.graphics, mut budget)?
+            render_string(mut dev, cache.fonts[font], mut f.text, seq, mut budget)?
         },
         .Dict(_) => {},
         .Stream(_) => fail markitdown.core.failed("PDFKeyError", "\"PDF stream object None does not have attribute '0'\""),
@@ -337,7 +342,7 @@ priv fn Frame.do_text(
     }
 }
 
-/// `do_T_a`.
+/// `do_T_a`, for `T*`.
 priv fn next_line(mut t: TextState) {
     let m = t.matrix
     t.matrix = Matrix { e: t.leading * m.c + m.e, f: t.leading * m.d + m.f, ..m }
@@ -371,10 +376,11 @@ priv fn Frame.do_state(mut f: Frame, op: str, args: Vec<markitdown.pdfdoc.Obj>, 
             }
         },
         "w" => {
-            if safe_float(args[0]) is .Some(w) {
-                f.graphics.linewidth = w * (square(f.ctm.a)? + square(f.ctm.b)?).sqrt()
+            if safe_float(args[0]).is_some() {
+                let _ = square(f.ctm.a)? + square(f.ctm.b)?
             }
         },
+        "m" | "l" | "c" | "v" | "y" | "h" | "re" if !dev.drawings => {},
         "m" | "l" => f.add_point(op.byte(0), args),
         "c" | "v" | "y" => f.add_point('c', args),
         "h" => f.path.push(Segment { op: 'h' }),
@@ -387,57 +393,19 @@ priv fn Frame.do_state(mut f: Frame, op: str, args: Vec<markitdown.pdfdoc.Obj>, 
                 f.path.push(Segment { op: 'h' })
             }
         },
-        "S" => f.paint(mut dev, false, true, false, false),
-        "s" => f.paint(mut dev, true, true, false, false),
-        "f" => f.paint(mut dev, false, false, true, false),
-        "f_a" => f.paint(mut dev, false, false, true, true),
-        "B" => f.paint(mut dev, false, true, true, false),
-        "B_a" => f.paint(mut dev, false, true, true, true),
-        "b" => f.paint(mut dev, true, true, true, false),
-        "b_a" => f.paint(mut dev, true, true, true, true),
+        "S" | "f" | "f*" | "B" | "B*" => f.paint(mut dev, false),
+        "s" | "b" | "b*" => f.paint(mut dev, true),
         "n" => f.path.clear(),
         "CS" => f.graphics.scs = named_space(r, args[0].literal_name()) ?? f.graphics.scs.clone(),
         "cs" => f.graphics.ncs = named_space(r, args[0].literal_name()) ?? f.graphics.ncs.clone(),
         "G" | "RG" | "K" => {
-            if safe_floats(args) is .Some(v) {
-                f.graphics.scolor = Color { parts: v[..n].to_vec() }
-                f.graphics.scs = device_space(r, n)
-            }
+            if safe_floats(args).is_some() { f.graphics.scs = device_space(r, n) }
         },
         "g" | "rg" | "k" => {
-            if safe_floats(args) is .Some(v) {
-                f.graphics.ncolor = Color { parts: v[..n].to_vec() }
-                f.graphics.ncs = device_space(r, n)
-            }
+            if safe_floats(args).is_some() { f.graphics.ncs = device_space(r, n) }
         },
-        "SCN" | "SC" => {
-            match move scn(f.graphics.scs, mut f.args)? {
-                .Some(c) => f.graphics.scolor = move c,
-                .None => {},
-            }
-        },
-        "scn" | "sc" => {
-            match move scn(f.graphics.ncs, mut f.args)? {
-                .Some(c) => f.graphics.ncolor = move c,
-                .None => {},
-            }
-        },
-        "BMC" | "BDC" => {
-            if args[0] is .Name(tag) {
-                dev.tag = .Some(decode_text(tag))
-                dev.mcid = .None
-                if args.len() == 2 {
-                    if args[1] is .Dict(props) {
-                        if props.get("MCID") is .Int(n) { dev.mcid = .Some(n) }
-                    }
-                }
-            }
-        },
-        // Marks do not nest: the first `EMC` ends them all.
-        "EMC" => {
-            dev.tag = .None
-            dev.mcid = .None
-        },
+        "SCN" | "SC" => scn(f.graphics.scs, mut f.args)?,
+        "scn" | "sc" => scn(f.graphics.ncs, mut f.args)?,
         "BT" => {
             f.text.matrix = IDENTITY
             f.text.x = 0.0
@@ -472,7 +440,7 @@ priv fn Frame.do_state(mut f: Frame, op: str, args: Vec<markitdown.pdfdoc.Obj>, 
                 f.text.y = 0.0
             }
         },
-        "T_a" => next_line(mut f.text),
+        "T*" => next_line(mut f.text),
         // `F` too: pdfminer neither paints the path nor forgets it.
         _ => {},
     }
@@ -497,9 +465,9 @@ priv fn Frame.add_point(mut f: Frame, op: u8, args: Vec<markitdown.pdfdoc.Obj>) 
     if safe_floats(args) is .Some(v) { f.path.push(Segment { op, x: v[n - 2], y: v[n - 1] }) }
 }
 
-priv fn Frame.paint(mut f: Frame, mut dev: Device, close: bool, stroke: bool, fill: bool, evenodd: bool) {
+priv fn Frame.paint(mut f: Frame, mut dev: Device, close: bool) {
     if close { f.path.push(Segment { op: 'h' }) }
-    paint_path(mut dev, f.graphics, stroke, fill, evenodd, f.path)
+    if dev.drawings { paint_path(mut dev, f.path) }
     f.path.clear()
 }
 
@@ -508,33 +476,3 @@ priv fn device_space(r: Resources, n: u64) -> ColorSpace {
     let name = if n == 1 { "DeviceGray" } else if n == 3 { "DeviceRGB" } else { "DeviceCMYK" }
     named_space(r, name) ?? ColorSpace { name, n: .Int(n.to_i64()) }
 }
-
-/// pdfplumber's `decode_text` for a name: its characters looked up in PDFDocEncoding, or the name
-/// itself when one of them is beyond that table.
-priv fn decode_text(name: str) -> str {
-    let out = ""
-    for c in name.chars() {
-        if c > 255 { return name.clone() }
-        let mapped: u32 = if c >= 0x18 && c < 0x20 {
-            DOC_ACCENTS[(c - 0x18).to_u64()]
-        } else if c >= 0x80 && c <= 0xA0 {
-            DOC_PUNCTUATION[(c - 0x80).to_u64()]
-        } else if c == 0x16 {
-            0x17
-        } else if c == 0x7F || c == 0xAD {
-            0
-        } else {
-            c
-        }
-        out.push_scalar(mapped)
-    }
-    out
-}
-
-const DOC_ACCENTS: [u32; 8] = [0x02D8, 0x02C7, 0x02C6, 0x02D9, 0x02DD, 0x02DB, 0x02DA, 0x02DC]
-
-const DOC_PUNCTUATION: [u32; 33] = [
-    0x2022, 0x2020, 0x2021, 0x2026, 0x2014, 0x2013, 0x0192, 0x2044, 0x2039, 0x203A, 0x2212,
-    0x2030, 0x201E, 0x201C, 0x201D, 0x2018, 0x2019, 0x201A, 0x2122, 0xFB01, 0xFB02, 0x0141,
-    0x0152, 0x0160, 0x0178, 0x017D, 0x0131, 0x0142, 0x0153, 0x0161, 0x017E, 0x0000, 0x20AC,
-]

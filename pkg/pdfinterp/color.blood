@@ -34,9 +34,8 @@ priv fn color_space(mut doc: markitdown.pdfdoc.Document, spec: markitdown.pdfdoc
     predefined(name)
 }
 
-/// `do_SCN` and `do_scn`: takes the space's number of operands and answers the color they make, or
-/// `.None` when the color stays as it was.
-priv fn scn(cs: ColorSpace, mut args: Vec<markitdown.pdfdoc.Obj>) -> Option<Color> fails { markitdown.core.Error } {
+/// `do_SCN` and `do_scn`: takes the space's number of operands. The color they make is not kept.
+priv fn scn(cs: ColorSpace, mut args: Vec<markitdown.pdfdoc.Obj>) fails { markitdown.core.Error } {
     let n: i64 = match cs.n {
         .Int(n) => n,
         .Big(s) => if s.starts_with("-") { -std.i64.MAX } else { std.i64.MAX },
@@ -48,13 +47,5 @@ priv fn scn(cs: ColorSpace, mut args: Vec<markitdown.pdfdoc.Obj>) -> Option<Colo
     // Python's `argstack[-n:]`, which for a negative count leaves out the first operands.
     let have = args.len().to_i64()
     let from = if n < 0 { std.num.min<i64>(have, if n == std.i64.MIN { have } else { -n }) } else { std.num.max<i64>(0, have - n) }
-    let parts = split_off(mut args, from.to_u64())
-    if parts.len().to_i64() != n { return .None }
-    if cs.name == "Pattern" {
-        if parts[parts.len() - 1] is .Name(name) { return .Some(Color { parts: [], pattern: .Some(name.clone()) }) }
-        return .None
-    }
-    if n != 1 && n != 3 && n != 4 { return .None }
-    let v = safe_floats(parts)?
-    .Some(Color { parts: v[..n.to_u64()].to_vec() })
+    args.truncate(from.to_u64())
 }

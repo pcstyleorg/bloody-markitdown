@@ -43,7 +43,7 @@ priv fn damage_member(mut t: std.Tape, data: [u8]) -> Vec<u8> fails { zip.Error 
     out.to_bytes()
 }
 
-priv fn convert_damaged(name: str, trials: u64) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+priv fn convert_damaged(name: str, trials: u64) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.test.Asserts, std.tasks.Tasks } fails { std.sys.IoError } {
     let whole = std.sys.Fs.read("testdata/files/$name")?
     let hint = markitdown.core.StreamInfo { extension: .Some(markitdown.core.splitext(name)), filename: .Some(name.clone()) }
     let md = MarkItDown.new()
@@ -58,7 +58,7 @@ priv fn convert_damaged(name: str, trials: u64) needs { std.sys.Clock, std.sys.E
 }
 
 test "damaged files convert or fail" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         for name in ["test.docx", "equations.docx", "test.pptx", "test.xlsx", "test.epub", "test.xls", "test_outlook_msg.msg", "test.pdf", "masterformat_partial_numbering.pdf", "test_rss.xml", "test_blog.html", "test_notebook.ipynb", "test_mskanji.csv"] {
             convert_damaged(name, 15)?
         }

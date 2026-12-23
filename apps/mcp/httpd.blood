@@ -132,7 +132,7 @@ priv fn serve_http(host: str, port: i64) -> u8 needs { std.sys.Stdio, std.sys.Fs
     1
 }
 
-priv fn http_worker(jobs: std.sync.Channel<HttpJob>, done: std.sync.Channel<Done>, waker: std.sys.Waker, plugins: bool) needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+priv fn http_worker(jobs: std.sync.Channel<HttpJob>, done: std.sync.Channel<Done>, waker: std.sys.Waker, plugins: bool) needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     loop {
         let job: HttpJob = jobs.recv() catch { std.sync.ChannelClosed { .. } => break }
         let outcome = run_tool(job.call.uri, plugins)

@@ -1,0 +1,39 @@
+namespace markitdown.pdf
+
+/// The document read by this many threads, each page with the reading it gets.
+priv fn read_by(data: [u8], threads: u64, want: Want, chars: u64) -> Vec<str> needs { std.tasks.Tasks } fails { markitdown.core.Error } {
+    let Pages { doc, refs, geometries, doctops } = open_pdf(data)?
+    let budget = markitdown.core.Budget.new()
+    budget.pdf.max_total_chars = chars
+    let which = [i for i in 0..refs.len()]
+    let sheets = Sheets { refs, geometries, doctops }
+    let hand = Hand { doc, cache: markitdown.pdfinterp.Cache.new(), budget: budget.clone() }
+    let readings = share_pages(hand, sheets, [], which, want, threads, mut budget)?
+    let out = ["${budget.pdf_chars}"]
+    for r in readings {
+        out.push(match r {
+            .Form(text) => "form $text",
+            .Plain(text) => "plain $text",
+            .Prose(.Ok(text)) => "prose $text",
+            .Prose(.Err(_)) | .Held(_) => "",
+        })
+    }
+    out
+}
+
+test "threads that share the pages read what one thread reads" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        for name in ["pdf_cleanup_mixed.pdf", "pdf_cleanup_plain.pdf", "REPAIR-2022-INV-001_multipage.pdf"] {
+            let data = std.sys.Fs.read("testdata/files/$name")?
+            for want in [Want.Plain, Want.Prose] {
+                let alone = read_by(data, 1, want, 2_000_000)?
+                assert alone.len() > 2
+                assert read_by(data, 4, want, 2_000_000)? == alone
+                // One character too many ends it, whichever thread reads that one.
+                let chars = std.num.parse_u64(alone[0])?
+                assert read_by(data, 4, want, chars)? == alone
+                assert (try read_by(data, 4, want, chars - 1)) == .Err(markitdown.core.Error.Limit("PDF total character limit exceeded"))
+            }
+        }
+    }
+}

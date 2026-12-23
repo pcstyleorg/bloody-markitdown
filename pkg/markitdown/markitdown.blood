@@ -30,7 +30,7 @@ pub fn MarkItDown.convert(
     source: str,
     hint: markitdown.core.StreamInfo,
     opts: markitdown.core.Options,
-) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error, markitdown.net.Error } {
+) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { markitdown.core.Error, markitdown.net.Error } {
     if markitdown.net.uri_scheme(source)? is .Some(_) { md.convert_uri(source, hint, opts)? } else { md.convert_local(source, hint, opts)? }
 }
 
@@ -40,7 +40,7 @@ pub fn MarkItDown.convert_local(
     path: str,
     hint: markitdown.core.StreamInfo,
     opts: markitdown.core.Options,
-) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error, markitdown.net.Error } {
+) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { markitdown.core.Error, markitdown.net.Error } {
     let ready = constructed(md)?
     let got = markitdown.net.read_local_hinted(path, hint, md.pdf_limits)?
     ready.convert_bytes(got.data, got.info, opts)?
@@ -52,7 +52,7 @@ pub fn MarkItDown.convert_uri(
     uri: str,
     hint: markitdown.core.StreamInfo,
     opts: markitdown.core.Options,
-) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error, markitdown.net.Error } {
+) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { markitdown.core.Error, markitdown.net.Error } {
     let ready = constructed(md)?
     let got = markitdown.net.fetch_hinted(uri, hint, md.pdf_limits)?
     ready.convert_bytes(got.data, got.info, opts)?
@@ -64,7 +64,7 @@ pub fn MarkItDown.convert_stdin(
     md: MarkItDown,
     hint: markitdown.core.StreamInfo,
     opts: markitdown.core.Options,
-) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { markitdown.core.Error, std.sys.IoError } {
+) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { markitdown.core.Error, std.sys.IoError } {
     let ready = constructed(md)?
     let data = std.bytes.Bytes.new()
     while std.sys.Stdio.read_in(mut data)? > 0 {
@@ -83,7 +83,7 @@ pub fn MarkItDown.convert_bytes(
     data: [u8],
     hint: markitdown.core.StreamInfo,
     opts: markitdown.core.Options,
-) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error } {
+) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { markitdown.core.Error } {
     let ready = constructed(md)?
     let budget = markitdown.core.Budget { archive: md.archive_limits.clone(), pdf: md.pdf_limits.clone() }
     let all = opts.clone()

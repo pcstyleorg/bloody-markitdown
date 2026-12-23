@@ -38,7 +38,7 @@ priv fn serve_stdio() -> u8 needs { std.sys.Stdio, std.sys.Env, http.Client, mar
     0
 }
 
-priv fn stdio_worker(jobs: std.sync.Channel<StdioJob>, outbox: std.sync.Mutex<Outbox>, plugins: bool) needs { std.sys.Stdio, http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+priv fn stdio_worker(jobs: std.sync.Channel<StdioJob>, outbox: std.sync.Mutex<Outbox>, plugins: bool) needs { std.sys.Stdio, http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     loop {
         let job: StdioJob = jobs.recv() catch { std.sync.ChannelClosed { .. } => break }
         let outcome = run_tool(job.call.uri, plugins)

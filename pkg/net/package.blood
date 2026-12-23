@@ -3,11 +3,11 @@ Package {
     name: "markitdown.net"
     src: "."
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
-    ffi: Ffi { macos: Link { c_sources: ["macos_stat.c"] } }
+    ffi: Ffi { linux: Link { c_sources: ["linux_malloc.c"] }, macos: Link { c_sources: ["macos_stat.c"] } }
     deps: [
         Dep { name: "markitdown.core" }
         Dep { name: "markitdown.charset" }
-        Dep { name: "markitdown.pdf" }
+        Dep { name: "markitdown.pdf", caps: [.Scheduler] }
         Dep { name: "brotli", source: .Blood }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]

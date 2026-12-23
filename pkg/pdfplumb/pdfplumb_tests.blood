@@ -5,8 +5,7 @@ namespace markitdown.pdfplumb
 priv fn box_of(x0: f64, y0: f64, x1: f64, y1: f64) -> markitdown.pdfinterp.Box { markitdown.pdfinterp.Box { x0, y0, x1, y1 } }
 
 priv fn char_item(text: str, bbox: markitdown.pdfinterp.Box, upright: bool) -> markitdown.pdfinterp.Item {
-    let matrix = markitdown.pdfinterp.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 }
-    .Char(markitdown.pdfinterp.Char { bbox, text: text.clone(), fontname: "F", size: 10.0, adv: 5.0, upright, matrix })
+    .Char(markitdown.pdfinterp.Char { bbox, text: text.clone(), upright })
 }
 
 /// Chars 5 wide and 10 high, one after another from `(x, y)`; rotated ones go down the page.
@@ -22,7 +21,7 @@ priv fn put(mut items: Vec<markitdown.pdfinterp.Item>, text: str, x: f64, y: f64
 }
 
 priv fn path_of(bbox: markitdown.pdfinterp.Box, pts: Vec<(f64, f64)>) -> markitdown.pdfinterp.Path {
-    markitdown.pdfinterp.Path { bbox, pts: pts.clone(), linewidth: 1.0, stroke: true, fill: false, evenodd: false }
+    markitdown.pdfinterp.Path { bbox, pts: pts.clone() }
 }
 
 priv fn line_item(x0: f64, y0: f64, x1: f64, y1: f64) -> markitdown.pdfinterp.Item { .Line(path_of(box_of(x0, y0, x1, y1), [(x0, y0), (x1, y1)])) }
@@ -32,8 +31,7 @@ priv fn rect_item(x0: f64, y0: f64, x1: f64, y1: f64) -> markitdown.pdfinterp.It
 }
 
 priv fn figure_item(items: Vec<markitdown.pdfinterp.Item>) -> markitdown.pdfinterp.Item {
-    let matrix = markitdown.pdfinterp.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 }
-    .Figure(markitdown.pdfinterp.Figure { bbox: box_of(0.0, 0.0, 1.0, 1.0), name: "F", matrix, items: items.clone() })
+    .Figure(markitdown.pdfinterp.Figure { bbox: box_of(0.0, 0.0, 1.0, 1.0), name: "F", items: items.clone() })
 }
 
 priv fn page_of(items: Vec<markitdown.pdfinterp.Item>) -> Page {
@@ -44,7 +42,7 @@ priv fn page_of(items: Vec<markitdown.pdfinterp.Item>) -> Page {
 /// A page turned by 90 degrees whose media box does not start at the origin.
 priv fn turned_page() -> markitdown.pdfinterp.Page {
     let stream = markitdown.pdfdoc.Stream { dict: markitdown.pdfdoc.Dict { entries: [] }, raw: [7] }
-    let image: markitdown.pdfinterp.Item = .Image(markitdown.pdfinterp.Image { bbox: box_of(20.0, 30.0, 60.5, 70.0), name: "Im0", stream, srcsize: (.Some(3.0), .Some(4.0)) })
+    let image: markitdown.pdfinterp.Item = .Image(markitdown.pdfinterp.Image { bbox: box_of(20.0, 30.0, 60.5, 70.0), name: "Im0", stream: std.Box.new(move stream), srcsize: (.Some(3.0), .Some(4.0)) })
     let items: Vec<markitdown.pdfinterp.Item> = [char_item("a", box_of(1.1, 2.2, 6.1, 12.2), true), figure_item([figure_item([line_item(0.0, 5.0, 30.0, 5.0)]), image]), rect_item(1.0, 2.0, 11.0, 7.3)]
     markitdown.pdfinterp.Page { number: 1, bbox: box_of(0.0, 0.0, 799.75, 600.0), rotate: 90, mediabox: box_of(10.0, 20.5, 610.0, 820.25), cropbox: box_of(20.0, 30.0, 600.0, 800.0), items }
 }
@@ -56,7 +54,7 @@ test "objects are measured from the top left of a turned page, those in figures 
     assert p.bbox == BBox { x0: 20.5, top: -10.0, x1: 820.25, bottom: 590.0 }
     assert p.cropbox == BBox { x0: 30.0, top: 0.0, x1: 800.0, bottom: 580.0 }
     let c = p.chars[0]
-    assert c == Char { text: "a", x0: 21.6, x1: 26.6, top: 577.8, bottom: 587.8, doctop: 1577.8, size: 10.0, fontname: "F", upright: true }
+    assert c == Char { text: "a", x0: 21.6, x1: 26.6, top: 577.8, bottom: 587.8, doctop: 1577.8, upright: true }
     assert p.lines == [Shape { x0: 20.5, x1: 50.5, top: 585.0, bottom: 585.0, doctop: 1585.0, width: 30.0, height: 0.0, pts: [(20.5, 585.0), (50.5, 585.0)] }]
     assert p.rects[0].top == 582.7 && p.rects[0].height == 5.3
     let m = p.images[0]

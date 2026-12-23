@@ -8,7 +8,7 @@ pub fn main() -> u8 {
 }
 
 /// `main()` of the original's `__main__.py`, answering the exit status.
-priv fn run(argv: Vec<str>) -> u8 needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Tty } {
+priv fn run(argv: Vec<str>) -> u8 needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Tty, std.tasks.Tasks } {
     let exit = try {
         let defaults = Args {
             endpoint: std.sys.Env.var_non_empty("MARKITDOWN_DOCINTEL_ENDPOINT")
@@ -112,7 +112,7 @@ priv fn configure(args: Args) -> markitdown.MarkItDown fails { Exit } {
 
 /// Converts the file, the address, or standard input. An exception the original does not catch
 /// ends the program with its last traceback line on standard error.
-priv fn convert(md: markitdown.MarkItDown, args: Args, hint: markitdown.core.StreamInfo) -> str needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Exit } {
+priv fn convert(md: markitdown.MarkItDown, args: Args, hint: markitdown.core.StreamInfo) -> str needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Exit } {
     let options = markitdown.core.Options { keep_data_uris: args.keep_data_uris }
     let converted = try {
         match args.filename {

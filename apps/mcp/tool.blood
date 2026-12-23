@@ -10,7 +10,7 @@ priv fn plugins_enabled() -> bool needs { std.sys.Env } {
 /// Runs `convert_to_markdown(uri)` and words its failure the way the original's tool does: what
 /// only restates the client's own input is returned as it is, and the details of the server's
 /// network, paths and converters stay private.
-priv fn run_tool(uri: str, plugins: bool) -> ToolOutcome needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+priv fn run_tool(uri: str, plugins: bool) -> ToolOutcome needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     let text = try { convert_uri(uri, plugins)? } catch {
         markitdown.net.Error.BadUri(m) => return failed(m),
         markitdown.net.Error.Status { code, .. } => return failed("Fetching the resource failed with HTTP status $code."),

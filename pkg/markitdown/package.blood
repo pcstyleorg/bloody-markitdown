@@ -18,9 +18,9 @@ Package {
         Dep { name: "markitdown.media", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "markitdown.msg" }
         Dep { name: "markitdown.net", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
-        Dep { name: "markitdown.ocr" }
+        Dep { name: "markitdown.ocr", caps: [.Scheduler] }
         Dep { name: "markitdown.odf" }
-        Dep { name: "markitdown.pdf" }
+        Dep { name: "markitdown.pdf", caps: [.Scheduler] }
         Dep { name: "markitdown.ppt" }
         Dep { name: "markitdown.pptx" }
         Dep { name: "markitdown.rtf" }

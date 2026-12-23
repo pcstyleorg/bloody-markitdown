@@ -8,7 +8,7 @@ pub fn accepts(data: [u8], info: markitdown.core.StreamInfo) -> bool {
 
 /// `PdfConverter.convert`. Each page whose words line up in columns becomes Markdown tables
 /// and lines; when no page does, the whole file is pdfminer's text instead.
-pub fn convert(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options, mut budget: markitdown.core.Budget) -> markitdown.core.Converted fails { markitdown.core.Error } {
+pub fn convert(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.core.Options, mut budget: markitdown.core.Budget) -> markitdown.core.Converted needs { std.tasks.Tasks } fails { markitdown.core.Error } {
     let _ = (info.url.is_some(), opts.strict)
     budget.check()?
     match (try convert_pdf(data, mut budget)) {
@@ -17,13 +17,10 @@ pub fn convert(data: [u8], info: markitdown.core.StreamInfo, opts: markitdown.co
     }
 }
 
-priv fn convert_pdf(data: [u8], mut budget: markitdown.core.Budget) -> str fails { markitdown.core.Error } {
+priv fn convert_pdf(data: [u8], mut budget: markitdown.core.Budget) -> str needs { std.tasks.Tasks } fails { markitdown.core.Error } {
     read_pdf(data, mut budget)?
-    let markdown = match (try plumber_markdown(data, mut budget)) {
-        .Ok(.Some(m)) => m,
-        // No form page: keep pdfminer's prose spacing.
-        .Ok(.None) => extract_text(data, mut budget)?,
-        .Err(e) => {
+    let markdown = read_document(data, mut budget) catch {
+        e => {
             if e is .Limit(_) { fail e }
             // Also catches a limit hit under a parser's own exception.
             budget.check()?
@@ -34,31 +31,6 @@ priv fn convert_pdf(data: [u8], mut budget: markitdown.core.Budget) -> str fails
     markdown = merge_partial_numbering_lines(markdown)
     output_size(mut budget, markitdown.core.char_len(markdown))?
     markdown
-}
-
-/// The pass over pdfplumber's pages: `.None` when no page is a form page.
-priv fn plumber_markdown(data: [u8], mut budget: markitdown.core.Budget) -> Option<str> fails { markitdown.core.Error } {
-    let pages = open_pdf(data)?
-    let chunks = TextParts {}
-    let forms: u64 = 0
-    for i in 0..pages.refs.len() {
-        let page = pages.page(i, mut budget)?
-        let words = page.extract_words(markitdown.pdfplumb.WordOptions { keep_blank_chars: true })
-        match form_content(words, page.width, mut budget)? {
-            .Some(content) => {
-                forms += 1
-                if !markitdown.core.strip(content).is_empty() { chunks.append(content, mut budget)? }
-            },
-            .None => {
-                let raw = page.extract_text()
-                let text = markitdown.core.strip(raw).to_owned()
-                if !text.is_empty() { chunks.append(text, mut budget)? }
-            },
-        }
-    }
-    if forms == 0 { return .None }
-    let joined = chunks.join(budget)?
-    .Some(markitdown.core.strip(joined).to_owned())
 }
 
 /// An open document and its pages, as `converter_utils._pdf.open_pdf` gives them to pdfplumber.
@@ -110,11 +82,12 @@ pub fn extract_text(data: [u8], mut budget: markitdown.core.Budget) -> str fails
 priv fn extract_all(data: [u8], mut budget: markitdown.core.Budget) -> str fails { markitdown.core.Error } {
     let doc = markitdown.pdfdoc.open(data)?
     let walk = markitdown.pdfdoc.PageWalk.new()
+    let cache = markitdown.pdfinterp.Cache.new()
     let out = TextBuffer {}
     let number: u64 = 0
     while doc.next_page(mut walk)? is .Some(found) {
         number += 1
-        let page = markitdown.pdfinterp.run_page(mut doc, found, number, mut budget)?
+        let page = markitdown.pdfinterp.run_page_cached(mut doc, found, number, false, mut cache, mut budget)?
         out.write(markitdown.pdflayout.page_text_checked(page)?, mut budget)?
     }
     out.text

@@ -2,14 +2,14 @@
 Package {
     name: "markitdown.ocr"
     src: "."
-    caps: []
-    test_caps: [.Fs]
+    caps: [.Scheduler]
+    test_caps: [.Fs, .Scheduler]
     deps: [
         Dep { name: "markitdown.core" }
         Dep { name: "markitdown.docx" }
         Dep { name: "markitdown.pptx" }
         Dep { name: "markitdown.xlsx" }
-        Dep { name: "markitdown.pdf" }
+        Dep { name: "markitdown.pdf", caps: [.Scheduler] }
         Dep { name: "markitdown.pdfdoc" }
         Dep { name: "markitdown.pdfinterp" }
         Dep { name: "markitdown.pdfplumb" }

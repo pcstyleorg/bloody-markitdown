@@ -7,33 +7,15 @@ priv fn esc(s: str) -> str {
     s.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n").replace("\r", "\\r")
 }
 
-priv fn opt(s: Option<str>) -> str { if s is .Some(t) { esc(t) } else { "-" } }
-
-priv fn id(n: Option<i64>) -> str { if n is .Some(i) { "$i" } else { "-" } }
-
 priv fn flag(b: bool) -> str { if b { "1" } else { "0" } }
 
 priv fn nums(xs: [f64]) -> str { std.text.join(["$x" for x in xs], " ") }
 
 priv fn box_row(b: Box) -> str { nums([b.x0, b.y0, b.x1, b.y1]) }
 
-priv fn matrix_row(m: Matrix) -> str { nums([m.a, m.b, m.c, m.d, m.e, m.f]) }
-
-priv fn color_row(parts: Vec<f64>, pattern: Option<str>) -> str {
-    if pattern is .Some(p) { "/${esc(p)}" } else { nums(parts) }
-}
-
 priv fn path_row(kind: str, p: Path) -> str {
     let pts = std.text.join(["${q.0},${q.1}" for q in p.pts], " ")
-    let paint = "${flag(p.stroke)}\t${flag(p.fill)}\t${flag(p.evenodd)}"
-    let colors = "${color_row(p.stroking_color, p.stroking_pattern)}\t${color_row(p.non_stroking_color, p.non_stroking_pattern)}"
-    "$kind\t${box_row(p.bbox)}\t$pts\t${p.linewidth}\t$paint\t$colors\t${id(p.mcid)}\t${opt(p.tag)}"
-}
-
-priv fn char_row(c: Char) -> str {
-    let head = "char\t${box_row(c.bbox)}\t${esc(c.text)}\t${esc(c.fontname)}\t${c.size}\t${c.adv}\t${flag(c.upright)}"
-    let colors = "${color_row(c.stroking_color, c.stroking_pattern)}\t${color_row(c.non_stroking_color, c.non_stroking_pattern)}"
-    "$head\t${matrix_row(c.matrix)}\t${flag(c.vertical)}\t${id(c.mcid)}\t${opt(c.tag)}\t${opt(c.ncs)}\t$colors"
+    "$kind\t${box_row(p.bbox)}\t$pts"
 }
 
 priv fn size_row(x: Option<f64>) -> str { if x is .Some(v) { "$v" } else { "?" } }
@@ -41,16 +23,16 @@ priv fn size_row(x: Option<f64>) -> str { if x is .Some(v) { "$v" } else { "?" }
 priv fn rows(items: Vec<Item>, mut out: Vec<str>) {
     for item in items {
         match item {
-            .Char(c) => out.push(char_row(c)),
+            .Char(c) => out.push("char\t${box_row(c.bbox)}\t${esc(c.text)}\t${flag(c.upright)}"),
             .Line(p) => out.push(path_row("line", p)),
             .Rect(p) => out.push(path_row("rect", p)),
             .Curve(p) => out.push(path_row("curve", p)),
             .Image(i) => {
                 let size = "${size_row(i.srcsize.0)}\t${size_row(i.srcsize.1)}"
-                out.push("image\t${box_row(i.bbox)}\t${esc(i.name)}\t$size\t${id(i.mcid)}\t${opt(i.tag)}\t${i.stream.raw.len()}")
+                out.push("image\t${box_row(i.bbox)}\t${esc(i.name)}\t$size\t${i.stream.view().raw.len()}")
             },
             .Figure(f) => {
-                out.push("figure\t${box_row(f.bbox)}\t${esc(f.name)}\t${matrix_row(f.matrix)}")
+                out.push("figure\t${box_row(f.bbox)}\t${esc(f.name)}")
                 rows(f.items, mut out)
                 out.push("end")
             },
@@ -66,7 +48,7 @@ priv fn document_rows(data: [u8]) -> Vec<str> fails { markitdown.core.Error } {
     let budget = markitdown.core.Budget.new()
     let out: Vec<str> = []
     for i in 0..pages.len() {
-        let result = try run_page_cached(mut doc, pages[i], i + 1, mut cache, mut budget)
+        let result = try run_page_cached(mut doc, pages[i], i + 1, true, mut cache, mut budget)
         match result {
             .Ok(p) => {
                 out.push("page\t${p.number}\t${p.rotate}\t${box_row(p.bbox)}\t${box_row(p.mediabox)}\t${box_row(p.cropbox)}")
@@ -80,6 +62,18 @@ priv fn document_rows(data: [u8]) -> Vec<str> fails { markitdown.core.Error } {
         }
     }
     out
+}
+
+/// The columns of an expected row that the port keeps: no font, color, matrix or mark.
+priv fn kept(row: str) -> str {
+    let f = row.split("\t")
+    let columns: Vec<u64> = match f[0] {
+        "char" => [0, 1, 2, 6],
+        "line" | "rect" | "curve" | "figure" => [0, 1, 2],
+        "image" => [0, 1, 2, 3, 4, 7],
+        _ => return row.clone(),
+    }
+    std.text.join([f[i].clone() for i in columns], "\t")
 }
 
 /// Whether two rows are equal, taking numbers by value: the two languages write them differently.
@@ -104,8 +98,9 @@ test "items match pdfminer's" {
             let want = std.sys.Fs.read_text("$path.items")?.lines()
             assert got.len() == want.len()
             for i in 0..std.num.min<u64>(got.len(), want.len()) {
-                if !same_row(got[i], want[i]) {
-                    assert "$name ${i + 1}: ${got[i]}" == want[i]
+                let row = kept(want[i])
+                if !same_row(got[i], row) {
+                    assert "$name ${i + 1}: ${got[i]}" == row
                     break
                 }
             }
@@ -123,7 +118,7 @@ priv fn run_limited(data: [u8], page: u64, total: u64) -> (u64, u64, str) fails 
     budget.pdf.max_chars_per_page = page
     budget.pdf.max_total_chars = total
     for i in 0..pages.len() {
-        let result = try run_page_cached(mut doc, pages[i], i + 1, mut cache, mut budget)
+        let result = try run_page_cached(mut doc, pages[i], i + 1, true, mut cache, mut budget)
         if result is .Err(e) {
             let .Limit(message) = e else { fail e }
             return (i, budget.pdf_chars, message.clone())

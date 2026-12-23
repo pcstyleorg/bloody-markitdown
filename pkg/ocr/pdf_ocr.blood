@@ -182,7 +182,7 @@ priv fn page_pictures(
     for img in plumb.images {
         let .Some(item) = markitdown.pdfplumb.image_item(page, img) else { continue }
         let .Image(m) = item else { continue }
-        match (try page_picture(mut doc, m.stream, img, plumb, encrypted, limits)) {
+        match (try page_picture(mut doc, m.stream.view(), img, plumb, encrypted, limits)) {
             .Ok(found) => if found is .Some(p) { out.push(p.clone()) },
             .Err(e) => if e is markitdown.core.Error.Limit(msg) { fail budget.exceeded(msg) },
         }
@@ -355,7 +355,7 @@ priv fn full_page(mut pages: markitdown.pdf.Pages, i: u64, encrypted: bool, prom
     if !encrypted {
         for img in plumb.images {
             if markitdown.pdfplumb.image_item(page, img) is .Some(.Image(m)) {
-                let _ = inspect_jpeg(mut pages.doc, m.stream, limits)?
+                let _ = inspect_jpeg(mut pages.doc, m.stream.view(), limits)?
             }
         }
     }
@@ -368,7 +368,7 @@ priv fn full_page(mut pages: markitdown.pdf.Pages, i: u64, encrypted: bool, prom
     let .Some(.Image(m)) = markitdown.pdfplumb.image_item(page, plumb.images[0]) else {
         fail markitdown.core.failed("NotImplementedError", "page ${i + 1} is not one scanned picture, and Blood cannot render PDF pages")
     }
-    let (bytes, mimetype) = picture_bytes(mut pages.doc, m.stream, limits, true)?
+    let (bytes, mimetype) = picture_bytes(mut pages.doc, m.stream.view(), limits, true)?
     extract_text(bytes, .Some(mimetype), prompt, limits)?
 }
 

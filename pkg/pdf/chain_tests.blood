@@ -6,7 +6,7 @@ namespace markitdown.pdf
 /// Each directory with PDFs, and where the original's output for `<name>` is: `testdata/expected`
 /// holds `markitdown` output (normalized); the `.words` fixtures hold `PdfConverter` output.
 /// Answers how many PDFs matched; prints each one that did not.
-priv fn check_chain_dir(dir: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+priv fn check_chain_dir(dir: str) -> u64 needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
     let checked: u64 = 0
     for e in std.sys.Fs.list(dir)? {
         if !e.name.ends_with(".pdf") { continue }
@@ -35,7 +35,7 @@ priv fn check_chain_dir(dir: str) -> u64 needs { std.sys.Fs } fails { std.sys.Io
 }
 
 test "the whole chain gives the original's Markdown for every fixture" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         assert check_chain_dir("testdata/files")? == 10
         assert check_chain_dir("pkg/pdf/testdata/ocr")? == 6
     }
@@ -57,7 +57,7 @@ priv fn outcome(r: Result<markitdown.core.Converted, markitdown.core.Error>) -> 
 }
 
 /// Answers how many cases matched; prints each one that did not.
-priv fn check_cases() -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, NotFound, std.Overflow } {
+priv fn check_cases() -> u64 needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, NotFound, std.Overflow } {
     let matched: u64 = 0
     for e in std.sys.Fs.list(CASES_DIR)? {
         if !e.name.ends_with(".expect") { continue }
@@ -87,6 +87,8 @@ priv fn check_cases() -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.M
     matched
 }
 
+// Except for the limit on all characters: the original reads a document without forms twice and counts
+// its characters twice, and this port reads it once.
 test "made-up inputs and limits give the original's answers" {
-    provide { std.sys.SystemFs } { assert check_cases()? == 24 }
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } { assert check_cases()? == 24 }
 }

@@ -76,13 +76,13 @@ priv fn hex_value(c: u8) -> u64 {
 }
 
 /// The first byte at or after `i` that ends a name or keyword, or the length.
-priv fn find_delimiter(s: [u8], i: u64) -> u64 {
+priv fn find_delimiter(s: [u8], i: u64) -> u64 ensures { r => r >= i } {
     let j = i
     while j < s.len() && CLASS[s[j].to_u64()] & 2 == 0 { j += 1 }
     j
 }
 
-priv fn find_non_digit(s: [u8], i: u64) -> u64 {
+priv fn find_non_digit(s: [u8], i: u64) -> u64 ensures { r => r >= i } {
     let j = i
     while j < s.len() && is_digit(s[j]) { j += 1 }
     j
@@ -280,6 +280,8 @@ priv fn Lexer.step_main(mut l: Lexer, s: [u8], i: u64) -> (u64, Option<Token>) f
     let c = s[j]
     l.token_pos = l.buf_start + j
     l.cur.clear()
+    let (end, whole) = whole_token(s, j)
+    if end > j { return (end, move whole) }
     if c == '%' {
         // Not empty, so that the end of one content stream ends the comment.
         l.cur.push_byte(c)
@@ -310,6 +312,35 @@ priv fn Lexer.step_main(mut l: Lexer, s: [u8], i: u64) -> (u64, Option<Token>) f
         return (j + 1, .Some(keyword_token(s[j..j + 1])))
     }
     (j + 1, .None)
+}
+
+/// The number, name or string that starts at `j`, read in one go, and where it ends. Answers `j` for
+/// anything else, and when the bytes read so far do not show where the token ends.
+priv fn whole_token(s: [u8], j: u64) -> (u64, Option<Token>) requires j < s.len() ensures { r => r.0 >= j && r.0 <= s.len() } {
+    let c = s[j]
+    let n = s.len()
+    if is_digit(c) || c == '-' || c == '+' {
+        let k = find_non_digit(s, j + 1)
+        if k >= n { return (j, .None) }
+        if s[k] != '.' { return (k, int_token(s[j..k])) }
+        let m = find_non_digit(s, k + 1)
+        return if m < n { (m, real_token(s[j..m])) } else { (j, .None) }
+    }
+    if c == '/' {
+        let k = find_delimiter(s, j + 1)
+        return if k < n && s[k] != '#' { (k, .Some(.Name(name_text(s[j + 1..k])))) } else { (j, .None) }
+    }
+    if c == '(' {
+        let k = j + 1
+        while k < n && s[k] != '(' && s[k] != ')' && s[k] != '\\' { k += 1 }
+        return if k < n && s[k] == ')' { (k + 1, .Some(.Str(s[j + 1..k].to_vec()))) } else { (j, .None) }
+    }
+    if c == '<' && j + 1 < n && s[j + 1] != '<' {
+        let k = j + 1
+        while k < n && (is_space(s[k]) || hex_value(s[k]) < 16) { k += 1 }
+        return if k < n { (k, .Some(.Str(hex_string(s[j + 1..k])))) } else { (j, .None) }
+    }
+    (j, .None)
 }
 
 priv fn Lexer.step_literal(mut l: Lexer, s: [u8], i: u64) -> (u64, Option<Token>) requires i < s.len() {

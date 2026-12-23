@@ -29,6 +29,10 @@ priv fn apply_point(m: Matrix, x: f64, y: f64) -> (f64, f64) {
 
 /// `apply_matrix_rect(m, r)`.
 priv fn apply_rect(m: Matrix, r: Box) -> Box {
+    // Most text is upright: the corners keep their order, and the products that are left out are zero.
+    if m.b == 0.0 && m.c == 0.0 && m.a > 0.0 && m.d > 0.0 && r.x0 <= r.x1 && r.y0 <= r.y1 {
+        return Box { x0: m.a * r.x0 + m.e, y0: m.d * r.y0 + m.f, x1: m.a * r.x1 + m.e, y1: m.d * r.y1 + m.f }
+    }
     let (left1, bottom1) = apply_point(m, r.x0, r.y0)
     let (right1, bottom2) = apply_point(m, r.x1, r.y0)
     let (right2, top1) = apply_point(m, r.x1, r.y1)

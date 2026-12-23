@@ -165,7 +165,7 @@ priv fn run_converter(
     info: markitdown.core.StreamInfo,
     opts: markitdown.core.Options,
     mut budget: markitdown.core.Budget,
-) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error } {
+) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { markitdown.core.Error } {
     match c {
         .Text => markitdown.text.convert_text(data, info, opts)?,
         .Zip => convert_zip(md, data, info, opts, mut budget)?,

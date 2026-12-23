@@ -13,7 +13,7 @@ priv fn convert_shared(
     hint: markitdown.core.StreamInfo,
     opts: markitdown.core.Options,
     mut budget: markitdown.core.Budget,
-) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error } {
+) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { markitdown.core.Error } {
     budget.check()?
     let result = try convert_guessed(md, data, hint, opts, mut budget)
     // A converter must not turn a limit it swallowed into success, or into an ordinary failure.
@@ -33,7 +33,7 @@ priv fn convert_guessed(
     hint: markitdown.core.StreamInfo,
     opts: markitdown.core.Options,
     mut budget: markitdown.core.Budget,
-) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error } {
+) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { markitdown.core.Error } {
     let converters = registered(md)
     let early: Option<markitdown.core.Error> = .None
     if settled_by_extension(converters, md, data, hint) is .Some(settled) {

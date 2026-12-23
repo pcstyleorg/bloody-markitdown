@@ -9,7 +9,7 @@ priv fn named(name: str) -> markitdown.core.StreamInfo {
 }
 
 test "a tar file prints what a ZIP file of the same members does" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let md = MarkItDown.new()
         let want = std.sys.Fs.read_text("testdata/archive/tree.md")?
         assert convert_alone(md, std.sys.Fs.read("testdata/archive/tree.zip")?, named("tree.zip"))? == want
@@ -22,7 +22,7 @@ test "a tar file prints what a ZIP file of the same members does" {
 }
 
 test "archives and compressed files in a tar or ZIP file are read, and a damaged one is left out" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let page = "## File: page.html.gz\n\n# Title\n\nSome **words**."
         let table = "## File: deep.tar\n\nContent from the tar file `deep.tar`:\n\n## File: table.csv.xz\n\n| name | note |\n| --- | --- |\n| za鄴單 | a, b |"
         let data = std.sys.Fs.read("testdata/archive/nested.tar.bz2")?
@@ -56,7 +56,7 @@ test "a compressed file is known by its name without the last extension" {
 }
 
 test "a bomb and files packed too deep stop at the limit" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let bomb = std.compress.gzip.compress(Vec.filled<u8>(8_000_000, 0))
         let limit = "Archive compression ratio limit exceeded: 'a.txt.gz'"
         assert (try convert_alone(MarkItDown.new(), bomb, named("a.txt.gz"))) == .Err(markitdown.core.Error.Limit(limit))
@@ -70,7 +70,7 @@ test "a bomb and files packed too deep stop at the limit" {
 }
 
 test "damaged tar and compressed files convert or fail" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         for name in ["tree.tgz", "tree.tar.xz", "nested.tar.bz2", "gnu.tar.gz"] {
             let packed = std.sys.Fs.read("testdata/archive/$name")?
             let tar = markitdown.archive.decompress(packed, name, mut markitdown.core.Budget.new())?

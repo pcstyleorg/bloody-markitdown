@@ -49,7 +49,7 @@ priv fn converted(name: str, data: [u8]) -> str needs { markitdown.core.Llm } {
 
 /// Whether the converter this one builds on is still a stub on this branch: its plain conversion
 /// fails saying it is not ported yet.
-priv fn base_stubbed(name: str, data: [u8]) -> bool {
+priv fn base_stubbed(name: str, data: [u8]) -> bool needs { std.tasks.Tasks } {
     let format = format_of(name)
     let info = markitdown.core.StreamInfo {}
     let budget = markitdown.core.Budget.new()
@@ -68,7 +68,7 @@ priv fn base_stubbed(name: str, data: [u8]) -> bool {
 
 /// The names of the fixtures whose Markdown differs from the original's. Fixtures whose base
 /// converter is still a stub are left out and counted in `stubbed`.
-priv fn mismatches(mut stubbed: u64) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+priv fn mismatches(mut stubbed: u64) -> Vec<str> needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
     let dir = "pkg/ocr/testdata/ocr"
     let bad: Vec<str> = []
     let names: Vec<str> = []
@@ -101,7 +101,7 @@ priv fn mismatches(mut stubbed: u64) -> Vec<str> needs { std.sys.Fs } fails { st
 
 test "every OCR fixture converts as the original converts it" {
     let stubbed: u64 = 0
-    let bad = provide { std.sys.Host } { mismatches(mut stubbed)? }
+    let bad = provide { std.sys.Host, std.tasks.PoolTasks } { mismatches(mut stubbed)? }
     dbg("OCR fixtures left out because their base converter is a stub: $stubbed")
     assert bad == []
 }
@@ -141,7 +141,7 @@ priv fn pdf_with_limits(pdf: markitdown.core.PdfLimits) -> str needs { std.sys.F
 }
 
 test "the PDF character and output limits stop the conversion where the original's do" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         assert pdf_with_limits(markitdown.core.PdfLimits { max_total_chars: 150 })? == "Limit: PDF total character limit exceeded"
         assert pdf_with_limits(markitdown.core.PdfLimits { max_total_chars: 250 })? == "OK 352"
         assert pdf_with_limits(markitdown.core.PdfLimits { max_output_chars: 100 })? == "Limit: PDF output character limit exceeded"

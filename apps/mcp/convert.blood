@@ -2,7 +2,7 @@ namespace markitdown.mcp
 
 /// The one place the server calls the library: `MarkItDown(enable_plugins=plugins)
 /// .convert_uri(uri).markdown`.
-priv fn convert_uri(uri: str, plugins: bool) -> str needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.net.Error, markitdown.core.Error } {
+priv fn convert_uri(uri: str, plugins: bool) -> str needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { markitdown.net.Error, markitdown.core.Error } {
     let md = markitdown.MarkItDown { enable_plugins: plugins }
     let got = md.convert_uri(uri, markitdown.core.StreamInfo {}, markitdown.core.Options {})?
     got.markdown.clone()

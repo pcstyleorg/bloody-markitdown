@@ -32,8 +32,6 @@ pub struct Char {
     pub top: f64
     pub bottom: f64
     pub doctop: f64
-    pub size: f64
-    pub fontname: str
     pub upright: bool
 }
 
@@ -146,7 +144,7 @@ pub fn page(p: markitdown.pdfinterp.Page, doctop: f64) -> Page {
     page_at(p, boxes(p.mediabox, p.cropbox, quarter_turned(p.rotate.to_f64())), doctop)
 }
 
-/// `page` with the boxes `geometry` answered.
+/// `page` with the boxes that `geometry` answered.
 pub fn page_at(p: markitdown.pdfinterp.Page, g: Geometry, doctop: f64) -> Page {
     let b = g.mediabox
     let out = Page { number: p.number, width: b.x1 - b.x0, height: b.bottom - b.top, chars: [], bbox: b, mediabox: b, cropbox: g.cropbox }
@@ -175,7 +173,7 @@ priv fn Page.add(mut p: Page, items: Vec<markitdown.pdfinterp.Item>, doctop: f64
         match items[i] {
             .Char(c) => {
                 let at = p.place(c.bbox, doctop)
-                p.chars.push(Char { text: c.text.clone(), x0: at.x0, x1: at.x1, top: at.top, bottom: at.bottom, doctop: at.doctop, size: c.size, fontname: c.fontname.clone(), upright: c.upright })
+                p.chars.push(Char { text: c.text.clone(), x0: at.x0, x1: at.x1, top: at.top, bottom: at.bottom, doctop: at.doctop, upright: c.upright })
             },
             .Line(s) => {
                 let shape = p.shape(s, doctop)

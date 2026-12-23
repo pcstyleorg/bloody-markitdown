@@ -8,7 +8,7 @@ priv fn convert_tar(
     opts: markitdown.core.Options,
     paid: bool,
     mut budget: markitdown.core.Budget,
-) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error } {
+) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { markitdown.core.Error } {
     let members = markitdown.archive.open_tar(data, mut budget)?
     let source = set_or(set_or(info.url, info.local_path), info.filename)
     let path = set_or(source, .Some("(unknown)")) ?? ""
@@ -27,7 +27,7 @@ priv fn convert_tar_members(
     paid: bool,
     mut budget: markitdown.core.Budget,
     mut out: std.text.Builder,
-) needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error } {
+) needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { markitdown.core.Error } {
     for member in members {
         let info = markitdown.core.StreamInfo {
             extension: .Some(markitdown.core.splitext(member.name))
@@ -53,7 +53,7 @@ priv fn convert_compressed(
     info: markitdown.core.StreamInfo,
     opts: markitdown.core.Options,
     mut budget: markitdown.core.Budget,
-) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error } {
+) -> markitdown.core.Converted needs { http.Client, markitdown.core.Llm, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { markitdown.core.Error } {
     let name = set_or(info.filename, .Some("(unknown)")) ?? ""
     let inner = markitdown.archive.decompress(data, name, mut budget)?
     if markitdown.archive.is_tar(inner) {

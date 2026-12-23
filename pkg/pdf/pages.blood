@@ -1,0 +1,203 @@
+namespace markitdown.pdf
+
+/// What one page reads as.
+priv enum Reading {
+    /// Tables and lines of a page whose words line up in columns.
+    Form(str)
+    /// pdfplumber's text of any other page, stripped, for a document that has form pages.
+    Plain(str)
+    /// pdfminer's text of any other page, for a document that has none, or why it has no text.
+    Prose(Result<str, markitdown.core.Error>)
+    /// Any other page, as long as it is not known whether the document has form pages.
+    Held(markitdown.pdfinterp.Page)
+}
+
+/// The pages of a document, which every thread reads.
+priv struct Sheets {
+    refs: Vec<markitdown.pdfdoc.PageRef>
+    geometries: Vec<markitdown.pdfplumb.Geometry>
+    doctops: Vec<f64>
+}
+
+/// What one thread needs to read pages: its own document, because parsing fills it, with the fonts
+/// and forms loaded so far.
+priv struct Hand {
+    doc: markitdown.pdfdoc.Document
+    cache: markitdown.pdfinterp.Cache
+    budget: markitdown.core.Budget
+}
+
+/// How much work, in nanoseconds, makes another thread worth its start.
+priv const THREAD_WORK: u64 = 1_500_000
+
+/// How many threads read pages. Memory and its allocator keep more from helping.
+priv const MAX_THREADS: u64 = 8
+
+/// How many bytes the copies of a document for other threads may take.
+priv const MAX_COPIES: u64 = 67_108_864
+
+/// How many characters the pages that are held may have together. Each takes about 150 bytes.
+priv const MAX_HELD: u64 = 200_000
+
+/// The Markdown of the whole document. Every page is interpreted once: when one of them is a form
+/// page, the others are pdfplumber's text, and when none is, all of it is pdfminer's.
+priv fn read_document(data: [u8], mut budget: markitdown.core.Budget) -> str needs { std.tasks.Tasks } fails { markitdown.core.Error } {
+    let Pages { doc, refs, geometries, doctops } = open_pdf(data)?
+    let sheets = Sheets { refs, geometries, doctops }
+    let hand = Hand { doc, cache: markitdown.pdfinterp.Cache.new(), budget: budget.clone() }
+    let readings = read_pages(move hand, sheets, 1 + MAX_COPIES / (data.len() + 1), mut budget)?
+    if !readings.any({ r => r is .Form(_) }) {
+        let out = TextBuffer {}
+        for r in readings {
+            match r {
+                .Prose(.Ok(text)) => out.write(text, mut budget)?,
+                .Prose(.Err(e)) => fail e.clone(),
+                _ => {},
+            }
+        }
+        return move out.text
+    }
+    let chunks = TextParts {}
+    for r in readings {
+        match r {
+            .Form(text) | .Plain(text) => if !markitdown.core.strip(text).is_empty() { chunks.append(text, mut budget)? },
+            .Prose(_) | .Held(_) => {},
+        }
+    }
+    let joined = chunks.join(budget)?
+    markitdown.core.strip(joined).to_owned()
+}
+
+/// Every page in order. One thread starts, and at most `most` go on when it would take long.
+/// Which text a page without a form needs is known only at the end, so pages are held until
+/// then. Past `MAX_HELD` they are taken for prose, and read again if that was wrong.
+priv fn read_pages(move hand: Hand, sheets: Sheets, most: u64, mut budget: markitdown.core.Budget) -> Vec<Reading> needs { std.tasks.Tasks } fails { markitdown.core.Error }
+    requires most > 0
+{
+    let count = sheets.refs.len()
+    let out: Vec<Reading> = []
+    let has_form = false
+    let most_threads = std.num.min<u64>(std.num.min<u64>(std.tasks.Tasks.width(), MAX_THREADS), most)
+    let threads: u64 = 1
+    let start = std.perf.now_ns()
+    let page_time: u64 = 0
+    let before = budget.pdf_chars
+    while out.len() < count {
+        let reading = hand.read(sheets, out.len(), if has_form { Want.Plain } else { held_yet(hand.budget.pdf_chars - before) }) catch {
+            e => {
+                budget.failure = hand.budget.failure.clone()
+                fail e
+            },
+        }
+        if reading is .Form(_) { has_form = true }
+        out.push(move reading)
+        page_time = (std.perf.now_ns() - start) / out.len()
+        threads = std.num.min<u64>(most_threads, 1 + page_time.saturating_mul(count - out.len()) / THREAD_WORK)
+        if threads > 1 && count - out.len() > 1 { break }
+    }
+    budget.pdf_chars = hand.budget.pdf_chars
+    let rest = [i for i in out.len()..count]
+    for r in move share_pages(hand, sheets, out, rest, .Hold, threads, mut budget)? { out.push(move r) }
+    let want = if out.any({ r => r is .Form(_) }) { Want.Plain } else { Want.Prose }
+    let open = [i for i in 0..count if out[i] is .Held(_) || (want is .Plain && out[i] is .Prose(_))]
+    // Laying a page out takes about as long as interpreting it.
+    let again = std.num.min<u64>(most_threads, 1 + page_time.saturating_mul(open.len()) / THREAD_WORK)
+    let texts = share_pages(hand, sheets, out, open, want, if open.len() < 2 { 1 } else { again }, mut budget)?
+    let k: u64 = 0
+    for r in move texts {
+        out[open[k]] = move r
+        k += 1
+    }
+    out
+}
+
+/// What to make of a page without a form.
+@derive(Copy)
+priv enum Want { Plain, Prose, Hold }
+
+/// Whether to hold another page after `chars` characters.
+priv fn held_yet(chars: u64) -> Want { if chars > MAX_HELD { .Prose } else { .Hold } }
+
+/// Makes the readings of the pages `which` on up to `threads` threads, each of which takes the
+/// next page when it is done with one. Pages that `known` holds are not interpreted again. The
+/// answer, or the failure of the first page that has one, does not depend on how the threads share
+/// the work.
+priv fn share_pages(hand: Hand, sheets: Sheets, known: Vec<Reading>, which: Vec<u64>, want: Want, threads: u64, mut budget: markitdown.core.Budget) -> Vec<Reading> needs { std.tasks.Tasks } fails { markitdown.core.Error } {
+    if which.is_empty() { return [] }
+    let next = std.sync.Atomic.new(0u64)
+    let form = std.sync.Atomic.new(false)
+    let chars = std.sync.Atomic.new(budget.pdf_chars)
+    let first = budget.pdf_chars
+    let done = std.tasks.run_workers(std.num.min<u64>(threads, which.len())) { _ =>
+        // Empty until a page has to be interpreted.
+        let mine: Vec<Hand> = []
+        let found: Vec<(u64, Result<Reading, markitdown.core.Error>)> = []
+        loop {
+            let k = next.fetch_add(1, .Relaxed)
+            if k >= which.len() { break }
+            let i = which[k]
+            if i < known.len() {
+                if known[i] is .Held(page) {
+                    found.push((k, .Ok(sheets.text_of(page, i, want))))
+                    continue
+                }
+            }
+            if mine.is_empty() { mine.push(hand.clone()) }
+            // The limit on characters is for the document: count those of the other threads.
+            let before = chars.load(.Relaxed)
+            mine[0].budget.pdf_chars = before
+            mine[0].budget.failure = .None
+            let now = if want is .Hold {
+                if form.load(.Relaxed) { Want.Plain } else { held_yet(before - first) }
+            } else {
+                want
+            }
+            let reading = try mine[0].read(sheets, i, now)
+            let _ = chars.fetch_add(mine[0].budget.pdf_chars - before, .Relaxed)
+            if reading is .Ok(.Form(_)) { form.store(true, .Relaxed) }
+            // A limit counts even where a parser took it for a failure of its own.
+            found.push((k, if mine[0].budget.failure is .Some(message) { .Err(.Limit(message.clone())) } else { move reading }))
+        }
+        found
+    }
+    let slots: Vec<Option<Result<Reading, markitdown.core.Error>>> = [.None for _ in which]
+    for found in move done {
+        for (k, r) in move found { slots[k] = .Some(move r) }
+    }
+    budget.pdf_chars = chars.load(.Relaxed)
+    // Threads that read at the same time do not see each other's characters.
+    if budget.pdf_chars > budget.pdf.max_total_chars { fail budget.exceeded("PDF total character limit exceeded") }
+    let out: Vec<Reading> = []
+    for slot in move slots {
+        let .Some(r) = move slot else { continue }
+        match move r {
+            .Ok(reading) => out.push(move reading),
+            .Err(markitdown.core.Error.Limit(message)) => fail budget.exceeded(message),
+            .Err(e) => fail e,
+        }
+    }
+    out
+}
+
+/// Interprets page `i` and reads it.
+priv fn Hand.read(mut h: Hand, sheets: Sheets, i: u64, want: Want) -> Reading fails { markitdown.core.Error }
+    requires i < sheets.refs.len() && sheets.geometries.len() == sheets.refs.len() && sheets.doctops.len() == sheets.refs.len()
+{
+    let raw = markitdown.pdfinterp.run_page_cached(mut h.doc, sheets.refs[i], i + 1, false, mut h.cache, mut h.budget)?
+    let page = markitdown.pdfplumb.page_at(raw, sheets.geometries[i], sheets.doctops[i])
+    let words = page.extract_words(markitdown.pdfplumb.WordOptions { keep_blank_chars: true })
+    if form_content(words, page.width, mut h.budget)? is .Some(content) { return .Form(content) }
+    match want {
+        .Plain => plain(page),
+        .Prose => .Prose(try markitdown.pdflayout.page_text_checked(raw)),
+        .Hold => .Held(move raw),
+    }
+}
+
+/// The text of page `i`, which has no form.
+priv fn Sheets.text_of(sheets: Sheets, raw: markitdown.pdfinterp.Page, i: u64, want: Want) -> Reading requires i < sheets.geometries.len() && i < sheets.doctops.len() {
+    if want is .Plain { return plain(markitdown.pdfplumb.page_at(raw, sheets.geometries[i], sheets.doctops[i])) }
+    .Prose(try markitdown.pdflayout.page_text_checked(raw))
+}
+
+priv fn plain(page: markitdown.pdfplumb.Page) -> Reading { .Plain(markitdown.core.strip(page.extract_text()).to_owned()) }

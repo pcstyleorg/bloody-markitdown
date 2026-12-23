@@ -1,7 +1,7 @@
 namespace markitdown
 
 /// Converts with no network, no vision model and the default settings.
-priv fn convert_alone(md: MarkItDown, data: [u8], hint: markitdown.core.StreamInfo) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { markitdown.core.Error } {
+priv fn convert_alone(md: MarkItDown, data: [u8], hint: markitdown.core.StreamInfo) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { markitdown.core.Error } {
     provide { http.Client.Stub(http.ClientStubConfig {}), markitdown.core.Llm.None } {
         md.convert_bytes(data, hint, markitdown.core.Options.default())?.markdown
     }
@@ -28,7 +28,7 @@ test "converters are tried in the original's order" {
 }
 
 test "text and tables convert, and the result is cleaned up" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let md = MarkItDown.new()
         assert convert_alone(md, b" \n\n\n\n a  \r\n\r\n\r\n\r\nb\t\n", markitdown.core.StreamInfo { extension: .Some(".txt") })? == "\n\n a\n\nb\n"
         assert convert_alone(md, b"value,note\nNone,missing\n", markitdown.core.StreamInfo { extension: .Some(".csv") })? == "| value | note |\n| --- | --- |\n| None | missing |"
@@ -37,7 +37,7 @@ test "text and tables convert, and the result is cleaned up" {
 }
 
 test "a failure lists every attempt" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let bytes = std.sys.Fs.read("testdata/files/random.bin")?
         let none = try convert_alone(MarkItDown.new(), bytes, markitdown.core.StreamInfo {})
         assert none is .Err(markitdown.core.Error.Unsupported(_))
@@ -49,7 +49,7 @@ test "a failure lists every attempt" {
 }
 
 test "an archive keeps every readable member under its own name" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let md = MarkItDown.new()
         let inner = zipped([("message.txt", b"hello"), ("data.bin", b"\xFF\x00\xFE\x01")])?
         let outer = zipped([("dir/", []), ("dir/a.txt", b"first  \n\n\n\nx"), ("inner.zip", inner), ("t.csv", b"a,b\n1,2")])?
@@ -59,7 +59,7 @@ test "an archive keeps every readable member under its own name" {
 }
 
 test "nested archives share the limits, and a limit ends the conversion" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let inner = zipped([("message.txt", b"hello")])?
         let outer = zipped([("inner.zip", inner.clone())])?
         let defaults = markitdown.core.ArchiveLimits {}
@@ -79,7 +79,7 @@ test "nested archives share the limits, and a limit ends the conversion" {
 }
 
 test "impossible limits are refused" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let zero = MarkItDown { archive_limits: markitdown.core.ArchiveLimits { max_entries: 0 } }
         assert (try convert_alone(zero, b"x", markitdown.core.StreamInfo {})) == .Err(markitdown.core.failed("ValueError", "max_entries must be a positive integer"))
         for ratio in [0.5f64, std.f64.INFINITY, std.f64.NAN] {
@@ -90,7 +90,7 @@ test "impossible limits are refused" {
 }
 
 test "standard input that is a PDF stops at the input limit" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig {}), markitdown.core.Llm.None } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig {}), markitdown.core.Llm.None, std.tasks.PoolTasks } {
         let md = MarkItDown { pdf_limits: markitdown.core.PdfLimits { max_input_bytes: 100 } }
         let opts = markitdown.core.Options.default()
         let text = std.text.repeat("words and ", 20)
@@ -114,7 +114,7 @@ test "standard input that is a PDF stops at the input limit" {
 
 test "a custom analyzer is looked up before the input is read" {
     let config = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 404 })
-    provide { std.sys.Host, http.Client.Stub(config), markitdown.core.Llm.None } {
+    provide { std.sys.Host, http.Client.Stub(config), markitdown.core.Llm.None, std.tasks.PoolTasks } {
         let service = markitdown.azure.Understanding { endpoint: "https://x", credential: .Key("k"), analyzer_id: .Some("mine") }
         let md = MarkItDown { understanding: .Some(service) }
         let message = try {
@@ -128,7 +128,7 @@ test "a custom analyzer is looked up before the input is read" {
 }
 
 /// The report of a conversion in which every converter failed.
-priv fn failure_report(md: MarkItDown, data: [u8], hint: markitdown.core.StreamInfo) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+priv fn failure_report(md: MarkItDown, data: [u8], hint: markitdown.core.StreamInfo) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     let result = try convert_alone(md, data, hint)
     match result {
         .Err(markitdown.core.Error.AllFailed(message)) => message.clone(),
@@ -137,7 +137,7 @@ priv fn failure_report(md: MarkItDown, data: [u8], hint: markitdown.core.StreamI
 }
 
 test "an archive cut at the start fails as its source does" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let whole = zipped([("a.txt", b"hello".to_vec())])?
         let md = MarkItDown.new()
         assert failure_report(md, whole[7..], archive_info("a.zip")).contains("threw ValueError with message: negative seek value -7\n")
@@ -147,7 +147,7 @@ test "an archive cut at the start fails as its source does" {
 }
 
 test "a PDF on disk fails as one in memory" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("pkg/pdf/testdata/cases/negative_length.pdf")?
         let on_disk = markitdown.core.StreamInfo { extension: .Some(".pdf"), local_path: .Some("a.pdf") }
         assert failure_report(MarkItDown.new(), data, on_disk).contains("threw ValueError with message: negative seek value -635\n")

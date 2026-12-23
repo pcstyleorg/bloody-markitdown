@@ -37,6 +37,18 @@ pub fn ContentParser.next(mut p: ContentParser, mut d: Document) -> Option<Val> 
         if p.ready.try_pop() is .Some(v) { return .Some(move v) }
         if p.done { return .None }
         let token = p.next_token(mut d)?
+        if !p.parser.nested() && is_plain(token) {
+            return match move token {
+                .Some(.Keyword(kw)) => .Some(.Keyword(move kw)),
+                .Some(.Int(n)) => .Some(.Obj(.Int(n))),
+                .Some(.Real(x)) => .Some(.Obj(.Real(x))),
+                .Some(.Str(s)) => .Some(.Obj(.Str(move s))),
+                .Some(.Name(s)) => .Some(.Obj(.Name(move s))),
+                .Some(.Bool(b)) => .Some(.Obj(.Bool(b))),
+                .Some(.Big(s)) => .Some(.Obj(.Big(move s))),
+                .None => .None,
+            }
+        }
         let kw: Option<str> = match move token {
             .Some(t) => accept_token(mut p.parser, move t)?,
             .None => .None,
@@ -56,6 +68,15 @@ pub fn ContentParser.next(mut p: ContentParser, mut d: Document) -> Option<Val> 
         if !p.parser.nested() {
             while p.parser.items.try_pop() is .Some(item) { p.ready.push(move item.val) }
         }
+    }
+}
+
+/// Whether a token is an operand or operator as it is, outside arrays and dictionaries.
+priv fn is_plain(token: Option<Token>) -> bool {
+    match token {
+        .Some(.Keyword(kw)) => !(kw == "BI" || kw == "ID" || kw == "[" || kw == "<<" || kw == "{" || kw == "]" || kw == "}" || kw == ">>"),
+        .Some(_) => true,
+        .None => false,
     }
 }
 

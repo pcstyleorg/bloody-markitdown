@@ -2,7 +2,7 @@ namespace markitdown.cli
 
 /// Runs a command line written with `|` between its arguments, with `input` on standard input:
 /// the exit status, standard output and standard error.
-priv fn ran(line: str, input: str) -> (u8, str, str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Tty } fails { std.Malformed } {
+priv fn ran(line: str, input: str) -> (u8, str, str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Tty, std.tasks.Tasks } fails { std.Malformed } {
     provide { http.Client.Stub(http.ClientStubConfig {}), markitdown.core.Llm.None, std.sys.Stdio.Capture } {
         std.sys.Stdio.Capture.feed_text(input)
         let status = run(line.split("|"))
@@ -11,7 +11,7 @@ priv fn ran(line: str, input: str) -> (u8, str, str) needs { std.sys.Clock, std.
 }
 
 test "standard input converts to standard output or to a file" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         assert ran("-x|html", "<html><body><h1>Test HTML</h1></body></html>")? == (0, "# Test HTML\n", "")
         provide { std.sys.MemFs } {
             assert ran("-x|csv|-o|out.md", "a,b\n1,2\n")? == (0, "", "")
@@ -22,7 +22,7 @@ test "standard input converts to standard output or to a file" {
 }
 
 test "bad values are refused on standard output with status 1" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         assert ran("-m| x ", "")? == (1, "Invalid MIME type: x\n", "")
         assert ran("-c|nope", "")? == (1, "Invalid charset: nope\n", "")
         assert ran("--use-cu|--cu-endpoint|https://x|--cu-file-types| PDF,, nonsense|a.pdf", "")? == (1, "Unknown file type: nonsense\n", "")
@@ -46,7 +46,7 @@ test "options become converter settings" {
 }
 
 test "an uncaught error prints its last traceback line" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         assert ran("it's missing", "")? == (1, "", "FileNotFoundError: [Errno 2] No such file or directory: \"it's missing\"\n")
         let (status, out, err) = ran("testdata/files/random.bin", "")?
         assert status == 1 && out == "" && err.starts_with("markitdown._exceptions.UnsupportedFormatException: Could not convert stream to Markdown.")
