@@ -20,5 +20,5 @@ A port of [microsoft/markitdown](https://github.com/microsoft/markitdown) 0.1.10
 ## Commands
 
 - `blood test pkg/<name>` while working; `blood check` and `blood lint pkg/<name>` before committing.
-- `blood build markitdown.cli.main -o build/markitdown` builds the command.
+- `blood build markitdown.cli.main -o build/markitdown` builds the command. `./release.sh` builds both programs with a profile, in about a minute.
 - `blood guide <topic>` explains the language.

@@ -13,6 +13,8 @@ blood build markitdown.cli.main -o build/markitdown
 blood build markitdown.mcp.main -o build/markitdown-mcp
 ```
 
+`./release.sh` builds the same two programs with a profile of the files in `testdata`. They take about a fifth less memory and 5 to 15% less time. It also needs `llvm-profdata`, which is part of LLVM.
+
 ## Use
 
 The options are the original's; `--help` lists them.
@@ -41,16 +43,18 @@ Image captions and OCR need a vision model. Provide `markitdown.llm.Live(config)
 
 ## Speed
 
-Median times on a 16-core Linux machine, for 98 public files of ten formats and the 35 files in `testdata/files` that are not audio:
+Median times on a 16-core Linux machine, for 98 public files of ten formats and the 35 files in `testdata/files` that are not audio. The port was built with `./release.sh`:
 
 | | Original | Port | Speedup |
 |---|---|---|---|
-| Public files | 927 ms | 13 ms | 70x |
-| `testdata/files` | 1,053 ms | 17 ms | 61x |
-| All 133, one after another | 135.8 s | 3.3 s | 41x |
-| The same, with the original already loaded in Python | 12.3 s | 3.3 s | 3.7x |
+| Public files | 1,010 ms | 3.0 ms | 343x |
+| `testdata/files` | 1,014 ms | 4.5 ms | 223x |
+| All 133, one after another | 144.7 s | 1.6 s | 91x |
+| The same, with the original already loaded in Python | 13.1 s | 1.6 s | 8.2x |
 
-Most of the difference is the second that Python takes to load the original. The port's times include starting the program, so on 72 of the 133 files an already loaded original was faster. Pictures gain only about 5.5x, since both programs wait for `exiftool`. On small files the original takes about 168 MB of memory and the port 8 to 14 MB.
+Most of the difference is the second that Python takes to load the original. The port's times include starting the program, and even so an already loaded original was faster on only 6 of the 133 files. Pictures gain only about 6x, since both programs wait for `exiftool`.
+
+The median peak memory was 164 MB for the original and 7.6 MB for the port. A Word file with 12 MB of XML in it took the original 24 s and 821 MB, and the port 0.5 s and 97 MB.
 
 ## Differences from the original
 
