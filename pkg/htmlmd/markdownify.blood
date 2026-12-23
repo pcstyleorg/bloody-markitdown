@@ -25,6 +25,9 @@ priv struct Run {
     below_pre: bool
     /// The first tag to finish. See `call_error`.
     first_tag: Option<str> = .None
+    /// For each ordered list, the item converted last and how many items come before it. Counting
+    /// from the start for every item would take minutes on a list of 100,000.
+    counted: Map<u64, (u64, u64)> = Map.new<u64, (u64, u64)>()
 }
 
 /// Converts `id` and everything below it. `frame` is the number of Python stack frames open when
@@ -254,7 +257,7 @@ priv fn convert_tag(dom: markitdown.html.Dom, id: u64, name: str, move text: str
         "hr" => "\n\n---\n\n",
         "img" => convert_img(dom, id, run.keep_data_uris),
         "input" => convert_input(dom, id),
-        "li" => convert_li(dom, id, text)?,
+        "li" => convert_li(dom, id, text, mut run)?,
         "p" => convert_div(text.trim_bytes({ b => is_ascii_blank(b) }), parents),
         "pre" => convert_pre(text),
         "q" => "\"$text\"",
@@ -428,17 +431,24 @@ priv fn convert_list(dom: markitdown.html.Dom, id: u64, text: str, parents: Pare
     "\n\n$text"
 }
 
-priv fn convert_li(dom: markitdown.html.Dom, id: u64, text: str) -> str fails { markitdown.core.Error } requires id < dom.nodes.len() {
+priv fn convert_li(dom: markitdown.html.Dom, id: u64, text: str, mut run: Run) -> str fails { markitdown.core.Error } requires id < dom.nodes.len() {
     let trimmed = markitdown.core.strip(text)
     if trimmed.is_empty() { return "\n" }
     let bullet = ""
     if parent_name(dom, id) == "ol" {
+        let list = dom.nodes[id].parent ?? 0
+        let known = run.counted.get_cloned(list)
         let before: u64 = 0
         let at = dom.nodes[id].prev
         while at is .Some(n) {
             if dom.is_element(n, "li") { before += 1 }
+            if known is .Some(last) && last.0 == n {
+                before += last.1
+                break
+            }
             at = dom.nodes[n].prev
         }
+        run.counted.insert(list, (id, before))
         let start = if dom.nodes[id].parent is .Some(p) { dom.attr(p, "start") ?? "" } else { "" }
         bullet = "${add_to_int(if is_numeric(start) { start } else { "1" }, before)?}. "
     } else {

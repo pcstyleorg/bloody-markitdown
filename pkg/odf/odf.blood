@@ -41,19 +41,14 @@ priv fn kind_of(mimetype: str) -> Option<Kind> {
     }
 }
 
-/// The document as Markdown.
-pub fn convert(data: [u8], mut budget: markitdown.core.Budget) -> markitdown.core.Converted fails { markitdown.core.Error } {
-    convert_with(data, markitdown.core.Options.default(), mut budget)?
-}
-
-/// `convert`, with the options that apply: `keep_data_uris` writes the pictures of text and
+/// The document as Markdown. `keep_data_uris` writes the pictures of text and
 /// presentations in full.
 ///
 /// The Markdown is what the converters for Word, Excel and PowerPoint give for the same document.
 /// So a text whose style is bold is not shown bold, only one that is bold by itself, and text set in
 /// a hidden font is shown. Tracked deletions, comments, and hidden fields, paragraphs and sections
 /// are left out. A formula is written as its preview picture, which is a known gap.
-pub fn convert_with(data: [u8], opts: markitdown.core.Options, mut budget: markitdown.core.Budget) -> markitdown.core.Converted fails { markitdown.core.Error } {
+pub fn convert(data: [u8], opts: markitdown.core.Options, mut budget: markitdown.core.Budget) -> markitdown.core.Converted fails { markitdown.core.Error } {
     let zip = markitdown.archive.open(data, mut budget)?
     let result = try convert_open(move zip, opts, mut budget)
     markitdown.archive.close(mut budget)

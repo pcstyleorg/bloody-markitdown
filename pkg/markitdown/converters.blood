@@ -31,6 +31,8 @@ priv enum Converter {
     Xlsb
     Tar
     Compressed
+    Picture
+    Sound
 }
 
 /// Every enabled converter in the order it is tried: by priority, and within one priority the
@@ -60,7 +62,7 @@ priv fn registered(md: MarkItDown) -> Vec<Converter> {
 /// `registered` has declined or failed, so they never change what the original's converters answer.
 priv fn added(md: MarkItDown) -> Vec<Converter> {
     if !md.enable_builtins || !md.enable_added { return [] }
-    [.OpenDocument, .Doc, .Ppt, .Xlsb, .Tar, .Compressed]
+    [.OpenDocument, .Doc, .Ppt, .Xlsb, .Tar, .Compressed, .Picture, .Sound]
 }
 
 /// The original's class name, which error reports show, or one like it for an added converter.
@@ -99,13 +101,15 @@ priv fn converter_name(c: Converter) -> str {
         .Xlsb => "XlsbConverter",
         .Tar => "TarConverter",
         .Compressed => "CompressedFileConverter",
+        .Picture => "ImageConverter",
+        .Sound => "AudioConverter",
     }
 }
 
 /// Whether what `run_converter` answers can depend on the charset in `info`.
 priv fn reads_charset(c: Converter) -> bool {
     match c {
-        .Docx | .Xlsx | .Xls | .Pptx | .Pdf | .Epub | .Msg | .Zip | .Rss | .Image | .Audio | .Ocr(_) | .OpenDocument | .Doc | .Ppt | .Xlsb | .Tar => false,
+        .Docx | .Xlsx | .Xls | .Pptx | .Pdf | .Epub | .Msg | .Zip | .Rss | .Image | .Audio | .Ocr(_) | .OpenDocument | .Doc | .Ppt | .Xlsb | .Tar | .Picture | .Sound => false,
         _ => true,
     }
 }
@@ -148,6 +152,9 @@ priv fn accepts(c: Converter, md: MarkItDown, data: [u8], info: markitdown.core.
         .Xlsb => markitdown.xlsb.accepts(data),
         .Tar => markitdown.archive.is_tar(data),
         .Compressed => markitdown.archive.is_compressed(data),
+        // What the original's converters took and failed on, they would only fail on again.
+        .Picture => !markitdown.media.accepts_image(data, info) && markitdown.media.accepts_more_images(data),
+        .Sound => !markitdown.media.accepts_audio(data, info) && markitdown.media.accepts_more_audio(data),
     }
 }
 
@@ -188,11 +195,13 @@ priv fn run_converter(
         },
         .Rtf => markitdown.rtf.convert(data, info, opts)?,
         .Ocr(format) => markitdown.ocr.convert(format, data, info, opts, md.ocr_limits, mut budget)?,
-        .OpenDocument => markitdown.odf.convert(data, mut budget)?,
+        .OpenDocument => markitdown.odf.convert(data, opts, mut budget)?,
         .Doc => markitdown.doc.convert(data)?,
         .Ppt => markitdown.ppt.convert(data)?,
         .Xlsb => markitdown.xlsb.convert(data, mut budget)?,
         .Tar => convert_tar(md, data, info, opts, false, mut budget)?,
         .Compressed => convert_compressed(md, data, info, opts, mut budget)?,
+        .Picture => markitdown.media.convert_image(data, info, opts)?,
+        .Sound => markitdown.media.convert_audio(data, info, opts)?,
     }
 }

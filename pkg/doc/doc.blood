@@ -26,8 +26,6 @@ pub fn convert(data: [u8]) -> markitdown.core.Converted fails { markitdown.core.
 /// The style map `markitdown.docx` adds.
 const STYLE_MAP: str = "u => u"
 
-/// `markitdown.docxhtml` looks through all notes for each reference.
-const MAX_NOTES: u64 = 20_000
 
 /// The parts of a document that say where everything is, checked against the streams' sizes.
 priv struct Doc {
@@ -101,7 +99,6 @@ priv fn open(data: [u8]) -> Doc fails { markitdown.core.Error } {
     let endnotes = Story { at: end_at, end: end_at + fib.end_len }
     read_notes(mut doc, .Footnote, place(fib, doc.table, FOOT_REFS), place(fib, doc.table, FOOT_TEXT), foot)
     read_notes(mut doc, .Endnote, place(fib, doc.table, END_REFS), place(fib, doc.table, END_TEXT), endnotes)
-    if doc.notes.len() > MAX_NOTES { fail bad("the Word document has more than $MAX_NOTES notes") }
     read_fields(mut doc, place(fib, doc.table, FIELDS), Story { at: 0, end: fib.main_len })
     read_fields(mut doc, place(fib, doc.table, FOOT_FIELDS), foot)
     read_fields(mut doc, place(fib, doc.table, END_FIELDS), endnotes)

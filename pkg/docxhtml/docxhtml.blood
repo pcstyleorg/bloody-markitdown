@@ -21,7 +21,7 @@ pub fn convert<E>(
     style_map: str,
     image: markitdown.docxread.Image -> Option<Vec<(str, str)>> fails E,
 ) -> str fails { markitdown.core.Error, E } {
-    let c = Conv { styles: style_rules(style_map) }
+    let c = Conv { styles: style_rules(style_map), comments: by_id([x.id.clone() for x in doc.comments]) }
     let nodes = visit_document<E>(mut c, doc, image)?
     if c.depth_error { fail markitdown.core.failed("RecursionError", "maximum recursion depth exceeded") }
     if c.write_error is .Some(e) { fail e.clone() }
@@ -40,6 +40,8 @@ priv struct Conv {
     note_refs: Vec<markitdown.docxread.NoteKey> = []
     /// The label of each comment referenced so far, with its index in `doc.comments`.
     comment_refs: Vec<(str, u64)> = []
+    /// `by_id` of the document's comments.
+    comments: Vec<(str, u64)>
     /// A failure mammoth would raise only when it writes the HTML, after every image is read.
     write_error: Option<markitdown.core.Error> = .None
     /// The HTML got deeper than mammoth's `strip_empty` can recurse. The subtree was dropped.
@@ -54,8 +56,9 @@ priv fn visit_document<E>(
 ) -> Vec<Node> fails { markitdown.core.Error, E } {
     let nodes = visit_all<E>(mut c, doc, doc.children, false, image)?
     let notes: Vec<u64> = []
-    for key in c.note_refs {
-        notes.push(find_note(doc, key)?)
+    if !c.note_refs.is_empty() {
+        let known = by_id([note_id(n.key) for n in doc.notes])
+        for key in c.note_refs { notes.push(find_note(known, key)?) }
     }
     let note_items: Vec<Node> = []
     for i in notes {
@@ -74,14 +77,33 @@ priv fn visit_document<E>(
     nodes
 }
 
-/// `document.notes.resolve(reference)`: the last note with that key, as a dict keeps it.
-priv fn find_note(doc: markitdown.docxread.Document, key: markitdown.docxread.NoteKey) -> u64 fails { markitdown.core.Error } ensures { r => r < doc.notes.len() } {
-    let i = doc.notes.len()
-    while i > 0 {
-        i -= 1
-        if doc.notes[i].key == key { return i }
+/// The ids with their places, in the order `last_with` searches. The document chooses its ids, and
+/// a hash table without a secret seed would let it make every lookup slow.
+priv fn by_id(ids: Vec<str>) -> Vec<(str, u64)> {
+    let out = [(ids[i].clone(), i) for i in 0..ids.len()]
+    out.sort_by { (a: (str, u64), b: (str, u64)) -> std.Ordering => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
+    out
+}
+
+/// The last place with this id, as a Python dict keeps it.
+priv fn last_with(known: Vec<(str, u64)>, id: str) -> Option<u64> {
+    let lo: u64 = 0
+    let hi = known.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if known[mid].0 > id { hi = mid } else { lo = mid + 1 }
     }
-    fail markitdown.core.failed("KeyError", "(${py_repr(note_type(key.kind))}, ${py_repr(key.id)})")
+    if lo > 0 && known[lo - 1].0 == id { .Some(known[lo - 1].1) } else { .None }
+}
+
+priv fn note_id(key: markitdown.docxread.NoteKey) -> str { "${note_type(key.kind)}:${key.id}" }
+
+/// `document.notes.resolve`: the index of the last note with that key.
+priv fn find_note(known: Vec<(str, u64)>, key: markitdown.docxread.NoteKey) -> u64 fails { markitdown.core.Error } {
+    let .Some(i) = last_with(known, note_id(key)) else {
+        fail markitdown.core.failed("KeyError", "(${py_repr(note_type(key.kind))}, ${py_repr(key.id)})")
+    }
+    i
 }
 
 priv fn note_type(kind: markitdown.docxread.NoteKind) -> str {
@@ -204,7 +226,7 @@ priv fn visit<E>(
                 .None => HtmlPath.Ignore,
             }
             let .Elements(tags) = path else { return [] }
-            let index = find_comment(doc, id)?
+            let index = find_comment(c.comments, id)?
             if c.comment_refs.len() >= MAX_COMMENTS { fail markitdown.core.Error.Limit("docx comment reference limit exceeded") }
             let initials = doc.comments[index].author_initials ?? ""
             let label = "[$initials${c.comment_refs.len() + 1}]"
@@ -216,13 +238,9 @@ priv fn visit<E>(
 }
 
 /// `self._comments[comment_id]`: the last comment with that id, as a dict keeps it.
-priv fn find_comment(doc: markitdown.docxread.Document, id: str) -> u64 fails { markitdown.core.Error } ensures { r => r < doc.comments.len() } {
-    let i = doc.comments.len()
-    while i > 0 {
-        i -= 1
-        if doc.comments[i].id == id { return i }
-    }
-    fail markitdown.core.failed("KeyError", py_repr(id))
+priv fn find_comment(known: Vec<(str, u64)>, id: str) -> u64 fails { markitdown.core.Error } {
+    let .Some(i) = last_with(known, id) else { fail markitdown.core.failed("KeyError", py_repr(id)) }
+    i
 }
 
 priv fn visit_run<E>(

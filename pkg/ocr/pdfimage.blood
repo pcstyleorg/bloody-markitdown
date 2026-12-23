@@ -21,8 +21,11 @@ pub fn picture_bytes(mut doc: markitdown.pdfdoc.Document, s: markitdown.pdfdoc.S
     limits.check_pixels(w.to_f64(), h.to_f64(), 1.0)?
     let jpeg = last == "DCTDecode" || last == "DCT"
     let mask = bool_entry(mut doc, s.dict, "ImageMask", "IM")
-    let bpc: u64 = if mask { 1 } else { int_entry(mut doc, s.dict, "BitsPerComponent", "BPC") ?? 8 }
+    let bpc: u64 = if mask { 1 } else if jpeg { 8 } else { int_entry(mut doc, s.dict, "BitsPerComponent", "BPC") ?? 8 }
     let space = if mask || jpeg { Space { comps: 1 } } else { color_space(mut doc, entry(mut doc, s.dict, "ColorSpace", "CS"), 0)? }
+    if !(bpc == 1 || bpc == 2 || bpc == 4 || bpc == 8 || bpc == 16) {
+        fail markitdown.core.failed("ValueError", "unsupported BitsPerComponent $bpc")
+    }
     let row_bytes = (w * space.comps * bpc + 7) / 8
     let data = if jpeg { doc.stream_data(s)? } else { samples(mut doc, s, filters, row_bytes * h)? }
     if jpeg {
@@ -35,9 +38,6 @@ pub fn picture_bytes(mut doc: markitdown.pdfdoc.Document, s: markitdown.pdfdoc.S
             _ => fail markitdown.core.failed("OSError", "the JPEG picture could not be decoded")
         }
         return (png_bytes(decoded, limits)?, "image/png")
-    }
-    if !(bpc == 1 || bpc == 2 || bpc == 4 || bpc == 8 || bpc == 16) {
-        fail markitdown.core.failed("ValueError", "unsupported BitsPerComponent $bpc")
     }
     let decode = decode_array(mut doc, s.dict, space, bpc, mask)
     if data.len() / row_bytes < h { fail markitdown.core.failed("ValueError", "image data is shorter than its size") }

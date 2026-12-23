@@ -87,17 +87,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The oldest systems that GitHub has machines for. Luxor has none of these.
         include:
           - package: linux-x86_64
             runner: ubuntu-22.04
             install: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
           - package: macos-arm64
-            runner: macos-15
+            runner: luxor-macos-26-half
             install: brew install ffmpeg
+          # Homebrew has no FFmpeg for Intel Macs any more, and compiling it takes over half an hour.
+          # Luxor CI compares the files that need it, under Rosetta.
           - package: macos-x86_64
             runner: macos-15-intel
-            install: brew install ffmpeg
+            without: test.mp3 test.m4a
           - package: windows-x86_64
             runner: windows-2025
             install: choco install ffmpeg --no-progress -y
@@ -117,10 +118,13 @@ jobs:
           mv markitdown-${{ matrix.package }} package
       # The audio converters run ffprobe and ffmpeg, as the original does.
       - name: Install FFmpeg
+        if: matrix.install
         run: ${{ matrix.install }}
       - name: Compare with the original's output
         run: |
           case ${{ matrix.package }} in windows-*) suffix=.exe ;; *) suffix= ;; esac
+          mkdir -p build/skipped
+          for name in ${{ matrix.without }}; do mv "testdata/files/$name" build/skipped/; done
           testdata/compare.sh "build/package/markitdown$suffix"
       - name: Convert through the MCP server
         run: |

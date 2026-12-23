@@ -10,7 +10,7 @@ namespace markitdown.odf
 priv fn markdown_of(name: str) -> str needs { std.sys.Fs } fails { markitdown.core.Error, std.sys.IoError } {
     let budget = markitdown.core.Budget.new()
     let data = std.sys.Fs.read("testdata/odf/$name")?
-    convert(data, mut budget)?.markdown
+    convert(data, markitdown.core.Options.default(), mut budget)?.markdown
 }
 
 test "documents read as their Office twins do" {
@@ -43,7 +43,7 @@ test "an encrypted document says so, and leaves the archive it opened" {
         let budget = markitdown.core.Budget.new()
         let data = std.sys.Fs.read("testdata/odf/encrypted.odt")?
         assert accepts(data)
-        assert (try convert(data, mut budget)) == .Err(markitdown.core.failed("EncryptedDocumentError", "the document is encrypted and needs a password"))
+        assert (try convert(data, markitdown.core.Options.default(), mut budget)) == .Err(markitdown.core.failed("EncryptedDocumentError", "the document is encrypted and needs a password"))
         assert budget.archive_depth == 0
     }
 }
@@ -53,7 +53,7 @@ test "pictures are written in full on request" {
         for name in ["text.odt", "slides.odp"] {
             let budget = markitdown.core.Budget.new()
             let opts = markitdown.core.Options { keep_data_uris: true }
-            assert convert_with(std.sys.Fs.read("testdata/odf/$name")?, opts, mut budget)?.markdown.contains("(data:image/png;base64,iVBORw0KGgo")
+            assert convert(std.sys.Fs.read("testdata/odf/$name")?, opts, mut budget)?.markdown.contains("(data:image/png;base64,iVBORw0KGgo")
         }
     }
 }

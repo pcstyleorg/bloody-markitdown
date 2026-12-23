@@ -137,8 +137,16 @@ priv fn strip_literals(fmt: str) -> str {
     let b: [u8] = fmt
     let out = std.bytes.Bytes.new()
     let i: u64 = 0
+    let closes = true
     while i < b.len() {
-        let end = if b[i] == '"' { quoted_end(b, i) } else if b[i] == '[' && elapsed_end(b, i, false) == 0 { bracket_end(b, i) } else { 0 }
+        let end: u64 = 0
+        if b[i] == '"' {
+            end = quoted_end(b, i)
+        } else if b[i] == '[' && closes && elapsed_end(b, i, false) == 0 {
+            end = bracket_end(b, i)
+            // Without a `]` after this one, there is none after the next either.
+            closes = end > 0
+        }
         if end > i {
             i = end
         } else {
