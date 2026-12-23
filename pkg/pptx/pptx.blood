@@ -125,10 +125,13 @@ priv fn threads_for(deck: Deck, slides: Vec<Target>) -> u64 needs { std.tasks.Ta
 priv fn read_slides(deck: Deck, data: [u8], slides: Vec<Target>, opts: markitdown.core.Options, budget: markitdown.core.Budget) -> Vec<Vec<Piece>> needs { std.tasks.Tasks } ensures { r => r.len() == slides.len() } {
     let next = std.sync.Atomic.new(0u64)
     let threads = threads_for(deck, slides)
+    // The largest first: the other threads would run out of slides before one that starts late ends.
+    let order = [k for k in 0..slides.len()]
+    order.sort_by { a, b => deck.members[slides[b].member].size.cmp(deck.members[slides[a].member].size) }
     let done: Vec<Vec<(u64, Vec<Piece>)>> = if threads == 1 {
-        [take_slides(deck, data, slides, opts, budget, next)]
+        [take_slides(deck, data, slides, order, opts, budget, next)]
     } else {
-        std.tasks.run_workers(threads) { _ => take_slides(deck, data, slides, opts, budget, next) }
+        std.tasks.run_workers(threads) { _ => take_slides(deck, data, slides, order, opts, budget, next) }
     }
     let out: Vec<Vec<Piece>> = [[] for _ in slides]
     for found in move done {
@@ -138,13 +141,14 @@ priv fn read_slides(deck: Deck, data: [u8], slides: Vec<Target>, opts: markitdow
 }
 
 /// One thread's part of `read_slides`: the pieces of the slides it took, and their places.
-priv fn take_slides(deck: Deck, data: [u8], slides: Vec<Target>, opts: markitdown.core.Options, budget: markitdown.core.Budget, next: std.sync.Atomic<u64>) -> Vec<(u64, Vec<Piece>)> {
+priv fn take_slides(deck: Deck, data: [u8], slides: Vec<Target>, order: Vec<u64>, opts: markitdown.core.Options, budget: markitdown.core.Budget, next: std.sync.Atomic<u64>) -> Vec<(u64, Vec<Piece>)> {
     let own = budget.clone()
     let pkg = Package {}
     let found: Vec<(u64, Vec<Piece>)> = []
     loop {
-        let k = next.fetch_add(1, .Relaxed)
-        if k >= slides.len() { return found }
+        let taken = next.fetch_add(1, .Relaxed)
+        if taken >= order.len() { return found }
+        let k = order[taken]
         let pieces: Vec<Piece> = []
         if (try read_slide(deck, data, slides[k], k + 1, opts, mut own, mut pkg, mut pieces)) is .Err(e) { pieces.push(.Fail(e.clone())) }
         found.push((k, pieces))

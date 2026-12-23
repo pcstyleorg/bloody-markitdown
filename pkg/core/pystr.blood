@@ -135,3 +135,10 @@ priv fn is_normalized(text: str) -> bool {
         from = to + 1
     }
 }
+
+/// A copy of `data`, as `data.to_vec()`, which goes byte by byte and takes several times as long.
+pub fn copy_bytes(data: [u8]) -> Vec<u8> ensures { r => r.len() == data.len() } {
+    let out: Vec<u8> = Vec.with_capacity(data.len())
+    out.push_bytes(data)
+    out
+}

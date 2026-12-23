@@ -90,16 +90,47 @@ priv fn qname(mut p: Parser) -> Option<(str, str)> {
     .Some(("", whole))
 }
 
+/// The ASCII bytes that `name_part` accepts.
+priv const IN_NAME: [bool; 256] = name_bytes()
+
+priv fn name_bytes() -> [bool; 256] {
+    let out = [false; 256]
+    for c in 0..128 { out[c] = name_part(c.to_u32()) }
+    out
+}
+
+/// Where `Parser.recent` keeps the name from `from` to `to`, by its length and its first and last
+/// eight bytes.
+@inline
+priv fn recent_slot(b: [u8], from: u64, to: u64) -> u64 requires from <= to && to <= b.len() ensures { r => r < 256 } {
+    let len = to - from
+    let word: u64 = 0
+    if len >= 8 {
+        word = std.bytes.load_u64_le(b, from) ^ std.bytes.load_u64_le(b, to - 8).wrapping_mul(31)
+    } else {
+        for c in b[from..to] { word = word << 8 | c.to_u64() }
+    }
+    (word ^ len).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56
+}
+
 /// `qname` as a place in `Parser.names`. A name read before is found by its bytes alone.
 priv fn written(mut p: Parser) -> Option<u64> {
     if p.bad_from == std.u64.MAX {
-        let i = p.src.cur
-        while i < p.src.data.len() && p.src.data[i] < 0x80 && name_part(p.src.data[i].to_u32()) { i += 1 }
+        let from = p.src.cur
+        let i = from
+        while i < p.src.data.len() && IN_NAME[p.src.data[i].to_u64()] { i += 1 }
         let after = octet(p.src.data, i)
         if after != 0 && after < 0x80 {
-            if p.written.lookup_bytes(p.src.data[p.src.cur..i]) is .Some(id) {
+            let slot = recent_slot(p.src.data, from, i)
+            let k = p.recent[slot]
+            if k > 0 && std.bytes.eq(p.names[k.to_u64() - 1].whole, p.src.data[from..i]) {
+                skip(mut p, i - from)
+                return .Some(k.to_u64() - 1)
+            }
+            if p.written.lookup_bytes(p.src.data[from..i]) is .Some(id) {
                 if !p.names[id].odd {
-                    skip(mut p, i - p.src.cur)
+                    p.recent[slot] = id.to_u32() + 1
+                    skip(mut p, i - from)
                     return .Some(id)
                 }
             }

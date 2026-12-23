@@ -112,7 +112,7 @@ pub fn open(data: [u8]) -> File fails { markitdown.core.Error } {
     let fat = load_fat(data, ss, nb_sect, num_fat, first_difat, num_difat)?
     let f = File {
         entries: []
-        data: data.to_vec()
+        data: markitdown.core.copy_bytes(data)
         ss
         mini_ss
         mini_fat_start: u32_at(data, 60)

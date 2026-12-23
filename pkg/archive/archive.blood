@@ -57,9 +57,7 @@ pub fn open(data: [u8], mut budget: markitdown.core.Budget) -> Reader fails { ma
 pub fn open_with(data: [u8], mut budget: markitdown.core.Budget, options: Options) -> Reader fails { markitdown.core.Error } {
     let comment: Vec<u8> = []
     let members = open_directory(data, mut comment, mut budget)?
-    let copy: Vec<u8> = Vec.with_capacity(data.len())
-    push_slice(mut copy, data)
-    Reader { members, comment, skip_unsupported_compression: options.skip_unsupported_compression, data: copy }
+    Reader { members, comment, skip_unsupported_compression: options.skip_unsupported_compression, data: markitdown.core.copy_bytes(data) }
 }
 
 /// `open` for a caller that keeps `data` and reads the members with `read_member_from`.

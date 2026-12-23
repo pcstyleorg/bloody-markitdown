@@ -318,7 +318,7 @@ priv fn locate_stream(mut cd: CompDoc, file: [u8], start_sid: i64, expected: i64
         // The stream is contiguous: xlrd reads it in place, and reads past its end run on into
         // the rest of the file.
         if start_pos < 0 { fail assertion() }
-        return Located { mem: file.to_vec(), base: start_pos.to_u64() }
+        return Located { mem: markitdown.core.copy_bytes(file), base: start_pos.to_u64() }
     }
     slices.push(span(file.len(), start_pos, end_pos))
     let mem: Vec<u8> = []

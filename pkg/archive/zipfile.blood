@@ -27,9 +27,7 @@ pub fn directory(data: [u8]) -> Vec<Member> fails { markitdown.core.Error } {
 pub fn open_plain(data: [u8]) -> Reader fails { markitdown.core.Error } {
     let comment: Vec<u8> = []
     let members = read_directory(data, mut comment)?
-    let copy: Vec<u8> = Vec.with_capacity(data.len())
-    push_slice(mut copy, data)
-    Reader { members, comment, data: copy }
+    Reader { members, comment, data: markitdown.core.copy_bytes(data) }
 }
 
 /// `ZipFile.read(name)` for the member at `i`. Python has no limit here. A member that says it

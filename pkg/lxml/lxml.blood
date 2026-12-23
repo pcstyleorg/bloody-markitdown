@@ -124,6 +124,8 @@ priv struct Parser {
     numbered: u32 = 1
     names: Vec<Written> = []
     written: Map<str, u64> = Map.new()
+    /// The proper names among them that were read last, each counted from 1 at its `recent_slot`.
+    recent: [u32; 256] = [0; 256]
     /// The attributes of the tag being read, and their values one after another.
     raw: Vec<RawAttr> = []
     values: str = ""
@@ -156,7 +158,7 @@ const MAX_NAME: u64 = 50_000
 /// node; one in an attribute is replaced, as reading the attribute does. `drop_blanks` is
 /// `remove_blank_text`, which leaves out most white space between tags.
 pub fn parse(data: [u8], drop_blanks: bool) -> Document fails { Error } {
-    let p = Parser { src: Input { data: data.to_vec() }, drop_blanks, sink: new_sink(false) }
+    let p = Parser { src: Input { data: markitdown.core.copy_bytes(data) }, drop_blanks, sink: new_sink(false) }
     utf32(mut p)
     let doctype = document(mut p)
     if !p.well_formed || p.last_error { fail Error { message: "${p.first} (<string>, line ${p.first_line})" } }

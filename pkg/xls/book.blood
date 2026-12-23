@@ -244,7 +244,7 @@ priv fn open_workbook(data: [u8]) -> Book fails { markitdown.core.Error } {
             .None => fail xlrd_error("Can't find workbook in OLE2 compound document"),
         }
     } else {
-        new_book(data.to_vec(), 0)
+        new_book(markitdown.core.copy_bytes(data), 0)
     }
     let biff_version = getbof(mut b, XL_WORKBOOK_GLOBALS)?
     if biff_version == 0 { fail xlrd_error("Can't determine file's BIFF version") }
