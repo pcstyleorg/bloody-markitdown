@@ -38,9 +38,14 @@ jobs:
           - package: linux-x86_64
             runner: luxor-ubuntu-large-8c-16g
             container: almalinux:9
-            install: |
+            install: &almalinux |
               dnf -q -y install clang lld llvm compiler-rt findutils diffutils tar gzip git
-              for d in /usr/lib/clang/*/lib/x86_64-redhat-linux-gnu; do ln -sfn "$d" "${d%/*}/x86_64-unknown-linux-gnu"; done
+              for d in /usr/lib/clang/*/lib/$(uname -m)-redhat-linux-gnu; do ln -sfn "$d" "${d%/*}/$(uname -m)-unknown-linux-gnu"; done
+          # Luxor has no Linux machines with ARM processors.
+          - package: linux-arm64
+            runner: ubuntu-24.04-arm
+            container: almalinux:9
+            install: *almalinux
           - package: windows-x86_64
             target: x86_64-pc-windows-msvc
             runner: luxor-ubuntu-large-8c-16g
@@ -90,6 +95,9 @@ jobs:
         include:
           - package: linux-x86_64
             runner: ubuntu-22.04
+            install: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+          - package: linux-arm64
+            runner: ubuntu-22.04-arm
             install: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
           - package: macos-arm64
             runner: luxor-macos-26-half

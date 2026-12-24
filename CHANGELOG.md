@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.2
+
+- Programs for Linux on ARM, such as AWS Graviton machines. They convert as the others do.
+
 ## 0.3.1
 
 Faster, mostly for large files:

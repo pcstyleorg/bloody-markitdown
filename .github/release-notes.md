@@ -3,6 +3,7 @@ Each download holds two programs that need no Python: `markitdown`, the command,
 | System | File | Needs |
 |---|---|---|
 | Linux | `markitdown-linux-x86_64.tar.gz` | glibc 2.34 or newer, as in Ubuntu 22.04, Debian 12 and RHEL 9 |
+| Linux on ARM | `markitdown-linux-arm64.tar.gz` | the same, and a processor such as AWS Graviton2, Raspberry Pi 5 or newer |
 | Mac with Apple silicon | `markitdown-macos-arm64.tar.gz` | macOS 15 or newer |
 | Mac with an Intel processor | `markitdown-macos-x86_64.tar.gz` | macOS 15 or newer |
 | Windows | `markitdown-windows-x86_64.zip` | 64-bit Windows 10 or newer |
@@ -11,4 +12,4 @@ The x86_64 programs need a processor with AVX2. `SHA256SUMS.txt` has the checksu
 
 The programs are not signed. If a browser downloaded them, macOS blocks them until you run `xattr -d com.apple.quarantine markitdown markitdown-mcp`.
 
-On all four systems the output is byte for byte what the original gives for its own test files. The [README](https://github.com/pcstyleorg/bloody-markitdown#readme) has timings and the known differences. HTTPS here uses Blood's TLS, which is unaudited, so do not send secrets through it.
+On all five systems the output is byte for byte what the original gives for its own test files. The [README](https://github.com/pcstyleorg/bloody-markitdown#readme) has timings and the known differences. HTTPS here uses Blood's TLS, which is unaudited, so do not send secrets through it.

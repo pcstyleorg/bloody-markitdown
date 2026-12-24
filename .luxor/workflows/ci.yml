@@ -1,5 +1,5 @@
-# Runs on Luxor CI, which reads this directory. Luxor has no Windows machines, so Windows is in
-# .github/workflows/windows.yml.
+# Runs on Luxor CI, which reads this directory. Luxor has no Windows machines and no Linux ones
+# with ARM processors, so those are in .github/workflows.
 name: CI
 
 on:

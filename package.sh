@@ -2,7 +2,7 @@
 # Packs both programs from build/ with the licenses they need, as build/dist/markitdown-NAME.tar.gz,
 # or .zip for Windows. Run it after ./release.sh.
 #
-#     ./package.sh linux-x86_64 | macos-arm64 | macos-x86_64 | windows-x86_64
+#     ./package.sh linux-x86_64 | linux-arm64 | macos-arm64 | macos-x86_64 | windows-x86_64
 set -eu
 cd "$(dirname "$0")"
 name=markitdown-$1

@@ -16,11 +16,12 @@ Inside a ZIP file, the original leaves such formats out, and this port shows the
 
 ## Download
 
-The [latest release](https://github.com/pcstyleorg/bloody-markitdown/releases/latest) has both programs, `markitdown` and `markitdown-mcp`, for four systems:
+The [latest release](https://github.com/pcstyleorg/bloody-markitdown/releases/latest) has both programs, `markitdown` and `markitdown-mcp`, for five systems:
 
 | System | File | Needs |
 |---|---|---|
 | Linux | `markitdown-linux-x86_64.tar.gz` | glibc 2.34 or newer, as in Ubuntu 22.04, Debian 12 and RHEL 9 |
+| Linux on ARM | `markitdown-linux-arm64.tar.gz` | the same, and a processor such as AWS Graviton2, Raspberry Pi 5 or newer |
 | Mac with Apple silicon | `markitdown-macos-arm64.tar.gz` | macOS 15 or newer |
 | Mac with an Intel processor | `markitdown-macos-x86_64.tar.gz` | macOS 15 or newer |
 | Windows | `markitdown-windows-x86_64.zip` | 64-bit Windows 10 or newer |
