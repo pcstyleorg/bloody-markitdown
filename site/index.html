@@ -37,19 +37,26 @@ main{position:relative;display:flex;flex-direction:column;align-items:center;jus
 header,footer{text-shadow:0 1px 5px #000,0 0 14px #000}
 .mark{display:block;width:4.65em;margin:0 auto .04em;transform:rotate(-5deg);overflow:visible;mix-blend-mode:screen}
 .drip{transform-box:fill-box;transform-origin:top center}
-.drop{opacity:0}
+h1{position:relative}
+.pour{position:absolute;inset:0;width:100%;cursor:crosshair;touch-action:pan-y pinch-zoom;user-select:none}
+.pour canvas{position:absolute;left:0;top:0;width:100%;height:112%;pointer-events:none}
+.baseline{display:inline-block;width:0;height:0}
+.hint{margin:9px 0 0;color:#b8ada9;font-size:13px;letter-spacing:-.01em;transition:opacity .3s}
+.hint::before{content:'↖';margin-right:6px;color:#ff493e}
+.hint.used{opacity:0}
+.hint.used+.intro{transform:translateY(-12px)}
+.hint+.intro{transition:transform .3s}
+@media(prefers-reduced-motion:reduce){.hint,.pour{display:none}}
 @media(prefers-reduced-motion:no-preference){
- .drip{animation:draw 9s ease-in-out infinite}
- .drop{animation:fall 9s ease-in infinite}
- .middle>*{animation-delay:-5.7s}
- .right>*{animation-delay:-2.4s}
+ .drip{animation:draw 8s ease-in-out infinite}
+ .middle>*{animation-delay:-7s}
+ .right>*{animation-delay:-4s}
  @media(min-width:721px){
   .page::before,.page::after{content:'';position:absolute;pointer-events:none;z-index:-1;width:.85%;height:1.8%;left:87.65%;top:33.5%;border-radius:50%;background:radial-gradient(ellipse at 28% 32%,#ffeded 3%,#700000 18%,#2c0000 55%,#dc0000);animation:slide 12s -4s infinite}
   .page::after{left:10.86%;top:74.5%;animation-delay:-10s}
   @keyframes slide{0%,60%{transform:scale(.3);opacity:0}72%{transform:translateY(25%) scale(1);opacity:1;animation-timing-function:ease-in}81%,100%{transform:translateY(1200%) scale(.75,1.5);opacity:0}}
  }
- @keyframes draw{0%,100%{transform:scaleY(.24)}64%{transform:scaleY(1)}69%{transform:scaleY(.35)}}
- @keyframes fall{61%{opacity:0}64%{opacity:1;transform:translateY(0)}70%{opacity:1}75%{opacity:0;transform:translateY(94px)}}
+ @keyframes draw{0%,100%{transform:scaleY(1)}5%{transform:scaleY(.22)}}
 }
 h1{font:680 clamp(65px,min(10.25vw,15vh),176px)/1 Schibsted,sans-serif;letter-spacing:-.08em;padding-right:.09em;margin:0;color:#f6f3ed}
 h1 .it{letter-spacing:-.065em}
@@ -146,25 +153,24 @@ dialog button:hover{background:#ffffff12;color:white}
    <svg class="mark" viewBox="0 0 510 170" aria-hidden="true" fill="url(#wet)">
     <defs>
      <linearGradient id="wet"><stop stop-color="#840000"/><stop offset=".3" stop-color="#ff6257"/><stop offset=".43" stop-color="#dc0303"/><stop offset="1" stop-color="#750000"/></linearGradient>
-     <radialGradient id="bead" cx="30%" cy="22%"><stop stop-color="white"/><stop offset=".22" stop-color="#ff2922"/><stop offset="1" stop-color="#a40000"/></radialGradient>
     </defs>
     <image href="bloody.webp" width="510" height="170"/>
     <!-- Counter-rotate each strand so the drops fall vertically. -->
     <g transform="translate(67 157) rotate(5)">
      <path class="drip" d="M-5 0Q1 4-2 17C-6 26 6 26 2 17Q-1 5 5 0Z"/>
-     <circle class="drop" cy="21" r="3.2" fill="url(#bead)"/>
     </g>
     <g class="middle" transform="translate(245 139) rotate(5)">
      <path class="drip" d="M-5 0C0 3 0 29-3 38C-8 50 8 50 3 38C0 28 0 3 5 0Z"/>
-     <circle class="drop" cy="43" r="4.2" fill="url(#bead)"/>
     </g>
     <g class="right" transform="translate(426 139) rotate(5)">
      <path class="drip" d="M-4 0C0 8-1 43-2 49C-9 63 9 63 2 49C1 43 0 6 5 0Z"/>
-     <circle class="drop" cy="55" r="4" fill="url(#bead)"/>
     </g>
    </svg>
-   Mark<span class="it">It</span>Down
+   <span class="letters">Mark<span class="it">It</span>Down</span><span class="baseline"></span>
+   <button class="pour" type="button" aria-label="Drip blood over MarkItDown" aria-describedby="hint"><canvas aria-hidden="true"></canvas></button>
   </h1>
+  <script type="module" src="blood.js"></script>
+  <p class="hint" id="hint">Tap or drag across the letters to add blood</p>
   <p class="intro">Turn PDFs, Office files, and web pages into Markdown. <span>Native CLI and MCP server. No Python required.</span></p>
   <div class="action">
    <a id="download" href="https://github.com/pcstyleorg/bloody-markitdown/releases/tag/v0.3.3"><svg aria-hidden="true"><use id="os-icon"/></svg><span>All downloads</span></a>

@@ -3,7 +3,7 @@
     "blume": "2.3.2"
   },
   "scripts": {
-    "build": "blume build && cp index.html *.woff2 *.webp FONT-LICENSES.txt dist/"
+    "build": "blume build && cp index.html blood.js *.woff2 *.webp FONT-LICENSES.txt dist/"
   },
   "type": "module"
 }
