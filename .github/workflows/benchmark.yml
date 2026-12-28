@@ -1,0 +1,33 @@
+name: Benchmark Linux ARM
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release tag
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install both converters
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          test "$(uname -m)" = aarch64
+          lscpu
+          gh release download "$TAG" -p markitdown-linux-arm64.tar.gz -p SHA256SUMS.txt
+          grep '  markitdown-linux-arm64.tar.gz$' SHA256SUMS.txt | sha256sum -c -
+          tar -xzf markitdown-linux-arm64.tar.gz
+          markitdown-linux-arm64/markitdown --version
+          python -m pip install 'markitdown[docx,xls,xlsx,pptx,pdf,outlook]==0.1.10'
+      - name: Compare the same offline files
+        run: python testdata/benchmark.py markitdown-linux-arm64/markitdown

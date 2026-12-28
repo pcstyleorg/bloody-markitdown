@@ -35,6 +35,9 @@ find testdata -path testdata/expected -prune -o -type f ! -name '*.wav' ! -name 
     xargs -0 -n 1 -P 8 $limit "$work/markitdown" >/dev/null 2>&1 || true
 "$profdata" merge -o "$work/profdata" "$work"/*.profraw
 
+if [ -n "${LINUX_SYSROOT:-}" ]; then
+    export BLOOD_CC="$LINUX_SYSROOT/clang" BLOOD_DIRECT_LD=0
+fi
 blood build markitdown.cli.main ${target:+--target "$target"} $lto --pgo use="$work/profdata" -o "build/markitdown$suffix"
 blood build markitdown.mcp.main ${target:+--target "$target"} $lto --pgo use="$work/profdata" -o "build/markitdown-mcp$suffix"
 rm -rf "$work"

@@ -28,24 +28,18 @@ jobs:
     name: Build ${{ matrix.package }}
     needs: version
     runs-on: ${{ matrix.runner }}
-    container: ${{ matrix.container }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
-          # Building on AlmaLinux 9 lets the programs run on systems with glibc 2.34.
           - package: linux-x86_64
             runner: luxor-ubuntu-large-8c-16g
-            container: almalinux:9
-            install: &almalinux |
-              dnf -q -y install clang lld llvm compiler-rt findutils diffutils tar gzip git
-              for d in /usr/lib/clang/*/lib/$(uname -m)-redhat-linux-gnu; do ln -sfn "$d" "${d%/*}/$(uname -m)-unknown-linux-gnu"; done
+            install: &linux sudo apt-get update && sudo apt-get install -y --no-install-recommends clang lld llvm libclang-rt-dev
           # Luxor has no Linux machines with ARM processors.
           - package: linux-arm64
             runner: ubuntu-24.04-arm
-            container: almalinux:9
-            install: *almalinux
+            install: *linux
           - package: windows-x86_64
             target: x86_64-pc-windows-msvc
             runner: luxor-ubuntu-large-8c-16g
@@ -75,7 +69,17 @@ jobs:
             LIB=$(./windows-sdk.sh ~/.cache/windows-sdk)
             export LIB
           fi
+          if [[ ${{ matrix.package }} == linux-* ]]; then
+            ./linux-sysroot.sh
+            export LINUX_SYSROOT="$PWD/build/sysroot"
+          fi
           ./release.sh ${{ matrix.target }}
+          if [[ ${{ matrix.package }} == linux-* ]]; then
+            lib="$LINUX_SYSROOT/lib/$(uname -m)-linux-gnu"
+            for app in build/markitdown build/markitdown-mcp; do
+              "$lib/ld-2.24.so" --inhibit-cache --library-path "$lib" "$app" --help
+            done
+          fi
           ./package.sh ${{ matrix.package }}
       - uses: actions/upload-artifact@v4
         with:
@@ -123,6 +127,12 @@ jobs:
           cd build
           case ${{ matrix.package }} in windows-*) 7z x -y ./*.zip ;; *) tar -xzf ./*.tar.gz ;; esac
           mv markitdown-${{ matrix.package }} package
+      - name: Run both programs from Lambda Node.js 18 on Amazon Linux 2
+        if: startsWith(matrix.package, 'linux-')
+        run: |
+          docker run --rm --network none --read-only -v "$PWD:/work:ro" -w /work --entrypoint /var/lang/bin/node \
+            public.ecr.aws/lambda/nodejs:18@sha256:daf6a5c0a2b36153b94c91f3563e8ef89b3b19e4129963c6ccb07b8c5251f7ef \
+            .github/lambda.cjs
       # The audio converters run ffprobe and ffmpeg, as the original does.
       - name: Install FFmpeg
         run: ${{ matrix.install }}

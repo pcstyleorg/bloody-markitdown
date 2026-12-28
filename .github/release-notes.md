@@ -2,7 +2,7 @@ Each download holds two programs that need no Python: `markitdown`, the command,
 
 | System | File | Needs |
 |---|---|---|
-| Linux | `markitdown-linux-x86_64.tar.gz` | glibc 2.34 or newer, as in Ubuntu 22.04, Debian 12 and RHEL 9 |
+| Linux | `markitdown-linux-x86_64.tar.gz` | glibc 2.24 or newer, including Amazon Linux 2 |
 | Linux on ARM | `markitdown-linux-arm64.tar.gz` | the same, and a processor such as AWS Graviton2, Raspberry Pi 5 or newer |
 | Mac with Apple silicon | `markitdown-macos-arm64.tar.gz` | macOS 15 or newer |
 | Mac with an Intel processor | `markitdown-macos-x86_64.tar.gz` | macOS 15 or newer |

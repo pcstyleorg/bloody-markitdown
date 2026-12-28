@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.3
+
+- Both Linux downloads now work with glibc 2.24 and newer, down from 2.34. Release checks convert a Word document through both programs in the AWS Lambda Node.js 18 image on x86_64 and ARM64.
+- The optional Azure CLI login method requires glibc 2.29 or newer.
+
 ## 0.3.2
 
 - Programs for Linux on ARM, such as AWS Graviton machines. They convert as the others do.
