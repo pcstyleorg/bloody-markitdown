@@ -25,7 +25,7 @@ priv fn shown(t: Tree) -> str {
 }
 
 /// How `scan` does on a part: `same` as `parse_whole`, `gave up`, or what it got wrong.
-priv fn compared(part: [u8]) -> str {
+priv fn compared(part: [u8]) -> str needs { std.tasks.Tasks } {
     let found = compared_on(part, 1, 1)
     // In pieces of any size it has to find the same, but it may give up on a comment that is cut.
     let comments = std.text.from_utf8_lossy(part).contains("<!--")
@@ -36,8 +36,8 @@ priv fn compared(part: [u8]) -> str {
     found
 }
 
-priv fn compared_on(part: [u8], threads: u64, piece: u64) -> str {
-    let scanned = provide { std.tasks.Tasks.Deterministic } { try scan_with(part.to_vec(), threads, piece, piece) }
+priv fn compared_on(part: [u8], threads: u64, piece: u64) -> str needs { std.tasks.Tasks } {
+    let scanned = try scan_with(part.to_vec(), threads, piece, piece)
     let read = try parse_whole("word/document.xml", part)
     let whole = match read {
         .Ok(t) => shown(t),
@@ -105,47 +105,57 @@ priv fn draw_nodes(mut t: std.Tape, depth: u64) -> str {
 priv fn draw_part(mut t: std.Tape) -> str { "$OPENING<w:body>${draw_nodes(mut t, 5)}</w:body></w:document>\n" }
 
 test "a drawn part scans to what the original reads" {
-    // The shortest that differs.
-    let differs = ""
-    verify.property(.{ name: "scan", seed: 11, trials: 600 }) { mut t =>
-        let found = compared(std.bytes.of_str(draw_part(mut t)))
-        if found != "same" && (differs == "" || found.len() < differs.len()) { differs = found }
-        true
+    provide { std.tasks.PoolTasks } {
+        // The shortest that differs.
+        let differs = ""
+        verify.property(.{ name: "scan", seed: 11, trials: 600 }) { mut t =>
+            let found = compared(std.bytes.of_str(draw_part(mut t)))
+            if found != "same" && (differs == "" || found.len() < differs.len()) { differs = found }
+            true
+        }
+        assert differs == ""
     }
-    assert differs == ""
 }
 
 test "a damaged part scans to what the original reads, or not at all" {
-    let differs = ""
-    verify.property(.{ name: "damaged", seed: 12, trials: 1500 }) { mut t =>
-        let text = draw_part(mut t)
-        let part: Vec<u8> = []
-        part.push_bytes(std.bytes.of_str(text))
-        for _ in 0..1 + t.pick(2) {
-            let at = t.pick(part.len())
-            part[at] = b"<>/&;:=\"' wx\xE9"[t.pick(13)]
+    provide { std.tasks.PoolTasks } {
+        let differs = ""
+        verify.property(.{ name: "damaged", seed: 12, trials: 1500 }) { mut t =>
+            let text = draw_part(mut t)
+            let part: Vec<u8> = []
+            part.push_bytes(std.bytes.of_str(text))
+            for _ in 0..1 + t.pick(2) {
+                let at = t.pick(part.len())
+                part[at] = b"<>/&;:=\"' wx\xE9"[t.pick(13)]
+            }
+            let found = compared(part)
+            if found != "same" && found != "gave up" && (differs == "" || found.len() < differs.len()) { differs = found }
+            true
         }
-        let found = compared(part)
-        if found != "same" && found != "gave up" && (differs == "" || found.len() < differs.len()) { differs = found }
-        true
+        assert differs == ""
     }
-    assert differs == ""
 }
 
 test "a prefix means what the elements around it say, wherever the part is cut" {
-    let around = "<w:p xmlns:r=\"urn:other\"><w:hyperlink r:id=\"1\"/><w:hyperlink r:id=\"2\"/></w:p><w:hyperlink r:id=\"3\"/>"
-    let part = std.bytes.of_str("$OPENING$around</w:document>")
-    assert compared(part) == "same"
-    for piece in 1..part.len() { assert compared_on(part, 4, piece) == "same" }
+    provide { std.tasks.PoolTasks } {
+        let around = "<w:p xmlns:r=\"urn:other\"><w:hyperlink r:id=\"1\"/><w:hyperlink r:id=\"2\"/></w:p><w:hyperlink r:id=\"3\"/>"
+        let part = std.bytes.of_str("$OPENING$around</w:document>")
+        assert compared(part) == "same"
+        for piece in 1..part.len() { assert compared_on(part, 4, piece) == "same" }
+        let rebound = "<alt:p xmlns:alt=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:w=\"urn:other\"><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath></alt:p>"
+        assert compared(std.bytes.of_str("$OPENING<w:body>$rebound</w:body></w:document>")) == "gave up"
+    }
 }
 
 test "what the scanner does not know is left to the slow way" {
-    for body in ["<![CDATA[x]]>", "<?pi x?>", "<w:t>a<!-- b --></w:t>", "<w:t><w:p/></w:t>", "<w:p></w:r>", "<w:p w:val=\"1\" w:val=\"2\"/>", "<q:p/>", "&nbsp;", "]]>", "<w:p w:val=a/>", "<w:p", "<!-- -- -->"] {
-        assert "$body ${compared(std.bytes.of_str("$OPENING$body</w:document>"))}" == "$body gave up"
+    provide { std.tasks.PoolTasks } {
+        for body in ["<![CDATA[x]]>", "<?pi x?>", "<w:t>a<!-- b --></w:t>", "<w:t><w:p/></w:t>", "<w:p></w:r>", "<w:p w:val=\"1\" w:val=\"2\"/>", "<q:p/>", "&nbsp;", "]]>", "<w:p w:val=a/>", "<w:p", "<!-- -- -->"] {
+            assert "$body ${compared(std.bytes.of_str("$OPENING$body</w:document>"))}" == "$body gave up"
+        }
+        assert compared(b"") == "gave up"
+        assert compared(b"<!DOCTYPE a><a/>") == "gave up"
+        assert compared(b"<?xml version=\"1.0\" encoding=\"latin1\"?><a/>") == "gave up"
     }
-    assert compared(b"") == "gave up"
-    assert compared(b"<!DOCTYPE a><a/>") == "gave up"
-    assert compared(b"<?xml version=\"1.0\" encoding=\"latin1\"?><a/>") == "gave up"
 }
 
 priv fn nested(tag: str, levels: u64) -> str {
@@ -156,9 +166,11 @@ priv fn nested(tag: str, levels: u64) -> str {
 }
 
 test "XML too deep for mammoth fails at once, unless it is in an equation" {
-    assert compared(std.bytes.of_str("$OPENING${nested("w:p", 487)}</w:document>")) == "same"
-    assert compared(std.bytes.of_str("$OPENING${nested("w:p", 488)}</w:document>")) == "same"
-    assert compared(std.bytes.of_str("$OPENING${nested("w:p", 488).replace("<w:p></w:p>", "<w:p> </w:p>")}</w:document>")) == "same"
-    assert compared(std.bytes.of_str("$OPENING${nested("w:p", 489)}</w:document>")) == "same"
-    assert compared(std.bytes.of_str("$OPENING<m:oMath>${nested("m:r", 488)}</m:oMath></w:document>")) == "gave up"
+    provide { std.tasks.PoolTasks } {
+        assert compared(std.bytes.of_str("$OPENING${nested("w:p", 487)}</w:document>")) == "same"
+        assert compared(std.bytes.of_str("$OPENING${nested("w:p", 488)}</w:document>")) == "same"
+        assert compared(std.bytes.of_str("$OPENING${nested("w:p", 488).replace("<w:p></w:p>", "<w:p> </w:p>")}</w:document>")) == "same"
+        assert compared(std.bytes.of_str("$OPENING${nested("w:p", 489)}</w:document>")) == "same"
+        assert compared(std.bytes.of_str("$OPENING<m:oMath>${nested("m:r", 488)}</m:oMath></w:document>")) == "gave up"
+    }
 }

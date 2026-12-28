@@ -1,4 +1,4 @@
-# Blood 0.0.19 has no Windows release, so Linux builds the programs and Windows runs them. Linux and
+# Linux cross-compiles the programs and Windows runs them. Linux and
 # macOS are in .luxor/workflows/ci.yml.
 name: Windows
 
@@ -21,8 +21,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang lld
       - name: Install Blood
         run: |
-          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.19/tools/install/install.sh |
-            sh -s -- --version 0.0.19
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.25/tools/install/install.sh |
+            sh -s -- --version 0.0.25
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood pkg fetch
       - uses: actions/cache@v4

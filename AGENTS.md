@@ -1,6 +1,6 @@
 # MarkItDown in Blood
 
-A port of [microsoft/markitdown](https://github.com/microsoft/markitdown) 0.1.10 (commit 3ad018d) to [Blood](https://github.com/anomalyco/blood) 0.0.19. The goal is the Markdown the original gives, as fast as possible. A difference is fine when it makes the port faster or the output better, and README.md lists it. It also reads some formats that the original refuses.
+A port of [microsoft/markitdown](https://github.com/microsoft/markitdown) 0.1.10 plus commit 3ad018d to [Blood](https://github.com/anomalyco/blood) 0.0.25. The goal is the Markdown the original gives, as fast as possible. A difference is fine when it makes the port faster or the output better, and README.md lists it. It also reads some formats that the original refuses.
 
 ## Layout
 

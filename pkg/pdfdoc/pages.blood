@@ -85,7 +85,13 @@ pub fn Document.next_page(mut d: Document, mut w: PageWalk) -> Option<PageRef> f
 }
 
 priv fn Document.labeled_page(mut d: Document, mut w: PageWalk, num: i64, move dict: Dict) -> PageRef fails { markitdown.core.Error } {
-    if w.labels is .Some(labels) { next_label(mut d, mut labels)? }
+    match w.labels.take() {
+        .Some(labels) => {
+            defer { w.labels = .Some(move labels) }
+            next_label(mut d, mut labels)?
+        },
+        .None => (),
+    }
     d.page(num, move dict)?
 }
 

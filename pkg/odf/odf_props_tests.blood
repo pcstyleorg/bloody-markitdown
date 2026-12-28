@@ -66,7 +66,7 @@ test "a drawn table reads back however its repeats are written" {
         }
         let budget = markitdown.core.Budget.new()
         if (try sheet_file(written(mut t, grid))) is .Ok(file) {
-            let done = provide { std.tasks.Tasks.Deterministic } { try convert(file, markitdown.core.Options.default(), mut budget) }
+            let done = provide { std.tasks.PoolTasks } { try convert(file, markitdown.core.Options.default(), mut budget) }
             if done is .Ok(r) { return markitdown.core.normalize_output(r.markdown) == lines }
         }
         false

@@ -1,6 +1,6 @@
 # MarkItDown in Blood
 
-[MarkItDown](https://github.com/microsoft/markitdown) turns files into Markdown. This is a port of version 0.1.10 (commit 3ad018d) from Python to [Blood](https://github.com/anomalyco/blood) 0.0.19. It builds two native programs that need no Python, and prints the same Markdown as the original for nearly every file. [Differences](#differences-from-the-original) lists the exceptions.
+[MarkItDown](https://github.com/microsoft/markitdown) turns files into Markdown. This is a port of version 0.1.10 plus [the DOCX equation fix](https://github.com/microsoft/markitdown/commit/3ad018d) from Python to [Blood](https://github.com/anomalyco/blood). It builds two native programs that need no Python, and prints the same Markdown as the original for nearly every file. [Differences](#differences-from-the-original) lists the exceptions.
 
 It reads PDF, Word, PowerPoint, Excel (`.xlsx` and `.xls`), Outlook messages, EPUB, HTML, Wikipedia, Bing and YouTube pages, RSS and Atom, CSV, Jupyter notebooks, images, audio, ZIP files and plain text.
 
@@ -34,7 +34,7 @@ As with the original, audio other than WAV needs `ffmpeg`. The metadata of pictu
 
 ## Build
 
-You need Blood 0.0.19 and Clang 16 or newer.
+You need Blood 0.0.25 and Clang 16 or newer.
 
 ```sh
 blood pkg fetch
@@ -46,7 +46,7 @@ blood build markitdown.mcp.main -o build/markitdown-mcp
 
 To reproduce the Linux release on Ubuntu, run `./linux-sysroot.sh` followed by `LINUX_SYSROOT="$PWD/build/sysroot" ./release.sh`. This links against glibc 2.24 without replacing the system libraries.
 
-Blood 0.0.19 has no Windows release, so the Windows programs are built on Linux. `windows-sdk.sh` downloads Microsoft's import libraries for that, which means accepting [their license](https://go.microsoft.com/fwlink/?LinkId=2086102):
+The Windows release is built on Linux. `windows-sdk.sh` downloads Microsoft's import libraries for that, which means accepting [their license](https://go.microsoft.com/fwlink/?LinkId=2086102):
 
 ```sh
 LIB=$(./windows-sdk.sh ~/.cache/windows-sdk) ./release.sh x86_64-pc-windows-msvc
@@ -82,18 +82,18 @@ Image captions and OCR need a vision model. Provide `markitdown.llm.Live(config)
 
 ## Speed
 
-Median times on a 16-core Linux machine, for 98 public files of ten formats and the 35 files in `testdata/files` that are not audio. The port was built with `./release.sh`:
+On [native Linux ARM64](https://github.com/pcstyleorg/bloody-markitdown/actions/runs/52330561348), v0.3.3 converted 32 files with identical output **28.6× faster** than Microsoft MarkItDown 0.1.10 with Python already running. The benchmark ran on a GitHub Neoverse N2 runner, not AWS Lambda.
 
-| | Original | Port | Speedup |
-|---|---|---|---|
-| Public files | 1,000 ms | 2.1 ms | 477x |
-| `testdata/files` | 1,045 ms | 2.9 ms | 366x |
-| All 133, one after another | 144.5 s | 0.42 s | 340x |
-| The same, with the original already loaded in Python | 12.7 s | 0.42 s | 30x |
+| Linux machine and file set | Python CLI | Python already running | Blood CLI |
+|---|---:|---:|---:|
+| ARM64, 32 files with identical output | 24.12 s | 2.39 s | 84 ms |
+| ARM64, all 35 files | 26.61 s | 2.88 s | 94 ms |
+| x86_64, all 35 files, v0.3.3 | 42.92 s | 4.67 s | 142 ms |
+| x86_64, 133 files, v0.3.1 | 149.79 s | 13.95 s | 408 ms |
 
-Most of the difference is the second that Python takes to load the original. The port's times include starting the program, and even so it was faster than an already loaded original on all 133 files.
+The [benchmark](testdata/benchmark.py) converts files one at a time. Each total sums per-file times: one Python CLI run, the median of three calls using a single warmed-up Python converter, or the median of five Blood CLI runs. Both CLI times include starting the program. Two JPEGs and one ZIP produced different output on ARM64.
 
-The median peak memory was 164 MB for the original and 7.0 MB for the port. A Word file with 12 MB of XML in it took the original 24 s and 821 MB, and the port 0.06 s and 42 MB.
+On a 16-core Intel Xeon with ExifTool installed, all 35 outputs matched. The older v0.3.1 run included 98 additional public files. One `.xls` differed by a warning from the original. Median peak memory per CLI conversion was 164 MB for Python and 7 MB for Blood. [See the comparison chart](https://ampcode.com/artifacts/visuals/blood-vs-python-speed-809fa1db-47a3-4db8-abf5-0c0d931a43f9).
 
 ## Differences from the original
 

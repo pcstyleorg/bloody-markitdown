@@ -165,6 +165,7 @@ priv fn open_listener(host: str, port: i64) -> std.os.Fd needs { std.sys.Net, st
 /// The errno behind `kind`, as Python's `OSError` reports it.
 priv fn errno_of(kind: std.sys.IoKind) -> i64 {
     match kind {
+        .NotPermitted => 1,
         .NotFound => 2,
         .Denied => 13,
         .Exists => 17,

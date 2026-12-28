@@ -154,6 +154,7 @@ priv fn input_bound(limits: markitdown.core.PdfLimits) -> u64 {
 /// `OSError` as Python words it: `[Errno 2] No such file or directory: 'x.pdf'`.
 priv fn io_error(e: std.sys.IoError, path: str) -> Error {
     let errno: Option<i64> = match e.kind {
+        .NotPermitted => .Some(1),
         .NotFound => .Some(2),
         .Denied => .Some(13),
         .Exists => .Some(17),

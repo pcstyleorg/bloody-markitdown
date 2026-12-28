@@ -169,10 +169,9 @@ priv fn convert_member(
             try convert_shared(md, data[t.start..t.start + t.size], info, opts, mut budget)
         },
     }
-    let converted = match move tried {
-        .Ok(c) => c,
-        .Err(markitdown.core.Error.Unsupported(_) | markitdown.core.Error.AllFailed(_)) => return .None,
+    match move tried {
+        .Ok(markitdown.core.Converted { markdown, .. }) => .Some(move markdown),
+        .Err(markitdown.core.Error.Unsupported(_) | markitdown.core.Error.AllFailed(_)) => .None,
         .Err(e) => fail e,
     }
-    .Some(move converted.markdown)
 }

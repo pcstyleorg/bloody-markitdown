@@ -247,7 +247,11 @@ priv fn check_inside(mut d: Document, o: Obj) fails { markitdown.core.Error } {
 priv fn parts_to_resolve(move o: Obj) -> Vec<Obj> {
     let out: Vec<Obj> = match move o {
         .Array(v) => v,
-        .Dict(x) => [move e.1 for e in move x.entries],
+        .Dict(x) => {
+            let values: Vec<Obj> = Vec.with_capacity(x.entries.len())
+            for (_, value) in move x.entries { values.push(move value) }
+            values
+        },
         _ => [],
     }
     out.retain { x => x is .Ref { .. } | .Array(_) | .Dict(_) }

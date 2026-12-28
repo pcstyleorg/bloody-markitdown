@@ -10,12 +10,12 @@ priv fn sheet_of(rows: str) -> str { "<?xml version=\"1.0\"?>\n<worksheet xmlns=
 
 /// How the direct reader does on a sheet with these rows, cut into pieces of `size` bytes: `same`
 /// as `Stream`, `gave up`, or what it got wrong.
-priv fn compared(rows: str, size: u64, threads: u64) -> str {
+priv fn compared(rows: str, size: u64, threads: u64) -> str needs { std.tasks.Tasks } {
     let c = context(["", "one", "two & three"])
     let whole = Rows { sheet: markitdown.sheet.Sheet.new("S", false) }
     let streamed = try read_stream(c, std.bytes.of_str(sheet_of(rows)), mut whole)
     let text = std.bytes.of_str(rows)
-    let found = provide { std.tasks.Tasks.Deterministic } { try read_pieces(c, "S", text, cut(text, Span { from: 0, to: text.len() }, b"<row", size), threads) }
+    let found = try read_pieces(c, "S", text, cut(text, Span { from: 0, to: text.len() }, b"<row", size), threads)
     match found {
         .Err(_) => "gave up",
         .Ok(direct) => if streamed is .Ok(_) && direct.sheet == whole.sheet && direct.used == whole.used { "same" } else { "$rows\n${direct.sheet}\n${whole.sheet}" },
@@ -66,81 +66,91 @@ priv fn draw_rows(mut t: std.Tape) -> str {
 }
 
 test "drawn rows read as the stream reads them, whole and in pieces" {
-    verify.property(.{ name: "direct", seed: 7, trials: 400 }) { mut t =>
-        let rows = draw_rows(mut t)
-        let whole = compared(rows, PIECE_BYTES, 1)
-        // A piece that starts with a row without a number cannot be read on its own.
-        let cut_up = compared(rows, 1 + t.pick(200), 1 + t.pick(4))
-        whole == "same" && (cut_up == "same" || (cut_up == "gave up" && rows.contains("<row ht") || rows.contains("<row spans")))
+    provide { std.tasks.PoolTasks } {
+        verify.property(.{ name: "direct", seed: 7, trials: 400 }) { mut t =>
+            let rows = draw_rows(mut t)
+            let whole = compared(rows, PIECE_BYTES, 1)
+            // A piece that starts with a row without a number cannot be read on its own.
+            let cut_up = compared(rows, 1 + t.pick(200), 1 + t.pick(4))
+            whole == "same" && (cut_up == "same" || (cut_up == "gave up" && rows.contains("<row ht") || rows.contains("<row spans")))
+        }
     }
 }
 
 test "what the direct reader does not know is left to the stream" {
-    let rows = [
-        // A row or a cell that goes backwards, and one that comes twice.
-        "<row r=\"2\"><c r=\"A2\"><v>1</v></c></row><row r=\"1\"><c r=\"A1\"><v>1</v></c></row>",
-        "<row r=\"1\"><c r=\"B1\"><v>1</v></c><c r=\"A1\"><v>1</v></c></row>",
-        "<row r=\"1\"><c r=\"A1\"><v>1</v></c><c r=\"A1\"><v>2</v></c></row>",
-        "<row r=\"1.0\"><c r=\"A1\"><v>1</v></c></row>",
-        "<!-- <row r=\"1\"/> -->",
-        "<row r=\"1\"><c r=\"A1\"><v><![CDATA[<row]]></v></c></row>",
-        "<row xmlns=\"other\" r=\"1\"/>",
-        "<row r=\"1\"><c r=\"A1\" t=\"s\"><v>3</v></c></row>",
-        "<row r=\"1\"><c r=\"A1\" t=\"b\"><v>x</v></c></row>",
-        "<row r=\"1\"><c r=\"A1\"><v>1</v><extLst/></c></row>",
-        "<row r=\"1\"><c r=\"A1\"><v>1</v></c>",
-        "<row r=\"999999999\"><c r=\"A1\"><v>1</v></c></row>",
-        "x",
-    ]
-    for text in rows { assert "$text ${compared(text, PIECE_BYTES, 1)}" == "$text gave up" }
+    provide { std.tasks.PoolTasks } {
+        let rows = [
+            // A row or a cell that goes backwards, and one that comes twice.
+            "<row r=\"2\"><c r=\"A2\"><v>1</v></c></row><row r=\"1\"><c r=\"A1\"><v>1</v></c></row>",
+            "<row r=\"1\"><c r=\"B1\"><v>1</v></c><c r=\"A1\"><v>1</v></c></row>",
+            "<row r=\"1\"><c r=\"A1\"><v>1</v></c><c r=\"A1\"><v>2</v></c></row>",
+            "<row r=\"1.0\"><c r=\"A1\"><v>1</v></c></row>",
+            "<!-- <row r=\"1\"/> -->",
+            "<row r=\"1\"><c r=\"A1\"><v><![CDATA[<row]]></v></c></row>",
+            "<row xmlns=\"other\" r=\"1\"/>",
+            "<row r=\"1\"><c r=\"A1\" t=\"s\"><v>3</v></c></row>",
+            "<row r=\"1\"><c r=\"A1\" t=\"b\"><v>x</v></c></row>",
+            "<row r=\"1\"><c r=\"A1\"><v>1</v><extLst/></c></row>",
+            "<row r=\"1\"><c r=\"A1\"><v>1</v></c>",
+            "<row r=\"999999999\"><c r=\"A1\"><v>1</v></c></row>",
+            "x",
+        ]
+        for text in rows { assert "$text ${compared(text, PIECE_BYTES, 1)}" == "$text gave up" }
+    }
 }
 
 test "a cut hidden in a comment is noticed" {
-    let hidden = "<row r=\"1\"><c r=\"A1\"><v>1</v></c></row><!--<row r=\"2\"><c r=\"A2\"><v>1</v></c></row>-->"
-    for size in 1..60 { assert compared(hidden, size, 3) == "gave up" }
+    provide { std.tasks.PoolTasks } {
+        let hidden = "<row r=\"1\"><c r=\"A1\"><v>1</v></c></row><!--<row r=\"2\"><c r=\"A2\"><v>1</v></c></row>-->"
+        for size in 1..60 { assert compared(hidden, size, 3) == "gave up" }
+    }
 }
 
 /// What the direct reader makes of a whole worksheet, and whether it is what `Stream` makes of it.
-priv fn whole_sheet(data: str) -> (bool, bool) {
+priv fn whole_sheet(data: str) -> (bool, bool) needs { std.tasks.Tasks } {
     let c = context(["", "one"])
     let used: u64 = 0
     let bytes = std.bytes.of_str(data)
     let whole = Rows { sheet: markitdown.sheet.Sheet.new("S", false) }
     let streamed = try read_stream(c, bytes, mut whole)
-    let direct = provide { std.tasks.Tasks.Deterministic } { read_direct(c, "S", bytes, mut used) }
+    let direct = read_direct(c, "S", bytes, mut used)
     (direct.is_some(), if direct is .Some(sheet) { streamed is .Ok(_) && sheet == whole.sheet } else { true })
 }
 
 test "rows count only in the namespace of worksheets, under any prefix" {
-    let row = "<row r=\"1\"><c r=\"A1\" t=\"s\"><v>1</v></c></row>"
-    assert whole_sheet(sheet_of(row)) == (true, true)
-    assert whole_sheet("<x:worksheet xmlns:x=\"$MAIN_NS\"><x:sheetData>${row.replace("</", "@").replace("<", "<x:").replace("@", "</x:")}</x:sheetData></x:worksheet>") == (true, true)
-    assert whole_sheet("<worksheet><sheetData>$row</sheetData></worksheet>") == (false, true)
-    assert whole_sheet("<worksheet xmlns=\"other\"><sheetData>$row</sheetData></worksheet>") == (false, true)
-    assert whole_sheet("<x:worksheet xmlns:x=\"$MAIN_NS\"><x:sheetData>$row</x:sheetData></x:worksheet>") == (false, true)
-    assert whole_sheet("<worksheet xmlns=\"$MAIN_NS\"><!--<sheetData>--><sheetData>$row</sheetData></worksheet>") == (false, true)
-    assert whole_sheet("${sheet_of(row)}<") == (false, true)
+    provide { std.tasks.PoolTasks } {
+        let row = "<row r=\"1\"><c r=\"A1\" t=\"s\"><v>1</v></c></row>"
+        assert whole_sheet(sheet_of(row)) == (true, true)
+        assert whole_sheet("<x:worksheet xmlns:x=\"$MAIN_NS\"><x:sheetData>${row.replace("</", "@").replace("<", "<x:").replace("@", "</x:")}</x:sheetData></x:worksheet>") == (true, true)
+        assert whole_sheet("<worksheet><sheetData>$row</sheetData></worksheet>") == (false, true)
+        assert whole_sheet("<worksheet xmlns=\"other\"><sheetData>$row</sheetData></worksheet>") == (false, true)
+        assert whole_sheet("<x:worksheet xmlns:x=\"$MAIN_NS\"><x:sheetData>$row</x:sheetData></x:worksheet>") == (false, true)
+        assert whole_sheet("<worksheet xmlns=\"$MAIN_NS\"><!--<sheetData>--><sheetData>$row</sheetData></worksheet>") == (false, true)
+        assert whole_sheet("${sheet_of(row)}<") == (false, true)
+    }
 }
 
-priv fn strings_of(items: str) -> (Option<Vec<str>>, Vec<str>) fails { markitdown.core.Error } {
+priv fn strings_of(items: str) -> (Option<Vec<str>>, Vec<str>) needs { std.tasks.Tasks } fails { markitdown.core.Error } {
     let s = Schema {}
     let data = std.bytes.of_str("<?xml version=\"1.0\"?>\n<sst xmlns=\"$MAIN_NS\" count=\"9\">$items</sst>")
-    let direct = provide { std.tasks.Tasks.Deterministic } { direct_strings(mut s, data) }
+    let direct = direct_strings(mut s, data)
     (direct, stream_strings(mut s, data)?)
 }
 
 test "shared strings read as the stream reads them" {
-    let items = [
-        "<si><t>a</t></si><si><t xml:space=\"preserve\"> b </t></si><si/><si><t/></si>",
-        "<si>\n <r><rPr><b/><sz val=\"9\"/></rPr><t>x</t></r>\n <r><t>y &lt; z</t></r></si>",
-        "<si><t>one</t><rPh sb=\"0\" eb=\"1\"><t>two</t></rPh><phoneticPr fontId=\"1\"/></si><si><t>é\r\n</t></si>",
-    ]
-    for text in items {
-        let (direct, streamed) = strings_of(text)?
-        assert direct == .Some(streamed)
+    provide { std.tasks.PoolTasks } {
+        let items = [
+            "<si><t>a</t></si><si><t xml:space=\"preserve\"> b </t></si><si/><si><t/></si>",
+            "<si>\n <r><rPr><b/><sz val=\"9\"/></rPr><t>x</t></r>\n <r><t>y &lt; z</t></r></si>",
+            "<si><t>one</t><rPh sb=\"0\" eb=\"1\"><t>two</t></rPh><phoneticPr fontId=\"1\"/></si><si><t>é\r\n</t></si>",
+        ]
+        for text in items {
+            let (direct, streamed) = strings_of(text)?
+            assert direct == .Some(streamed)
+        }
+        let (hidden, _) = strings_of("<si><t>a</t></si><!--<si><t>b</t></si>--><si><t>c</t></si>")?
+        assert hidden is .None
     }
-    let (hidden, _) = strings_of("<si><t>a</t></si><!--<si><t>b</t></si>--><si><t>c</t></si>")?
-    assert hidden is .None
 }
 
 test "plain numbers are the nearest floats" {

@@ -280,7 +280,7 @@ pub fn py_oserror_text(e: std.sys.IoError, path: str) -> str {
 pub fn py_oserror_name(kind: std.sys.IoKind) -> str {
     match kind {
         .NotFound => "FileNotFoundError",
-        .Denied => "PermissionError",
+        .NotPermitted | .Denied => "PermissionError",
         .IsDir => "IsADirectoryError",
         .NotDir => "NotADirectoryError",
         .Exists => "FileExistsError",
@@ -292,6 +292,7 @@ pub fn py_oserror_name(kind: std.sys.IoKind) -> str {
 
 priv fn errno_of(kind: std.sys.IoKind) -> i64 {
     match kind {
+        .NotPermitted => 1,
         .NotFound => 2,
         .Denied => 13,
         .Exists => 17,

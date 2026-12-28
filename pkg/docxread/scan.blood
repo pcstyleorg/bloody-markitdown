@@ -591,6 +591,8 @@ priv fn Scan.close(mut s: Scan, b: [u8], at: u64) fails { Unusual } requires s.o
 
 /// Adds the equations read since the last time: in a paragraph of their own, or as one run.
 priv fn Scan.add_equations(mut s: Scan, b: [u8], block: bool) fails { Unusual } {
+    // The full reader writes literal w:p, w:r and w:t tags under the parent’s bindings.
+    if s.prefix(b, b"w") != .Some("w") { fail Unusual {} }
     let paragraph: Option<u64> = if block { .Some(open_node(mut s.out, .WP, s.out.attrs.len())) } else { .None }
     for (from, to) in s.equations {
         let latex = markitdown.docxmath.element_latex(b[from..to]) catch { _ => fail Unusual {} }

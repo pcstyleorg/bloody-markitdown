@@ -23,6 +23,7 @@ done
 # The development packages use absolute symlinks which would reach into the host.
 triplet=$(uname -m)-linux-gnu
 ln -sfn "../../../lib/$triplet/libm.so.6" "usr/lib/$triplet/libm.so"
+ln -sfn "../../../lib/$triplet/libdl.so.2" "usr/lib/$triplet/libdl.so"
 clang -O2 -c ../../.github/linux-compat.c -o compat.o
 cat > clang <<'EOF'
 #!/bin/sh
