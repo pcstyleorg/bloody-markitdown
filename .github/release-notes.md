@@ -12,4 +12,4 @@ The x86_64 programs need a processor with AVX2. `SHA256SUMS.txt` has the checksu
 
 The programs are not signed. If a browser downloaded them, macOS blocks them until you run `xattr -d com.apple.quarantine markitdown markitdown-mcp`.
 
-On all five systems the output is byte for byte what the original gives for its own test files. The [README](https://github.com/pcstyleorg/bloody-markitdown#readme) has timings and the known differences. HTTPS here uses Blood's TLS, which is unaudited, so do not send secrets through it.
+On all five systems the output is byte for byte what the original gives for its own test files. See [timings](https://bloody-markitdown.vercel.app/docs/performance) and [known differences](https://bloody-markitdown.vercel.app/docs/formats). HTTPS here uses Blood's TLS, which is unaudited, so do not send secrets through it.

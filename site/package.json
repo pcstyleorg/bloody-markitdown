@@ -1,0 +1,9 @@
+{
+  "dependencies": {
+    "blume": "2.3.2"
+  },
+  "scripts": {
+    "build": "blume build && cp index.html *.woff2 FONT-LICENSES.txt dist/"
+  },
+  "type": "module"
+}

@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#090909">
+<title>Bloody MarkItDown · Native downloads</title>
+<meta name="description" content="Turn PDFs, Office documents and web pages into Markdown with MarkItDown in Blood. Get the native CLI and MCP server for macOS, Windows or Linux.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Cpath fill='%23ff4138' d='M1 4L20 15L39 4V19L31 24V17L20 24L9 17V24L1 19ZM9 24L20 30L31 24V31L20 38L9 31Z'/%3E%3C/svg%3E">
+<style>
+@font-face{font-family:Schibsted;src:url(Schibsted.woff2) format('woff2');font-weight:400 900;font-display:swap}
+@font-face{font-family:Manrope;src:url(Manrope.woff2) format('woff2');font-weight:200 800;font-display:swap}
+:root{color-scheme:dark;--ink:#f5f4f3;--muted:#a5a3a2;--accent:#ff493e;font:550 16px/1.45 Manrope,sans-serif;-webkit-font-smoothing:antialiased}
+*{box-sizing:border-box}
+body{margin:0;background:#090909;color:var(--ink)}
+.page{isolation:isolate;position:relative;min-height:100vh;min-height:100svh;display:grid;grid-template-rows:auto 1fr auto;overflow:clip}
+a,button,select{font:inherit;color:inherit;cursor:pointer;touch-action:manipulation}
+a{text-decoration:none}button{border:0;background:none;padding:0}
+:focus-visible{outline:2px solid #ff756c;outline-offset:4px;border-radius:4px}
+::selection{background:#9b221d;color:white}
+svg{display:block;flex:none}
+.library{position:absolute;width:0;height:0}
+.row,nav,a,button{display:flex;align-items:center}
+header,footer{justify-content:space-between;width:min(89%,1536px);margin-inline:auto;font-size:14px;letter-spacing:-.025em}
+header{height:clamp(84px,11vh,122px)}
+nav{gap:34px}
+header a,footer a,footer button{gap:8px;min-height:44px;transition:color .15s}
+header nav{font-weight:650;color:#d2d2d2}
+header a:hover,footer a:hover,footer button:hover{color:white}
+.release{gap:17px;font-size:14px;color:var(--muted);font-weight:600;font-variant-numeric:tabular-nums}
+.release svg{width:35px;height:32px;color:#ff263e}
+.release span{padding-left:17px;border-left:1px solid #393939;line-height:18px}
+.external{width:14px;height:14px;transition:transform .18s}
+a:hover .external{transform:translate(1px,-1px)}
+main{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:46px 0 64px}
+.art{position:absolute;inset:0;pointer-events:none;z-index:-1;overflow:hidden;background:radial-gradient(ellipse 62% 52% at 50% 28%,#35050f,transparent 84%),#090708}
+.art::after{content:'';position:absolute;inset:0;opacity:.045;background-image:url("data:image/svg+xml,%3Csvg viewBox='0 0 180 180' width='180' height='180' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.94' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Cpath fill='%23fff' filter='url(%23n)' opacity='.9' d='M0 0h180v180H0z'/%3E%3C/svg%3E")}
+.folds{width:100%;height:100%;position:absolute}
+.mark{display:block;width:3.85em;margin:0 auto -.13em;transform:rotate(-8deg);overflow:visible}
+@media(prefers-reduced-motion:no-preference){
+ .drip{transform-box:fill-box;transform-origin:top center;animation:draw 8s ease-in-out infinite}
+ .drop{opacity:0;animation:fall 8s ease-in infinite}
+ .middle>*{animation-delay:-5s}
+ .right>*{animation-delay:-2.5s}
+ @keyframes draw{0%,100%{transform:scaleY(.3)}65%{transform:scaleY(1)}72%{transform:scaleY(.4)}}
+ @keyframes fall{58%{opacity:0}65%{opacity:1;transform:translateY(0)}78%{opacity:0;transform:translateY(55px)}}
+}
+h1{font:680 clamp(65px,min(10.25vw,16.3vh),176px)/1 Schibsted,sans-serif;letter-spacing:-.09em;padding-right:.09em;margin:0;background:linear-gradient(179deg,#fff 30%,#e4e0df 95%);background-clip:text;color:transparent}
+h1 .it{letter-spacing:-.065em}
+.intro{margin:clamp(18px,2.75vh,31px) 16px 0;color:#b6b3b1;font-size:clamp(17px,1.46vw,23px);font-weight:500;line-height:1.52;letter-spacing:-.035em;text-wrap:balance}
+.intro span{display:block}
+.action{margin-top:clamp(32px,5.2vh,56px);display:flex;background:#fbfaf9;color:#111;border-radius:15px;box-shadow:0 1px 0 #fff inset,0 -2px 2px #0002 inset,0 2px 8px #0004,0 0 0 4px #fff1;font:650 18px/1.25 Schibsted,sans-serif;letter-spacing:-.045em;position:relative}
+#download{justify-content:center;gap:12px;min-height:65px;width:266px;border-radius:15px 0 0 15px;padding:0 13px;transition:background-color .15s,transform .15s;outline-offset:5px}
+#download svg{width:23px;height:23px}
+#download:hover,.choose:hover{background:#e6e5e3}
+#download:active{transform:scale(.96)}
+.choose{position:relative;width:59px;display:grid;place-items:center;border-radius:0 15px 15px 0;transition:background-color .15s}
+.choose:before{content:'';position:absolute;left:0;height:45%;width:1px;background:#0003}
+.choose>svg{transition:transform .2s ease}
+.choose:has(select:open)>svg{transform:rotate(-180deg)}
+.choose:focus-within{outline:2px solid var(--accent);outline-offset:4px}
+select{position:absolute;inset:0;width:100%;height:100%;opacity:0;font-size:16px;color-scheme:light}
+@supports (appearance:base-select){
+ select,select::picker(select){appearance:base-select}
+ select{opacity:1;border:none;background:transparent!important;color:transparent;overflow:hidden;padding:0;white-space:nowrap;outline:none!important}
+ select::picker-icon{display:none}
+ select::picker(select){color-scheme:dark;inset:auto 0 calc(anchor(top) + 10px) auto;position-try-fallbacks:flip-block;width:325px;max-width:calc(100vw - 30px);max-height:min(55vh,360px);border:1px solid #ffffff24;border-radius:17px;padding:6px;color:var(--ink);background:#1a1919;box-shadow:0 16px 52px #000a;opacity:0;transform:translateY(6px);transition:opacity .15s,transform .15s,display .15s allow-discrete,overlay .15s allow-discrete}
+ select:open::picker(select){opacity:1;transform:none}
+ @starting-style{select:open::picker(select){opacity:0;transform:translateY(6px)}}
+ option{display:flex;align-items:center;border-radius:11px;gap:11px;padding:15px 13px;min-height:54px;letter-spacing:-.025em;outline:none;font:600 15px Manrope,sans-serif;transition:background .12s}
+ option::checkmark{order:2;margin-left:auto;color:var(--accent);font-size:18px;line-height:1}
+ option:hover,option:focus-visible{background:#343232}
+ option svg{width:20px;height:20px}
+ option span{color:#aeacab;font-weight:500;font-size:14px}
+}
+.spec{margin:18px 0 0;display:flex;align-items:center;gap:10px;color:var(--muted);font-variant-numeric:tabular-nums;font-size:14px;letter-spacing:-.015em;line-height:22px}
+.spec span+span:before{display:inline-block;content:'·';margin-right:10px;color:#7f7c7b}
+footer{height:clamp(80px,11vh,114px);color:#949293;font-weight:550}
+footer nav{gap:26px}
+.blood{gap:5px}
+.blood svg{width:14px;height:18px;color:var(--accent);margin-left:2px}
+.blood strong{font-weight:700;color:#d5d2d1}
+dialog{background:#181717;color:var(--ink);border-radius:20px;border:1px solid #363535;padding:30px;width:min(432px,92vw);font-size:15px;letter-spacing:-.02em;box-shadow:0 24px 90px #0009}
+dialog::backdrop{background:#000a;backdrop-filter:blur(5px)}
+dialog h2{font:650 24px/1.15 Schibsted,sans-serif;letter-spacing:-.055em;margin:0 25px 20px 0}
+dialog p{color:#bebbbc;line-height:1.6;text-wrap:pretty}
+dialog a{font-weight:700;gap:6px;min-height:40px}
+dialog a:hover{text-decoration:underline}
+dialog button{position:absolute;top:16px;right:16px;justify-content:center;width:40px;height:40px;color:var(--muted);border-radius:50%}
+dialog button:hover{background:#ffffff12;color:white}
+@media(max-width:720px){
+ header,footer{width:calc(100% - 44px);font-size:13px}
+ header{height:74px}nav{gap:22px}header nav a{gap:5px}
+ .release{gap:12px;font-size:13px}.release span{padding-left:12px}.release svg{width:29px}
+ .mark{width:4.7em;margin-bottom:-.05em}
+ main{padding:58px 0}
+ h1{font-size:15.5vw}
+ .intro{font-size:clamp(16px,3.5vw,19px);margin:21px 20px 0;max-width:26em;line-height:1.5}
+ .intro span{display:inline}
+ .action{font-size:17px;margin-top:36px;max-width:calc(100% - 42px)}
+ #download{width:min(236px,calc(100vw - 98px));min-height:60px;gap:10px;padding-inline:6px}
+ .choose{width:54px}
+ select::picker(select){width:min(290px,calc(100vw - 42px))}
+ .spec{font-size:13px;margin-top:16px}
+ .folds{height:70%;top:-5%;width:140%;left:-20%;opacity:.85}
+ footer nav{gap:18px}footer{height:74px}
+}
+@media(max-width:480px){
+ .intro{max-width:20em}.folds{height:52%;top:5%;width:122%;left:-11%}
+ footer{flex-direction:column-reverse;justify-content:center;height:auto;padding:10px 0 18px}
+ footer nav{gap:24px}.blood{min-height:36px}
+}
+@media(max-width:360px){header nav{gap:16px}.release{gap:8px}.release span{padding-left:8px}.action{font-size:16px}.intro{font-size:15px}}
+@media(max-height:720px) and (min-width:721px){main{padding:20px 0 32px}header,footer{height:70px}.action{margin-top:30px}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after,select::picker(select){transition:none!important}}
+</style>
+</head>
+<body>
+<svg class="library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+ <symbol id="out" viewBox="0 0 16 16"><path d="M3.5 12.5l9-9m-8 0h8v8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+ <symbol id="macos" viewBox="0 0 24 24"><path fill="currentColor" d="M17.2.5c.2 2.7-2.3 5.7-5.2 5.5-.2-2.6 2.3-5.3 5.2-5.5ZM21.6 17.1c-.5 1.5-1.4 3.1-2.5 4.5-1.9 2.5-3.2 1.8-5.2 1.1-1.7-.6-2.7-.2-4.1.3-2.4 1-3.5.2-5.1-2.1C1.9 17.1.9 11.5 3.8 8.2c1.8-2.1 4.4-2.6 6.7-1.7 1.3.5 1.7.6 3.4-.1 2.7-1.1 5.7-.6 7.2 1.8-3.6 2.2-3.5 7.1.5 8.9Z"/></symbol>
+ <symbol id="windows" viewBox="0 0 24 24"><path fill="currentColor" d="M1 1h10.3v10.3H1zm11.7 0H23v10.3H12.7zM1 12.7h10.3V23H1zm11.7 0H23V23H12.7z"/></symbol>
+ <symbol id="linux" viewBox="0 0 24 24"><path d="M11.8 0C7.5 0 7.2 3.8 7.1 7.3c-.2 2.8-5.2 6.4-4.1 11.1l-1.2 2.9c-.3 1 .5 1.4 1.4 1.4l4 .9c1.8.4 2.4-1 3-1.1h3.7c1.4.6 1.8 1.4 3.5 1l4.5-2c1-.5.9-1.3.3-1.7l-1.6-1.7c1.3-4.4-3.5-8.1-3.8-11.2C16.6 3.1 16.4 0 11.8 0Z" fill="currentColor"/><g fill="var(--paper,#fbfaf9)"><path d="M9 9.7c.9.5 1.8 1.2 2.7 1.1.8-.1 2-.7 2.8-1.2 1.2 2.3 3.8 5.5 2.7 8.7l-1.3-1c-1.8-.5-1.9 3.8-2.3 3.8H10c-.5-1.6-2.2-3.5-3.8-4.4-.1-2.3 1.9-5.2 2.8-7Z"/><ellipse cx="10" cy="6" rx="1.2" ry="1.8"/><ellipse cx="13.9" cy="6" rx="1.4" ry="1.8"/><path d="m8.7 8.2 2.8-1.4 3.1 1.4-3 1.6Z"/></g><g fill="currentColor"><ellipse cx="10.3" cy="6.2" rx=".6" ry="1"/><ellipse cx="13.5" cy="6.2" rx=".7" ry="1"/></g></symbol>
+</svg>
+<div class="page">
+ <div class="art" aria-hidden="true">
+  <svg class="folds" viewBox="0 0 1440 900" preserveAspectRatio="none">
+   <defs>
+    <linearGradient id="edge"><stop stop-color="#910012"/><stop offset=".26" stop-color="#fb062e"/><stop offset=".46" stop-color="#ff4051"/><stop offset=".65" stop-color="#c70023"/><stop offset="1" stop-color="#870014" stop-opacity="0"/></linearGradient>
+    <g id="leaves" fill="none" stroke="url(#edge)"></g>
+   </defs>
+   <use href="#leaves"/><use href="#leaves" transform="translate(1440 0) scale(-1 1)"/>
+  </svg>
+ </div>
+ <header class="row">
+  <a class="release" href="https://github.com/pcstyleorg/bloody-markitdown/releases/tag/v0.3.3" aria-label="MarkItDown v0.3.3 release notes">
+   <svg viewBox="0 0 40 40" aria-hidden="true"><path fill="currentColor" d="M1 4L20 15L39 4V19L31 24V17L20 24L9 17V24L1 19ZM9 24L20 30L31 24V31L20 38L9 31Z"/></svg>
+   <span>v0.3.3</span>
+  </a>
+  <nav aria-label="Project">
+   <a href="/docs/">Docs</a>
+   <a href="https://github.com/pcstyleorg/bloody-markitdown"><svg width="19" height="19" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.39v-1.49c-2.23.49-2.7-.95-2.7-.95-.37-.93-.9-1.18-.9-1.18-.73-.5.05-.49.05-.49.8.06 1.22.83 1.22.83.72 1.22 1.87.87 2.33.67.07-.51.28-.87.51-1.07-1.78-.2-3.65-.89-3.65-3.96 0-.87.31-1.59.83-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.22 2.2.82a7.67 7.67 0 0 1 4.01 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.28.82 2.15 0 3.08-1.87 3.75-3.66 3.95.29.25.54.74.54 1.5v2.19c0 .22.14.46.55.39A8 8 0 0 0 8 0Z"/></svg>GitHub</a>
+  </nav>
+ </header>
+ <main>
+  <h1 aria-label="Bloody MarkItDown">
+   <svg class="mark" viewBox="0 0 500 174" aria-hidden="true" fill="#ff1836">
+    <defs>
+     <filter id="brush" x="-10%" y="-20%" width="120%" height="150%">
+      <feTurbulence type="fractalNoise" baseFrequency=".16 .37" numOctaves="3" seed="17" result="grain"/>
+      <feDisplacementMap in="SourceGraphic" in2="grain" scale="5" xChannelSelector="R" yChannelSelector="G"/>
+     </filter>
+     <path id="oval" fill-rule="evenodd" d="M206 38C178 30 143 100 165 124C196 157 247 77 229 45Q221 33 206 38ZM211 56C219 67 192 117 182 112C174 104 196 61 211 56Z"/>
+    </defs>
+    <g filter="url(#brush)">
+     <path fill-rule="evenodd" d="M16 50Q60 14 105 23C134 31 107 63 79 73C126 77 86 118 31 134L18 125L42 59L25 66ZM66 50L59 70Q86 56 93 42ZM50 90L41 111Q68 99 77 87Z"/>
+     <path d="M145 28L160 34L119 111L154 101L150 106L157 105L148 122L103 136L93 125L132 44Z"/>
+     <use href="#oval"/><use href="#oval" transform="translate(70 -5) rotate(4 200 80)"/>
+     <path fill-rule="evenodd" d="M306 41L317 23C409 17 391 97 309 131L292 119L323 45ZM344 48L319 104Q378 61 344 48Z"/>
+     <path d="M384 34L402 24L410 70L474 13L485 16L482 21L490 18L418 95L395 146L376 139L396 88Z"/>
+     <path d="M76 150Q213 123 373 141L325 142L347 145Q226 138 61 160L91 152Z"/>
+    </g>
+    <!-- Counter-rotate each strand so the drops fall vertically. -->
+    <g transform="translate(29 125) rotate(8)">
+     <path class="drip" d="M-3 0Q0 5-2 21C-4 27 4 27 2 21L3 0Z"/>
+     <circle class="drop" cy="23" r="2.5"/>
+    </g>
+    <g class="middle" transform="translate(317 140) rotate(8)">
+     <path class="drip" d="M-5 0Q0 2-2 32C-5 42 5 42 2 32L3 6L6 0Z"/>
+     <circle class="drop" cy="37" r="2.8"/>
+    </g>
+    <g class="right" transform="translate(391 132) rotate(8)">
+     <path class="drip" d="M-4 0Q0 10-2 26C-5 34 5 34 2 26L4 0Z"/>
+     <circle class="drop" cy="30" r="2.8"/>
+    </g>
+    <path d="M6 73l-24 16 21-18ZM446 75l56-32-48 31ZM58 38L28 5l24 22Z"/>
+    <circle cx="-12" cy="103" r="4"/><circle cx="-24" cy="97" r="1.6"/><circle cx="8" cy="48" r="2"/><circle cx="495" cy="66" r="3"/><circle cx="506" cy="33" r="2"/><circle cx="387" cy="174" r="2.5"/>
+   </svg>
+   Mark<span class="it">It</span>Down
+  </h1>
+  <p class="intro">Turn PDFs, Office files, and web pages into Markdown. <span>Native CLI and MCP server. No Python required.</span></p>
+  <div class="action">
+   <a id="download" href="https://github.com/pcstyleorg/bloody-markitdown/releases/tag/v0.3.3"><svg aria-hidden="true"><use id="os-icon"/></svg><span>All downloads</span></a>
+   <label class="choose">
+    <svg width="19" height="19" viewBox="0 0 20 20" aria-hidden="true"><path d="m5 8 5 5 5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <select aria-label="Choose operating system and processor" id="platform">
+     <option value="macos-arm64" data-size="15.1"><svg aria-hidden="true"><use href="#macos"/></svg>macOS <span>Apple silicon</span></option>
+     <option value="macos-x86_64" data-size="15.1"><svg aria-hidden="true"><use href="#macos"/></svg>macOS <span>Intel</span></option>
+     <option value="windows-x86_64" data-size="15.6"><svg aria-hidden="true"><use href="#windows"/></svg>Windows <span>x86_64</span></option>
+     <option value="linux-x86_64" data-size="15.5"><svg aria-hidden="true" style="--paper:#1a1919"><use href="#linux"/></svg>Linux <span>x86_64</span></option>
+     <option value="linux-arm64" data-size="15.3"><svg aria-hidden="true" style="--paper:#1a1919"><use href="#linux"/></svg>Linux <span>ARM64</span></option>
+    </select>
+   </label>
+  </div>
+  <div role="status" class="spec"><span id="cpu"></span><span id="ext"></span><span id="size"></span></div>
+ </main>
+ <footer class="row">
+  <a href="https://github.com/anomalyco/blood" class="blood">Written in <svg viewBox="0 0 16 20" aria-hidden="true"><path fill="currentColor" d="M8 0C6.3 4.1 1 8.6 1 12.4a7 7 0 0 0 14 0C15 8.6 9.7 4.1 8 0Z"/></svg><strong>Blood</strong></a>
+  <nav aria-label="Download details">
+   <button type="button" id="requirements" aria-haspopup="dialog">System requirements</button>
+   <a href="https://github.com/pcstyleorg/bloody-markitdown/releases/download/v0.3.3/SHA256SUMS.txt">Checksums<svg class="external" aria-hidden="true"><use href="#out"/></svg></a>
+  </nav>
+ </footer>
+</div>
+<dialog id="details" aria-labelledby="system">
+ <form method="dialog"><button aria-label="Close"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="m4 4 10 10M4 14 14 4" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.6"/></svg></button></form>
+ <h2 id="system"></h2><p id="needs"></p>
+ <p>Both programs are unsigned. Blood’s TLS implementation is unaudited, so don’t send secrets over HTTPS with these tools.</p>
+ <a href="/docs/install/">Installation notes</a>
+</dialog>
+<script>
+const $ = id => document.getElementById(id);
+const leaves = $('leaves');
+for (let i=0;i<61;i++) {
+  const t=i/60, path=document.createElementNS('http://www.w3.org/2000/svg','path');
+  path.setAttribute('d',`M-50 ${180+t*584} C145 ${234+t*400} 170 ${290+t*44} 350 ${314-t*34} S536 ${280-t*82} 671 ${279-t*6}`);
+  path.setAttribute('opacity',.04+.43*Math.pow(Math.sin(t*Math.PI),3));
+  path.setAttribute('stroke-width',.9);
+  leaves.append(path);
+}
+const platform=$('platform'), download=$('download');
+const requirements={
+  'macos-arm64':'Apple silicon and macOS 15 or later. See the installation notes for how to open the unsigned programs.',
+  'macos-x86_64':'An Intel processor with AVX2 and macOS 15 or later. See the installation notes for how to open the unsigned programs.',
+  'windows-x86_64':'64-bit Windows 10 or later and an Intel or AMD processor with AVX2.',
+  'linux-arm64':'glibc 2.24 or later and an ARM64 processor such as AWS Graviton2 or Raspberry Pi 5. Optional Azure CLI login needs glibc 2.29 or later.',
+  'linux-x86_64':'glibc 2.24 or later and an Intel or AMD processor with AVX2. Optional Azure CLI login needs glibc 2.29 or later.'
+};
+function update(){
+  const option=platform.selectedOptions[0];
+  const os=option.value.split('-')[0], [system,cpu]=option.textContent.trim().split(/ (.*)/);
+  const ext=os==='windows'?'.zip':'.tar.gz';
+  download.href=`https://github.com/pcstyleorg/bloody-markitdown/releases/download/v0.3.3/markitdown-${option.value}${ext}`;
+  download.querySelector('span').textContent=`Download for ${system}`;
+  download.setAttribute('aria-label',`Download for ${system}, ${cpu}`);
+  $('os-icon').setAttribute('href','#'+os);
+  $('cpu').textContent=cpu;
+  $('ext').textContent=ext;
+  $('size').textContent=option.dataset.size+' MB';
+  $('system').textContent=`${system} · ${cpu}`;
+  $('needs').textContent=requirements[option.value];
+}
+const ua=navigator.userAgentData, os=ua?.platform||navigator.platform;
+const linux=/Linux/i.test(os)&&!/Android/i.test(navigator.userAgent);
+platform.value=/Win/i.test(os)?'windows-x86_64':linux?(/arm|aarch/i.test(os)?'linux-arm64':'linux-x86_64'):'macos-arm64';
+update();
+let chosen=false;
+platform.addEventListener('change',()=>{chosen=true;update()});
+window.addEventListener('pageshow',update);
+if(ua?.getHighEntropyValues && (linux||/Mac/i.test(os))) {
+  ua.getHighEntropyValues(['architecture']).then(({architecture})=>{
+    if(chosen || !['arm','x86'].includes(architecture))return;
+    platform.value=(linux?'linux':'macos')+(architecture==='arm'?'-arm64':'-x86_64');
+    update();
+  }).catch(()=>{});
+}
+$('requirements').onclick=()=>$('details').showModal();
+$('details').addEventListener('click',e=>{
+  const rect=e.currentTarget.getBoundingClientRect();
+  if(e.clientX<rect.left||e.clientX>rect.right||e.clientY<rect.top||e.clientY>rect.bottom)e.currentTarget.close();
+});
+</script>
+</body>
+</html>
