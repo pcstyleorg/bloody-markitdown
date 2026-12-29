@@ -1,5 +1,7 @@
 # Bloody MarkItDown
 
+[![BloodPkg](https://bloodpkg.org/badge/pcstyleorg/bloody-markitdown.svg)](https://bloodpkg.org/pkg/pcstyleorg/bloody-markitdown/)
+
 Convert PDFs, Office documents, web pages and archives to Markdown with a native CLI and MCP server. No Python required. This is a [Blood](https://github.com/anomalyco/blood) port of [Microsoft MarkItDown](https://github.com/microsoft/markitdown) 0.1.10 plus [the DOCX equation fix](https://github.com/microsoft/markitdown/commit/3ad018d).
 
 [Download](https://bloody-markitdown.vercel.app/) · [Quickstart](https://bloody-markitdown.vercel.app/docs) · [Formats and differences](https://bloody-markitdown.vercel.app/docs/formats) · [Build and test](https://bloody-markitdown.vercel.app/docs/development)
